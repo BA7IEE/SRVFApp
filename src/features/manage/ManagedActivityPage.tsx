@@ -66,6 +66,8 @@ import {
   useResponsibilities,
   useSessionCount,
 } from './api';
+import { useTimePolicySelection } from './setup-api';
+import { TimePolicyPublishWarning } from './TimePolicyPublishWarning';
 
 type Detail = AppManagedActivityDetailDto;
 
@@ -1316,6 +1318,7 @@ export default function ManagedActivityPage() {
   const registrations = useRegistrationCount(activityId);
   const passed = useRegistrationCount(activityId, 'pass');
   const sessions = useSessionCount(activityId);
+  const timePolicy = useTimePolicySelection(dialog.kind === 'submit-review' ? activityId : undefined);
 
   const command = useAppMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
@@ -1616,7 +1619,18 @@ export default function ManagedActivityPage() {
       <ConfirmDialog
         open={dialog.kind === 'submit-review'}
         title="提交发布审核"
-        description="提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。"
+        description={
+          <span className="space-y-2">
+            <span className="block">提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。</span>
+            <TimePolicyPublishWarning
+              checking={timePolicy.isFetching}
+              error={timePolicy.isError}
+              revision={timePolicy.data?.revision}
+              setupPath={`${base}/setup`}
+              onClose={close}
+            />
+          </span>
+        }
         confirmLabel="确认提交审核"
         loading={busy}
         onConfirm={() => void perform({ kind: 'submit-review' }).then((ok) => ok && close())}

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Plus, Trash2 } from 'lucide-react';
+import { isApiError } from '@/api/errors';
 import type { AppTimeSettlementDraftDto, AppTimeSettlementSourceDto } from '@/api/generated/app/types';
 import {
   fmtDateTime,
@@ -73,6 +74,8 @@ type TimeCategory = (typeof TIME_CATEGORY_ORDER)[number];
 type SourceFilter = 'all' | 'todo' | 'done' | 'blocked';
 type DetailTab = 'buckets' | 'sources' | 'ledger' | 'shadow' | 'corrections';
 
+const SOURCE_NOT_READY_HINT = '认定未完成。可能是签到时没有有效时长政策，也可能是其他参与来源尚未就绪；请联系负责人核对。现在补选政策不会自动修改历史记录。';
+
 interface SliceDraft {
   categoryCode: TimeCategory;
   start: string;
@@ -112,6 +115,7 @@ function AllocationSheet({
   const allocate = useAllocateTime(activityId);
   const [slices, setSlices] = useState<SliceDraft[]>([]);
   const [reason, setReason] = useState('');
+  const [sourceWarning, setSourceWarning] = useState(false);
   const [seeded, setSeeded] = useState<string | null>(null);
 
   if (!source && seeded !== null) setSeeded(null);
@@ -125,6 +129,7 @@ function AllocationSheet({
       },
     ]);
     setReason('');
+    setSourceWarning(false);
   }
   if (!source) return null;
 
@@ -150,9 +155,11 @@ function AllocationSheet({
   const reasonError = reason.trim().length === 0 ? '请写明手工调整的原因' : undefined;
   const done = {
     onSuccess: () => {
+      setSourceWarning(false);
       onSaved();
       onClose();
     },
+    onError: (error: unknown) => setSourceWarning(isApiError(error) && error.code === 20222),
   };
 
   const updateSlice = (index: number, patch: Partial<SliceDraft>) =>
@@ -198,6 +205,7 @@ function AllocationSheet({
       }
     >
       <div className="space-y-4">
+        {sourceWarning && <p role="alert" className="text-sm text-warn-ink">{SOURCE_NOT_READY_HINT}</p>}
         <Card className="bg-surface-2">
           <KeyValue
             items={[
@@ -641,6 +649,7 @@ export default function TimeSettlementPage() {
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [sourceWarning, setSourceWarning] = useState(false);
 
   const data = workbench.data;
   const run = data?.run;
@@ -724,6 +733,7 @@ export default function TimeSettlementPage() {
 
   const runAllocateAll = () => {
     if (!draft || !allocateReady || todoSources.length === 0) return;
+    setSourceWarning(false);
     setProgress({ done: 0, total: todoSources.length });
     allocateAll.mutate(
       todoSources.map((source) => ({
@@ -742,9 +752,10 @@ export default function TimeSettlementPage() {
           setDirty(true);
           setProgress(null);
         },
-        onError: () => {
+        onError: (error) => {
           setDirty(true);
           setProgress(null);
+          setSourceWarning(isApiError(error) && error.code === 20222);
         },
       },
     );
@@ -807,6 +818,7 @@ export default function TimeSettlementPage() {
                   ? '认定已整理成草稿修订，可以随结算一起送审。'
                   : '认定已齐，准备后生成一份草稿修订。'}
           </p>
+          {sourceWarning && <p role="alert" className="text-sm text-warn-ink">{SOURCE_NOT_READY_HINT} 已完成的认定会保留。</p>}
 
           {latest && buckets.length > 0 && (
             <HeroFigure
