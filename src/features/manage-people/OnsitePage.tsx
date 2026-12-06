@@ -1066,6 +1066,7 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
     if (scope === null) return;
     try {
       const result = await early.mutateAsync({ ...payload, eventKey });
+      if (!result || result.eventTypeCode !== 'early_departure_close' || result.segmentStatusCode !== 'closed_zero' || typeof result.eventId !== 'string' || !result.eventId || typeof result.occurredAt !== 'string' || !Number.isFinite(Date.parse(result.occurredAt))) throw new Error('提前离场回执不完整');
       settle(scope, eventKey, 'early');
       if (contextRef.current === context) {
         setEarlyReceipt({ context, receipt: result });

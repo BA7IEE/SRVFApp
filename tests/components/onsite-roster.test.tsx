@@ -129,6 +129,19 @@ describe('真实模式提前离场', () => {
     await act(async () => release());
     expect(close).not.toHaveBeenCalled();
   });
+  it('响应缺少可信回执时保留锁，不当作已完成', async () => {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
+    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockResolvedValue(response({ eventTypeCode: 'early_departure_close' }) as never);
+    await mount();
+    fireEvent.change(await screen.findByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
+    const button = screen.getByRole('button', { name: '按提前离场闭合' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
+    expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
+    expect(close).toHaveBeenCalledOnce();
+    expect(button).toBeDisabled();
+  });
   it('请求结果未知后，刷新页面仍阻止再次提交且不丢失待核对记录', async () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
     const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockRejectedValue(new Error('synthetic network failure'));
