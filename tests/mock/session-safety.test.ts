@@ -78,4 +78,27 @@ describe('跨身份请求保护', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     useSession.getState().reset();
   });
+
+  it('续登响应丢失后关闭共享代次，不再重放可能已轮换的 Cookie', async () => {
+    useSettings.setState({ source: 'real', sessionMode: 'h5', baseUrl: '' });
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      locks: { request: (_name: string, _options: unknown, run: () => Promise<unknown>) => run() },
+    });
+    let marker = 'active:original';
+    const generation = await import('@/auth/generation');
+    vi.mocked(generation.readGeneration).mockImplementation(async () => marker);
+    vi.mocked(generation.writeGeneration).mockImplementation(async (value) => { marker = value; });
+    const { api } = await import('@/api/client');
+    const refresh = vi.spyOn(api.auth, 'AuthControllerRefreshH5').mockRejectedValue(new Error('响应丢失'));
+    const { refreshSession, useSession } = await import('@/auth/session');
+    authBridge.setAccess('old-access');
+
+    await expect(refreshSession()).rejects.toThrow('请重新登录');
+    expect(marker).toMatch(/^closed:/);
+    expect(authBridge.getAccess()).toBeNull();
+    expect(useSession.getState().status).toBe('anonymous');
+    await expect(refreshSession()).resolves.toBe(false);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
 });

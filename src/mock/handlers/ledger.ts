@@ -145,6 +145,8 @@ export const ledgerRoutes: RouteDef[] = [
         entryKey: entry.entryKey,
         activityId: entry.activityId,
         sessionId: entry.sessionId,
+        activityTitle: null,
+        sessionName: null,
         participationIdentityId: entry.participationIdentityId,
         ledgerDate: entry.ledgerDate,
         entryTypeCode: entry.entryTypeCode,

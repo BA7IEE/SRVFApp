@@ -96,6 +96,7 @@ let refreshInFlight: Promise<boolean> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let booted = false;
 let identityGeneration: string | undefined;
+let refreshForbidden = false;
 
 function usesSharedGeneration(): boolean {
   return getSettings().source === 'real' && sessionKind === 'h5';
@@ -176,6 +177,7 @@ function toAnonymous(bootError: string | null = null): void {
 }
 
 function adoptAccess(token: string, expiresIn: unknown): void {
+  refreshForbidden = false;
   authBridge.setAccess(token);
   const seconds = parseDuration(expiresIn);
   const expiresAt = Date.now() + seconds * 1000;
@@ -184,14 +186,14 @@ function adoptAccess(token: string, expiresIn: unknown): void {
   // 提前一分钟续登；太短的令牌至少留 5 秒。
   const delay = Math.max(5_000, (seconds - 60) * 1000);
   refreshTimer = setTimeout(() => {
-    void refreshSession().catch(() => {
-      // 网络抖动：稍后重试，不清登录态。
-      refreshTimer = setTimeout(() => void refreshSession().catch(() => undefined), 30_000);
-    });
+    // 续登凭证可能已经轮换；未知结果不能自动重试旧凭证。
+    void refreshSession().catch(() => undefined);
   }, delay);
 }
 
 async function doRefresh(): Promise<boolean> {
+  if (refreshForbidden) return false;
+  let attempted = false;
   try {
     if (sessionKind === 'h5') {
       if (usesSharedGeneration()) {
@@ -203,18 +205,34 @@ async function doRefresh(): Promise<boolean> {
         }
         identityGeneration = marker;
       }
+      attempted = true;
       const { data } = await api.auth.AuthControllerRefreshH5();
+      if (!data || data.tokenType !== 'Bearer' || typeof data.accessToken !== 'string' || !data.accessToken)
+        throw new Error('续登响应无效，请重新登录。');
       adoptAccess(data.accessToken, data.expiresIn);
       if (usesSharedGeneration() && !identityGeneration) await markGeneration('active');
     } else {
       const stored = readStoredRefresh();
       if (!stored) return false;
+      attempted = true;
       const { data } = await api.auth.AuthControllerRefresh({ refreshToken: stored.refreshToken });
       writeStoredRefresh({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
       adoptAccess(data.accessToken, data.expiresIn);
     }
     return true;
   } catch (error) {
+    if (attempted) {
+      // 响应丢失或格式异常时，不知道服务端是否已经轮换；同步关闭旧版和新版的会话代次。
+      refreshForbidden = true;
+      try {
+        await markGeneration('closed');
+      } finally {
+        clearLocal();
+        setWecomAutoLoginAllowed(false);
+        toAnonymous('登录状态无法确认，请重新登录。');
+        broadcast({ type: 'logout' });
+      }
+    }
     if (isApiError(error) && error.status === 401) {
       // 10007：续登凭证失效，服务端已清 Cookie / 撤销 family。
       clearLocal();
@@ -222,6 +240,7 @@ async function doRefresh(): Promise<boolean> {
       broadcast({ type: 'logout' });
       return false;
     }
+    if (attempted) throw new Error('登录状态无法确认，请重新登录。', { cause: error });
     throw error;
   }
 }

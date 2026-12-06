@@ -60,7 +60,7 @@ vi.mock('@/features/activities/api', () => ({
 vi.mock('@/lib/hooks', () => ({
   useGeolocation: () => ({
     state: 'ready',
-    position: { longitude: 114, latitude: 22, accuracy: 5 },
+    position: { longitude: 114.123456789, latitude: 22.567891234, accuracy: 5.6789 },
     error: null,
     request: testState.requestGeo,
   }),
@@ -116,9 +116,9 @@ describe('场次签到定位', () => {
     fireEvent.click(screen.getByRole('button', { name: '提交签到' }));
     expect(testState.mutate.mock.calls[1]?.[0]).toMatchObject({
       qrToken: 'synthetic-qr',
-      longitude: 114,
-      latitude: 22,
-      accuracy: 5,
+      longitude: 114.1234568,
+      latitude: 22.5678912,
+      accuracy: 5.68,
     });
   });
 });

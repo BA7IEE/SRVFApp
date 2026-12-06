@@ -216,8 +216,8 @@ function EntryDetail({
         <div className="space-y-4">
           <KeyValue
             items={[
-              { label: '活动', value: activity.data?.title ?? title },
-              { label: '场次', value: session?.name ?? '暂不可用' },
+              { label: '活动', value: current.activityTitle ?? activity.data?.title ?? title },
+              { label: '场次', value: current.sessionName ?? session?.name ?? '场次名称暂不可用' },
               { label: '记账日', value: current.ledgerDate },
               { label: '类型', value: labelOf(LEDGER_ENTRY_TYPE, current.entryTypeCode) },
               ...(current.entryTypeCode.startsWith('service_')
@@ -531,7 +531,7 @@ export default function LedgerPage() {
                       <EntryRow
                         key={entry.entryKey}
                         entry={entry}
-                        title={titleOf.get(entry.activityId) ?? '活动名称暂不可用'}
+                        title={entry.activityTitle ?? titleOf.get(entry.activityId) ?? '活动名称暂不可用'}
                         onOpen={() => setSelected(entry)}
                       />
                     ))}
@@ -569,7 +569,7 @@ export default function LedgerPage() {
       {selected && (
         <EntryDetail
           entry={selected}
-          title={titleOf.get(selected.activityId) ?? '活动名称暂不可用'}
+          title={selected.activityTitle ?? titleOf.get(selected.activityId) ?? '活动名称暂不可用'}
           onClose={() => setSelected(undefined)}
         />
       )}

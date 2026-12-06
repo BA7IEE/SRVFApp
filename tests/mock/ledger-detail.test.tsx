@@ -7,6 +7,8 @@ const entry = {
   entryKey: 'ledger-one',
   activityId: 'activity-one',
   sessionId: 'session-one',
+  activityTitle: '救援演练',
+  sessionName: '上午场',
   participationIdentityId: 'identity-one',
   ledgerDate: '2026-12-05',
   entryTypeCode: 'service_credit',
@@ -18,6 +20,7 @@ const entry = {
 const { detail } = vi.hoisted(() => ({
   detail: {
     segments: [] as Array<{ checkInAt: string; checkOutAt: string; closeKind: 'check_out' | 'adjusted' }>,
+    activityAvailable: true,
   },
 }));
 vi.mock('@/features/ledger/api', () => ({
@@ -36,16 +39,25 @@ vi.mock('@/features/ledger/api', () => ({
 }));
 vi.mock('@/features/activities/api', () => ({
   useActivityDetail: () => ({
-    data: { id: 'activity-one', title: '救援演练', sessions: [{ id: 'session-one', name: '上午场' }] },
+    data: detail.activityAvailable ? { id: 'activity-one', title: '救援演练', sessions: [{ id: 'session-one', name: '上午场' }] } : undefined,
   }),
 }));
 
 afterEach(() => {
   cleanup();
   detail.segments = [];
+  detail.activityAvailable = true;
 });
 
 describe('参与记录详情', () => {
+  it('历史活动详情无法访问时仍显示本人记录的活动和场次', () => {
+    detail.activityAvailable = false;
+    render(<MemoryRouter><LedgerPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /救援演练/ }));
+    const panel = within(screen.getByRole('dialog', { name: '参与记录详情' }));
+    expect(panel.getByText('救援演练')).toBeInTheDocument();
+    expect(panel.getByText('上午场')).toBeInTheDocument();
+  });
   it('点击工时后显示活动、场次、签到签退、间隔和正式工时', () => {
     detail.segments = [
       {

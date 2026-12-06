@@ -136,9 +136,15 @@ function PunchPanel({
     setFailure(null);
     const body: AppActivityPunchDto = { qrToken, eventKey };
     if (session.locationRequired && position) {
-      body.longitude = position.longitude;
-      body.latitude = position.latitude;
-      body.accuracy = position.accuracy;
+      if (!Number.isFinite(position.longitude) || Math.abs(position.longitude) > 180 ||
+          !Number.isFinite(position.latitude) || Math.abs(position.latitude) > 90 ||
+          !Number.isFinite(position.accuracy) || position.accuracy < 0 || position.accuracy > 99999999.99) {
+        toast.error('定位信息无效', '请重新定位后再试。');
+        return;
+      }
+      body.longitude = Number(position.longitude.toFixed(7));
+      body.latitude = Number(position.latitude.toFixed(7));
+      body.accuracy = Number(position.accuracy.toFixed(2));
     }
     mutation.mutate(body, {
       onSuccess: (data) => {
