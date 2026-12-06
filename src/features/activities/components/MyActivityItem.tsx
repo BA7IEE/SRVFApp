@@ -9,7 +9,7 @@ import { PhaseBadge } from './ActivityCard';
 /** 「我的活动」的一行：活动信息可点进详情，下方是与本人相关的操作。 */
 export function MyActivityItem({ item }: { item: AppMyActivityListItemDto }) {
   const passed = item.myRegistrationStatusCode === 'pass';
-  const canScan = passed;
+  const canScan = passed && item.statusCode === 'published';
   const canFeedback = passed && item.statusCode === 'completed';
   return (
     <Card>

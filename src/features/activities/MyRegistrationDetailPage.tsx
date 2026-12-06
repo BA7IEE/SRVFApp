@@ -78,7 +78,7 @@ export default function MyRegistrationDetailPage() {
   const record = registration.data;
   const status = record.statusCode;
   const activity = detail.data;
-  const canScan = status === 'pass';
+  const canScan = status === 'pass' && activity?.statusCode === 'published';
   const canReapply = REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
   const canCancel = CANCELLABLE.includes(status);
   const reviewNote = asText(record.reviewNote);
