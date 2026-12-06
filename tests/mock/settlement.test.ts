@@ -2,7 +2,9 @@ import { createElement, type ComponentType } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import SettlementPage from '@/features/settlement/SettlementPage';
 import TimeCorrectionsPage from '@/features/settlement/TimeCorrectionsPage';
@@ -969,6 +971,21 @@ describe('页面渲染', () => {
     fireEvent.click(rows[0]!);
     expect(await screen.findByRole('button', { name: '按政策自动认定' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '保存手工认定' })).toBeInTheDocument();
+  });
+
+  it('分类认定来源未就绪时提示核对签到前政策，不显示全部认定成功', async () => {
+    closeOpenSegments();
+    await sealAndDraft();
+    const allocate = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerAllocate').mockRejectedValueOnce(
+      new ApiError({ code: 20222, status: 409, message: '分类结算参与来源尚未就绪' }),
+    );
+    renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
+    const bulk = await screen.findByRole('button', { name: /一键自动认定/ });
+    await waitFor(() => expect(bulk).toBeEnabled());
+    fireEvent.click(bulk);
+    expect(await screen.findByText(/可能是签到时没有有效时长政策/)).toBeInTheDocument();
+    expect(screen.queryByText('全部服务段已自动认定')).not.toBeInTheDocument();
+    allocate.mockRestore();
   });
 
   it('时长更正：能看列表、打开详情、打开发起表单', async () => {

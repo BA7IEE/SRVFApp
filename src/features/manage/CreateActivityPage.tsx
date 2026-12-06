@@ -1270,13 +1270,14 @@ export default function CreateActivityPage() {
                         onChange={(event) => patch({ timePolicyVersionId: event.target.value })}
                         disabled={!plannedFrom || !plannedUntil || timePolicies.isPending}
                       >
-                        <option value="">沿用默认</option>
+                        <option value="">暂不选择</option>
                         {timePolicies.data?.map((policy) => (
                           <option key={policy.versionId} value={policy.versionId}>
                             {policy.policyName}
                           </option>
                         ))}
                       </Select>
+                      <p className="mt-1 text-sm text-ink-2">未选择时不会自动配置时长政策，可能导致活动结束后无法完成分类时长结算。</p>
                     </Field>
                     <Field
                       label="贡献政策"
