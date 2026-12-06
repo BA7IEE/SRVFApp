@@ -120,6 +120,20 @@ afterEach(() => {
 
 describe('场次签到定位', () => {
   it.each([
+    ['not_checked_in', false, 'check_in', '未签到', '签到', '签退'],
+    ['present', true, 'check_out', '已签到', '签退', '签到'],
+    ['checked_out', false, 'check_in', '已签退', '签到', '签退'],
+  ] as const)('三态 %s 与服务端下一步保持一致', async (status, present, action, label, allowed, forbidden) => {
+    Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: present, nextAllowedAction: action });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByText(label)).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: `扫码${allowed}` })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: `扫码${forbidden}` })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: `扫码${allowed}` }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+  });
+  it.each([
     ['checked_out', true, 'check_out'],
     ['present', false, 'check_in'],
     [undefined, false, 'check_out'],
