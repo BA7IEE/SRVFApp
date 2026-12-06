@@ -40,6 +40,7 @@ import {
   useDeclineInvitation,
   useMyActivity,
   useRegistrationInsurance,
+  useTerminatedCheckout,
 } from './api';
 import { QualificationNotice } from './components/QualificationNotice';
 import { SessionList } from './components/SessionList';
@@ -94,6 +95,7 @@ export default function ActivityDetailPage() {
   const navigate = useNavigate();
   const now = useNow(60_000);
   const detail = useActivityDetail(activityId);
+  const terminated = useTerminatedCheckout(activityId, isApiError(detail.error) && detail.error.isNotFound);
   const mine = useMyActivity(activityId);
   const activity = detail.data;
   const positions = useActivityPositions(activityId, !!activity);
@@ -174,6 +176,9 @@ export default function ActivityDetailPage() {
                 <p className="mt-2 text-sm text-ink-2 tabular">{fmtRange(row.startAt, row.endAt)}</p>
                 <p className="mt-1 text-sm text-ink-2">{row.location}</p>
                 <p className="mt-3 text-sm text-ink-2">活动已结束或已下线，详情不再展示。</p>
+                {terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0 && (
+                  <ButtonLink to={`/activities/${activityId}/scan`} variant="primary" block className="mt-3">查看签退</ButtonLink>
+                )}
                 <ButtonLink
                   to={`/my/registrations/${row.myRegistrationId}`}
                   variant="secondary"

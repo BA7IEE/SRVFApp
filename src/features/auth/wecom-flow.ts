@@ -100,7 +100,9 @@ export function openWecom(authorizeUrl: string, intent: WecomIntent, returnTo = 
     (mock ? state.length > 128 : !/^[a-f0-9]{64}$/.test(state))
   ) throw new Error('企业微信授权链接无效，请重试。');
   rememberWecomScanReturn(returnTo);
-  sessionStorage.setItem(intentKey, JSON.stringify({ intent, state, returnTo: safeWecomPath(returnTo) }));
+  const safeReturn = safeWecomPath(returnTo);
+  const storedReturn = safeReturn.startsWith('/attendance/scan#v2.') ? '/attendance/scan' : safeReturn;
+  sessionStorage.setItem(intentKey, JSON.stringify({ intent, state, returnTo: storedReturn }));
   location.assign(url.href);
 }
 
@@ -133,7 +135,8 @@ export function captureWecomReturn(): void {
       (intent.intent !== 'login' && intent.intent !== 'bind' && intent.intent !== 'bind-self') ||
       !code || code.length > 512 || !state || intent.state !== state
     ) return;
-    pending = { intent: intent.intent, code, state, returnTo: safeWecomPath(intent.returnTo) };
+    const safeReturn = safeWecomPath(intent.returnTo);
+    pending = { intent: intent.intent, code, state, returnTo: safeReturn === '/attendance/scan' ? readWecomScanReturn() ?? safeReturn : safeReturn };
   } catch {
     // Missing browser state requires a new authorization attempt.
   }

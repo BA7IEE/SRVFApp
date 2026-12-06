@@ -54,7 +54,7 @@ export default function WecomCallbackPage() {
           if (data.bindingRequired) {
             navigate('/auth/bind', {
               replace: true,
-              state: { mode: 'wecom', bindingTicket: asText(data.bindingTicket), returnPath: safeWecomPath(returnTo) },
+              state: { mode: 'wecom', bindingTicket: asText(data.bindingTicket), returnPath: wecomServerReturnPath(returnTo) },
             });
             return;
           }
@@ -72,7 +72,7 @@ export default function WecomCallbackPage() {
           // 登录时发现身份未绑定：这次授权已经换到绑定票据，直接带去绑定页。
           navigate('/auth/bind', {
             replace: true,
-            state: { mode: 'wecom', bindingTicket, returnPath: safeWecomPath(returnTo || returnPath) },
+            state: { mode: 'wecom', bindingTicket, returnPath: wecomServerReturnPath(returnTo || returnPath) },
           });
           return;
         }
@@ -121,7 +121,7 @@ export default function WecomCallbackPage() {
           <Button block onClick={retry}>
             重新发起授权
           </Button>
-          <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { state: authenticated ? undefined : { from: returnRef.current } })} variant="secondary" block>
+          <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { state: authenticated ? undefined : { from: wecomServerReturnPath(returnRef.current) } })} variant="secondary" block>
             {authenticated ? '返回账号与安全' : '返回登录页'}
           </Button>
         </div>

@@ -6,7 +6,7 @@ import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { clearWecomScanReturn, openWecom, safeWecomPath } from './wecom-flow';
+import { clearWecomScanReturn, openWecom, readWecomScanReturn, safeWecomPath } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
 
 type BindMode = 'wecom' | 'wechat';
@@ -37,6 +37,8 @@ export default function BindPage() {
   const [done, setDone] = useState(false);
 
   const ticket = routeState?.bindingTicket ?? '';
+  const returnPath = safeWecomPath(routeState?.returnPath);
+  const resumePath = returnPath === '/attendance/scan' ? readWecomScanReturn() ?? returnPath : returnPath;
   const needsTicket = mode === 'wecom' && !ticket;
 
   useEffect(() => {
@@ -60,7 +62,7 @@ export default function BindPage() {
   const authorize = () => {
     void run(async () => {
       const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: '/auth/bind' });
-      openWecom(data.authorizeUrl, 'bind', routeState?.returnPath);
+      openWecom(data.authorizeUrl, 'bind', resumePath);
     });
   };
 
@@ -93,7 +95,7 @@ export default function BindPage() {
       try {
         await adoptSession(data);
         clearWecomScanReturn();
-        navigate(safeWecomPath(routeState?.returnPath), { replace: true });
+        navigate(resumePath, { replace: true });
       } catch {
         setDone(true);
       }

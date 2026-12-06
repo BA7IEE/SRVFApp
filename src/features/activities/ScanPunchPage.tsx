@@ -12,7 +12,7 @@ import { isApiError } from '@/api/errors';
 import { authBridge } from '@/api/auth-bridge';
 import { useSettings } from '@/api/settings';
 import { bj, fmtDateTime, fmtRange, fmtTime } from '@/lib/format';
-import { useGeolocation, type GeoPosition } from '@/lib/hooks';
+import { useGeolocation, useNow, type GeoPosition } from '@/lib/hooks';
 import { createOperationKey } from '@/lib/operation-key';
 import { cn } from '@/lib/cn';
 import { toast } from '@/ui/Toast';
@@ -28,7 +28,7 @@ import {
   Tag,
   TopBar,
 } from '@/ui';
-import { activityKeys, useActivityDetail, usePunch, usePunchState } from './api';
+import { activityKeys, useActivityDetail, usePunch, usePunchState, useTerminatedCheckout } from './api';
 import { readDemoPosition, readDemoQrToken } from './demo-qr';
 import { PunchReceiptCard } from './components/PunchReceiptCard';
 import { describePunchError, type PunchErrorInfo } from './components/punch-errors';
@@ -40,6 +40,7 @@ interface ProbeResult {
   error: unknown;
   state?: AppActivityPunchStateDto;
 }
+type PunchSession = Pick<AppActivityDetailSessionDto, 'id' | 'name' | 'startAt' | 'endAt' | 'locationText' | 'locationRequired'> & { checkOutOpenAt?: string | null; checkOutCloseAt?: string | null };
 
 function punchStatusLabel(state?: AppActivityPunchStateDto): string {
   if (!state) return '读取中';
@@ -132,7 +133,7 @@ function SessionProbe({
   onResult,
 }: {
   activityId: string;
-  session: AppActivityDetailSessionDto;
+  session: PunchSession;
   onResult: (sessionId: string, result: ProbeResult) => void;
 }) {
   const query = usePunchState(activityId, session.id);
@@ -162,12 +163,14 @@ function PunchPanel({
   state,
   isMock,
   directScan,
+  terminated,
 }: {
   activityId: string;
-  session: AppActivityDetailSessionDto;
+  session: PunchSession;
   state: AppActivityPunchStateDto;
   isMock: boolean;
   directScan?: DirectScan;
+  terminated: boolean;
 }) {
   const queryClient = useQueryClient();
   const { checkIn, checkOut } = usePunch(activityId, session.id);
@@ -177,7 +180,7 @@ function PunchPanel({
     token: string;
     key: string;
     action: 'check_in' | 'check_out';
-    identity?: { userId: string; version: number };
+    identityVersion: number;
   } | null>(null);
   const attempted = useRef<string | null>(null);
   const scannerAccepting = useRef(false);
@@ -188,6 +191,7 @@ function PunchPanel({
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
+  const now = useNow(1000).getTime();
   // 旧 API 未返回此字段时按场次配置，服务端拒绝时仍可启用岗位定位兜底。
   const [positionLocationRequired, setPositionLocationRequired] = useState(false);
   const projectedLocation: unknown = state.locationRequired;
@@ -211,7 +215,12 @@ function PunchPanel({
   }, [pendingId]);
 
   const position = geoPosition ?? demoPosition;
-  const action = state.nextAllowedAction;
+  const action = terminated ? 'check_out' : state.nextAllowedAction;
+  const openAt = session.checkOutOpenAt ? Date.parse(session.checkOutOpenAt) : NaN;
+  const closeAt = session.checkOutCloseAt ? Date.parse(session.checkOutCloseAt) : NaN;
+  const minimumAt = state.checkOutAllowedAt ? Date.parse(state.checkOutAllowedAt) : NaN;
+  const readyAt = Math.max(openAt, minimumAt);
+  const terminatedBlocked = terminated && (!state.isPresent || state.nextAllowedAction !== 'check_out' || !Number.isFinite(readyAt) || !Number.isFinite(closeAt) || now < readyAt || now > closeAt);
   const stateConflict = punchStateConflicts(state);
   const actionLabel = action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
@@ -233,18 +242,18 @@ function PunchPanel({
 
   useEffect(() => {
     if (!directScan || directScan.sessionId !== session.id || !consumeDirectScan(directScan)) return;
-    if (directScan.identityVersion !== authBridge.getIdentityVersion() || stateConflict || resultUnknown || mutation.isPending || directScan.actionCode !== action) {
+    if (directScan.identityVersion !== authBridge.getIdentityVersion() || terminatedBlocked || stateConflict || resultUnknown || mutation.isPending || directScan.actionCode !== action) {
       queueMicrotask(() => { if (mounted.current) setFailure({ message: '考勤状态已变化', next: '请核对当前状态后重新扫码。' }); });
       return;
     }
-    queueMicrotask(() => { if (mounted.current) setIntent({ token: directScan.token, key: createOperationKey(), action, identity: { userId: directScan.userId, version: directScan.identityVersion } }); });
-  }, [directScan, session.id, action, mutation.isPending, stateConflict, resultUnknown]);
+    queueMicrotask(() => { if (mounted.current) setIntent({ token: directScan.token, key: createOperationKey(), action, identityVersion: directScan.identityVersion }); });
+  }, [directScan, session.id, action, mutation.isPending, stateConflict, resultUnknown, terminatedBlocked]);
 
   const onScan = (text: string) => {
-    if (!scannerAccepting.current || !text || stateConflict || resultUnknown || mutation.isPending) return;
+    if (!scannerAccepting.current || !text || terminatedBlocked || stateConflict || resultUnknown || mutation.isPending) return;
     scannerAccepting.current = false;
     setScannerOpen(false);
-    setIntent({ token: text, key: createOperationKey(), action });
+    setIntent({ token: text, key: createOperationKey(), action, identityVersion: authBridge.getIdentityVersion() });
     setFailure(null);
     setReceipt(null);
   };
@@ -267,12 +276,13 @@ function PunchPanel({
 
   // 状态冲突出现后，旧扫码意图失效；状态恢复也不得自动补发。
   useEffect(() => {
-    if (stateConflict && intent) attempted.current = intent.key;
-  }, [stateConflict, intent]);
+    if ((stateConflict || terminatedBlocked) && intent) attempted.current = intent.key;
+  }, [stateConflict, terminatedBlocked, intent]);
 
   useEffect(() => {
     if (
       !intent ||
+      terminatedBlocked ||
       stateConflict ||
       intent.action !== action ||
       locationMissing ||
@@ -282,7 +292,7 @@ function PunchPanel({
       attempted.current === intent.key
     )
       return;
-    if (intent.identity && intent.identity.version !== authBridge.getIdentityVersion()) {
+    if (intent.identityVersion !== authBridge.getIdentityVersion()) {
       attempted.current = intent.key;
       queueMicrotask(() => {
         if (mounted.current) { setIntent(null); setFailure({ message: '登录状态已变化', next: '请重新扫码。' }); }
@@ -320,7 +330,9 @@ function PunchPanel({
         }
         setFailure(
           unknown
-            ? { message: '未能确认打卡结果', next: '请先刷新打卡状态核对，或联系现场负责人。' }
+            ? isApiError(error) && error.code === 22096
+              ? { message: '这条考勤记录已被调整', next: '请联系现场负责人核对记录后再处理。' }
+              : { message: '未能确认打卡结果', next: '请先刷新打卡状态核对，或联系现场负责人。' }
             : info.relocate
               ? { ...info, next: '请重新定位后再扫码。', rescan: true }
               : info,
@@ -342,11 +354,12 @@ function PunchPanel({
     refreshState,
     resultUnknown,
     stateConflict,
+    terminatedBlocked,
     session.id,
   ]);
 
   const openScanner = () => {
-    if (stateConflict || resultUnknown || mutation.isPending) return;
+    if (terminatedBlocked || stateConflict || resultUnknown || mutation.isPending) return;
     scannerAccepting.current = true;
     setScannerOpen(true);
   };
@@ -379,6 +392,7 @@ function PunchPanel({
       </Card>
 
       {receipt && <PunchReceiptCard receipt={receipt} />}
+      {terminated && terminatedBlocked && !receipt && <p role="status" className="text-sm text-ink-2">{!state.isPresent ? (state.attendanceStatus === 'checked_out' ? '已完成签退。' : '当前没有待签退记录。') : Number.isFinite(closeAt) && now > closeAt ? '签退时间已过，请联系负责人处理。' : Number.isFinite(readyAt) ? `最早可于 ${fmtDateTime(new Date(readyAt).toISOString())} 签退。` : '暂时无法确认签退时间，请稍后重试。'}</p>}
 
       {stateConflict && (
         <div role="alert" className="rounded-control bg-warn-tint px-3 py-2.5 text-sm text-warn-ink">
@@ -403,7 +417,7 @@ function PunchPanel({
                 size="sm"
                 icon={<QrCode size={15} />}
                 onClick={openScanner}
-                disabled={stateConflict || resultUnknown || mutation.isPending}
+                disabled={terminatedBlocked || stateConflict || resultUnknown || mutation.isPending}
               >
                 重新扫码
               </Button>
@@ -464,7 +478,7 @@ function PunchPanel({
               size="sm"
               icon={<ScanLine size={15} />}
               onClick={openScanner}
-              disabled={stateConflict || resultUnknown || mutation.isPending}
+              disabled={terminatedBlocked || stateConflict || resultUnknown || mutation.isPending}
             >
               {intent ? '重新扫码' : `扫码${actionLabel}`}
             </Button>
@@ -532,7 +546,10 @@ export default function ScanPunchPage() {
   const source = useSettings((settings) => settings.source);
   const queryClient = useQueryClient();
   const detail = useActivityDetail(activityId);
-  const activity = detail.data;
+  const gone = isApiError(detail.error) && detail.error.isNotFound;
+  const terminated = useTerminatedCheckout(activityId, gone);
+  const terminatedAvailable = gone && terminated.isSuccess && !terminated.isFetching && !terminated.isError;
+  const activity = gone ? (terminatedAvailable ? terminated.data : undefined) : detail.isError ? undefined : detail.data;
   const sessions = activity?.sessions ?? [];
   const [directScan] = useState(() => peekDirectScan(activityId));
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({});
@@ -556,7 +573,7 @@ export default function ScanPunchPage() {
   const retryProbes = () =>
     void queryClient.invalidateQueries({ queryKey: ['activities', 'punch-state', activityId] });
 
-  if (detail.isPending) {
+  if (detail.isPending || (gone && (terminated.isPending || terminated.isFetching))) {
     return (
       <div>
         <TopBar title="扫码考勤" back={returnToActivity} />
@@ -569,16 +586,16 @@ export default function ScanPunchPage() {
     );
   }
 
-  if (detail.isError || !activity) {
-    const gone = isApiError(detail.error) && detail.error.isNotFound;
+  if (!activity) {
+    const privateError = gone && terminated.isError && !(isApiError(terminated.error) && terminated.error.isNotFound);
     return (
       <div>
         <TopBar title="扫码考勤" back={returnToActivity} />
         <ErrorState
-          title={gone ? '活动当前不可打卡' : '加载失败'}
-          description={gone ? '活动可能已结束、已取消，或还没有发布。' : undefined}
-          error={gone ? undefined : detail.error}
-          onRetry={gone ? undefined : () => void detail.refetch()}
+          title={privateError ? '读取签退状态失败' : gone ? '活动当前不可打卡' : '加载失败'}
+          description={gone && !privateError ? '活动可能已结束、已取消，或签退时间已过。' : undefined}
+          error={privateError ? terminated.error : gone ? undefined : detail.error}
+          onRetry={privateError ? () => void terminated.refetch() : gone ? undefined : () => void detail.refetch()}
           className="pt-16"
         />
       </div>
@@ -672,6 +689,7 @@ export default function ScanPunchPage() {
                   state={currentState}
                   isMock={source === 'mock'}
                   directScan={directScan}
+                  terminated={terminatedAvailable}
                 />
               </Section>
             )}
