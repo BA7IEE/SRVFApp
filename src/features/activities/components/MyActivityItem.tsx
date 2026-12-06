@@ -4,13 +4,12 @@ import type { AppMyActivityListItemDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { REGISTRATION_STATUS, labelOf, toneOf } from '@/lib/labels';
 import { ButtonLink, Card, StatusBadge } from '@/ui';
-import { PhaseBadge, phaseOf } from './ActivityCard';
+import { PhaseBadge } from './ActivityCard';
 
 /** 「我的活动」的一行：活动信息可点进详情，下方是与本人相关的操作。 */
 export function MyActivityItem({ item }: { item: AppMyActivityListItemDto }) {
-  const phase = phaseOf(item.startAt, item.endAt);
   const passed = item.myRegistrationStatusCode === 'pass';
-  const canScan = passed && phase === 'ongoing';
+  const canScan = passed && item.statusCode === 'published';
   const canFeedback = passed && item.statusCode === 'completed';
   return (
     <Card>

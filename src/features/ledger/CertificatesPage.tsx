@@ -86,7 +86,7 @@ export default function CertificatesPage() {
 
   return (
     <div className="space-y-5">
-      <TopBar title="我的证书" back />
+      <TopBar title="我的证书" back="/me" />
 
       <div className="no-scrollbar flex gap-2 overflow-x-auto px-4">
         {STATUS_FILTERS.map((filter) => (

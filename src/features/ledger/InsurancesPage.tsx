@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Plus, ShieldCheck } from 'lucide-react';
 import type { AppMyInsuranceDto } from '@/api/generated/app/types';
 import { errorMessage, isApiError } from '@/api/errors';
@@ -20,6 +21,7 @@ import {
   StatusBadge,
   TopBar,
 } from '@/ui';
+import { insuranceReturnPath } from './insurance-navigation';
 import { useCreateInsurance, useDeleteInsurance, useInsurances, useUpdateInsurance } from './api';
 
 interface DisplayState {
@@ -206,7 +208,8 @@ function InsuranceCard({
   );
 }
 
-export default function InsurancesPage() {
+export default function InsurancesPage({ onClose }: { onClose?: () => void }) {
+  const location = useLocation();
   const insurances = useInsurances();
   const remove = useDeleteInsurance();
   const [formOpen, setFormOpen] = useState(false);
@@ -223,7 +226,7 @@ export default function InsurancesPage() {
     <div className="space-y-5">
       <TopBar
         title="我的保险"
-        back
+        back={onClose ?? insuranceReturnPath(location.state)}
         actions={
           <Button variant="primary" size="sm" icon={<Plus size={16} />} onClick={openCreate}>
             新增保险

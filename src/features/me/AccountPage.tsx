@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Building2, KeyRound, MessageCircle, Smartphone, Trash2 } from 'lucide-react';
@@ -10,6 +10,7 @@ import { asText } from '@/lib/nullable';
 import { fmtDateTime } from '@/lib/format';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
 import { DEMO_SMS_CODE } from '@/mock/demo';
+import { openWecom, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
 import {
   Avatar,
   Button,
@@ -30,15 +31,7 @@ import {
   toast,
   TopBar,
 } from '@/ui';
-import {
-  meKeys,
-  useMyAccount,
-  useMyAvatar,
-  useMyWechat,
-  useMyWecom,
-  WECOM_INTENT_BIND_SELF,
-  WECOM_INTENT_KEY,
-} from './api';
+import { meKeys, useMyAccount, useMyAvatar, useMyWechat, useMyWecom } from './api';
 
 type StepUpAction = 'PHONE_BIND' | 'WECHAT_BIND' | 'WECOM_BIND';
 type SheetKind = 'password' | 'phone' | 'wechat' | 'wecom';
@@ -292,29 +285,54 @@ function WechatBindSheet({ onClose }: { onClose: () => void }) {
 /** 绑定 / 换绑企业微信：授权跳转回来后带着 code / state，再做 step-up 并提交。 */
 function WecomBindSheet({
   pending,
+  binding,
+  maskedId,
   onClose,
   onReauthorize,
+  onRetry,
 }: {
   pending: WecomBindPending | null;
+  binding: 'loading' | 'error' | 'bound' | 'unbound';
+  maskedId: string | null;
   onClose: () => void;
   onReauthorize: () => void;
+  onRetry: () => void;
 }) {
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [needsReview, setNeedsReview] = useState(false);
+  const submitted = useRef(false);
 
   const bind = useAppMutation({
-    mutationFn: async () =>
-      (
-        await api.app.AppMeControllerBindMyWecom({
-          code: pending?.code ?? '',
-          state: pending?.state ?? '',
-          stepUpToken: token ?? '',
-        })
-      ).data,
+    gcTime: 0,
+    mutationFn: async (credentials: { code: string; state: string; stepUpToken: string }) => {
+      if (!credentials.code || !credentials.state || !credentials.stepUpToken || submitted.current)
+        throw new Error('请重新发起授权。');
+      submitted.current = true;
+      try {
+        const result = (await api.app.AppMeControllerBindMyWecom(credentials)).data;
+        const status = await api.app.AppMeControllerGetMyWecom();
+        if (!status.data.bound) throw new Error('绑定结果暂无法确认，请在账号与安全中重新查看。');
+        return result;
+      } catch (error) {
+        // One-time OAuth values may already have been consumed, even if the response was lost.
+        setNeedsReview(true);
+        throw error;
+      }
+    },
     successMessage: '企业微信已绑定',
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: meKeys.wecom });
       onClose();
+      if (useSettings.getState().sessionMode === 'h5') {
+        const { useSession } = await import('@/auth/session');
+        await useSession.getState().logout();
+        setWecomAutoLoginAllowed(true);
+        window.location.assign(
+          import.meta.env.BASE_URL + (import.meta.env.VITE_HASH_ROUTER === 'true' ? '#/login' : 'login'),
+        );
+      }
     },
   });
 
@@ -322,25 +340,72 @@ function WecomBindSheet({
     <Sheet
       open
       onClose={onClose}
-      title="绑定企业微信"
-      description="绑定后可用企业微信登录；换绑后其他设备会退出登录。"
+      title={binding === 'bound' ? (changing || pending ? '更换企业微信' : '企业微信已绑定') : '企业微信绑定'}
     >
-      {pending ? (
+      {binding === 'loading' ? (
+        <p role="status" className="text-sm text-ink-2">
+          正在读取绑定状态…
+        </p>
+      ) : binding === 'error' ? (
+        <div className="space-y-4">
+          <p role="alert" className="text-sm text-ink-2">
+            绑定状态读取失败，请重试。
+          </p>
+          <Button variant="secondary" block onClick={onRetry}>
+            重新读取
+          </Button>
+        </div>
+      ) : needsReview ? (
+        <div className="space-y-4">
+          <p role="alert" className="text-sm text-ink-2">
+            本次绑定结果尚未确认，请重新读取绑定状态。为避免重复操作，本次授权不能再次提交。
+          </p>
+          <p className="text-sm text-ink-2">
+            最近读取：{binding === 'bound' ? '已绑定企业微信' : '未绑定企业微信'}。如需确认是否为预期账号，请用企业微信登录核对。
+          </p>
+          <Button variant="secondary" block onClick={onRetry}>重新读取绑定状态</Button>
+          <Button variant="ghost" block onClick={onClose}>关闭</Button>
+        </div>
+      ) : pending ? (
         token ? (
           <div className="space-y-4">
             <p className="text-sm text-ink-2">企业微信授权已确认，提交后完成绑定。</p>
-            <Button block loading={bind.isPending} onClick={() => bind.mutate()}>
+            <Button
+              block
+              loading={bind.isPending}
+              onClick={() => {
+                if (pending && token) {
+                  bind.mutate(
+                    { code: pending.code, state: pending.state, stepUpToken: token },
+                    { onSettled: () => bind.reset() },
+                  );
+                }
+              }}
+            >
               确认绑定企业微信
             </Button>
           </div>
         ) : (
           <StepUpPanel action="WECOM_BIND" onVerified={setToken} />
         )
+      ) : binding === 'bound' && !changing ? (
+        <div className="space-y-4">
+          <p className="text-sm text-ink-2">
+            当前账号已绑定企业微信{maskedId ? `（${maskedId}）` : ''}，可直接用企业微信登录。
+          </p>
+          <Button variant="secondary" block onClick={() => setChanging(true)}>
+            更换企业微信
+          </Button>
+        </div>
       ) : (
         <div className="space-y-4">
-          <p className="text-sm text-ink-2">需要先在企业微信里完成授权，授权后会回到这个页面。</p>
+          <p className="text-sm text-ink-2">
+            {binding === 'bound'
+              ? '更换需要重新授权并验证身份，成功后其他设备会退出登录。'
+              : '需要先在企业微信里完成授权，授权后会回到这个页面。'}
+          </p>
           <Button block onClick={onReauthorize}>
-            发起企业微信授权
+            {binding === 'bound' ? '继续更换' : '发起企业微信授权'}
           </Button>
         </div>
       )}
@@ -362,7 +427,7 @@ function PasswordSheet({ onClose }: { onClose: () => void }) {
 
   const mismatch = confirm.length > 0 && confirm !== newPassword;
   const invalid = newPassword.length > 0 && (newPassword.length < 8 || !PASSWORD_SHAPE.test(newPassword));
-  const ready = oldPassword.length > 0 && newPassword.length > 0 && !mismatch && !invalid;
+  const ready = oldPassword.length > 0 && newPassword.length > 0 && confirm === newPassword && !invalid;
 
   return (
     <Sheet
@@ -532,12 +597,7 @@ export default function AccountPage() {
     mutationFn: async () =>
       (await api.auth.AuthControllerAuthorizeWecomBindSelf({ returnPath: '/me/account' })).data,
     onSuccess: (data) => {
-      try {
-        sessionStorage.setItem(WECOM_INTENT_KEY, WECOM_INTENT_BIND_SELF);
-      } catch {
-        /* 存储不可用：回调页会按登录处理 */
-      }
-      window.location.assign(data.authorizeUrl);
+      openWecom(data.authorizeUrl, 'bind-self', '/me/account');
     },
   });
 
@@ -555,7 +615,11 @@ export default function AccountPage() {
   ) : wecom.isError ? (
     '读取失败'
   ) : wecom.data.bound ? (
-    (asText(wecom.data.wecomUserIdMasked) ?? '已绑定')
+    asText(wecom.data.wecomUserIdMasked) ? (
+      `已绑定 · ${asText(wecom.data.wecomUserIdMasked)}`
+    ) : (
+      '已绑定'
+    )
   ) : (
     '未绑定'
   );
@@ -636,7 +700,13 @@ export default function AccountPage() {
               />
               <ListRow
                 title="企业微信"
-                subtitle="绑定后可用企业微信登录"
+                subtitle={
+                  wecom.isPending || wecom.isError
+                    ? '企业微信登录'
+                    : wecom.data.bound
+                      ? '可用企业微信登录'
+                      : '绑定后可用企业微信登录'
+                }
                 leading={<Building2 size={18} className="text-ink-2" />}
                 meta={wecomMeta}
                 onClick={() => {
@@ -655,11 +725,16 @@ export default function AccountPage() {
       {sheet === 'wecom' && (
         <WecomBindSheet
           pending={wecomPending}
+          binding={
+            wecom.isPending ? 'loading' : wecom.isError ? 'error' : wecom.data.bound ? 'bound' : 'unbound'
+          }
+          maskedId={asText(wecom.data?.wecomUserIdMasked)}
           onClose={() => {
             setSheet(null);
             setWecomPending(null);
           }}
           onReauthorize={() => authorizeWecom.mutate()}
+          onRetry={() => void wecom.refetch()}
         />
       )}
     </div>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { QrCode, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { AppActivityDetailInvitationDto } from '@/api/generated/app/types';
 import { isApiError } from '@/api/errors';
@@ -43,6 +43,8 @@ import {
 } from './api';
 import { QualificationNotice } from './components/QualificationNotice';
 import { SessionList } from './components/SessionList';
+import { directInvitationPreferences } from './invitation-scope';
+import { activityListReturnPath } from './navigation';
 
 const REAPPLY_STATUSES = ['pending', 'waitlisted', 'cancelled', 'reject'];
 
@@ -86,6 +88,8 @@ function FeedbackEntry({
 }
 
 export default function ActivityDetailPage() {
+  const location = useLocation();
+  const activityListReturnTo = activityListReturnPath(location.state);
   const { activityId = '' } = useParams();
   const navigate = useNavigate();
   const now = useNow(60_000);
@@ -117,7 +121,8 @@ export default function ActivityDetailPage() {
       ? session?.positions.find((item) => item.id === invitation.positionId)
       : undefined;
     const hasPositions = activity.sessions.some((item) => item.positions.length > 0);
-    const direct = !needsForm && (!hasPositions || (!!session && !!position));
+    const validScope = (!invitation.sessionId || !!session) && (!invitation.positionId || !!position);
+    const direct = validScope && !needsForm && (!hasPositions || (!!session && !!position));
     if (!direct) {
       // 有必填表单或需要自己挑岗位：到报名页按邀请范围填完再提交。
       navigate(
@@ -125,10 +130,7 @@ export default function ActivityDetailPage() {
       );
       return;
     }
-    const preferences =
-      session && position
-        ? [{ sessionId: session.id, positionIds: [position.id] }]
-        : activity.sessions.map((item) => ({ sessionId: item.id, positionIds: [] }));
+    const preferences = directInvitationPreferences(activity.sessions, invitation);
     accept.mutate(
       {
         invitationId: invitation.invitationId,
@@ -146,7 +148,7 @@ export default function ActivityDetailPage() {
   if (detail.isPending) {
     return (
       <div>
-        <TopBar title="活动详情" back />
+        <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
         <DetailSkeleton />
       </div>
     );
@@ -159,7 +161,7 @@ export default function ActivityDetailPage() {
       // 已结束 / 已取消的活动不再对外展示详情，但本人的报名与评价入口仍然可用。
       return (
         <div>
-          <TopBar title="活动详情" back />
+          <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
           <div className="space-y-6 pt-4">
             <Section>
               <Card>
@@ -196,7 +198,7 @@ export default function ActivityDetailPage() {
     }
     return (
       <div>
-        <TopBar title="活动详情" back />
+        <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
         <ErrorState
           title={gone ? '活动不存在或已下线' : '加载失败'}
           description={gone ? '这个活动可能已取消、已结束，或你没有查看权限。' : undefined}
@@ -219,7 +221,7 @@ export default function ActivityDetailPage() {
   const deadline = asText(activity.registrationDeadline);
   const gender = activity.genderRequirementCode;
   const registrationMode = asText(activity.registrationMode);
-  const canScan = activity.phase === 'ongoing' && myStatus === 'pass';
+  const canScan = myStatus === 'pass';
   const canRegister = activity.publicRegistrationOpen && (!myStatus || REAPPLY_STATUSES.includes(myStatus));
   const registerLabel =
     myStatus === 'pending' || myStatus === 'waitlisted' ? '修改报名' : myStatus ? '重新报名' : '报名';
@@ -227,7 +229,7 @@ export default function ActivityDetailPage() {
 
   return (
     <div>
-      <TopBar title="活动详情" back />
+      <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
 
       <div className="space-y-6 pt-4">
         <Section>
@@ -323,12 +325,13 @@ export default function ActivityDetailPage() {
             {canScan && (
               <ButtonLink
                 to={`/activities/${activityId}/scan`}
+                state={{ activityListReturnTo }}
                 variant="primary"
                 block
                 className="mt-3"
                 icon={<QrCode size={18} />}
               >
-                扫码签到
+                扫码考勤
               </ButtonLink>
             )}
             {canRegister && (
@@ -405,7 +408,7 @@ export default function ActivityDetailPage() {
                     {!insurance.data.eligible && (
                       <>
                         <p className="mt-1">没有找到覆盖活动日期的已审核保险，补充后才能报名。</p>
-                        <ButtonLink to="/my/insurances" variant="ghost" size="sm" className="mt-1 -ml-3">
+                        <ButtonLink to="/my/insurances" state={{ returnTo: location.pathname + location.search }} variant="ghost" size="sm" className="mt-1 -ml-3">
                           去我的保险
                         </ButtonLink>
                       </>

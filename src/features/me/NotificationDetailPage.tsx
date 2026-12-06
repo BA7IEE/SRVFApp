@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { BellOff } from 'lucide-react';
 import type { NotificationReadDetailDto } from '@/api/generated/app/types';
@@ -51,22 +50,13 @@ export default function NotificationDetailPage() {
   const navigate = useNavigate();
   const detail = useNotificationDetail(notificationId);
   const markRead = useMarkNotificationRead();
-  const { mutate } = markRead;
-  const marked = useRef(false);
   const data = detail.data;
-
-  // 进入详情即标记已读（后端详情本身不会自动已读）。
-  useEffect(() => {
-    if (!data || data.read || marked.current) return;
-    marked.current = true;
-    mutate(data.id);
-  }, [data, mutate]);
 
   const notFound = detail.isError && isApiError(detail.error) && detail.error.isNotFound;
 
   return (
     <div className="space-y-5">
-      <TopBar title="通知详情" back />
+      <TopBar title="通知详情" back="/notifications" />
 
       <div className="px-4">
         {detail.isPending ? (
@@ -84,7 +74,7 @@ export default function NotificationDetailPage() {
                 title="通知不存在或已不可见"
                 description="它可能已被撤回，或不属于你。"
                 action={
-                  <Button variant="secondary" size="sm" onClick={() => navigate('/notifications')}>
+                  <Button variant="secondary" size="sm" onClick={() => navigate('/notifications', { replace: true })}>
                     返回通知列表
                   </Button>
                 }
@@ -95,7 +85,14 @@ export default function NotificationDetailPage() {
             <ErrorState title="通知加载失败" error={detail.error} onRetry={() => void detail.refetch()} />
           )
         ) : data ? (
-          <NotificationBody data={data} />
+          <>
+            <NotificationBody data={data} />
+            {!data.read && (
+              <Button className="mt-4" loading={markRead.isPending} onClick={() => markRead.mutate(data.id)}>
+                标为已读
+              </Button>
+            )}
+          </>
         ) : null}
       </div>
     </div>

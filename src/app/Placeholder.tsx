@@ -5,7 +5,7 @@ import { TopBar } from '@/ui/Nav';
 export function Placeholder({ title, hint }: { title: string; hint?: string }) {
   return (
     <div>
-      <TopBar title={title} back />
+      <TopBar title={title} back="/" />
       <div className="px-4 py-10 text-center">
         <p className="text-md font-medium text-ink">{title}</p>
         <p className="mt-1 text-sm text-ink-2">{hint ?? '此页面尚未实现'}</p>

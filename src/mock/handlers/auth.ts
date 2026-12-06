@@ -94,6 +94,14 @@ function wecomState(ctx: RouteContext): string {
   return state;
 }
 
+function mockWecomCallback(code: string, state: string, returnPath: string): string {
+  const query = `code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}&returnPath=${encodeURIComponent(returnPath)}`;
+  const root = `${window.location.origin}${import.meta.env.BASE_URL}`;
+  return import.meta.env.VITE_HASH_ROUTER === 'true'
+    ? `${root}?state=${encodeURIComponent(state)}#/auth/wecom/callback?${query}`
+    : `${root}auth/wecom/callback?${query}`;
+}
+
 function resolveWecom(ctx: RouteContext): { userId: string | null; ticket: string } {
   const state = String(ctx.body.state ?? '');
   const ticket = ctx.db.auth.bindingTickets[state];
@@ -107,6 +115,7 @@ export const authRoutes: RouteDef[] = [
   route('POST', '/api/auth/v1/login', (ctx) => issueSession(ctx, loginByPassword(ctx))),
   route('POST', '/api/auth/v1/login-sms/send-code', (): SendPasswordResetCodeResponseDto => ({ expiresInSeconds: 300 })),
   route('POST', '/api/auth/v1/login-sms', (ctx) => issueSession(ctx, loginByPhone(ctx))),
+  route('POST', '/api/auth/v1/h5/login-sms', (ctx) => issueH5Session(ctx, loginByPhone(ctx))),
 
   route('POST', '/api/auth/v1/refresh', (ctx) => {
     const presented = String(ctx.body.refreshToken ?? '');
@@ -156,7 +165,7 @@ export const authRoutes: RouteDef[] = [
   route('POST', '/api/auth/v1/login-wecom/authorize', (ctx): WecomAuthorizeResponseDto => {
     const state = wecomState(ctx);
     const returnPath = typeof ctx.body.returnPath === 'string' ? ctx.body.returnPath : '/';
-    const authorizeUrl = `${window.location.origin}/auth/wecom/callback?code=mock-wecom-code&state=${state}&returnPath=${encodeURIComponent(returnPath)}`;
+    const authorizeUrl = mockWecomCallback('mock-wecom-code', state, returnPath);
     return { authorizeUrl, expiresAt: new Date(ctx.now.getTime() + 5 * 60_000).toISOString() };
   }),
   route('POST', '/api/auth/v1/login-wecom', (ctx): WecomLoginResponseDto => {
@@ -187,7 +196,7 @@ export const authRoutes: RouteDef[] = [
     requireUser(ctx);
     const state = wecomState(ctx);
     return {
-      authorizeUrl: `${window.location.origin}/auth/wecom/callback?code=mock-wecom-bind&state=${state}&returnPath=${encodeURIComponent('/me/security')}`,
+      authorizeUrl: mockWecomCallback('mock-wecom-bind', state, '/me/security'),
       expiresAt: new Date(ctx.now.getTime() + 5 * 60_000).toISOString(),
     };
   }),

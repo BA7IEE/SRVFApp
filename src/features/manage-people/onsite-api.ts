@@ -119,7 +119,7 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
   });
 }
 
-/** 打卡证据（已闭合的服务段），活动级分页。 */
+/** 打卡证据（含未签退的开放服务段），活动级分页。 */
 export function useCheckIns(activityId: string | undefined) {
   return useInfiniteList(
     onsiteKeys.checkIns(activityId ?? ''),

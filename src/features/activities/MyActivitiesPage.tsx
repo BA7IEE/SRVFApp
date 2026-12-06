@@ -23,7 +23,7 @@ export default function MyActivitiesPage() {
 
   return (
     <div>
-      <TopBar title="我的活动" back />
+      <TopBar title="我的活动" back="/activities?tab=mine" />
 
       <div className="no-scrollbar mt-3 -mx-4 flex gap-2 overflow-x-auto px-4">
         <Chip selected={!status} onClick={() => update('')}>

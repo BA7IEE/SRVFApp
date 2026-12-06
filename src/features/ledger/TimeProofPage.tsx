@@ -76,15 +76,15 @@ function rangeError(from: string, to: string): string | undefined {
 function proofText(proof: AppParticipationTimeProofResponseDto, name: string, memberNo: string): string {
   const hours = (seconds: number) => fmtDecimal(seconds / 3600);
   return [
-    '深圳公益救援队 · 参与时长证明',
+    '深圳公益救援队 · 参与时长汇总',
     `队员：${name || '—'}${memberNo ? `（${memberNo}）` : ''}`,
     `范围：${proof.dateFrom} 至 ${proof.dateTo}`,
     `可计入服务时长：${hours(proof.eligibleServiceSeconds)} 小时`,
     `志愿服务 ${hours(proof.volunteerServiceSeconds)} 小时 · 培训 ${hours(proof.trainingSeconds)} 小时 · 组织 ${hours(proof.organizationSeconds)} 小时 · 不计分 ${hours(proof.nonCreditableSeconds)} 小时 · 历史认定服务 ${hours(proof.legacyRecognizedSeconds)} 小时`,
     `分项 ${proof.total} 条`,
-    `证明集合摘要：${shortId(proof.proofSetHash, 8, 6)}`,
+    `数据摘要：${shortId(proof.proofSetHash, 8, 6)}`,
     `生成时间：${fmtDateTime(proof.asOf)}（北京时间）`,
-    `说明：分类时长账本切点 ${fmtDate(proof.cutoverAt)}；摘要只用于核对同一份数据，不作为对外凭证。`,
+    `说明：分类时长账本切点 ${fmtDate(proof.cutoverAt)}；本汇总用于核对数据，不作为对外凭证。`,
   ].join('\n');
 }
 
@@ -153,7 +153,7 @@ export default function TimeProofPage() {
 
   return (
     <div className="space-y-6">
-      <TopBar title="时长证明" back />
+      <TopBar title="时长明细" back="/ledger" />
 
       <div className="px-4">
         <Card>
@@ -207,7 +207,7 @@ export default function TimeProofPage() {
             </div>
           ) : proof.isError ? (
             <ErrorState
-              title="时长证明加载失败"
+              title="时长明细加载失败"
               error={proof.error}
               onRetry={() => void proof.refetch()}
               className="py-6"
@@ -254,7 +254,7 @@ export default function TimeProofPage() {
       </Section>
 
       {summary && summary.total > 0 && (
-        <Section title="证明集合摘要" hint="同一批分项的摘要稳定不变，可用于核对两份数据是否一致">
+        <Section title="数据摘要" hint="可用于核对两份数据是否一致，不作为对外凭证">
           <Card>
             <p className="text-lg font-semibold tracking-tight text-ink tabular">
               {shortId(summary.proofSetHash, 8, 6)}
@@ -269,7 +269,7 @@ export default function TimeProofPage() {
                   void copyText(proofText(summary, asText(me?.realName) ?? '', asText(me?.memberNo) ?? ''))
                 }
               >
-                {copied ? '已复制文字版证明' : '复制文字版证明'}
+                {copied ? '已复制文字汇总' : '复制文字汇总'}
               </Button>
               <Button variant="secondary" block onClick={() => void copyText(summary.proofSetHash)}>
                 复制完整摘要
@@ -313,7 +313,7 @@ export default function TimeProofPage() {
         <Section title="口径说明">
           <Card className="space-y-2 text-sm text-ink-2">
             <p>
-              分类时长账本已于 {fmtDate(summary.cutoverAt)}（北京时间）上线，证明版本 v{summary.proofVersion}
+              分类时长账本已于 {fmtDate(summary.cutoverAt)}（北京时间）上线，数据版本 v{summary.proofVersion}
               ，切点收据 {summary.cutoverReceiptId}。
             </p>
             <p>

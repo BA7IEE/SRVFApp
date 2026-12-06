@@ -34,7 +34,7 @@ export default function MyRegistrationsPage() {
 
   return (
     <div>
-      <TopBar title="我的报名" back />
+      <TopBar title="我的报名" back="/me" />
 
       <div className="no-scrollbar mt-3 -mx-4 flex gap-2 overflow-x-auto px-4">
         <Chip selected={!status} onClick={() => update('')}>

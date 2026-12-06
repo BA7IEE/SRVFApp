@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { LocateFixed, QrCode, RefreshCw, ScanLine } from 'lucide-react';
 import type {
@@ -17,7 +17,6 @@ import { cn } from '@/lib/cn';
 import { toast } from '@/ui/Toast';
 import {
   Button,
-  ButtonLink,
   Card,
   EmptyState,
   ErrorState,
@@ -32,6 +31,7 @@ import { activityKeys, useActivityDetail, usePunch, usePunchState } from './api'
 import { readDemoPosition, readDemoQrToken } from './demo-qr';
 import { PunchReceiptCard } from './components/PunchReceiptCard';
 import { describePunchError, type PunchErrorInfo } from './components/punch-errors';
+import { activityListReturnPath } from './navigation';
 
 interface ProbeResult {
   pending: boolean;
@@ -74,13 +74,11 @@ function PunchPanel({
   activityId,
   session,
   state,
-  ongoing,
   isMock,
 }: {
   activityId: string;
   session: AppActivityDetailSessionDto;
   state: AppActivityPunchStateDto;
-  ongoing: boolean;
   isMock: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -95,19 +93,15 @@ function PunchPanel({
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
 
   useEffect(() => {
-    requestGeo();
-  }, [requestGeo]);
+    if (session.locationRequired) requestGeo();
+  }, [requestGeo, session.locationRequired]);
 
   const position = geoPosition ?? demoPosition;
   const action = state.nextAllowedAction;
   const actionLabel = action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
-  const checkOutNotYet =
-    action === 'check_out' &&
-    !!state.checkOutAllowedAt &&
-    Date.parse(state.checkOutAllowedAt) > Date.parse(state.serverTime);
   const locationMissing = session.locationRequired && !position;
-  const canSubmit = ongoing && !!qrToken && !locationMissing && !checkOutNotYet && !mutation.isPending;
+  const canSubmit = !!qrToken && !locationMissing && !mutation.isPending;
 
   const refreshState = () =>
     void queryClient.invalidateQueries({ queryKey: activityKeys.punchState(activityId, session.id) });
@@ -141,10 +135,16 @@ function PunchPanel({
     if (!qrToken) return;
     setFailure(null);
     const body: AppActivityPunchDto = { qrToken, eventKey };
-    if (position) {
-      body.longitude = position.longitude;
-      body.latitude = position.latitude;
-      body.accuracy = position.accuracy;
+    if (session.locationRequired && position) {
+      if (!Number.isFinite(position.longitude) || Math.abs(position.longitude) > 180 ||
+          !Number.isFinite(position.latitude) || Math.abs(position.latitude) > 90 ||
+          !Number.isFinite(position.accuracy) || position.accuracy < 0 || position.accuracy > 99999999.99) {
+        toast.error('定位信息无效', '请重新定位后再试。');
+        return;
+      }
+      body.longitude = Number(position.longitude.toFixed(7));
+      body.latitude = Number(position.latitude.toFixed(7));
+      body.accuracy = Number(position.accuracy.toFixed(2));
     }
     mutation.mutate(body, {
       onSuccess: (data) => {
@@ -180,10 +180,8 @@ function PunchPanel({
           value={state.isPresent ? '已签到' : '未签到'}
           caption={
             state.isPresent
-              ? `签到时间 ${fmtDateTime(state.checkInAt)}。${checkOutNotYet ? `签退将在 ${fmtTime(state.checkOutAllowedAt)} 开放。` : '离开前请签退。'}`
-              : ongoing
-                ? '到达现场后，扫描负责人展示的签到二维码。'
-                : '活动开始后在这里签到。'
+              ? `签到时间 ${fmtDateTime(state.checkInAt)}。${state.checkOutAllowedAt ? `最早可于 ${fmtTime(state.checkOutAllowedAt)} 签退，具体以场次考勤时间为准。` : '离开前请签退。'}`
+              : '到达现场后，扫描负责人展示的签到二维码。'
           }
         />
       </Card>
@@ -233,22 +231,24 @@ function PunchPanel({
                     ? '本场次要求定位签到。'
                     : '本场次不要求定位，可以跳过。'}
           </p>
-          <div className="mt-2 flex flex-wrap gap-2 pl-7">
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<LocateFixed size={15} />}
-              loading={geoState === 'locating'}
-              onClick={requestGeo}
-            >
-              {position ? '重新定位' : '获取定位'}
-            </Button>
-            {isMock && !geoPosition && (
-              <Button variant="ghost" size="sm" onClick={() => void fillDemoGeo()}>
-                使用演示定位
+          {session.locationRequired && (
+            <div className="mt-2 flex flex-wrap gap-2 pl-7">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<LocateFixed size={15} />}
+                loading={geoState === 'locating'}
+                onClick={requestGeo}
+              >
+                {position ? '重新定位' : '获取定位'}
               </Button>
-            )}
-          </div>
+              {isMock && !geoPosition && (
+                <Button variant="ghost" size="sm" onClick={() => void fillDemoGeo()}>
+                  使用演示定位
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="border-t border-hairline pt-4">
@@ -261,7 +261,6 @@ function PunchPanel({
               variant="secondary"
               size="sm"
               icon={<ScanLine size={15} />}
-              disabled={!ongoing || checkOutNotYet}
               onClick={() => setScannerOpen(true)}
             >
               {qrToken ? '重新扫码' : `扫码${actionLabel}`}
@@ -272,15 +271,11 @@ function PunchPanel({
         <div className="border-t border-hairline pt-4">
           <StepTitle index={3}>提交</StepTitle>
           <p className="mt-1.5 pl-7 text-sm text-ink-2">
-            {!ongoing
-              ? '活动开始后才能提交。'
-              : checkOutNotYet
-                ? `签退将在 ${fmtTime(state.checkOutAllowedAt)} 开放。`
-                : locationMissing
-                  ? '先完成定位，再提交。'
-                  : qrToken
-                    ? `确认${actionLabel}后提交，提交成功会显示回执。`
-                    : '先扫码，再提交。'}
+            {locationMissing
+              ? '先完成定位，再提交。'
+              : qrToken
+                ? `确认${actionLabel}后提交，提交成功会显示回执。`
+                : '先扫码，再提交。'}
           </p>
           <Button
             variant="primary"
@@ -320,6 +315,11 @@ function PunchPanel({
 
 export default function ScanPunchPage() {
   const { activityId = '' } = useParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const returnToActivity = () => {
+    navigate(`/activities/${activityId}`, { replace: true, state: { activityListReturnTo: activityListReturnPath(location.state) } });
+  };
   const source = useSettings((settings) => settings.source);
   const queryClient = useQueryClient();
   const detail = useActivityDetail(activityId);
@@ -333,15 +333,15 @@ export default function ScanPunchPage() {
 
   const probing =
     sessions.length > 0 && sessions.some((session) => !probes[session.id] || probes[session.id].pending);
-  const mySessions = sessions.filter((session) => probes[session.id]?.state);
-  // 读取失败（且不是「没有参与身份」）的场次：全部失败算错误，部分失败只提示。
+  // 后台刷新失败时，查询库可能仍保留旧数据；不能把旧状态当作当前打卡依据。
+  const mySessions = sessions.filter((session) => probes[session.id]?.state && !probes[session.id]?.error);
+  // 未确认身份的场次若有读取失败，不能推断队员没有参与身份。
   const unreadable = sessions.filter((session) => {
     const probe = probes[session.id];
-    return !!probe && !probe.pending && !probe.state && !isNoIdentity(probe.error);
+    return !!probe && !probe.pending && (!probe.state || !!probe.error) && !isNoIdentity(probe.error);
   });
-  const failed = sessions.length > 0 && unreadable.length === sessions.length;
+  const failed = mySessions.length === 0 && unreadable.length > 0;
   const current = mySessions.find((session) => session.id === selected) ?? mySessions[0];
-  const ongoing = activity?.phase === 'ongoing';
   const currentState = current ? probes[current.id]?.state : undefined;
   const retryProbes = () =>
     void queryClient.invalidateQueries({ queryKey: ['activities', 'punch-state', activityId] });
@@ -349,7 +349,7 @@ export default function ScanPunchPage() {
   if (detail.isPending) {
     return (
       <div>
-        <TopBar title="扫码签到" back={`/activities/${activityId}`} />
+        <TopBar title="扫码考勤" back={returnToActivity} />
         <div className="space-y-4 px-4 pt-4" aria-hidden>
           <Skeleton className="h-24 rounded-card" />
           <Skeleton className="h-48 rounded-card" />
@@ -363,7 +363,7 @@ export default function ScanPunchPage() {
     const gone = isApiError(detail.error) && detail.error.isNotFound;
     return (
       <div>
-        <TopBar title="扫码签到" back={`/activities/${activityId}`} />
+        <TopBar title="扫码考勤" back={returnToActivity} />
         <ErrorState
           title={gone ? '活动当前不可打卡' : '加载失败'}
           description={gone ? '活动可能已结束、已取消，或还没有发布。' : undefined}
@@ -377,7 +377,7 @@ export default function ScanPunchPage() {
 
   return (
     <div>
-      <TopBar title="扫码签到" back={`/activities/${activityId}`} />
+      <TopBar title="扫码考勤" back={returnToActivity} />
       {sessions.map((session) => (
         <SessionProbe key={session.id} activityId={activityId} session={session} onResult={report} />
       ))}
@@ -385,10 +385,9 @@ export default function ScanPunchPage() {
       <div className="space-y-4 pt-4">
         <Section>
           <h2 className="text-lg font-semibold text-ink">{activity.title}</h2>
-          {!ongoing && <p className="mt-1 text-sm text-ink-2">活动尚未开始，签到开放后在这里扫码。</p>}
         </Section>
 
-        {probing ? (
+        {probing && mySessions.length === 0 ? (
           <Section>
             <Skeleton className="h-24 rounded-card" />
           </Section>
@@ -400,13 +399,18 @@ export default function ScanPunchPage() {
             title="你没有这个活动的参与身份"
             description="报名通过后，才能在这里签到。"
             action={
-              <ButtonLink to={`/activities/${activityId}`} variant="secondary">
+              <Button onClick={returnToActivity} variant="secondary">
                 返回活动详情
-              </ButtonLink>
+              </Button>
             }
           />
         ) : (
           <>
+            {probing && (
+              <Section>
+                <p className="text-sm text-ink-2">其他场次仍在加载，已显示的场次可以正常操作。</p>
+              </Section>
+            )}
             {unreadable.length > 0 && (
               <Section>
                 <div className="flex items-center justify-between gap-3 rounded-control bg-warn-tint px-3 py-2.5 text-sm text-warn-ink">
@@ -456,7 +460,6 @@ export default function ScanPunchPage() {
                   activityId={activityId}
                   session={current}
                   state={currentState}
-                  ongoing={!!ongoing}
                   isMock={source === 'mock'}
                 />
               </Section>

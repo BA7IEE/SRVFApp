@@ -1,0 +1,105 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/errors';
+import ScanPunchPage from '@/features/activities/ScanPunchPage';
+
+const state = vi.hoisted(() => ({
+  invalidate: vi.fn(),
+  probes: {} as Record<string, { isPending: boolean; error: unknown; data?: object }>,
+}));
+
+vi.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ invalidateQueries: state.invalidate }),
+}));
+vi.mock('@/api/settings', () => ({
+  useSettings: (select: (settings: { source: string }) => string) => select({ source: 'real' }),
+}));
+vi.mock('@/features/activities/api', () => ({
+  activityKeys: { punchState: (activity: string, session: string) => ['activities', 'punch-state', activity, session] },
+  useActivityDetail: () => ({
+    isPending: false, isError: false,
+    data: {
+      title: '测试活动',
+      sessions: ['a', 'b'].map((id) => ({
+        id, name: `场次 ${id}`, locationRequired: false, locationText: '现场',
+        startAt: '2026-12-06T07:00:00Z', endAt: '2026-12-06T10:00:00Z',
+      })),
+    },
+  }),
+  usePunchState: (_activity: string, session: string) => state.probes[session],
+  usePunch: () => ({ checkIn: { mutate: vi.fn() }, checkOut: { mutate: vi.fn() } }),
+}));
+vi.mock('@/lib/hooks', () => ({
+  useGeolocation: () => ({ state: 'idle', position: null, error: null, request: vi.fn() }),
+}));
+
+const noIdentity = new ApiError({ code: 22076, status: 404, message: '没有参与身份' });
+const unavailable = new ApiError({ code: -1, status: 503, message: '服务暂不可用' });
+const empty = (error: unknown) => ({ isPending: false, error });
+const ready = {
+  isPending: false, error: null,
+  data: { isPresent: false, nextAllowedAction: 'check_in', serverTime: '2026-12-06T08:00:00Z' },
+};
+
+beforeEach(() => { state.invalidate.mockReset(); });
+afterEach(cleanup);
+
+function mount() {
+  render(
+    <MemoryRouter initialEntries={['/activities/test/scan']}>
+      <Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes>
+    </MemoryRouter>,
+  );
+}
+
+describe('场次考勤状态读取失败', () => {
+  it('一个场次无身份、另一个请求失败时允许重试，不误判没有身份', async () => {
+    state.probes = { a: empty(noIdentity), b: empty(unavailable) };
+    mount();
+    expect(await screen.findByText('读取打卡状态失败')).toBeInTheDocument();
+    expect(screen.queryByText('你没有这个活动的参与身份')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['activities', 'punch-state', 'test'] });
+  });
+
+  it('已确认一个可用场次时保留操作，并提示另一个场次读取失败', async () => {
+    state.probes = { a: ready, b: empty(unavailable) };
+    mount();
+    expect(await screen.findByText('有 1 个场次的状态没有读到。')).toBeInTheDocument();
+    expect(screen.getByText('场次 a')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新读取' })).toBeInTheDocument();
+  });
+
+  it('其他场次尚在加载时，已读到的场次仍可操作', async () => {
+    state.probes = { a: ready, b: { isPending: true, error: null } };
+    mount();
+    expect(await screen.findByText('其他场次仍在加载，已显示的场次可以正常操作。')).toBeInTheDocument();
+    expect(screen.getByText('场次 a')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeInTheDocument();
+  });
+
+  it('后台刷新失败时，即使有缓存也不允许按过期考勤状态操作', async () => {
+    state.probes = { a: { ...ready, error: unavailable }, b: empty(noIdentity) };
+    mount();
+    expect(await screen.findByText('读取打卡状态失败')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新加载' })).toBeInTheDocument();
+  });
+
+  it('过期场次不显示操作，但另一个读取成功的场次仍可使用', async () => {
+    state.probes = { a: ready, b: { ...ready, error: unavailable } };
+    mount();
+    expect(await screen.findByText('有 1 个场次的状态没有读到。')).toBeInTheDocument();
+    expect(screen.getByText('场次 a')).toBeInTheDocument();
+    expect(screen.queryByText('场次 b')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeInTheDocument();
+  });
+
+  it('所有场次均明确无身份时才显示无身份提示', async () => {
+    state.probes = { a: empty(noIdentity), b: empty(noIdentity) };
+    mount();
+    expect(await screen.findByText('你没有这个活动的参与身份')).toBeInTheDocument();
+    expect(screen.queryByText('读取打卡状态失败')).not.toBeInTheDocument();
+  });
+});

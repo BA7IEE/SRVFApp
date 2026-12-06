@@ -26,7 +26,13 @@ export function useUnreadCount(): number {
 export function BootScreen() {
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center gap-4">
-      <img src="/logo.svg" alt="" width={45} height={56} className="h-14 w-auto" />
+      <img
+        src={`${import.meta.env.BASE_URL}logo.svg`}
+        alt=""
+        width={45}
+        height={56}
+        className="h-14 w-auto"
+      />
       <Spinner size={20} className="text-ink-3" />
     </div>
   );

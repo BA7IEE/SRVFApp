@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="Cache-Control" content="no-store" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>正在返回队员端</title>
+  </head>
+  <body>
+    <p>正在返回队员端，请稍候…</p>
+    <noscript>请启用 JavaScript 后重新发起企业微信登录。</noscript>
+    <script>
+      /* Standalone same-origin relay; old H5 is the default destination. */
+      (() => {
+        const search = window.location.search;
+        const params = new URLSearchParams(search);
+        const state = params.get('state');
+        const codes = params.getAll('code');
+        let useNewApp = false;
+        try {
+          const intent = JSON.parse(window.sessionStorage.getItem('srvf.app.wecom.intent') || 'null');
+          useNewApp = Boolean(
+            intent &&
+            ['login', 'bind', 'bind-self'].includes(intent.intent) &&
+            params.getAll('state').length === 1 &&
+            codes.length === 1 && codes[0] && codes[0].length <= 512 &&
+            typeof state === 'string' && /^[0-9a-f]{64}$/i.test(state) &&
+            intent.state === state,
+          );
+        } catch {
+          // Storage may be unavailable; preserve the existing H5 callback.
+        }
+        window.history.replaceState(null, '', window.location.pathname);
+        window.location.replace((useNewApp ? '/h5/srvfapp/#/wecom-return' : '/h5/#/wecom-return') + search);
+      })();
+    </script>
+  </body>
+</html>

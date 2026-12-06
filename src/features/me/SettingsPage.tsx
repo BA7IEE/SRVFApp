@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { LogOut, ShieldAlert } from 'lucide-react';
 import { errorMessage } from '@/api/errors';
-import { useSettings, type ThemePref } from '@/api/settings';
+import { lockRuntimeSettings, useSettings, type ThemePref } from '@/api/settings';
 import { useMe, useSession } from '@/auth/session';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
@@ -94,20 +94,22 @@ export default function SettingsPage() {
           </Card>
         </Section>
 
-        <Section title="数据源与会话" hint="切换数据源或会话方式会退出当前登录。">
+        {!lockRuntimeSettings && <Section title="数据源与会话" hint="切换数据源或会话方式会退出当前登录。">
           <Card>
             <DataSourceSettings />
           </Card>
-        </Section>
+        </Section>}
 
         <Section title="关于">
           <Card>
             <KeyValue
               items={[
                 { label: '应用版本', value: <span className="tabular">{pkg.version}</span> },
-                { label: '后端契约版本', value: <span className="tabular">{CONTRACT_VERSION}</span> },
-                { label: '数据源', value: source === 'mock' ? '内置演示数据' : '真实 API' },
-                { label: '会话方式', value: sessionMode === 'token' ? 'Token' : 'H5 Cookie' },
+                ...(!lockRuntimeSettings ? [
+                  { label: '后端契约版本', value: <span className="tabular">{CONTRACT_VERSION}</span> },
+                  { label: '数据源', value: source === 'mock' ? '内置演示数据' : '真实 API' },
+                  { label: '会话方式', value: sessionMode === 'token' ? 'Token' : 'H5 Cookie' },
+                ] : []),
               ]}
             />
           </Card>
@@ -123,18 +125,20 @@ export default function SettingsPage() {
             >
               退出登录
             </Button>
-            <Button
-              variant="danger"
-              block
-              icon={<LogOut size={17} />}
-              onClick={() => setConfirm('logout-all')}
-            >
-              退出全部设备
-            </Button>
+            {sessionMode === 'token' && (
+              <Button
+                variant="danger"
+                block
+                icon={<LogOut size={17} />}
+                onClick={() => setConfirm('logout-all')}
+              >
+                退出全部设备
+              </Button>
+            )}
             <p className="text-sm text-ink-2">
               {sessionMode === 'token'
                 ? '退出全部设备会撤销所有设备上的登录凭证，需要重新登录。'
-                : 'H5 Cookie 会话下只能退出本机。'}
+                : '退出登录只影响当前设备。'}
             </p>
           </Card>
         </Section>

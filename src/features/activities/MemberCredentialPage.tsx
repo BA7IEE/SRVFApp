@@ -20,7 +20,7 @@ export default function MemberCredentialPage() {
 
   return (
     <div>
-      <TopBar title="成员凭证" back />
+      <TopBar title="成员凭证" back="/me" />
 
       <div className="space-y-4 pt-4">
         <Section>

@@ -11,8 +11,13 @@ import { VitePWA } from 'vite-plugin-pwa';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_');
   const proxyTarget = env.VITE_API_PROXY_TARGET;
+  const base = env.VITE_APP_BASE || '/';
+  if (!/^\/(?:[a-zA-Z0-9_-]+\/)*$/.test(base)) {
+    throw new Error('VITE_APP_BASE 必须是以 / 开头和结尾的站内路径');
+  }
 
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -25,24 +30,29 @@ export default defineConfig(({ mode }) => {
           short_name: 'SRVF',
           description: '深圳公益救援队数字化平台 · 队员移动端',
           lang: 'zh-CN',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           display: 'standalone',
           orientation: 'portrait',
           theme_color: '#19478A',
           background_color: '#F3F4F6',
           categories: ['productivity', 'utilities'],
           icons: [
-            { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-            { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-            { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+            { src: `${base}icons/icon-192.png`, sizes: '192x192', type: 'image/png' },
+            { src: `${base}icons/icon-512.png`, sizes: '512x512', type: 'image/png' },
+            {
+              src: `${base}icons/maskable-512.png`,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
           ],
         },
         workbox: {
           // 只预缓存应用外壳与静态资源。接口响应永不进 Cache Storage：
           // 队员资料与结算数据不应留在共享设备上。
           globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
-          navigateFallback: '/index.html',
+          navigateFallback: `${base}index.html`,
           navigateFallbackDenylist: [/^\/api\//],
           cleanupOutdatedCaches: true,
           clientsClaim: true,

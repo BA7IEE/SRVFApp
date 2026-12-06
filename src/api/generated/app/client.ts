@@ -2,7 +2,7 @@
 // surface: App 小程序
 // contractVersion: 0.72.0
 // generatorVersion: 1.0.0
-// inputDigest: sha256:75f4be4da39fa972e696e9cdc32e36b7a179335fc45e8d8590e5015f8b6b8fca
+// inputDigest: sha256:081710f9e5571fde1e34a6b44b027d49604f0523f45d5b011de0614590be1219
 //
 // ⚠️ 本文件**只有类型与调用签名**:不含 baseURL、不含令牌、不含任何鉴权逻辑。
 //    登录态怎么带、令牌怎么刷新,由消费方在注入的 Fetcher 里自理
@@ -144,7 +144,9 @@ import type {
   AppEmergencyTimePolicySelectionInputDto,
   AppEvidenceSealResultDto,
   AppGateStatusDto,
+  AppInitialActivityPublishReviewResponseDto,
   AppInlineCreationPlaceDto,
+  AppLedgerAttendanceSegmentDto,
   AppManagedActivityArchiveCommandDto,
   AppManagedActivityCancelCommandDto,
   AppManagedActivityCheckInDto,
@@ -209,8 +211,10 @@ import type {
   AppMyInsuranceDto,
   AppMyParticipationLedgerTotalsDto,
   AppMyParticipationSummaryDto,
+  AppMyRegistrationDetailDto,
   AppMyRegistrationDto,
   AppMyRegistrationListItemDto,
+  AppMyRegistrationSessionResultDto,
   AppOutcomeCorrectionValueDto,
   AppOutcomeFinalizationAnchorsDto,
   AppOutcomeFinalizationSelectionDto,
@@ -367,7 +371,7 @@ import type {
   SendMyPhoneCodeResponseDto,
   SetAppManagedActivityCoverDto,
   SetAppManagedActivityGalleryDto,
-  SubmitActivityPublishReviewDto,
+  SubmitAppInitialActivityPublishReviewDto,
   TransferAppManagedActivityInitiatorDto,
   TransferAppManagedActivityOwnerDto,
   UpdateAppManagedActivityDto,
@@ -860,8 +864,8 @@ export function createAppClient(fetcher: Fetcher) {
       return fetcher<AppManagedActivityPositionDto>({ method: "DELETE", path: `/api/app/v1/my/managed-activities/${activityId}/positions/${activityPositionId}` });
     },
     /** App 发起人提交初次发布审核；服务端冻结 canonical 快照 [auth] */
-    AppManagedActivitiesControllerCreatePublishReview(activityId: string, body: SubmitActivityPublishReviewDto): Promise<ApiEnvelope<ActivityPublishReviewResponseDto>> {
-      return fetcher<ActivityPublishReviewResponseDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/publish-reviews`, body });
+    AppManagedActivitiesControllerCreatePublishReview(activityId: string, body: SubmitAppInitialActivityPublishReviewDto): Promise<ApiEnvelope<AppInitialActivityPublishReviewResponseDto>> {
+      return fetcher<AppInitialActivityPublishReviewResponseDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/publish-reviews`, body });
     },
     /** 生成受保护且不可缓存的 SVG 二维码二进制内容 [auth] */
     AppManagedActivityAttendanceQrControllerRender(activityId: string, credentialId: string): Promise<ApiEnvelope<void>> {
@@ -1128,7 +1132,7 @@ export function createAppClient(fetcher: Fetcher) {
       return fetcher<ActivityPublishReviewResponseDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/withdraw-publish-review` });
     },
     /** 我的已生效参与账本（分页，可选 activityId） [auth] */
-    AppMyParticipationLedgerControllerList(query?: { "page"?: number; "pageSize"?: number; "activityId"?: string }): Promise<ApiEnvelope<PageResultDto & { "items": AppParticipationLedgerEntryDto[] }>> {
+    AppMyParticipationLedgerControllerList(query?: { "page"?: number; "pageSize"?: number; "activityId"?: string; "entryKey"?: string }): Promise<ApiEnvelope<PageResultDto & { "items": AppParticipationLedgerEntryDto[] }>> {
       return fetcher<PageResultDto & { "items": AppParticipationLedgerEntryDto[] }>({ method: "GET", path: "/api/app/v1/my/participation-ledger", query });
     },
     /** 我的参与累计(时长/活动次数/记录数；生涯贡献：闸关按 approved 考勤北京日封顶 3，闸开按 committed 账本已记分；不叠加，无 cutoff；恒本人范围) [auth] */
@@ -1148,8 +1152,8 @@ export function createAppClient(fetcher: Fetcher) {
       return fetcher<AppMyRegistrationDto>({ method: "POST", path: "/api/app/v1/my/registrations", body });
     },
     /** 我的报名详情(owner 校验:memberId !== currentUser.memberId 统一返 404 防侧信道) [auth] */
-    AppMyRegistrationsControllerFindMy(id: string): Promise<ApiEnvelope<AppMyRegistrationDto>> {
-      return fetcher<AppMyRegistrationDto>({ method: "GET", path: `/api/app/v1/my/registrations/${id}` });
+    AppMyRegistrationsControllerFindMy(id: string): Promise<ApiEnvelope<AppMyRegistrationDetailDto>> {
+      return fetcher<AppMyRegistrationDetailDto>({ method: "GET", path: `/api/app/v1/my/registrations/${id}` });
     },
     /** 取消本人报名(pending|pass → cancelled;reject / cancelled / 他人 / 软删 / 不存在统一返 404 防侧信道或 21030) [auth] */
     AppMyRegistrationsControllerCancelMy(id: string, body: CancelAppMyRegistrationDto): Promise<ApiEnvelope<AppMyRegistrationDto>> {

@@ -19,12 +19,31 @@ import { useAppMutation, useInfiniteList } from '@/lib/query';
  */
 export const ledgerKeys = {
   entries: () => ['ledger', 'entries'] as const,
+  entry: (activityId: string, entryKey: string) => ['ledger', 'entry', activityId, entryKey] as const,
   proof: (dateFrom: string, dateTo: string) => ['ledger', 'proof', dateFrom, dateTo] as const,
   certificates: (certStatusCode: string) => ['ledger', 'certificates', certStatusCode] as const,
   insurances: () => ['ledger', 'insurances'] as const,
   /** 活动 id → 活动名称（账本分录与证明分项只带活动 id）。 */
   activityTitles: () => ['ledger', 'activity-titles'] as const,
 };
+
+/** 精确读取本人一笔已入账分录及其出勤时间。 */
+export function useLedgerEntry(activityId: string, entryKey: string) {
+  return useQuery({
+    queryKey: ledgerKeys.entry(activityId, entryKey),
+    queryFn: async ({ signal }) => {
+      const result = await withSignal(signal, () =>
+        api.app.AppMyParticipationLedgerControllerList({ activityId, entryKey, page: 1, pageSize: 20 }),
+      );
+      const items = result.data.items;
+      if (items.length !== 1 || items[0]?.entryKey !== entryKey || items[0]?.activityId !== activityId) {
+        throw new Error('这条参与记录暂时无法读取，请刷新后重试');
+      }
+      return items[0];
+    },
+    retry: false,
+  });
+}
 
 /** 后端分页上限 100；账本分录一次取满，减少来回。 */
 const LEDGER_PAGE_SIZE = 100;
@@ -74,12 +93,12 @@ export function useLedgerEntries() {
     },
   });
   const pages = query.data?.pages ?? [];
-  const { fetchNextPage, hasNextPage, isFetchingNextPage } = query;
+  const { fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError } = query;
 
   // 第一页是较早的一段：有多页时立刻把最新一页取回来，首屏就是最新的分录。
   useEffect(() => {
-    if (pages.length === 1 && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [pages.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (pages.length === 1 && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [pages.length, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
   const run = pages.slice(1);
   const contiguous = run.length === 0 ? pages[0]?.page === 1 : run[run.length - 1]?.page === 2;
@@ -140,13 +159,23 @@ export function useInsurances() {
   );
 }
 
-/** 活动名称只作展示：取不到时调用方回退到活动 id，不阻塞账本。 */
+/** 活动名称只作展示；取不到时不阻塞账本。报名记录可能超过一页。 */
 export function useActivityTitles() {
   return useQuery({
     queryKey: ledgerKeys.activityTitles(),
-    queryFn: async () => {
-      const { data } = await api.app.AppMyRegistrationsControllerListMy({ page: 1, pageSize: 100 });
-      const rows: AppMyRegistrationListItemDto[] = data.items;
+    queryFn: async ({ signal }) => {
+      const rows: AppMyRegistrationListItemDto[] = [];
+      let page = 1;
+      while (true) {
+        const { data } = await withSignal(signal, () =>
+          api.app.AppMyRegistrationsControllerListMy({ page, pageSize: 100 }),
+        );
+        if (data.page !== page || data.pageSize < 1) throw new Error('报名记录分页无效');
+        rows.push(...data.items);
+        if (data.page * data.pageSize >= data.total) break;
+        if (data.items.length === 0) throw new Error('报名记录分页不完整');
+        page += 1;
+      }
       return rows;
     },
     staleTime: 5 * 60_000,
