@@ -75,7 +75,7 @@ export function RequireAuth() {
 
   if (status === 'booting') return <BootScreen />;
   if (status === 'anonymous') {
-    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
   }
   if (me && !me.canUseApp && location.pathname !== '/me/settings') return <AccessDenied />;
   return <Outlet />;

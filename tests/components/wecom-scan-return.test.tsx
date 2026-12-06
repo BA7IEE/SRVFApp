@@ -1,0 +1,162 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import WecomCallbackPage from '@/features/auth/WecomCallbackPage';
+import LoginPage from '@/features/auth/LoginPage';
+import ResetPasswordPage from '@/features/auth/ResetPasswordPage';
+import { RequireAuth } from '@/app/AppLayout';
+import { clearWecomScanReturn, readWecomScanReturn, rememberWecomScanReturn, wecomServerReturnPath } from '@/features/auth/wecom-flow';
+import type * as WecomFlow from '@/features/auth/wecom-flow';
+
+const state = vi.hoisted(() => ({
+  mode: 'h5',
+  result: undefined as undefined | { intent: 'login' | 'bind'; code: string; state: string; returnTo: string },
+  login: vi.fn(), authorize: vi.fn(), loginRaw: vi.fn(), open: vi.fn(),
+  boot: vi.fn(), password: vi.fn(), sms: vi.fn(),
+}));
+
+vi.mock('@/api/settings', () => ({
+  useSettings: (select: (value: { source: string; sessionMode: string }) => unknown) => select({ source: 'real', sessionMode: state.mode }),
+  getSettings: () => ({ source: 'real', sessionMode: state.mode }),
+  lockRuntimeSettings: vi.fn(),
+}));
+vi.mock('@/auth/session', () => ({
+  useSession: Object.assign((select: (value: Record<string, unknown>) => unknown) => select({
+    status: 'anonymous', bootError: null, bootRetryable: false, boot: state.boot, retryBoot: vi.fn(),
+    loginWithWecom: state.login, loginWithPassword: state.password, loginWithSms: state.sms,
+  }), { getState: () => ({ status: 'anonymous' }) }),
+  useSessionStatus: () => 'anonymous',
+  useMe: () => null,
+}));
+vi.mock('@/api/client', () => ({ api: { auth: {
+  AuthControllerAuthorizeWecomLogin: state.authorize,
+  AuthControllerAuthorizeWecomBindSelf: state.authorize,
+  AuthControllerLoginByWecom: state.loginRaw,
+} } }));
+vi.mock('@/features/auth/wecom-flow', async (importOriginal) => ({
+  ...(await importOriginal<typeof WecomFlow>()),
+  takeWecomReturn: () => state.result,
+  claimWecomAutoLogin: () => false,
+  openWecom: state.open,
+}));
+
+function BindDestination() {
+  const location = useLocation();
+  const value = location.state as { returnPath?: string } | null;
+  return <div data-testid="destination">{value?.returnPath ?? 'missing'}</div>;
+}
+
+function LoginDestination() {
+  const location = useLocation();
+  const value = location.state as { from?: string } | null;
+  return <div data-testid="login-destination">{value?.from ?? 'missing'}</div>;
+}
+
+const scanPath = () => `/attendance/scan#v2.cmx1234567890123456789012.${Math.floor((Date.now() + 300_000) / 1000).toString(36)}.${'A'.repeat(22)}`;
+
+beforeEach(() => {
+  sessionStorage.clear();
+  state.mode = 'h5';
+  state.result = undefined;
+  state.authorize.mockResolvedValue({ data: { authorizeUrl: 'https://open.weixin.qq.com/connect/oauth2/authorize?state=x' } });
+});
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.clearAllMocks(); });
+
+describe('扫码后的企微登录回跳', () => {
+  it('未登录访问扫码链接时保留片段，登录后才能安全解析', async () => {
+    const target = scanPath();
+    render(<MemoryRouter initialEntries={[target]}><Routes><Route element={<RequireAuth />}><Route path="/attendance/scan" element={<div>unreachable</div>} /></Route><Route path="/login" element={<LoginDestination />} /></Routes></MemoryRouter>);
+    expect(await screen.findByTestId('login-destination')).toHaveTextContent(target);
+  });
+  it('token 会话首次绑定使用本标签原目标', async () => {
+    state.mode = 'token';
+    const target = scanPath();
+    state.result = { intent: 'login', code: 'synthetic-code', state: 'synthetic-state', returnTo: target };
+    state.login.mockResolvedValue({ bindingRequired: true, bindingTicket: 'synthetic-ticket', returnPath: '/attendance/scan' });
+    render(<MemoryRouter initialEntries={['/callback']}><Routes><Route path="/callback" element={<WecomCallbackPage />} /><Route path="/auth/bind" element={<BindDestination />} /></Routes></MemoryRouter>);
+    expect(await screen.findByTestId('destination')).toHaveTextContent(target);
+  });
+
+  it('H5 Cookie 会话未绑定时引导账号登录并保留扫码目标', async () => {
+    const target = scanPath();
+    state.result = { intent: 'login', code: 'synthetic-code', state: 'synthetic-state', returnTo: target };
+    state.login.mockRejectedValueOnce(new Error('该企业微信尚未绑定，请先用队员账号登录，再在「账号与安全」中绑定。'));
+    render(<MemoryRouter initialEntries={['/callback']}><Routes><Route path="/callback" element={<WecomCallbackPage />} /><Route path="/login" element={<LoginDestination />} /></Routes></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('尚未绑定');
+    fireEvent.click(screen.getByRole('button', { name: '返回登录页' }));
+    expect(await screen.findByTestId('login-destination')).toHaveTextContent(target);
+  });
+
+  it('token 模式二次绑定也使用本标签原目标', async () => {
+    state.mode = 'token';
+    const target = scanPath();
+    state.result = { intent: 'bind', code: 'synthetic-code', state: 'synthetic-state', returnTo: target };
+    state.loginRaw.mockResolvedValue({ data: { bindingRequired: true, bindingTicket: 'synthetic-ticket' } });
+    render(<MemoryRouter initialEntries={['/callback']}><Routes><Route path="/callback" element={<WecomCallbackPage />} /><Route path="/auth/bind" element={<BindDestination />} /></Routes></MemoryRouter>);
+    expect(await screen.findByTestId('destination')).toHaveTextContent(target);
+  });
+
+  it('发送授权请求时不把扫码片段交给服务端', async () => {
+    const target = scanPath();
+    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: target } }]}><LoginPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
+    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/attendance/scan' }));
+    expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', target);
+  });
+
+  it('断网后重新发起授权仍保留目标，不把片段发给服务端', async () => {
+    const target = scanPath();
+    state.authorize.mockRejectedValueOnce(new Error('网络暂不可用'));
+    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: target } }]}><LoginPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
+    await waitFor(() => expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', target));
+    expect(state.authorize).toHaveBeenCalledTimes(2);
+    expect(state.authorize).toHaveBeenNthCalledWith(1, { returnPath: '/attendance/scan' });
+    expect(state.authorize).toHaveBeenNthCalledWith(2, { returnPath: '/attendance/scan' });
+  });
+
+  it('回调刷新后只重新授权，保留未过期目标且不重放 code', async () => {
+    const target = scanPath();
+    rememberWecomScanReturn(target);
+    render(<MemoryRouter><WecomCallbackPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '重新发起授权' }));
+    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/attendance/scan' }));
+    expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', target);
+    expect(state.login).not.toHaveBeenCalled();
+  });
+
+  it('通知授权失败后重试保留通知地址和筛选参数', async () => {
+    const target = '/notifications/demo-message?source=notice';
+    state.result = { intent: 'login', code: 'synthetic-code', state: 'synthetic-state', returnTo: target };
+    state.login.mockRejectedValueOnce(new Error('网络断开'));
+    render(<MemoryRouter><WecomCallbackPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '重新发起授权' }));
+    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: target }));
+    expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', target);
+  });
+
+  it.each(['返回登录', '返回'])('通知深链经找回密码后可用%s回到原登录目标', async (label) => {
+    const target = '/notifications/demo-message?source=notice';
+    function LoginWithProbe() { return <><LoginDestination /><LoginPage /></>; }
+    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: target } }]}><Routes>
+      <Route path="/login" element={<LoginWithProbe />} />
+      <Route path="/forgot-password" element={<ResetPasswordPage />} />
+    </Routes></MemoryRouter>);
+    fireEvent.click(screen.getByRole('link', { name: '忘记密码' }));
+    fireEvent.click(label === '返回' ? screen.getByRole('button', { name: label }) : screen.getByRole('link', { name: label }));
+    expect(await screen.findByTestId('login-destination')).toHaveTextContent(target);
+  });
+
+  it('短码只留当前标签且能清除，失效后不恢复', () => {
+    const target = scanPath();
+    rememberWecomScanReturn(target);
+    expect(readWecomScanReturn()).toBe(target);
+    expect(wecomServerReturnPath(target)).toBe('/attendance/scan');
+    clearWecomScanReturn();
+    expect(readWecomScanReturn()).toBeUndefined();
+    rememberWecomScanReturn('/attendance/scan#v2.cmx1234567890123456789012.1.' + 'A'.repeat(22));
+    expect(readWecomScanReturn()).toBeUndefined();
+  });
+});

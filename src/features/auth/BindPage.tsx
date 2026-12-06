@@ -6,7 +6,7 @@ import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { openWecom } from './wecom-flow';
+import { clearWecomScanReturn, openWecom, safeWecomPath } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
 
 type BindMode = 'wecom' | 'wechat';
@@ -19,11 +19,6 @@ interface BindState {
   mode?: BindMode;
   bindingTicket?: string | null;
   returnPath?: string;
-}
-
-/** 只接受站内相对路径。 */
-function safePath(value: string | undefined): string {
-  return value && value.startsWith('/') && !value.startsWith('//') ? value : '/';
 }
 
 export default function BindPage() {
@@ -97,7 +92,8 @@ export default function BindPage() {
       // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
       try {
         await adoptSession(data);
-        navigate(safePath(routeState?.returnPath), { replace: true });
+        clearWecomScanReturn();
+        navigate(safeWecomPath(routeState?.returnPath), { replace: true });
       } catch {
         setDone(true);
       }
