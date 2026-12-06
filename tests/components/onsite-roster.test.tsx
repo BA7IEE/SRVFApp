@@ -150,7 +150,8 @@ describe('真实模式提前离场', () => {
     await mount();
     fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
     if (matches) {
-      expect(await screen.findByText(/已确认提前离场/)).toBeInTheDocument();
+      expect(await screen.findByText(/已确认提前离场操作于.*提交，当前状态请以名单为准/)).toBeInTheDocument();
+      expect(screen.queryByText(/已确认提前离场：.*该服务段工时和贡献均记为 0/)).not.toBeInTheDocument();
       expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).toBeNull();
     } else {
       expect(await screen.findByText(/暂时无法核对结果/)).toBeInTheDocument();

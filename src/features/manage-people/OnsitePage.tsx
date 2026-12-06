@@ -1006,7 +1006,7 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
         if (!(await matchesEarlyReceiptTarget(pending, data.participationIdentityId)) || !stillCurrent()) throw new Error('回执目标不一致');
         const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, targetDigest: pending.targetDigest, stillCurrent });
         if (!released || !stillCurrent()) return;
-        setLookupMessage(`已确认提前离场：${fmtDateTime(data.occurredAt)}。该服务段工时和贡献均记为 0。`);
+        setLookupMessage(`已确认提前离场操作于 ${fmtDateTime(data.occurredAt)} 提交，当前状态请以名单为准。`);
         refresh();
       } else if (pending.kind === 'proxy') {
         const { data } = await api.app.AppManagedActivityOnsiteOperationsControllerLookupProxyPunch(activityId, session.sessionId, { eventKey: pending.operationKey });
