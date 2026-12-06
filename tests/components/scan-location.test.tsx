@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/errors';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
@@ -6,8 +7,17 @@ import type * as Ui from '@/ui';
 
 const testState = vi.hoisted(() => {
   const requestGeo = vi.fn();
+  const geo = {
+    state: 'ready',
+    position: { longitude: 114.123456789, latitude: 22.567891234, accuracy: 5.6789 } as {
+      longitude: number;
+      latitude: number;
+      accuracy: number;
+    } | null,
+    error: null as string | null,
+  };
   const mutate = vi.fn();
-  const punch = { mutate, isPending: false };
+  const punch = { mutateAsync: mutate, isPending: false };
   const probe = {
     isPending: false,
     error: null,
@@ -38,7 +48,7 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, punch, probe, sessions, activity };
+  return { requestGeo, mutate, punch, probe, sessions, activity, geo };
 });
 
 vi.mock('@tanstack/react-query', () => ({
@@ -59,21 +69,38 @@ vi.mock('@/features/activities/api', () => ({
 }));
 vi.mock('@/lib/hooks', () => ({
   useGeolocation: () => ({
-    state: 'ready',
-    position: { longitude: 114.123456789, latitude: 22.567891234, accuracy: 5.6789 },
-    error: null,
+    ...testState.geo,
     request: testState.requestGeo,
   }),
 }));
 vi.mock('@/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof Ui>()),
   QrScanner: ({ open, onResult }: { open: boolean; onResult: (value: string) => void }) =>
-    open ? <button onClick={() => onResult('synthetic-qr')}>模拟扫码结果</button> : null,
+    open ? (
+      <>
+        <button onClick={() => onResult('synthetic-qr')}>模拟扫码结果</button>
+        <button
+          onClick={() => {
+            onResult('synthetic-qr');
+            onResult('synthetic-qr');
+          }}
+        >
+          重复回调
+        </button>
+      </>
+    ) : null,
 }));
 
 beforeEach(() => {
+  sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
+  testState.mutate.mockImplementation(() => new Promise(() => {}));
+  Object.assign(testState.geo, {
+    state: 'ready',
+    position: { longitude: 114.123456789, latitude: 22.567891234, accuracy: 5.6789 },
+    error: null,
+  });
   testState.activity.phase = 'ongoing';
   Object.assign(testState.probe.data, {
     isPresent: false,
@@ -82,9 +109,52 @@ beforeEach(() => {
     checkOutAllowedAt: null,
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('场次签到定位', () => {
+  it('场次未要求但岗位要求定位时，按服务端要求获取定位并重新扫码提交', async () => {
+    testState.mutate.mockRejectedValueOnce(
+      new ApiError({
+        code: 22090,
+        status: 400,
+        message: '该岗位需要定位',
+        method: 'POST',
+        path: '/api/app/v1/activities/test/sessions/optional/punches/check-in',
+        data: { code: 22090 },
+      }),
+    );
+    testState.mutate.mockResolvedValueOnce({
+      eventTypeCode: 'check_in',
+      occurredAt: '2026-12-06T11:50:00Z',
+      geoVerified: true,
+      nextAllowedAction: 'check_out',
+    });
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText('请重新定位后再扫码。');
+    expect(testState.mutate.mock.calls[0]?.[0]).not.toHaveProperty('latitude');
+    await waitFor(() => expect(testState.requestGeo).toHaveBeenCalledOnce());
+    expect(screen.getByText('需定位签到')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: '重新扫码' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
+    expect(testState.mutate.mock.calls[1]?.[0]).toMatchObject({
+      longitude: 114.1234568,
+      latitude: 22.5678912,
+    });
+    expect(await screen.findByText('签到已记录')).toBeInTheDocument();
+  });
+
   it('无需定位时不自动请求、不发送坐标，切到要求定位的场次后才请求', async () => {
     render(
       <MemoryRouter initialEntries={['/activities/test/scan']}>
@@ -96,14 +166,12 @@ describe('场次签到定位', () => {
 
     await screen.findByRole('button', { name: /无需定位场/ });
     expect(testState.requestGeo).not.toHaveBeenCalled();
-    expect(screen.getByText('无需定位')).toBeInTheDocument();
+    expect(screen.getByText('场次未要求定位')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '重新定位' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
-    fireEvent.click(screen.getByRole('button', { name: '提交签到' }));
-
-    expect(testState.mutate).toHaveBeenCalledOnce();
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
     expect(testState.mutate.mock.calls[0]?.[0]).toMatchObject({ qrToken: 'synthetic-qr' });
     expect(testState.mutate.mock.calls[0]?.[0]).not.toHaveProperty('latitude');
     expect(testState.mutate.mock.calls[0]?.[0]).not.toHaveProperty('longitude');
@@ -113,13 +181,308 @@ describe('场次签到定位', () => {
     await waitFor(() => expect(testState.requestGeo).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
-    fireEvent.click(screen.getByRole('button', { name: '提交签到' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
     expect(testState.mutate.mock.calls[1]?.[0]).toMatchObject({
       qrToken: 'synthetic-qr',
       longitude: 114.1234568,
       latitude: 22.5678912,
       accuracy: 5.68,
     });
+  });
+
+  it('定位晚到时等待就绪才提交一次，重复扫码回调不重复提交', async () => {
+    testState.geo.state = 'locating';
+    testState.geo.position = null;
+    const view = render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('button', { name: /需要定位场/ });
+    fireEvent.click(screen.getByRole('button', { name: /需要定位场/ }));
+    fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '重复回调' }));
+    expect(testState.mutate).not.toHaveBeenCalled();
+    testState.geo.state = 'ready';
+    testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+    view.rerender(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    expect(testState.mutate.mock.calls[0]?.[0]).toMatchObject({ longitude: 114, latitude: 22 });
+  });
+
+  it('写入结果未知时阻止重扫并提示先核对状态', async () => {
+    testState.mutate.mockRejectedValue(
+      new ApiError({ code: 0, status: 0, message: 'offline', method: 'POST' }),
+    );
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText('未能确认打卡结果');
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('未完成定位时切换场次，不得替原场次提交', async () => {
+    testState.geo.state = 'denied';
+    testState.geo.position = null;
+    testState.geo.error = '定位权限被拒绝';
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /需要定位场/ }));
+    fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(screen.getByText('定位权限被拒绝')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /无需定位场/ }));
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+
+  it('定位被服务端拒绝后，重新定位并重新扫码才能再次提交', async () => {
+    testState.mutate.mockRejectedValueOnce(
+      new ApiError({
+        code: 22090,
+        status: 400,
+        message: '需要定位',
+        method: 'POST',
+        path: '/api/app/v1/activities/test/sessions/required/punches/check-in',
+        data: { code: 22090 },
+      }),
+    );
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /需要定位场/ }));
+    fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText('请重新定位后再扫码。');
+    fireEvent.click(screen.getAllByRole('button', { name: '重新定位' })[0]!);
+    expect(testState.mutate).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getAllByRole('button', { name: '重新扫码' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    [22094, 409, '时间未到', 'check_out', '签退'],
+    [22084, 404, '二维码失效', 'check_in', '签到'],
+  ])('明确业务拒绝 %s 后可按提示重新扫码', async (code, status, message, action, label) => {
+    Object.assign(testState.probe.data, { nextAllowedAction: action, isPresent: action === 'check_out' });
+    testState.mutate.mockRejectedValueOnce(
+      new ApiError({
+        code: code as number,
+        status: status as number,
+        message: message as string,
+        method: 'POST',
+        path: `/api/app/v1/activities/test/sessions/optional/punches/${action === 'check_out' ? 'check-out' : 'check-in'}`,
+        data: { code },
+      }),
+    );
+    testState.mutate.mockResolvedValueOnce({
+      eventTypeCode: action,
+      occurredAt: '2026-12-06T11:50:00Z',
+      geoVerified: false,
+      nextAllowedAction: 'check_in',
+    });
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: `扫码${label}` }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText(message as string);
+    fireEvent.click(screen.getAllByRole('button', { name: '重新扫码' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(`${label}已记录`)).toBeInTheDocument();
+  });
+
+  it.each([22088, 99999])('冲突或未知业务码 %s 不解除待核对', async (code) => {
+    testState.mutate.mockRejectedValueOnce(
+      new ApiError({
+        code,
+        status: 409,
+        message: '冲突',
+        method: 'POST',
+        path: '/api/app/v1/activities/test/sessions/optional/punches/check-in',
+        data: { code },
+      }),
+    );
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText('未能确认打卡结果');
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+  });
+
+  it.each(['identity-change', '401'])('请求期间 %s 后重新进入仍须先核对，不自动再次提交', async (kind) => {
+    let fail: ((error: unknown) => void) | undefined;
+    testState.mutate.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const page = () => (
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    view.unmount();
+    fail?.(
+      kind === '401'
+        ? new ApiError({ code: 40100, status: 401, message: '登录失效', method: 'POST' })
+        : new Error('identity changed'),
+    );
+    render(page());
+    expect(await screen.findByRole('button', { name: '扫码签到' })).toBeDisabled();
+    expect(screen.getByText(/结果尚未确认/)).toBeInTheDocument();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('离开页面后成功回执仍可解除对应待核对状态', async () => {
+    let succeed: ((value: unknown) => void) | undefined;
+    testState.mutate.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          succeed = resolve;
+        }),
+    );
+    const page = () => (
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    view.unmount();
+    render(page());
+    expect(await screen.findByRole('button', { name: '扫码签到' })).toBeDisabled();
+    succeed?.({});
+    await waitFor(() => expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled());
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('旧回执不得解除另一笔待核对标记', async () => {
+    let succeed: ((value: unknown) => void) | undefined;
+    testState.mutate.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          succeed = resolve;
+        }),
+    );
+    const page = () => (
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    view.unmount();
+    sessionStorage.setItem('srvf-punch-pending:test:optional', 'another-intent');
+    render(page());
+    succeed?.({});
+    await waitFor(() =>
+      expect(sessionStorage.getItem('srvf-punch-pending:test:optional')).toBe('another-intent'),
+    );
+    expect(await screen.findByRole('button', { name: '扫码签到' })).toBeDisabled();
+  });
+
+  it('离开页面后明确定位拒绝仍能解除对应待核对状态', async () => {
+    let reject: ((error: unknown) => void) | undefined;
+    testState.mutate.mockImplementation(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    );
+    const page = () => (
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    view.unmount();
+    render(page());
+    expect(await screen.findByRole('button', { name: '扫码签到' })).toBeDisabled();
+    reject?.(
+      new ApiError({
+        code: 22090,
+        status: 400,
+        message: '需要定位',
+        method: 'POST',
+        path: '/api/app/v1/activities/test/sessions/optional/punches/check-in',
+        data: { code: 22090 },
+      }),
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled());
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('浏览器无法保存待核对标记时不发请求', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage denied');
+    });
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText(/浏览器无法安全保存状态/);
+    expect(testState.mutate).not.toHaveBeenCalled();
   });
 });
 
@@ -146,7 +509,6 @@ describe('场次考勤时间', () => {
     expect(scan).toBeEnabled();
     fireEvent.click(scan);
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
-    fireEvent.click(screen.getByRole('button', { name: `提交${label}` }));
-    expect(testState.mutate).toHaveBeenCalledOnce();
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
   });
 });
