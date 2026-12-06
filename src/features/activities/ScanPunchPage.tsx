@@ -49,6 +49,15 @@ function punchStatusLabel(state?: AppActivityPunchStateDto): string {
   return '状态待确认';
 }
 
+function punchStateConflicts(state: AppActivityPunchStateDto): boolean {
+  const status: unknown = state.attendanceStatus;
+  if (state.nextAllowedAction !== (state.isPresent ? 'check_out' : 'check_in')) return true;
+  if (status === undefined || status === null) return false; // 兼容旧 API。
+  if (status === 'present') return !state.isPresent;
+  if (status === 'checked_out' || status === 'not_checked_in') return state.isPresent;
+  return true;
+}
+
 // 不保存二维码或账号信息。请求一旦发出，在收到明确回执前保留标记，
 // 避免刷新、切换账号或重新进入页面后把未知结果当成新的一次扫码。
 function pendingKey(activityId: string, sessionId: string) {
@@ -193,6 +202,7 @@ function PunchPanel({
 
   const position = geoPosition ?? demoPosition;
   const action = state.nextAllowedAction;
+  const stateConflict = punchStateConflicts(state);
   const actionLabel = action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
   const locationMissing = locationRequired && (!position || (geoState !== 'ready' && !demoPosition));
@@ -212,7 +222,7 @@ function PunchPanel({
   );
 
   const onScan = (text: string) => {
-    if (!scannerAccepting.current || !text || resultUnknown || mutation.isPending) return;
+    if (!scannerAccepting.current || !text || stateConflict || resultUnknown || mutation.isPending) return;
     scannerAccepting.current = false;
     setScannerOpen(false);
     setIntent({ token: text, key: createOperationKey(), action });
@@ -236,9 +246,15 @@ function PunchPanel({
     if (demo) setDemoPosition(demo);
   };
 
+  // 状态冲突出现后，旧扫码意图失效；状态恢复也不得自动补发。
+  useEffect(() => {
+    if (stateConflict && intent) attempted.current = intent.key;
+  }, [stateConflict, intent]);
+
   useEffect(() => {
     if (
       !intent ||
+      stateConflict ||
       intent.action !== action ||
       locationMissing ||
       (locationRequired && locationInvalid) ||
@@ -299,11 +315,12 @@ function PunchPanel({
     position,
     refreshState,
     resultUnknown,
+    stateConflict,
     session.id,
   ]);
 
   const openScanner = () => {
-    if (resultUnknown || mutation.isPending) return;
+    if (stateConflict || resultUnknown || mutation.isPending) return;
     scannerAccepting.current = true;
     setScannerOpen(true);
   };
@@ -331,6 +348,13 @@ function PunchPanel({
 
       {receipt && <PunchReceiptCard receipt={receipt} />}
 
+      {stateConflict && (
+        <div role="alert" className="rounded-control bg-warn-tint px-3 py-2.5 text-sm text-warn-ink">
+          <p>考勤状态不一致，请刷新状态后再扫码。</p>
+          <Button variant="secondary" size="sm" className="mt-2" onClick={refreshState}>刷新状态</Button>
+        </div>
+      )}
+
       {failure && (
         <div role="alert" className="rounded-control bg-danger-tint px-3 py-2.5 text-sm text-danger-ink">
           <p className="font-medium">{failure.message}</p>
@@ -347,7 +371,7 @@ function PunchPanel({
                 size="sm"
                 icon={<QrCode size={15} />}
                 onClick={openScanner}
-                disabled={resultUnknown || mutation.isPending}
+                disabled={stateConflict || resultUnknown || mutation.isPending}
               >
                 重新扫码
               </Button>
@@ -408,7 +432,7 @@ function PunchPanel({
               size="sm"
               icon={<ScanLine size={15} />}
               onClick={openScanner}
-              disabled={resultUnknown || mutation.isPending}
+              disabled={stateConflict || resultUnknown || mutation.isPending}
             >
               {intent ? '重新扫码' : `扫码${actionLabel}`}
             </Button>

@@ -120,6 +120,39 @@ afterEach(() => {
 
 describe('场次签到定位', () => {
   it.each([
+    ['checked_out', true, 'check_out'],
+    ['present', false, 'check_in'],
+    [undefined, false, 'check_out'],
+    [undefined, true, 'check_in'],
+  ] as const)('状态与动作不一致时禁止扫码 (%s, %s, %s)', async (status, present, action) => {
+    Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: present, nextAllowedAction: action });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('考勤状态不一致，请刷新状态后再扫码。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `扫码${action === 'check_in' ? '签到' : '签退'}` })).toBeDisabled();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it('等待定位期间状态变得矛盾时，不自动提交旧扫码', async () => {
+    testState.geo.state = 'locating';
+    testState.geo.position = null;
+    const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: /需要定位场/ }));
+    fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    Object.assign(testState.probe.data, { isPresent: false, nextAllowedAction: 'check_out' });
+    testState.geo.state = 'ready';
+    testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+    view.rerender(page());
+    expect(await screen.findByText('考勤状态不一致，请刷新状态后再扫码。')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+    Object.assign(testState.probe.data, { isPresent: false, nextAllowedAction: 'check_in' });
+    view.rerender(page());
+    expect(testState.mutate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重新扫码' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+  });
+  it.each([
     ['not_checked_in', false, '未签到'],
     ['present', true, '已签到'],
     ['checked_out', false, '已签退'],
