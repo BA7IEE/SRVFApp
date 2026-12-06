@@ -999,7 +999,8 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
         if (!stillCurrent()) return;
         if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
         if (data.status !== 'committed' || typeof data.eventId !== 'string' || !data.eventId || typeof data.participationIdentityId !== 'string' || !data.participationIdentityId || typeof data.occurredAt !== 'string' || !data.occurredAt || Number.isNaN(Date.parse(data.occurredAt)) || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('回执不完整');
-        await releaseOnsiteWrite(scope, pending.operationKey);
+        const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, stillCurrent });
+        if (!released) return;
         if (!stillCurrent()) return;
         setProxyReceipt({ eventId: data.eventId, occurredAt: data.occurredAt, actionCode: data.actionCode });
         refresh();
@@ -1008,7 +1009,8 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
         if (!stillCurrent()) return;
         if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
         if (data.status !== 'committed' || typeof data.jobId !== 'string' || !data.jobId || typeof data.jobStatus !== 'string' || !data.jobStatus || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('回执不完整');
-        await releaseOnsiteWrite(scope, pending.operationKey);
+        const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, stillCurrent });
+        if (!released) return;
         if (!stillCurrent()) return;
         setJobReference({ context, id: data.jobId });
         setLookupMessage('已确认批量任务创建，具体结果请查看任务进度和明细。');

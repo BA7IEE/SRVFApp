@@ -95,16 +95,23 @@ export async function reserveOnsiteWrite(
   });
 }
 
-export async function releaseOnsiteWrite(scope: string, operationKey: string): Promise<void> {
-  await withScopeLock(scope, () => {
+export async function releaseOnsiteWrite(
+  scope: string,
+  operationKey: string,
+  expected?: { kind: OnsitePendingWrite['kind']; payloadDigest: string; stillCurrent: () => boolean },
+): Promise<boolean> {
+  return withScopeLock(scope, () => {
     const raw = localStorage.getItem(PREFIX + scope);
     if (raw === null) throw new Error('无法核对待确认操作，请检查后重试。');
     let record: Partial<OnsitePendingWrite>;
     try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
     if (record.version !== 1 || record.operationKey !== operationKey) throw new Error('待确认操作已变化。');
+    if (expected && (record.kind !== expected.kind || record.payloadDigest !== expected.payloadDigest)) throw new Error('待确认操作已变化。');
+    if (expected && !expected.stillCurrent()) return false;
     localStorage.removeItem(PREFIX + scope);
     if (hasOnsitePendingWrite(scope)) throw new Error('无法更新操作状态。');
     window.dispatchEvent(new Event(ONSITE_WRITE_CHANGED));
+    return true;
   });
 }
 
