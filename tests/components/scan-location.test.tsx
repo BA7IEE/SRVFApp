@@ -8,7 +8,6 @@ import { setDirectScan, clearDirectScan } from '@/features/activities/direct-sca
 import { authBridge } from '@/api/auth-bridge';
 
 const testState = vi.hoisted(() => {
-  const session = { me: { userId: 'test-user' } };
   const requestGeo = vi.fn();
   const geo = {
     state: 'ready',
@@ -56,10 +55,8 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, punch, probe, sessions, activity, geo, session };
+  return { requestGeo, mutate, punch, probe, sessions, activity, geo };
 });
-
-vi.mock('@/auth/session', () => ({ useSession: { getState: () => testState.session, setState: (value: typeof testState.session) => Object.assign(testState.session, value) } }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
@@ -103,7 +100,6 @@ vi.mock('@/ui', async (importOriginal) => ({
 
 beforeEach(() => {
   clearDirectScan();
-  testState.session.me.userId = 'test-user';
   sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();

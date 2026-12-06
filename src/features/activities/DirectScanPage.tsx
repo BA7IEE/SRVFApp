@@ -20,8 +20,8 @@ export default function DirectScanPage() {
     navigate('/attendance/scan', { replace: true });
     const userId = useSession.getState().me?.userId;
     const identityVersion = authBridge.getIdentityVersion();
-    if (!token || !userId) { queueMicrotask(() => setError('二维码无效，请重新扫码。')); return; }
     clearDirectScan();
+    if (!token || !userId) { queueMicrotask(() => setError('二维码无效，请重新扫码。')); return; }
     let active = true;
     void api.app.AppAttendanceQrReferenceControllerResolve({ qrToken: token }).then(({ data }) => {
       if (!active) return;
