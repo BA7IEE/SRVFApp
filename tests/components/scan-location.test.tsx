@@ -923,3 +923,19 @@ describe('场次考勤时间', () => {
     await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
   });
 });
+
+describe('independent boundary review', () => {
+  it('refreshes after the open window boundary even if the next clock tick crosses first', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-06T08:00:00Z'));
+    testState.queryClient.invalidateQueries.mockClear();
+    testState.setAvailability({ action:'check_in',status:'open',opensAt:'2026-12-06T07:00:00Z',closesAt:'2026-12-06T08:00:00.900Z',reason:null });
+    const element=() => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    let view: ReturnType<typeof render>;
+    await act(async()=>{ view=render(element()); });
+    await act(async()=>{ vi.advanceTimersByTime(1000); testState.now='2026-12-06T08:00:01Z'; view.rerender(element()); });
+    await act(async()=>{ vi.advanceTimersByTime(500); });
+    expect(testState.queryClient.invalidateQueries).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});

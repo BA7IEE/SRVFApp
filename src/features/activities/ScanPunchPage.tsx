@@ -240,7 +240,7 @@ function PunchPanel({
   const terminatedBlocked = terminated && (!state.isPresent || state.nextAllowedAction !== 'check_out' || (availability.kind === 'legacy' && (!Number.isFinite(readyAt) || !Number.isFinite(closeAt) || now < readyAt || now > closeAt)));
   const windowBlocked = availability.kind !== 'open' && availability.kind !== 'legacy';
   const awaitingState = !!receipt && ((receipt.eventTypeCode === 'check_in' && !state.isPresent) || (receipt.eventTypeCode === 'check_out' && state.isPresent));
-  const refreshBoundary = availability.kind === 'open' ? availability.value.closesAt : availability.kind === 'not_started' ? availability.value.opensAt : null;
+  const refreshBoundary = availability.kind === 'open' || (availability.kind === 'closed' && availability.value.status === 'open') ? availability.value.closesAt : availability.kind === 'not_started' ? availability.value.opensAt : null;
   const stateConflict = punchStateConflicts(state) || availability.kind === 'invalid';
   const actionLabel = availability.kind === 'legacy' && !terminated ? '考勤' : action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
