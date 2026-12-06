@@ -117,6 +117,17 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it('在场状态转为 false 后只显示当前未在场，不误报未签到', async () => {
+    Object.assign(testState.probe.data, { isPresent: true, nextAllowedAction: 'check_out' });
+    const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    const view = render(page());
+    expect((await screen.findAllByText('已签到')).length).toBeGreaterThan(0);
+    Object.assign(testState.probe.data, { isPresent: false, nextAllowedAction: 'check_in' });
+    view.rerender(page());
+    expect((await screen.findAllByText('当前未在场')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('未签到')).not.toBeInTheDocument();
+    expect(screen.queryByText('已签退')).not.toBeInTheDocument();
+  });
   it('新接口显示岗位要求定位时，首次扫码前定位并只提交一次', async () => {
     testState.probe.data.locationRequired = true;
     testState.geo.state = 'locating';
