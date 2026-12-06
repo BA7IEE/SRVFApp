@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
 import type * as Ui from '@/ui';
@@ -19,6 +19,7 @@ const testState = vi.hoisted(() => {
     error: null as string | null,
   };
   const mutate = vi.fn();
+  let scanCallback: ((value: string) => void) | undefined;
   const read = vi.fn();
   const queryClient = { invalidateQueries: vi.fn(), setQueryData: vi.fn() };
   const punch = { mutateAsync: mutate, isPending: false };
@@ -57,7 +58,7 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, read, queryClient, punch, probe, sessions, activity, geo, terminated: false, now: '2026-12-06T08:00:00Z' };
+  return { requestGeo, mutate, read, queryClient, punch, probe, sessions, activity, geo, setScanCallback: (callback: (value: string) => void) => { scanCallback = callback; }, getScanCallback: () => scanCallback, terminated: false, now: '2026-12-06T08:00:00Z' };
 });
 
 vi.mock('@tanstack/react-query', () => ({
@@ -87,9 +88,11 @@ vi.mock('@/lib/hooks', () => ({
 }));
 vi.mock('@/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof Ui>()),
-  QrScanner: ({ open, onResult }: { open: boolean; onResult: (value: string) => void }) =>
-    open ? (
+  QrScanner: ({ open, onClose, onResult }: { open: boolean; onClose: () => void; onResult: (value: string) => void }) => {
+    if (open) testState.setScanCallback(onResult);
+    return open ? (
       <>
+        <button onClick={onClose}>关闭扫码</button>
         <button onClick={() => onResult('synthetic-qr')}>模拟扫码结果</button>
         <button
           onClick={() => {
@@ -100,7 +103,8 @@ vi.mock('@/ui', async (importOriginal) => ({
           重复回调
         </button>
       </>
-    ) : null,
+    ) : null;
+  },
 }));
 
 beforeEach(() => {
@@ -137,6 +141,26 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it('关闭后重新打开相机，旧相册回调不能代替新一次扫码', async () => {
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    const oldCallback = testState.getScanCallback();
+    expect(oldCallback).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: '关闭扫码' }));
+    fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
+    act(() => oldCallback?.('old-synthetic-qr'));
+    expect(testState.mutate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+  });
+  it('打开相机后切换账号，旧相机的扫码结果不得提交', async () => {
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    authBridge.invalidateIdentity();
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(await screen.findByText('登录状态已变化')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
   it('终止活动未到最早签退时不能扫码，到时可扫码且完成后保留回执', async () => {
     testState.terminated = true;
     Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
