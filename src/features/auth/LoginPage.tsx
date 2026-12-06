@@ -5,7 +5,7 @@ import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
 import { lockRuntimeSettings, useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
-import { claimWecomAutoLogin, openWecom, safeWecomPath, wecomServerReturnPath } from './wecom-flow';
+import { claimWecomAutoLogin, liveWecomReturn, openWecom, safeWecomPath, wecomServerReturnPath } from './wecom-flow';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
 import { DEMO_PASSWORD, DEMO_SMS_CODE } from '@/mock/demo';
 import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toast } from '@/ui';
@@ -48,7 +48,7 @@ export default function LoginPage() {
   }, [boot]);
 
   useEffect(() => {
-    if (status === 'authenticated') navigate(from, { replace: true });
+    if (status === 'authenticated') navigate(liveWecomReturn(from), { replace: true });
   }, [status, from, navigate]);
 
   useEffect(() => {
@@ -93,7 +93,7 @@ export default function LoginPage() {
     setError(null);
     try {
       const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: wecomServerReturnPath(from) });
-      if (useSession.getState().status === 'anonymous') openWecom(data.authorizeUrl, 'login', from);
+      if (useSession.getState().status === 'anonymous') openWecom(data.authorizeUrl, 'login', liveWecomReturn(from));
     } catch (reason) {
       setError(errorMessage(reason));
       setOpeningWecom(false);

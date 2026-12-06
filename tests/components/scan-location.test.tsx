@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
 import type * as Ui from '@/ui';
+import { setDirectScan, clearDirectScan } from '@/features/activities/direct-scan';
+import { authBridge } from '@/api/auth-bridge';
 
 const testState = vi.hoisted(() => {
   const requestGeo = vi.fn();
@@ -17,6 +19,8 @@ const testState = vi.hoisted(() => {
     error: null as string | null,
   };
   const mutate = vi.fn();
+  const read = vi.fn();
+  const queryClient = { invalidateQueries: vi.fn(), setQueryData: vi.fn() };
   const punch = { mutateAsync: mutate, isPending: false };
   const probe = {
     isPending: false,
@@ -53,26 +57,29 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, punch, probe, sessions, activity, geo };
+  return { requestGeo, mutate, read, queryClient, punch, probe, sessions, activity, geo, terminated: false, now: '2026-12-06T08:00:00Z' };
 });
 
 vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => testState.queryClient,
 }));
+vi.mock('@/api/client', () => ({ api: { app: { AppActivityPunchesControllerState: testState.read } } }));
 vi.mock('@/api/settings', () => ({
   useSettings: (select: (value: { source: string }) => string) => select({ source: 'real' }),
 }));
 vi.mock('@/features/activities/api', () => ({
   activityKeys: { punchState: () => [] },
-  useActivityDetail: () => ({
+  useActivityDetail: () => testState.terminated ? ({ isPending: false, isError: true, error: new ApiError({ status: 404, code: 404, message: 'not found' }) }) : ({
     isPending: false,
     isError: false,
     data: testState.activity,
   }),
   usePunchState: () => testState.probe,
+  useTerminatedCheckout: () => testState.terminated ? ({ isSuccess: true, isPending: false, isFetching: false, isError: false, data: { title: '已终止活动', sessions: [{ ...testState.sessions[0], checkOutOpenAt: '2026-12-06T07:00:00Z', checkOutCloseAt: '2026-12-06T09:00:00Z' }] } }) : ({ isSuccess: false, isFetching: false, isError: false }),
   usePunch: () => ({ checkIn: testState.punch, checkOut: testState.punch }),
 }));
 vi.mock('@/lib/hooks', () => ({
+  useNow: () => new Date(testState.now),
   useGeolocation: () => ({
     ...testState.geo,
     request: testState.requestGeo,
@@ -97,9 +104,14 @@ vi.mock('@/ui', async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  testState.terminated = false;
+  testState.now = '2026-12-06T08:00:00Z';
+  clearDirectScan();
   sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
+  testState.read.mockReset();
+  testState.read.mockRejectedValue(new Error('离线'));
   testState.mutate.mockImplementation(() => new Promise(() => {}));
   Object.assign(testState.geo, {
     state: 'ready',
@@ -125,6 +137,113 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it('终止活动未到最早签退时不能扫码，到时可扫码且完成后保留回执', async () => {
+    testState.terminated = true;
+    Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
+    testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_out', occurredAt: '2026-12-06T08:31:00Z' });
+    const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    const view = render(page());
+    expect(await screen.findByRole('button', { name: '扫码签退' })).toBeDisabled();
+    testState.now = '2026-12-06T08:31:00Z';
+    view.rerender(page());
+    expect(screen.getByRole('button', { name: '扫码签退' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '扫码签退' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    expect(await screen.findByText('签退已记录')).toBeInTheDocument();
+    Object.assign(testState.probe.data, { isPresent: false, attendanceStatus: 'checked_out', nextAllowedAction: 'check_in' });
+    testState.probe.data = { ...testState.probe.data };
+    view.rerender(page());
+    expect(screen.getByText('签退已记录')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '扫码签退' })).toBeDisabled());
+  });
+  it('终止活动提前扫签退码，到时也不会擅自补交旧码', async () => {
+    testState.terminated = true;
+    Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
+    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_out', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    const view = render(page());
+    expect(await screen.findByText('考勤状态已变化')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+    testState.now = '2026-12-06T08:31:00Z';
+    view.rerender(page());
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it('外部扫码解析后只提交一次至指定场次', async () => {
+    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_in', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    expect(testState.mutate.mock.calls[0][0]).toMatchObject({ qrToken: 'synthetic-reference' });
+  });
+  it('扫码动作与现场状态不一致时不发起提交', async () => {
+    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_out', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('考勤状态已变化')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it('定位期间切换身份不能提交旧扫码', async () => {
+    testState.geo.state = 'locating'; testState.geo.position = null;
+    setDirectScan({ activityId: 'test', sessionId: 'required', actionCode: 'check_in', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    const view = render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    await screen.findByRole('heading', { name: '需要定位场' });
+    authBridge.invalidateIdentity();
+    testState.geo.state = 'ready'; testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+    view.rerender(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('登录状态已变化')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it('应用内扫码等待定位时切换身份也不能提交旧扫码', async () => {
+    testState.geo.state = 'locating'; testState.geo.position = null;
+    const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: /需要定位场/ }));
+    fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    authBridge.invalidateIdentity();
+    testState.geo.state = 'ready'; testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+    view.rerender(page());
+    expect(await screen.findByText('登录状态已变化')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it('已有记录被作废或替代时保留防重锁并提示核对', async () => {
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22096, status: 409, message: '该现场事件已被作废或替代', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-in', data: { code: 22096 } }));
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(await screen.findByText('这条考勤记录已被调整')).toBeInTheDocument();
+    expect(await screen.findByText('暂时无法核对当前状态，请联系现场负责人。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+  it('22096 读回本人状态一致后解锁，只能重新扫码生成新意图', async () => {
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22096, status: 409, message: '记录已调整', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-in', data: { code: 22096 } }));
+    testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_in', occurredAt: '2026-12-06T08:00:00Z' });
+    testState.read.mockResolvedValueOnce({ data: { isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    const retry = await screen.findByRole('button', { name: '重新扫码' });
+    expect(retry).toBeEnabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
+    expect(testState.mutate.mock.calls[0][0].eventKey).not.toBe(testState.mutate.mock.calls[1][0].eventKey);
+  });
+  it('22096 读回过程中身份改变时保留锁并禁止重发', async () => {
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22096, status: 409, message: '记录已调整', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-in', data: { code: 22096 } }));
+    let finish!: (value: unknown) => void;
+    testState.read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.read).toHaveBeenCalledOnce());
+    authBridge.invalidateIdentity();
+    finish({ data: { isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
+    expect(await screen.findByText('暂时无法核对当前状态，请联系现场负责人。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
   it('正常签退显示服务端提供的签到和签退时间', async () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in', lastCheckInAt: '2026-12-06T11:12:21.835Z', lastCheckOutAt: '2026-12-06T11:56:11.860Z' });
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);

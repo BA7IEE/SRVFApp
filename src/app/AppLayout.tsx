@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
 import { api } from '@/api/client';
@@ -8,6 +8,7 @@ import { useMe, useSession, useSessionStatus } from '@/auth/session';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
 import { cn } from '@/lib/cn';
 import { Button, ButtonLink, Spinner, TabBar } from '@/ui';
+import { rememberWecomScanReturn } from '@/features/auth/wecom-flow';
 
 /** 一级页：显示底部导航。 */
 const TAB_ROOTS = ['/', '/activities', '/ledger', '/manage', '/me'];
@@ -63,6 +64,15 @@ function AccessDenied() {
 }
 
 /** 登录闸：启动时恢复会话；未登录去登录页；已登录但不可用队员端给说明。 */
+function ScanLoginRedirect({ from }: { from: string }) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    rememberWecomScanReturn(from);
+    navigate('/login', { replace: true, state: { from: '/attendance/scan' } });
+  }, [from, navigate]);
+  return <BootScreen />;
+}
+
 export function RequireAuth() {
   const status = useSessionStatus();
   const me = useMe();
@@ -75,6 +85,7 @@ export function RequireAuth() {
 
   if (status === 'booting') return <BootScreen />;
   if (status === 'anonymous') {
+    if (location.pathname === '/attendance/scan' && location.hash.startsWith('#v2.')) return <ScanLoginRedirect from={`${location.pathname}${location.hash}`} />;
     return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
   }
   if (me && !me.canUseApp && location.pathname !== '/me/settings') return <AccessDenied />;
