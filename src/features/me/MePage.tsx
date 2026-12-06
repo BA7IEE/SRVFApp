@@ -132,7 +132,11 @@ export default function MePage() {
                 <Bell size={18} />
               </span>
             }
-            meta={unread > 0 ? <span className="font-medium text-brand">{unread} 条未读</span> : '全部已读'}
+            meta={
+              unread === 0 ? '全部已读' : unread !== undefined && (
+                <span className="font-medium text-brand">{unread} 条未读</span>
+              )
+            }
           />
           <ListRow
             to="/contents"
