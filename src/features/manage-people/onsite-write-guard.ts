@@ -10,7 +10,7 @@ export const ONSITE_WRITE_CHANGED = 'srvf:onsite-write-changed';
 
 export interface OnsitePendingWrite {
   version: 1;
-  kind: 'proxy' | 'bulk';
+  kind: 'proxy' | 'bulk' | 'early';
   operationKey: string;
   payloadDigest: string;
 }
@@ -29,11 +29,13 @@ export function isDefinitiveOnsiteRejection(
   if (!isApiError(error) || error.method !== 'POST' || !error.data || typeof error.data !== 'object') return false;
   const body = error.data as { code?: unknown };
   if (body.code !== error.code) return false;
-  const suffix = kind === 'proxy' ? 'proxy-punch' : 'bulk-punch-jobs';
+  const suffix = kind === 'proxy' ? 'proxy-punch' : kind === 'early' ? 'early-departure-close' : 'bulk-punch-jobs';
   if (error.path !== `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/${suffix}`) return false;
   // Proxy: all checks run before event creation in the same transaction.
   // Bulk: validation and selection failures occur before commit or roll back the job.
-  const safe = kind === 'proxy'
+  const safe = kind === 'early'
+    ? new Map([[40000, 400], [22076, 400], [22095, 400], [22089, 409], [22093, 409], [30100, 403]])
+    : kind === 'proxy'
     ? new Map([[40000, 400], [22076, 400], [22090, 400], [22091, 400], [22089, 409], [22092, 409], [22093, 409], [22094, 409], [30100, 403]])
     : new Map([[40000, 400], [22076, 400], [30100, 403]]);
   return safe.get(error.code) === error.status;
@@ -60,7 +62,7 @@ export function readOnsitePendingWrite(scope: string): OnsitePendingWrite | null
   if (raw === null) return null;
   let record: Partial<OnsitePendingWrite>;
   try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
-  if (!record || record.version !== 1 || (record.kind !== 'proxy' && record.kind !== 'bulk') ||
+  if (!record || record.version !== 1 || (record.kind !== 'proxy' && record.kind !== 'bulk' && record.kind !== 'early') ||
       typeof record.operationKey !== 'string' || !record.operationKey || record.operationKey.length > 128 ||
       typeof record.payloadDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.payloadDigest)) {
     throw new Error('待确认操作信息异常。');

@@ -84,6 +84,72 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('真实模式提前离场', () => {
+  it('只展示本场在场队员，明确零工时零分、原因必填并二次确认', async () => {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [eligible, ineligible], total: 2, page: 1, pageSize: 50 }));
+    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockResolvedValue(response({ eventId: 'evt', eventTypeCode: 'early_departure_close', occurredAt: at, segmentStatusCode: 'closed_zero', serverTime: at, geoVerified: false, lowAccuracy: false, nextAllowedAction: 'check_in' }));
+    await mount();
+    expect(await screen.findByText(/该段工时和贡献均记为 0/)).toBeInTheDocument();
+    const select = screen.getByLabelText(/^提前离场队员/);
+    expect(within(select).getByRole('option', { name: '测试成员乙' })).toBeInTheDocument();
+    expect(within(select).queryByRole('option', { name: '测试成员甲' })).not.toBeInTheDocument();
+    const button = screen.getByRole('button', { name: '按提前离场闭合' });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByText(/本段工时和贡献均记为 0，原因会记入记录/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(close.mock.calls[0]?.[2]).toMatchObject({ participationIdentityId: 'ineligible', reason: '身体不适' });
+  });
+  it('名单权限被拒绝时不提供提前离场提交', async () => {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockRejectedValue(new ApiError({ code: 30100, status: 403, message: '无权操作' }));
+    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose');
+    await mount();
+    expect(await screen.findByText('请先加载本场次名单。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '按提前离场闭合' })).not.toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+  });
+  it('确认后等待浏览器锁时切换账号，不得以新账号执行旧意图', async () => {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
+    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose');
+    await mount();
+    fireEvent.change(await screen.findByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
+    const button = screen.getByRole('button', { name: '按提前离场闭合' });
+    await waitFor(() => expect(button).toBeEnabled());
+    let release!: () => void;
+    let locked = false;
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_name: string, _options: unknown, callback: () => unknown) => new Promise((resolve) => { locked = true; release = () => resolve(callback()); }) } });
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
+    await waitFor(() => expect(locked).toBe(true));
+    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    await act(async () => release());
+    expect(close).not.toHaveBeenCalled();
+  });
+  it('请求结果未知后，刷新页面仍阻止再次提交且不丢失待核对记录', async () => {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
+    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockRejectedValue(new Error('synthetic network failure'));
+    await mount();
+    fireEvent.change(await screen.findByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
+    const button = screen.getByRole('button', { name: '按提前离场闭合' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
+    await screen.findByText(/没有收到操作结果/);
+    expect(close).toHaveBeenCalledOnce();
+    cleanup();
+    await mount();
+    expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '按提前离场闭合' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '核查操作结果' }));
+    expect(await screen.findByText(/暂时无法自动核对提前离场结果/)).toBeInTheDocument();
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
+
 describe('真实数据源现场作业', () => {
   it.each(['proxy', 'bulk'] as const)('核查 %s 回执等待锁时切场次，返回后仍可核查原操作', async (kind) => {
     const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
@@ -434,7 +500,7 @@ describe('真实数据源现场作业', () => {
     expect(bulk).not.toHaveBeenCalled();
     failed = false;
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
-    expect(await screen.findByText('测试成员乙')).toBeInTheDocument();
+    expect((await screen.findAllByText('测试成员乙')).length).toBeGreaterThan(0);
   });
 
   it('批量确认只提交已选且服务端允许的身份，HTTP 错误后保持锁定', async () => {

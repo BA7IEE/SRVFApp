@@ -42,6 +42,17 @@ describe('现场写入未确认保护', () => {
     expect(isDefinitiveOnsiteRejection(error(-1, 0), 'proxy', 'activity', 'session')).toBe(false);
     expect(isDefinitiveOnsiteRejection(error(22090, 400), 'bulk', 'activity', 'session')).toBe(false);
   });
+  it('提前离场只对对应接口明确的写前拒绝解锁，冲突与不确定错误保持待查', () => {
+    const path = '/api/app/v1/my/managed-activities/activity/onsite/sessions/session/early-departure-close';
+    const error = (code: number, status: number, extra: object = {}) => new ApiError({ code, status, message: 'synthetic', method: 'POST', path, data: { code }, ...extra });
+    expect(isDefinitiveOnsiteRejection(error(22095, 400), 'early', 'activity', 'session')).toBe(true);
+    expect(isDefinitiveOnsiteRejection(error(22093, 409), 'early', 'activity', 'session')).toBe(true);
+    expect(isDefinitiveOnsiteRejection(error(22089, 409), 'early', 'activity', 'session')).toBe(true);
+    expect(isDefinitiveOnsiteRejection(error(22088, 409), 'early', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(22093, 500), 'early', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(22093, 409, { path: '/other' }), 'early', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(22093, 409, { data: { code: 100 } }), 'early', 'activity', 'session')).toBe(false);
+  });
   it('同账号同场次并发只允许一次，其他账号/场次独立，确定回执后才释放', async () => {
     const one = await onsiteWriteScope('real', 'secret-user', 'activity', 'session');
     const otherUser = await onsiteWriteScope('real', 'another-user', 'activity', 'session');

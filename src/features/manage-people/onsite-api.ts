@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { useSession } from '@/auth/session';
 import { isResultUnknown } from '@/api/errors';
 import type {
   AppActivityPunchReceiptDto,
@@ -124,13 +125,14 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
 
 /** 考勤责任人查看本场次可操作名单；返回按服务端权限裁剪。 */
 export function useSessionRoster(activityId: string, sessionId: string, enabled: boolean) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
   return useInfiniteList<AppManagedSessionRosterItemDto>(
-    onsiteKeys.roster(activityId, sessionId),
+    [...onsiteKeys.roster(activityId, sessionId), accountId],
     (page) => api.app.AppManagedActivityAttendancesControllerListSessionRoster(activityId, sessionId, {
       page,
       pageSize: LIST_PAGE_SIZE,
     }).then((response) => response.data),
-    enabled,
+    enabled && !!accountId,
   );
 }
 
