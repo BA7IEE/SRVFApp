@@ -5,6 +5,8 @@
 let accessToken: string | null = null;
 let refreshHandler: (() => Promise<boolean>) | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let identityGuard: (() => Promise<void>) | null = null;
+let identityVersion = 0;
 
 export const authBridge = {
   getAccess(): string | null {
@@ -12,6 +14,12 @@ export const authBridge = {
   },
   setAccess(token: string | null): void {
     accessToken = token;
+  },
+  invalidateIdentity(): void {
+    identityVersion += 1;
+  },
+  getIdentityVersion(): number {
+    return identityVersion;
   },
   setRefreshHandler(fn: (() => Promise<boolean>) | null): void {
     refreshHandler = fn;
@@ -22,6 +30,12 @@ export const authBridge = {
   },
   setUnauthorizedHandler(fn: (() => void) | null): void {
     unauthorizedHandler = fn;
+  },
+  setIdentityGuard(fn: (() => Promise<void>) | null): void {
+    identityGuard = fn;
+  },
+  validateIdentity(): Promise<void> {
+    return identityGuard ? identityGuard() : Promise.resolve();
   },
   /** 刷新也失败：通知会话层回到登录页。 */
   notifyUnauthorized(): void {

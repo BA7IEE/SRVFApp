@@ -46,7 +46,7 @@ export const useSettings = create<SettingsState>()(
         set({ theme });
       },
     }),
-    { name: 'srvf.settings', version: 1 },
+    { name: 'srvfapp.settings', version: 1 },
   ),
 );
 

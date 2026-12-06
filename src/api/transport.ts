@@ -60,14 +60,18 @@ export function withSignal<T>(signal: AbortSignal | undefined, run: () => Promis
 
 async function send(request: FetchRequest, init: SendInit, signal?: AbortSignal): Promise<Response> {
   const { baseUrl, sessionMode } = getSettings();
+  await authBridge.validateIdentity();
   const headers = new Headers({ Accept: init.accept });
   const token = authBridge.getAccess();
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (init.contentType) headers.set('Content-Type', init.contentType);
-  // 只有 H5 会话三个动作带 Cookie；业务请求一律只带 Bearer。
-  const cookieAction = sessionMode === 'h5' && /^\/api\/auth\/v1\/h5\//.test(request.path);
+  // 企微授权和回调依靠同源 Cookie 关联发起浏览器，本人绑定提交也需要相同凭证。
+  const cookieAction =
+    (sessionMode === 'h5' && /^\/api\/auth\/v1\/h5\//.test(request.path)) ||
+    /^\/api\/auth\/v1\/(?:login-wecom(?:\/authorize)?|wecom-bind\/authorize)$/.test(request.path) ||
+    (request.path === '/api/app/v1/me/wecom' && request.method === 'PUT');
   try {
-    return await fetch(buildUrl(baseUrl, request.path, request.query), {
+    const response = await fetch(buildUrl(baseUrl, request.path, request.query), {
       method: request.method,
       headers,
       body: init.body,
@@ -76,8 +80,13 @@ async function send(request: FetchRequest, init: SendInit, signal?: AbortSignal)
       redirect: 'error',
       signal,
     });
+    if (token && token !== authBridge.getAccess())
+      throw new ApiError({ code: 40100, status: 401, message: '登录身份已变化，请重新进入' });
+    await authBridge.validateIdentity();
+    return response;
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (error instanceof ApiError) throw error;
     throw new ApiError({
       code: -1,
       status: 0,
@@ -134,10 +143,15 @@ async function sendJson<T>(
   init: SendInit,
   signal?: AbortSignal,
 ): Promise<ApiEnvelope<T>> {
+  const identityVersion = authBridge.getIdentityVersion();
   let read = await readBody(await send(request, init, signal));
   if (read.status === 401 && read.body?.code === 40100 && !NO_REFRESH.test(request.path)) {
     // access 失效：刷新一次后重放；刷新失败由会话层清理并回到登录页。
+    await authBridge.validateIdentity();
+    if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
     if (await authBridge.refresh()) {
+      await authBridge.validateIdentity();
+      if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
       read = await readBody(await send(request, init, signal));
     } else {
       authBridge.notifyUnauthorized();
@@ -169,10 +183,15 @@ const realTransport: Transport = {
   async svg(path: string): Promise<string> {
     const request: FetchRequest = { method: 'POST', path };
     const init: SendInit = { accept: 'image/svg+xml' };
+    const identityVersion = authBridge.getIdentityVersion();
     let response = await send(request, init, pendingSignal ?? undefined);
     if (response.status === 401) {
       const first = await readBody(response);
+      await authBridge.validateIdentity();
+      if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
       if (first.body?.code === 40100 && (await authBridge.refresh())) {
+        await authBridge.validateIdentity();
+        if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
         response = await send(request, init, pendingSignal ?? undefined);
       } else {
         authBridge.notifyUnauthorized();

@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, Server } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
+import { claimWecomAutoLogin, openWecom, safeWecomPath } from './wecom-flow';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
 import { DEMO_PASSWORD, DEMO_SMS_CODE } from '@/mock/demo';
 import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toast } from '@/ui';
@@ -20,11 +21,11 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const status = useSession((state) => state.status);
+  const bootError = useSession((state) => state.bootError);
   const boot = useSession((state) => state.boot);
   const loginWithPassword = useSession((state) => state.loginWithPassword);
   const loginWithSms = useSession((state) => state.loginWithSms);
   const source = useSettings((state) => state.source);
-  const sessionMode = useSettings((state) => state.sessionMode);
 
   const [mode, setMode] = useState<'password' | 'sms'>('password');
   const [username, setUsername] = useState('');
@@ -36,9 +37,9 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
+  const [openingWecom, setOpeningWecom] = useState(false);
 
-  const from = (location.state as { from?: string } | null)?.from ?? '/';
-  const smsAvailable = sessionMode === 'token';
+  const from = safeWecomPath((location.state as { from?: string } | null)?.from);
 
   useEffect(() => {
     void boot();
@@ -84,17 +85,32 @@ export default function LoginPage() {
     });
   };
 
-  const loginWecom = () => {
-    void run(async () => {
+  const loginWecom = useCallback(async () => {
+    setBusy(true);
+    setOpeningWecom(true);
+    setError(null);
+    try {
       const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: from });
-      window.location.assign(data.authorizeUrl);
-    });
-  };
+      if (useSession.getState().status === 'anonymous') openWecom(data.authorizeUrl, 'login', from);
+    } catch (reason) {
+      setError(errorMessage(reason));
+      setOpeningWecom(false);
+      setBusy(false);
+    }
+  }, [from]);
+
+  useEffect(() => {
+    if (status === 'anonymous' && !bootError && claimWecomAutoLogin()) {
+      queueMicrotask(() => {
+        if (useSession.getState().status === 'anonymous') void loginWecom();
+      });
+    }
+  }, [status, bootError, loginWecom]);
 
   return (
     <div className="flex min-h-dvh flex-col px-4 pt-[calc(2.5rem+var(--safe-top))] pb-[calc(1.5rem+var(--safe-bottom))]">
       <div className="mb-7 flex items-center gap-3">
-        <img src="/logo.svg" alt="" width={45} height={56} className="h-14 w-auto shrink-0" />
+        <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" width={45} height={56} className="h-14 w-auto shrink-0" />
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-ink">SRVF 队员端</h1>
           <p className="text-sm text-ink-2">救援志愿服务 · 队员工作台</p>
@@ -132,7 +148,7 @@ export default function LoginPage() {
         <Segmented
           options={[
             { value: 'password', label: '密码登录' },
-            { value: 'sms', label: '短信登录', disabled: !smsAvailable },
+            { value: 'sms', label: '短信登录' },
           ]}
           value={mode}
           onChange={(value) => {
@@ -239,14 +255,9 @@ export default function LoginPage() {
           </form>
         )}
 
-        {!smsAvailable && (
-          <p className="mt-3 text-sm text-ink-2">
-            短信登录只在 Token 会话下可用；H5 Cookie 会话请用密码或企业微信。
-          </p>
-        )}
 
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-hairline pt-4">
-          <Button variant="secondary" block onClick={loginWecom} disabled={busy}>
+          <Button variant="secondary" block onClick={() => void loginWecom()} disabled={busy}>
             企业微信登录
           </Button>
           <Link to="/forgot-password" className="shrink-0 text-sm font-medium text-navy">
@@ -267,6 +278,7 @@ export default function LoginPage() {
         </button>
       </div>
 
+      {openingWecom && <p role="status" className="mt-3 text-sm text-ink-2">正在通过企业微信登录…</p>}
       {status === 'booting' && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-page/80">
           <Spinner size={22} className="text-ink-3" />

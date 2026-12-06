@@ -7,6 +7,8 @@ import { getSettings, useSettings, type SessionMode } from '@/api/settings';
 import type { AppCapabilityResponseDto, AppMeResponseDto } from '@/api/generated/app/types';
 import type { LoginResponseDto } from '@/api/generated/auth/types';
 import { asText } from '@/lib/nullable';
+import { setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
+import { onGenerationChanged, readGeneration, writeGeneration } from './generation';
 
 /**
  * 会话层：登录、续登、退出，以及「我是谁 / 我能做什么」。
@@ -20,7 +22,7 @@ import { asText } from '@/lib/nullable';
 export type SessionStatus = 'booting' | 'anonymous' | 'authenticated';
 
 const TOKEN_STORE_KEY = 'srvf.auth.token';
-const LOCK_NAME = 'srvf.auth';
+const LOCK_NAME = 'srvf:h5:session';
 const CHANNEL_NAME = 'srvf.auth';
 
 interface StoredRefresh {
@@ -93,6 +95,19 @@ let sessionKind: SessionMode = getSettings().sessionMode;
 let refreshInFlight: Promise<boolean> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let booted = false;
+let identityGeneration: string | undefined;
+
+function usesSharedGeneration(): boolean {
+  return getSettings().source === 'real' && sessionKind === 'h5';
+}
+
+async function markGeneration(state: 'active' | 'closed'): Promise<void> {
+  if (state === 'closed') authBridge.invalidateIdentity();
+  if (!usesSharedGeneration()) return;
+  const marker = state + ':' + crypto.randomUUID();
+  await writeGeneration(marker);
+  identityGeneration = state === 'active' ? marker : undefined;
+}
 
 export const useSession = create<SessionState>()(() => ({
   status: 'booting',
@@ -129,6 +144,7 @@ function broadcast(message: AuthMessage): void {
 
 async function withLock<T>(run: () => Promise<T>): Promise<T> {
   const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
+  if (!locks && usesSharedGeneration()) throw new Error('当前浏览器不支持安全的会话同步，请更新浏览器后重试。');
   // Web Locks 的 request 会把回调返回的 Promise 再包一层，这里 await 摊平。
   return locks ? await locks.request(LOCK_NAME, { mode: 'exclusive' }, run) : run();
 }
@@ -141,6 +157,7 @@ function clearTimer(): void {
 }
 
 function clearLocal(): void {
+  authBridge.invalidateIdentity();
   clearTimer();
   authBridge.setAccess(null);
   writeStoredRefresh(null);
@@ -177,8 +194,18 @@ function adoptAccess(token: string, expiresIn: unknown): void {
 async function doRefresh(): Promise<boolean> {
   try {
     if (sessionKind === 'h5') {
+      if (usesSharedGeneration()) {
+        const marker = await readGeneration();
+        if (marker.startsWith('closed:') || (identityGeneration && marker !== identityGeneration)) {
+          clearLocal();
+          toAnonymous();
+          return false;
+        }
+        identityGeneration = marker;
+      }
       const { data } = await api.auth.AuthControllerRefreshH5();
       adoptAccess(data.accessToken, data.expiresIn);
+      if (usesSharedGeneration() && !identityGeneration) await markGeneration('active');
     } else {
       const stored = readStoredRefresh();
       if (!stored) return false;
@@ -232,6 +259,7 @@ async function completeLogin(): Promise<void> {
     throw error;
   }
   broadcast({ type: 'login' });
+  setWecomAutoLoginAllowed(true);
 }
 
 // ───────────────────────── 对外动作 ─────────────────────────
@@ -265,11 +293,14 @@ useSession.setState({
   },
 
   loginWithPassword: async (username, password) => {
+    authBridge.invalidateIdentity();
     await withLock(async () => {
       sessionKind = getSettings().sessionMode;
       if (sessionKind === 'h5') {
+        await markGeneration('closed');
         const { data } = await api.auth.AuthControllerLoginH5({ username, password });
         adoptAccess(data.accessToken, data.expiresIn);
+        await markGeneration('active');
       } else {
         const { data } = await api.auth.AuthControllerLogin({ username, password });
         writeStoredRefresh({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
@@ -280,17 +311,25 @@ useSession.setState({
   },
 
   loginWithSms: async (phone, code) => {
-    // 短信登录只有 JSON 客户端链；H5 会话模式下登录页不提供此入口。
+    authBridge.invalidateIdentity();
+    sessionKind = getSettings().sessionMode;
     await withLock(async () => {
-      sessionKind = 'token';
-      const { data } = await api.auth.AuthControllerLoginBySms({ phone, code });
-      writeStoredRefresh({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
-      adoptAccess(data.accessToken, data.expiresIn);
+      if (sessionKind === 'h5') {
+        await markGeneration('closed');
+        const { data } = await api.auth.AuthControllerLoginH5BySms({ phone, code });
+        adoptAccess(data.accessToken, data.expiresIn);
+        await markGeneration('active');
+      } else {
+        const { data } = await api.auth.AuthControllerLoginBySms({ phone, code });
+        writeStoredRefresh({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
+        adoptAccess(data.accessToken, data.expiresIn);
+      }
     });
     await completeLogin();
   },
 
   loginWithWechat: async (code) => {
+    authBridge.invalidateIdentity();
     const { data } = await withLock(async () => {
       sessionKind = 'token';
       const response = await api.auth.AuthControllerLoginByWechat({ code });
@@ -306,14 +345,20 @@ useSession.setState({
   },
 
   loginWithWecom: async (code, state) => {
+    authBridge.invalidateIdentity();
     const { data } = await withLock(async () => {
       sessionKind = getSettings().sessionMode;
       if (sessionKind === 'h5') {
+        await markGeneration('closed');
         const response = await api.auth.AuthControllerLoginH5ByWecom({ code, state });
+        if (response.data.bindingRequired || !response.data.session)
+          throw new Error('该企业微信尚未绑定，请先用队员账号登录，再在「账号与安全」中绑定。');
         adoptAccess(response.data.session.accessToken, response.data.session.expiresIn);
+        await markGeneration('active');
         return response;
       }
       const response = await api.auth.AuthControllerLoginByWecom({ code, state });
+      if (response.data.bindingRequired || !response.data.session) return response;
       writeStoredRefresh({
         refreshToken: response.data.session.refreshToken,
         refreshExpiresAt: response.data.session.refreshExpiresAt,
@@ -330,6 +375,7 @@ useSession.setState({
   },
 
   adoptSession: async (session) => {
+    authBridge.invalidateIdentity();
     // 绑定接口返回的就是一次完整的 Token 登录：换掉此前的「待绑定」会话。
     await withLock(async () => {
       sessionKind = 'token';
@@ -340,18 +386,27 @@ useSession.setState({
   },
 
   logout: async () => {
+    setWecomAutoLoginAllowed(false);
     const kind = sessionKind;
     const stored = kind === 'token' ? readStoredRefresh() : null;
-    clearLocal();
-    toAnonymous();
-    broadcast({ type: 'logout' });
     try {
-      if (kind === 'h5') await api.auth.AuthControllerLogoutH5();
-      else if (stored) await api.auth.AuthControllerLogout({ refreshToken: stored.refreshToken });
+      await withLock(async () => {
+        if (kind === 'h5') {
+          const marker = usesSharedGeneration() ? await readGeneration() : identityGeneration;
+          if (identityGeneration && marker !== identityGeneration) return;
+          await markGeneration('closed');
+          await api.auth.AuthControllerLogoutH5();
+        } else if (stored) await api.auth.AuthControllerLogout({ refreshToken: stored.refreshToken });
+      });
       return true;
     } catch {
       // 网络错误或 5xx 不代表服务端已退出；本地已退出。
       return false;
+    } finally {
+      clearLocal();
+      identityGeneration = undefined;
+      toAnonymous();
+      broadcast({ type: 'logout' });
     }
   },
 
@@ -369,6 +424,7 @@ useSession.setState({
 
   reset: () => {
     clearLocal();
+    identityGeneration = undefined;
     sessionKind = getSettings().sessionMode;
     toAnonymous();
   },
@@ -384,9 +440,23 @@ authBridge.setUnauthorizedHandler(() => {
 
 // 数据源或会话方式变了：旧登录态作废。
 useSettings.subscribe((state, previous) => {
-  if (state.source !== previous.source || state.sessionMode !== previous.sessionMode) {
+  if (state.source !== previous.source || state.sessionMode !== previous.sessionMode || state.baseUrl !== previous.baseUrl) {
     useSession.getState().reset();
   }
+});
+
+authBridge.setIdentityGuard(async () => {
+  if (!usesSharedGeneration() || !identityGeneration || !authBridge.getAccess()) return;
+  const marker = await readGeneration();
+  if (marker !== identityGeneration) {
+    clearLocal();
+    identityGeneration = undefined;
+    toAnonymous();
+    throw new Error('登录身份已变化，请重新进入。');
+  }
+});
+onGenerationChanged(() => {
+  void authBridge.validateIdentity().catch(() => undefined);
 });
 
 // 跨标签：别处登录 → 本标签尝试恢复；别处退出 → 本标签同步退出。

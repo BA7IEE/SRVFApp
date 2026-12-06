@@ -1,5 +1,6 @@
-import { createBrowserRouter, type RouteObject } from 'react-router-dom';
+import { createBrowserRouter, createHashRouter, type RouteObject } from 'react-router-dom';
 import { AppLayout, BootScreen, NotFoundPage, RequireAuth } from './AppLayout';
+import { captureWecomReturn } from '@/features/auth/wecom-flow';
 
 /**
  * 路由表（唯一处）。页面按路由懒加载；各 feature 只负责导出 default 页面组件，不改这里。
@@ -101,4 +102,7 @@ export const routes: RouteObject[] = [
   { path: '*', element: <NotFoundPage /> },
 ];
 
-export const router = createBrowserRouter(routes, { basename: import.meta.env.BASE_URL });
+captureWecomReturn();
+export const router = import.meta.env.VITE_HASH_ROUTER === 'true'
+  ? createHashRouter(routes)
+  : createBrowserRouter(routes, { basename: import.meta.env.BASE_URL });

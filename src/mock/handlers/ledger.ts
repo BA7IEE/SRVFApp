@@ -126,8 +126,14 @@ export const ledgerRoutes: RouteDef[] = [
     const member = requireMember(ctx);
     rebuildLedger(ctx.db);
     const activityId = qStr(ctx.query, 'activityId');
+    const entryKey = qStr(ctx.query, 'entryKey');
     const entries = ctx.db.ledger
-      .filter((entry) => entry.memberId === member.id && (!activityId || entry.activityId === activityId))
+      .filter(
+        (entry) =>
+          entry.memberId === member.id &&
+          (!activityId || entry.activityId === activityId) &&
+          (!entryKey || entry.entryKey === entryKey),
+      )
       .sort(
         (left, right) =>
           left.ledgerDate.localeCompare(right.ledgerDate) ||
@@ -146,6 +152,7 @@ export const ledgerRoutes: RouteDef[] = [
         recognizedPointsDelta: entry.recognizedPointsDelta,
         creditedPointsDelta: entry.creditedPointsDelta,
         cappedOutPointsDelta: entry.cappedOutPointsDelta,
+        ...(entryKey ? { attendanceSegments: [] } : {}),
       }));
     return pageOf(entries, ctx.query);
   }),

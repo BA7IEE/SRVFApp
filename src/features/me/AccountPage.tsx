@@ -10,6 +10,7 @@ import { asText } from '@/lib/nullable';
 import { fmtDateTime } from '@/lib/format';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
 import { DEMO_SMS_CODE } from '@/mock/demo';
+import { openWecom, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
 import {
   Avatar,
   Button,
@@ -36,8 +37,6 @@ import {
   useMyAvatar,
   useMyWechat,
   useMyWecom,
-  WECOM_INTENT_BIND_SELF,
-  WECOM_INTENT_KEY,
 } from './api';
 
 type StepUpAction = 'PHONE_BIND' | 'WECHAT_BIND' | 'WECOM_BIND';
@@ -303,18 +302,28 @@ function WecomBindSheet({
   const [token, setToken] = useState<string | null>(null);
 
   const bind = useAppMutation({
-    mutationFn: async () =>
-      (
+    mutationFn: async () => {
+      const result = (
         await api.app.AppMeControllerBindMyWecom({
           code: pending?.code ?? '',
           state: pending?.state ?? '',
           stepUpToken: token ?? '',
         })
-      ).data,
+      ).data;
+      const status = await api.app.AppMeControllerGetMyWecom();
+      if (!status.data.bound) throw new Error('绑定结果暂无法确认，请在账号与安全中重新查看。');
+      return result;
+    },
     successMessage: '企业微信已绑定',
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: meKeys.wecom });
       onClose();
+      if (useSettings.getState().sessionMode === 'h5') {
+        const { useSession } = await import('@/auth/session');
+        await useSession.getState().logout();
+        setWecomAutoLoginAllowed(true);
+        window.location.assign(import.meta.env.BASE_URL + (import.meta.env.VITE_HASH_ROUTER === 'true' ? '#/login' : 'login'));
+      }
     },
   });
 
@@ -532,12 +541,7 @@ export default function AccountPage() {
     mutationFn: async () =>
       (await api.auth.AuthControllerAuthorizeWecomBindSelf({ returnPath: '/me/account' })).data,
     onSuccess: (data) => {
-      try {
-        sessionStorage.setItem(WECOM_INTENT_KEY, WECOM_INTENT_BIND_SELF);
-      } catch {
-        /* 存储不可用：回调页会按登录处理 */
-      }
-      window.location.assign(data.authorizeUrl);
+      openWecom(data.authorizeUrl, 'bind-self', '/me/account');
     },
   });
 

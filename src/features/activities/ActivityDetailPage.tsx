@@ -219,7 +219,7 @@ export default function ActivityDetailPage() {
   const deadline = asText(activity.registrationDeadline);
   const gender = activity.genderRequirementCode;
   const registrationMode = asText(activity.registrationMode);
-  const canScan = activity.phase === 'ongoing' && myStatus === 'pass';
+  const canScan = myStatus === 'pass';
   const canRegister = activity.publicRegistrationOpen && (!myStatus || REAPPLY_STATUSES.includes(myStatus));
   const registerLabel =
     myStatus === 'pending' || myStatus === 'waitlisted' ? '修改报名' : myStatus ? '重新报名' : '报名';

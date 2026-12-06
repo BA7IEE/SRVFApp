@@ -6,7 +6,7 @@ import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { WECOM_INTENT_BIND, WECOM_INTENT_KEY } from '@/features/me/api';
+import { openWecom } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
 
 type BindMode = 'wecom' | 'wechat';
@@ -65,12 +65,7 @@ export default function BindPage() {
   const authorize = () => {
     void run(async () => {
       const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: '/auth/bind' });
-      try {
-        sessionStorage.setItem(WECOM_INTENT_KEY, WECOM_INTENT_BIND);
-      } catch {
-        /* 存储不可用：回调页会按登录处理 */
-      }
-      window.location.assign(data.authorizeUrl);
+      openWecom(data.authorizeUrl, 'bind', routeState?.returnPath);
     });
   };
 

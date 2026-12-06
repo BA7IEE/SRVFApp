@@ -16,6 +16,7 @@ import {
   toneOf,
 } from '@/lib/labels';
 import { asNumber } from '@/lib/nullable';
+import { useActivityDetail } from '@/features/activities/api';
 import {
   Button,
   ButtonLink,
@@ -25,6 +26,7 @@ import {
   Field,
   HeroFigure,
   Input,
+  KeyValue,
   List,
   LoadMore,
   PageHeader,
@@ -38,7 +40,13 @@ import {
   StatusBadge,
   type BarSegment,
 } from '@/ui';
-import { useActivityTitles, useLedgerEntries, useParticipationSummary, useTimeProof } from './api';
+import {
+  useActivityTitles,
+  useLedgerEntries,
+  useLedgerEntry,
+  useParticipationSummary,
+  useTimeProof,
+} from './api';
 
 const ENTRY_TYPES = [
   'service_credit',
@@ -134,11 +142,23 @@ function CategoryComposition({ proof }: { proof: AppParticipationTimeProofRespon
   );
 }
 
-function EntryRow({ entry, title }: { entry: AppParticipationLedgerEntryDto; title: string }) {
+function EntryRow({
+  entry,
+  title,
+  onOpen,
+}: {
+  entry: AppParticipationLedgerEntryDto;
+  title: string;
+  onOpen: () => void;
+}) {
   const negative = entry.serviceHoursDelta < 0 || entry.creditedPointsDelta < 0;
   const amountClass = cn('text-md font-semibold', negative ? 'text-danger-ink' : 'text-ink');
   return (
-    <div className="flex items-center gap-3 px-4 py-3.5">
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex min-h-11 w-full items-center gap-3 px-4 py-3.5 text-left active:bg-surface-2"
+    >
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge tone={toneOf(LEDGER_ENTRY_TYPE, entry.entryTypeCode)}>
@@ -161,7 +181,91 @@ function EntryRow({ entry, title }: { entry: AppParticipationLedgerEntryDto; tit
           <div className={amountClass}>{signed(entry.creditedPointsDelta)} 分</div>
         )}
       </div>
-    </div>
+      <ChevronRight size={18} className="shrink-0 text-ink-3" aria-hidden />
+    </button>
+  );
+}
+
+function elapsedTime(start: string, end: string): string {
+  const seconds = Math.floor((Date.parse(end) - Date.parse(start)) / 1000);
+  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+
+function EntryDetail({
+  entry,
+  title,
+  onClose,
+}: {
+  entry: AppParticipationLedgerEntryDto;
+  title: string;
+  onClose: () => void;
+}) {
+  const detail = useLedgerEntry(entry.activityId, entry.entryKey);
+  const activity = useActivityDetail(entry.activityId);
+  const current = detail.data;
+  const session = activity.data?.sessions.find((item) => item.id === entry.sessionId);
+  const segments = current?.attendanceSegments ?? [];
+
+  return (
+    <Sheet open onClose={onClose} title="参与记录详情">
+      {detail.isPending ? (
+        <SkeletonList rows={4} />
+      ) : detail.isError ? (
+        <ErrorState title="参与记录加载失败" error={detail.error} onRetry={() => void detail.refetch()} />
+      ) : current ? (
+        <div className="space-y-4">
+          <KeyValue
+            items={[
+              { label: '活动', value: activity.data?.title ?? title },
+              { label: '场次', value: session?.name ?? '暂不可用' },
+              { label: '记账日', value: current.ledgerDate },
+              { label: '类型', value: labelOf(LEDGER_ENTRY_TYPE, current.entryTypeCode) },
+              ...(current.entryTypeCode.startsWith('service_')
+                ? [{ label: '正式时长', value: `${fmtDecimal(current.serviceHoursDelta)} 小时` }]
+                : [{ label: '贡献分', value: `${fmtDecimal(current.creditedPointsDelta)} 分` }]),
+            ]}
+          />
+          {current.entryTypeCode === 'service_credit' && (
+            <div>
+              <h3 className="text-md font-semibold text-ink">出勤时间</h3>
+              {segments.length ? (
+                <>
+                  {segments.map((segment, index) => (
+                    <KeyValue
+                      key={index}
+                      items={[
+                        {
+                          label: segment.closeKind === 'adjusted' ? '结算开始时间' : '签到时间',
+                          value: bj(segment.checkInAt).format('YYYY-MM-DD HH:mm:ss'),
+                        },
+                        {
+                          label:
+                            segment.closeKind === 'adjusted'
+                              ? '结算结束时间'
+                              : segment.closeKind === 'early_departure_close'
+                                ? '提前结束'
+                                : '签退时间',
+                          value: bj(segment.checkOutAt).format('YYYY-MM-DD HH:mm:ss'),
+                        },
+                        { label: '出勤间隔', value: elapsedTime(segment.checkInAt, segment.checkOutAt) },
+                      ]}
+                    />
+                  ))}
+                  <p className="mt-2 text-sm text-ink-2">正式时长以结算结果为准，跨日出勤按记账日入账。</p>
+                </>
+              ) : (
+                <p className="mt-2 text-sm text-ink-2">这笔工时暂无可核对的签到、签退时间。</p>
+              )}
+            </div>
+          )}
+          {activity.data && (
+            <ButtonLink to={`/activities/${entry.activityId}`} variant="secondary" block>
+              查看活动详情
+            </ButtonLink>
+          )}
+        </div>
+      ) : null}
+    </Sheet>
   );
 }
 
@@ -252,6 +356,7 @@ export default function LedgerPage() {
 
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [selected, setSelected] = useState<AppParticipationLedgerEntryDto>();
   const filtering = filters.type !== '' || filters.from !== '' || filters.to !== '';
   const activeCount = [filters.type, filters.from, filters.to].filter(Boolean).length;
 
@@ -426,7 +531,8 @@ export default function LedgerPage() {
                       <EntryRow
                         key={entry.entryKey}
                         entry={entry}
-                        title={titleOf.get(entry.activityId) ?? `活动 ${entry.activityId}`}
+                        title={titleOf.get(entry.activityId) ?? '活动名称暂不可用'}
+                        onOpen={() => setSelected(entry)}
                       />
                     ))}
                   </List>
@@ -459,6 +565,13 @@ export default function LedgerPage() {
 
       {filterOpen && (
         <FilterSheet filters={filters} onApply={setFilters} onClose={() => setFilterOpen(false)} />
+      )}
+      {selected && (
+        <EntryDetail
+          entry={selected}
+          title={titleOf.get(selected.activityId) ?? '活动名称暂不可用'}
+          onClose={() => setSelected(undefined)}
+        />
       )}
     </div>
   );
