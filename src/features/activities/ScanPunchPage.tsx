@@ -31,6 +31,7 @@ import { activityKeys, useActivityDetail, usePunch, usePunchState } from './api'
 import { readDemoPosition, readDemoQrToken } from './demo-qr';
 import { PunchReceiptCard } from './components/PunchReceiptCard';
 import { describePunchError, type PunchErrorInfo } from './components/punch-errors';
+import { activityListReturnPath } from './navigation';
 
 interface ProbeResult {
   pending: boolean;
@@ -314,14 +315,10 @@ function PunchPanel({
 
 export default function ScanPunchPage() {
   const { activityId = '' } = useParams();
-  const location = useLocation();
   const navigate = useNavigate();
+  const location = useLocation();
   const returnToActivity = () => {
-    if ((location.state as { scanFromActivityDetail?: string } | null)?.scanFromActivityDetail === activityId) {
-      navigate(-1);
-    } else {
-      navigate(`/activities/${activityId}`, { replace: true });
-    }
+    navigate(`/activities/${activityId}`, { replace: true, state: { activityListReturnTo: activityListReturnPath(location.state) } });
   };
   const source = useSettings((settings) => settings.source);
   const queryClient = useQueryClient();

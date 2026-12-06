@@ -153,7 +153,7 @@ export default function TimeProofPage() {
 
   return (
     <div className="space-y-6">
-      <TopBar title="时长证明" back />
+      <TopBar title="时长证明" back="/ledger" />
 
       <div className="px-4">
         <Card>

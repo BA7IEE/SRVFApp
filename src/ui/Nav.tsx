@@ -18,7 +18,7 @@ export function TopBar({ title, subtitle, back, actions, className }: TopBarProp
   const navigate = useNavigate();
   const onBack = () => {
     if (typeof back === 'function') back();
-    else if (typeof back === 'string') navigate(back);
+    else if (typeof back === 'string') navigate(back, { replace: true });
     else navigate(-1);
   };
   return (

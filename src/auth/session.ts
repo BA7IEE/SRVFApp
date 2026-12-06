@@ -40,7 +40,9 @@ interface SessionState {
   loginAt: string | null;
   /** 启动时遇到的网络错误（可选提示）。 */
   bootError: string | null;
+  bootRetryable: boolean;
   boot: () => Promise<void>;
+  retryBoot: () => Promise<void>;
   reloadIdentity: () => Promise<void>;
   loginWithPassword: (username: string, password: string) => Promise<void>;
   loginWithSms: (phone: string, code: string) => Promise<void>;
@@ -117,7 +119,9 @@ export const useSession = create<SessionState>()(() => ({
   expiresAt: null,
   loginAt: null,
   bootError: null,
+  bootRetryable: false,
   boot: async () => undefined,
+  retryBoot: async () => undefined,
   reloadIdentity: async () => undefined,
   loginWithPassword: async () => undefined,
   loginWithSms: async () => undefined,
@@ -157,14 +161,18 @@ function clearTimer(): void {
   refreshTimer = null;
 }
 
-function clearLocal(): void {
+function clearAccessOnly(): void {
   authBridge.invalidateIdentity();
   clearTimer();
   authBridge.setAccess(null);
+}
+
+function clearLocal(): void {
+  clearAccessOnly();
   writeStoredRefresh(null);
 }
 
-function toAnonymous(bootError: string | null = null): void {
+function toAnonymous(bootError: string | null = null, bootRetryable = false): void {
   useSession.setState({
     status: 'anonymous',
     me: null,
@@ -172,6 +180,7 @@ function toAnonymous(bootError: string | null = null): void {
     expiresAt: null,
     loginAt: null,
     bootError,
+    bootRetryable,
   });
   queryClient.clear();
 }
@@ -189,6 +198,12 @@ function adoptAccess(token: string, expiresIn: unknown): void {
     // 续登凭证可能已经轮换；未知结果不能自动重试旧凭证。
     void refreshSession().catch(() => undefined);
   }, delay);
+}
+
+function isKnownRefreshThrottle(error: unknown): boolean {
+  return isApiError(error) && error.status === 429 && error.code === 42900 &&
+    typeof error.data === 'object' && error.data !== null &&
+    'code' in error.data && error.data.code === 42900;
 }
 
 async function doRefresh(): Promise<boolean> {
@@ -221,6 +236,9 @@ async function doRefresh(): Promise<boolean> {
     }
     return true;
   } catch (error) {
+    // The backend throttle rejects before the refresh handler; it cannot have rotated the cookie.
+    // Only trust the explicit business response, not an arbitrary gateway 429 body.
+    if (isKnownRefreshThrottle(error)) throw error;
     if (attempted) {
       // 响应丢失或格式异常时，不知道服务端是否已经轮换；同步关闭旧版和新版的会话代次。
       refreshForbidden = true;
@@ -266,6 +284,7 @@ async function loadIdentity(loginAt: string | null): Promise<void> {
     capabilities: capabilities.data,
     loginAt,
     bootError: null,
+    bootRetryable: false,
   });
 }
 
@@ -287,7 +306,7 @@ useSession.setState({
   boot: async () => {
     if (booted) return;
     booted = true;
-    useSession.setState({ status: 'booting', bootError: null });
+    useSession.setState({ status: 'booting', bootError: null, bootRetryable: false });
     sessionKind = getSettings().sessionMode;
     try {
       if (sessionKind === 'token' && !readStoredRefresh()) {
@@ -301,9 +320,17 @@ useSession.setState({
       }
       await loadIdentity(null);
     } catch (error) {
-      clearLocal();
-      toAnonymous(errorMessage(error));
+      const retryable = isKnownRefreshThrottle(error);
+      if (retryable) clearAccessOnly();
+      else clearLocal();
+      toAnonymous(errorMessage(error), retryable);
     }
+  },
+
+  retryBoot: async () => {
+    if (!useSession.getState().bootRetryable) return;
+    booted = false;
+    await useSession.getState().boot();
   },
 
   reloadIdentity: async () => {

@@ -65,7 +65,7 @@ export default function ContentsPage() {
 
   return (
     <div className="space-y-5">
-      <TopBar title="内容" back />
+      <TopBar title="内容" back="/me" />
 
       <div className="space-y-3 px-4">
         <div className="relative">

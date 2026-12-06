@@ -56,7 +56,7 @@ export default function NotificationDetailPage() {
 
   return (
     <div className="space-y-5">
-      <TopBar title="通知详情" back />
+      <TopBar title="通知详情" back="/notifications" />
 
       <div className="px-4">
         {detail.isPending ? (
@@ -74,7 +74,7 @@ export default function NotificationDetailPage() {
                 title="通知不存在或已不可见"
                 description="它可能已被撤回，或不属于你。"
                 action={
-                  <Button variant="secondary" size="sm" onClick={() => navigate('/notifications')}>
+                  <Button variant="secondary" size="sm" onClick={() => navigate('/notifications', { replace: true })}>
                     返回通知列表
                   </Button>
                 }

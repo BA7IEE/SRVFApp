@@ -22,7 +22,9 @@ export default function LoginPage() {
   const location = useLocation();
   const status = useSession((state) => state.status);
   const bootError = useSession((state) => state.bootError);
+  const bootRetryable = useSession((state) => state.bootRetryable);
   const boot = useSession((state) => state.boot);
+  const retryBoot = useSession((state) => state.retryBoot);
   const loginWithPassword = useSession((state) => state.loginWithPassword);
   const loginWithSms = useSession((state) => state.loginWithSms);
   const source = useSettings((state) => state.source);
@@ -145,6 +147,19 @@ export default function LoginPage() {
       )}
 
       <Card>
+        {bootError && (
+          <div role="alert" className="mb-4 rounded-control bg-warn-tint p-3 text-sm text-warn-ink">
+            <p>{bootError}</p>
+            {bootRetryable && (
+              <>
+                <p className="mt-1">请稍等片刻，再点击“恢复登录”。</p>
+                <Button variant="secondary" size="sm" className="mt-2" onClick={() => void retryBoot()}>
+                  恢复登录
+                </Button>
+              </>
+            )}
+          </div>
+        )}
         <Segmented
           options={[
             { value: 'password', label: '密码登录' },

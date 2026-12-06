@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createHashRouter, Link, RouterProvider } from 'react-router-dom';
 import ActivityDetailPage from '@/features/activities/ActivityDetailPage';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
@@ -79,6 +79,7 @@ function mount(start: string) {
   window.history.replaceState(null, '', '/#' + start);
   router = createHashRouter([
     { path: '/', element: <Link to="/activities/test">进入活动详情</Link> },
+    { path: '/activities', element: <><h1>活动列表</h1><Link to="/activities/test" state={{ activityListReturnTo: '/activities?tab=mine&q=test' }}>筛选结果</Link></> },
     { path: '/activities/:activityId', element: <ActivityDetailPage /> },
     { path: '/activities/:activityId/scan', element: <ScanPunchPage /> },
   ]);
@@ -86,7 +87,7 @@ function mount(start: string) {
 }
 
 describe('考勤页面返回', () => {
-  it('从首页经活动详情进入已签到考勤后，两次返回回到首页，不重复打卡', async () => {
+  it('从首页经活动详情进入考勤后，两次返回活动列表，不重复打卡', async () => {
     mount('/');
     fireEvent.click(screen.getByRole('link', { name: '进入活动详情' }));
     await screen.findByRole('heading', { name: '活动详情' });
@@ -95,8 +96,8 @@ describe('考勤页面返回', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
     await screen.findByRole('heading', { name: '活动详情' });
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
-    await waitFor(() => expect(screen.getByRole('link', { name: '进入活动详情' })).toBeInTheDocument());
-    expect(window.location.hash).toBe('#/');
+    await screen.findByRole('heading', { name: '活动列表' });
+    expect(window.location.hash).toBe('#/activities');
     expect(state.mutate).not.toHaveBeenCalled();
   });
 
@@ -119,8 +120,8 @@ describe('考勤页面返回', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回活动详情' }));
     await screen.findByRole('heading', { name: '活动详情' });
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
-    await waitFor(() => expect(screen.getByRole('link', { name: '进入活动详情' })).toBeInTheDocument());
-    expect(window.location.hash).toBe('#/');
+    await screen.findByRole('heading', { name: '活动列表' });
+    expect(window.location.hash).toBe('#/activities');
     expect(state.mutate).not.toHaveBeenCalled();
   });
 
@@ -131,6 +132,81 @@ describe('考勤页面返回', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回活动详情' }));
     await screen.findByRole('heading', { name: '活动详情' });
     expect(window.location.hash).toBe('#/activities/test');
+    expect(state.mutate).not.toHaveBeenCalled();
+  });
+
+  it('旧版留下扫码与详情交替历史时，页面返回仍到活动列表', async () => {
+    mount('/');
+    fireEvent.click(screen.getByRole('link', { name: '进入活动详情' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('link', { name: '扫码签到' }));
+    await screen.findByRole('heading', { name: '扫码签到' });
+    await router!.navigate('/activities/test'); // 模拟旧版本曾把详情压到扫码页之后
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('link', { name: '扫码签到' }));
+    await screen.findByRole('heading', { name: '扫码签到' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动列表' });
+    expect(state.mutate).not.toHaveBeenCalled();
+  });
+
+  it('浏览器原生后退从扫码回详情，页面返回仍到活动列表', async () => {
+    mount('/');
+    fireEvent.click(screen.getByRole('link', { name: '进入活动详情' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('link', { name: '扫码签到' }));
+    await screen.findByRole('heading', { name: '扫码签到' });
+    window.history.back();
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动列表' });
+    expect(state.mutate).not.toHaveBeenCalled();
+  });
+
+  it('从筛选结果经详情和扫码返回，保留筛选参数', async () => {
+    mount('/activities?tab=mine&q=test');
+    fireEvent.click(screen.getByRole('link', { name: '筛选结果' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('link', { name: '扫码签到' }));
+    await screen.findByRole('heading', { name: '扫码签到' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动列表' });
+    expect(window.location.hash).toBe('#/activities?tab=mine&q=test');
+    expect(state.mutate).not.toHaveBeenCalled();
+  });
+
+  it('返回列表后原生后退可能回到旧详情，页面返回依然有效', async () => {
+    mount('/');
+    fireEvent.click(screen.getByRole('link', { name: '进入活动详情' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('link', { name: '扫码签到' }));
+    await screen.findByRole('heading', { name: '扫码签到' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动列表' });
+    window.history.back();
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动列表' });
+    expect(state.mutate).not.toHaveBeenCalled();
+  });
+
+  it('扫码页重新载入后仍能返回详情并去活动列表', async () => {
+    mount('/activities/test/scan');
+    await screen.findByRole('heading', { name: '扫码签到' });
+    cleanup();
+    router?.dispose();
+    mount('/activities/test/scan');
+    await screen.findByRole('heading', { name: '扫码签到' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动详情' });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await screen.findByRole('heading', { name: '活动列表' });
     expect(state.mutate).not.toHaveBeenCalled();
   });
 });

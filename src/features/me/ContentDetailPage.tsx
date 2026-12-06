@@ -113,7 +113,7 @@ export default function ContentDetailPage() {
 
   return (
     <div className="space-y-5">
-      <TopBar title="内容详情" back />
+      <TopBar title="内容详情" back="/contents" />
 
       <div className="px-4">
         {detail.isPending ? (
@@ -131,7 +131,7 @@ export default function ContentDetailPage() {
                 title="内容不存在或已不可见"
                 description="它可能已下线，或可见范围不包含你。"
                 action={
-                  <Button variant="secondary" size="sm" onClick={() => navigate('/contents')}>
+                  <Button variant="secondary" size="sm" onClick={() => navigate('/contents', { replace: true })}>
                     返回内容列表
                   </Button>
                 }

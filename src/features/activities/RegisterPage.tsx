@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type {
   AppActivityDetailDto,
@@ -65,6 +65,7 @@ function RegisterForm({
   invitation: AppActivityDetailInvitationDto | undefined;
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const positions = useActivityPositions(activityId);
   const insurance = useRegistrationInsurance(activityId, activity.requiresInsurance);
   const submit = useSubmitRegistration(activityId);
@@ -239,7 +240,7 @@ function RegisterForm({
               {!insurance.data.eligible && (
                 <>
                   <p className="mt-1">没有找到覆盖活动日期的已审核保险，补充后才能报名。</p>
-                  <ButtonLink to="/my/insurances" variant="ghost" size="sm" className="mt-1 -ml-3">
+                  <ButtonLink to="/my/insurances" state={{ returnTo: location.pathname + location.search }} variant="ghost" size="sm" className="mt-1 -ml-3">
                     去我的保险
                   </ButtonLink>
                 </>
