@@ -12,15 +12,15 @@ import { Button, ButtonLink, Spinner, TabBar } from '@/ui';
 /** 一级页：显示底部导航。 */
 const TAB_ROOTS = ['/', '/activities', '/ledger', '/manage', '/me'];
 
-export function useUnreadCount(): number {
+export function useUnreadCount(): number | undefined {
   const status = useSessionStatus();
-  const { data } = useQuery({
+  const { data, isSuccess, fetchStatus } = useQuery({
     queryKey: qk.unreadCount,
     queryFn: async () => (await api.app.NotificationAppControllerUnreadCount()).data.unreadCount,
     enabled: status === 'authenticated',
     staleTime: 30_000,
   });
-  return data ?? 0;
+  return status === 'authenticated' && isSuccess && fetchStatus === 'idle' ? data : undefined;
 }
 
 export function BootScreen() {
@@ -75,7 +75,7 @@ export function RequireAuth() {
 
   if (status === 'booting') return <BootScreen />;
   if (status === 'anonymous') {
-    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
   }
   if (me && !me.canUseApp && location.pathname !== '/me/settings') return <AccessDenied />;
   return <Outlet />;

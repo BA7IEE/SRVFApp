@@ -1,0 +1,76 @@
+import { webcrypto } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/errors';
+import { hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
+
+beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
+  const queue = new Map<string, Promise<unknown>>();
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    request: (name: string, _options: unknown, callback: () => unknown) => {
+      const prior = queue.get(name) ?? Promise.resolve();
+      const current = prior.then(callback, callback);
+      queue.set(name, current);
+      return current;
+    },
+  } });
+  localStorage.clear();
+});
+afterEach(() => { localStorage.clear(); Reflect.deleteProperty(navigator, 'locks'); vi.unstubAllGlobals(); });
+
+describe('现场写入未确认保护', () => {
+  it('回执解锁必须核对原记录类型和摘要，持锁时账号或页面变化则保留', async () => {
+    const scope = await onsiteWriteScope('real', 'operator', 'activity', 'session');
+    await reserveOnsiteWrite(scope, 'bulk', 'same-key', {});
+    const record = readOnsitePendingWrite(scope)!;
+    await expect(releaseOnsiteWrite(scope, 'same-key', { kind: 'proxy', payloadDigest: record.payloadDigest, stillCurrent: () => true })).rejects.toThrow();
+    await expect(releaseOnsiteWrite(scope, 'same-key', { kind: 'bulk', payloadDigest: '0'.repeat(64), stillCurrent: () => true })).rejects.toThrow();
+    expect(await releaseOnsiteWrite(scope, 'same-key', { kind: 'bulk', payloadDigest: record.payloadDigest, stillCurrent: () => false })).toBe(false);
+    expect(hasOnsitePendingWrite(scope)).toBe(true);
+    expect(await releaseOnsiteWrite(scope, 'same-key', { kind: 'bulk', payloadDigest: record.payloadDigest, stillCurrent: () => true })).toBe(true);
+    expect(hasOnsitePendingWrite(scope)).toBe(false);
+  });
+  it('仅明确可证明未提交的对应接口业务拒绝可释放，其他结果保持待查', () => {
+    const path = '/api/app/v1/my/managed-activities/activity/onsite/sessions/session/proxy-punch';
+    const error = (code: number, status: number, extra: object = {}) => new ApiError({ code, status, message: 'test', method: 'POST', path, data: { code }, ...extra });
+    expect(isDefinitiveOnsiteRejection(error(22090, 400), 'proxy', 'activity', 'session')).toBe(true);
+    expect(isDefinitiveOnsiteRejection(error(22089, 409), 'proxy', 'activity', 'session')).toBe(true);
+    expect(isDefinitiveOnsiteRejection(error(22088, 409), 'proxy', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(22090, 400, { path: '/other' }), 'proxy', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(22090, 400, { data: { code: 123 } }), 'proxy', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(22090, 500), 'proxy', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(-1, 0), 'proxy', 'activity', 'session')).toBe(false);
+    expect(isDefinitiveOnsiteRejection(error(22090, 400), 'bulk', 'activity', 'session')).toBe(false);
+  });
+  it('同账号同场次并发只允许一次，其他账号/场次独立，确定回执后才释放', async () => {
+    const one = await onsiteWriteScope('real', 'secret-user', 'activity', 'session');
+    const otherUser = await onsiteWriteScope('real', 'another-user', 'activity', 'session');
+    const otherSession = await onsiteWriteScope('real', 'secret-user', 'activity', 'other-session');
+    const payload = { target: 'member-opaque', reason: 'private reason', location: { latitude: 22.5, longitude: 114.1 } };
+    const outcomes = await Promise.all([
+      reserveOnsiteWrite(one, 'proxy', 'first-key', payload),
+      reserveOnsiteWrite(one, 'proxy', 'second-key', payload),
+    ]);
+    expect(outcomes.filter(Boolean)).toHaveLength(1);
+    expect(hasOnsitePendingWrite(one)).toBe(true);
+    expect(hasOnsitePendingWrite(otherUser)).toBe(false);
+    expect(hasOnsitePendingWrite(otherSession)).toBe(false);
+    const key = onsiteWriteStorageKey(one);
+    const stored = localStorage.getItem(key)!;
+    expect(key + stored).not.toMatch(/secret-user|activity|session|member-opaque|private reason|22\.5|114\.1/);
+    const winningKey = outcomes[0] ? 'first-key' : 'second-key';
+    const losingKey = outcomes[0] ? 'second-key' : 'first-key';
+    await expect(releaseOnsiteWrite(one, losingKey)).rejects.toThrow();
+    expect(hasOnsitePendingWrite(one)).toBe(true);
+    await releaseOnsiteWrite(one, winningKey);
+    expect(hasOnsitePendingWrite(one)).toBe(false);
+    expect(await reserveOnsiteWrite(one, 'proxy', 'third-key', payload)).toBe(true);
+  });
+
+  it('存储或同步能力不可用时不允许发送前预留', async () => {
+    const scope = await onsiteWriteScope('real', 'operator', 'activity', 'session');
+    Reflect.deleteProperty(navigator, 'locks');
+    await expect(reserveOnsiteWrite(scope, 'proxy', 'key', {})).rejects.toThrow();
+    expect(hasOnsitePendingWrite(scope)).toBe(false);
+  });
+});

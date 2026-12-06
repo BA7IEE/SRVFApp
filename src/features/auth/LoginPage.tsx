@@ -5,7 +5,7 @@ import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
 import { lockRuntimeSettings, useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
-import { claimWecomAutoLogin, openWecom, safeWecomPath } from './wecom-flow';
+import { claimWecomAutoLogin, openWecom, safeWecomPath, wecomServerReturnPath } from './wecom-flow';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
 import { DEMO_PASSWORD, DEMO_SMS_CODE } from '@/mock/demo';
 import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toast } from '@/ui';
@@ -92,7 +92,7 @@ export default function LoginPage() {
     setOpeningWecom(true);
     setError(null);
     try {
-      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: from });
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: wecomServerReturnPath(from) });
       if (useSession.getState().status === 'anonymous') openWecom(data.authorizeUrl, 'login', from);
     } catch (reason) {
       setError(errorMessage(reason));
@@ -275,7 +275,7 @@ export default function LoginPage() {
           <Button variant="secondary" block onClick={() => void loginWecom()} disabled={busy}>
             企业微信登录
           </Button>
-          <Link to="/forgot-password" className="shrink-0 text-sm font-medium text-navy">
+          <Link to="/forgot-password" state={{ from }} className="shrink-0 text-sm font-medium text-navy">
             忘记密码
           </Link>
         </div>

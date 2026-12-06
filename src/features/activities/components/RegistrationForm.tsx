@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FileText, X } from 'lucide-react';
 import type {
   AppActivityRegistrationAnswerCommandDto,
@@ -150,6 +150,13 @@ function FileField({
   const upload = useUploadRegistrationFile(activityId);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const file = isFileAnswer(value) ? value : null;
 
   const pick = async (candidate: File) => {
@@ -165,6 +172,7 @@ function FileField({
     setFailure(null);
     try {
       let session = await create.mutateAsync();
+      if (!mounted.current) return;
       let attachment: AppRegistrationUploadAttachmentDto;
       try {
         attachment = await upload.mutateAsync({
@@ -175,18 +183,25 @@ function FileField({
       } catch (uploadError) {
         // 会话失效（13001）：换一个新会话再传一次；其他错误原样抛出。
         if (!isApiError(uploadError) || uploadError.code !== 13001) throw uploadError;
+        if (!mounted.current) return;
         session = await create.mutateAsync();
+        if (!mounted.current) return;
         attachment = await upload.mutateAsync({
           sessionId: session.id,
           token: session.token,
           file: candidate,
         });
       }
-      onChange({ uploadSessionId: session.id, originalName: attachment.originalName, size: attachment.size });
+      if (mounted.current)
+        onChange({
+          uploadSessionId: session.id,
+          originalName: attachment.originalName,
+          size: attachment.size,
+        });
     } catch (uploadError) {
-      setFailure(errorMessage(uploadError));
+      if (mounted.current) setFailure(errorMessage(uploadError));
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
 

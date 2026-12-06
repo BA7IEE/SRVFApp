@@ -5,6 +5,7 @@ type WecomReturn = { intent: WecomIntent; code: string; state: string; returnTo:
 
 const intentKey = 'srvf.app.wecom.intent';
 const autoLoginKey = 'srvf.app.wecom.skip-auto-login';
+const scanReturnKey = 'srvf.app.wecom.scan-return';
 let pending: WecomReturn | undefined;
 
 export function safeWecomPath(value: unknown): string {
@@ -17,6 +18,52 @@ export function safeWecomPath(value: unknown): string {
   } catch {
     return '/';
   }
+}
+
+/** 短码只保存在当前标签，绝不放入服务端 OAuth returnPath。 */
+export function rememberWecomScanReturn(value: string): void {
+  const path = safeWecomPath(value);
+  const match = /^\/attendance\/scan#v2\.[A-Za-z0-9_-]{8,64}\.([0-9a-z]{1,10})\.[A-Za-z0-9_-]{22}$/.exec(path);
+  if (!match) { clearWecomScanReturn(); return; }
+  const expiry = Number.parseInt(match[1], 36) * 1000;
+  if (!Number.isSafeInteger(expiry) || expiry <= Date.now()) { clearWecomScanReturn(); return; }
+  try {
+    sessionStorage.setItem(scanReturnKey, JSON.stringify({ path, expiresAt: Math.min(expiry, Date.now() + 15 * 60_000) }));
+  } catch {
+    // 无存储能力时仍允许手动重新扫码。
+  }
+}
+
+export function readWecomScanReturn(): string | undefined {
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(scanReturnKey) ?? 'null');
+    if (!value || typeof value !== 'object') return undefined;
+    const item = value as { path?: unknown; expiresAt?: unknown };
+    if (typeof item.expiresAt !== 'number' || item.expiresAt <= Date.now() || typeof item.path !== 'string' ||
+        !/^\/attendance\/scan#v2\.[A-Za-z0-9_-]{8,64}\.[0-9a-z]{1,10}\.[A-Za-z0-9_-]{22}$/.test(item.path)) {
+      sessionStorage.removeItem(scanReturnKey);
+      return undefined;
+    }
+    return safeWecomPath(item.path);
+  } catch {
+    return undefined;
+  }
+}
+
+export function clearWecomScanReturn(): void {
+  try { sessionStorage.removeItem(scanReturnKey); } catch { /* storage unavailable */ }
+}
+
+/** 退出时丢弃尚未完成的扫码回跳和企微授权上下文。 */
+export function clearWecomAuthAttempt(): void {
+  pending = undefined;
+  clearWecomScanReturn();
+  try { sessionStorage.removeItem(intentKey); } catch { /* storage unavailable */ }
+}
+
+/** 片段可能含短时扫码引用，只用不带片段的站内地址请求服务端。 */
+export function wecomServerReturnPath(value: string): string {
+  return safeWecomPath(value).split('#', 1)[0];
 }
 
 export function claimWecomAutoLogin(): boolean {
@@ -52,6 +99,7 @@ export function openWecom(authorizeUrl: string, intent: WecomIntent, returnTo = 
     !validTarget || url.username || url.password || !state ||
     (mock ? state.length > 128 : !/^[a-f0-9]{64}$/.test(state))
   ) throw new Error('企业微信授权链接无效，请重试。');
+  rememberWecomScanReturn(returnTo);
   sessionStorage.setItem(intentKey, JSON.stringify({ intent, state, returnTo: safeWecomPath(returnTo) }));
   location.assign(url.href);
 }
