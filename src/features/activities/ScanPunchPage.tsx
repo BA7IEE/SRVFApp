@@ -112,6 +112,7 @@ const safeRejectStatus: Record<number, number> = {
   22092: 409,
   22093: 409,
   22094: 409,
+  22101: 409,
 };
 function isDefiniteRejection(error: unknown, path: string) {
   if (
@@ -121,6 +122,7 @@ function isDefiniteRejection(error: unknown, path: string) {
     safeRejectStatus[error.code] !== error.status
   )
     return false;
+  if (error.code === 22101 && !path.endsWith('/punches/check-in')) return false;
   return (
     typeof error.data === 'object' &&
     error.data !== null &&
