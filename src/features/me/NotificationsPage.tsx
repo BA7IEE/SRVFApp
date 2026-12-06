@@ -145,10 +145,19 @@ export default function NotificationsPage() {
   const visible = onlyUnread ? items.filter((item) => !item.read) : items;
 
   // 只看未读要给出完整结果：把还没加载的分页都取回来。
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = notifications;
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = notifications;
   useEffect(() => {
-    if (onlyUnread && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [onlyUnread, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (onlyUnread && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [onlyUnread, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+
+  const nextPageFailure = isFetchNextPageError && (
+    <div className="py-4 text-center" role="alert">
+      <p className="text-sm text-ink-2">其余通知加载失败，当前结果可能不完整。</p>
+      <Button variant="secondary" size="sm" className="mt-2" onClick={() => void fetchNextPage()}>
+        重试加载
+      </Button>
+    </div>
+  );
 
   return (
     <div className="space-y-5">
@@ -173,7 +182,7 @@ export default function NotificationsPage() {
       <div className="px-4">
         {notifications.isPending ? (
           <SkeletonList rows={5} />
-        ) : notifications.isError ? (
+        ) : notifications.isError && !notifications.data ? (
           <ErrorState
             title="通知加载失败"
             error={notifications.error}
@@ -181,7 +190,11 @@ export default function NotificationsPage() {
           />
         ) : visible.length === 0 ? (
           <Card>
-            {onlyUnread ? (
+            {onlyUnread && isFetchNextPageError ? (
+              nextPageFailure
+            ) : onlyUnread && hasNextPage ? (
+              <p className="py-8 text-center text-sm text-ink-2" role="status">正在加载通知，请稍候</p>
+            ) : onlyUnread ? (
               <EmptyState
                 icon={<Bell size={22} />}
                 title="没有未读通知"
@@ -204,7 +217,9 @@ export default function NotificationsPage() {
                 <NotificationRow key={item.id} item={item} />
               ))}
             </List>
-            {onlyUnread && hasNextPage ? (
+            {isFetchNextPageError ? (
+              nextPageFailure
+            ) : onlyUnread && hasNextPage ? (
               <p className="py-4 text-center text-xs text-ink-3">正在加载其余通知以完成筛选</p>
             ) : (
               <LoadMore

@@ -113,6 +113,7 @@ export default function ActivitiesPage() {
   );
   const mine = useMyActivities(status || undefined, tab === 'mine');
   const active = tab === 'available' ? available : tab === 'mine' ? mine : directory;
+  const partiallyFiltered = tab !== 'all' && !!(q.trim() || type);
 
   // 三个接口的 DTO 不同，统一成卡片需要的形状。
   const items = useMemo<ActivityListItem[]>(() => {
@@ -253,10 +254,8 @@ export default function ActivitiesPage() {
       <div className="mt-3 px-4">
         {active.isPending ? (
           <CardSkeleton />
-        ) : active.isError ? (
+        ) : active.isError && !active.data ? (
           <ErrorState error={active.error} onRetry={() => void active.refetch()} />
-        ) : items.length === 0 ? (
-          <EmptyState icon={<CalendarX2 size={22} />} title={emptyTitle} description={emptyDescription} />
         ) : (
           <div
             className={cn(
@@ -264,6 +263,16 @@ export default function ActivitiesPage() {
               active.isFetching && !active.isFetchingNextPage && 'opacity-70',
             )}
           >
+            {partiallyFiltered && active.hasNextPage && items.length > 0 && (
+              <p className="text-sm text-ink-2">当前仅筛选已加载的活动，可继续加载更多。</p>
+            )}
+            {items.length === 0 && (
+              <EmptyState
+                icon={<CalendarX2 size={22} />}
+                title={partiallyFiltered && active.hasNextPage ? '已加载的活动中没有匹配项' : emptyTitle}
+                description={partiallyFiltered && active.hasNextPage ? '可以继续加载，查找更多活动。' : emptyDescription}
+              />
+            )}
             {items.map((item) => (
               <ActivityCard
                 key={item.key}
@@ -290,12 +299,26 @@ export default function ActivitiesPage() {
                 }
               />
             ))}
-            <LoadMore
-              loading={active.isFetchingNextPage}
-              hasMore={!!active.hasNextPage}
-              onClick={() => void active.fetchNextPage()}
-              endLabel={tab === 'all' ? '已显示全部活动' : '没有更多了'}
-            />
+            {active.isFetchNextPageError ? (
+              <div role="alert" className="py-3 text-center text-sm text-warn-ink">
+                <p>更多活动加载失败，已加载的活动仍可查看。</p>
+                <button
+                  type="button"
+                  disabled={active.isFetchingNextPage}
+                  onClick={() => void active.fetchNextPage()}
+                  className="mt-2 font-medium underline disabled:opacity-50"
+                >
+                  {active.isFetchingNextPage ? '加载中' : '重试加载'}
+                </button>
+              </div>
+            ) : (items.length > 0 || active.hasNextPage) && (
+              <LoadMore
+                loading={active.isFetchingNextPage}
+                hasMore={!!active.hasNextPage}
+                onClick={() => void active.fetchNextPage()}
+                endLabel={tab === 'all' ? '已显示全部活动' : '没有更多了'}
+              />
+            )}
           </div>
         )}
       </div>

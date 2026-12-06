@@ -361,10 +361,11 @@ export default function LedgerPage() {
   const activeCount = [filters.type, filters.from, filters.to].filter(Boolean).length;
 
   // 筛选要给出完整结果：有筛选时把还没翻到的分页都取回来。
-  const { hasMore, isFetchingNextPage, fetchNextPage } = entries;
+  const { hasMore, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = entries;
   useEffect(() => {
-    if (filtering && hasMore && !isFetchingNextPage) void fetchNextPage();
-  }, [filtering, hasMore, isFetchingNextPage, fetchNextPage]);
+    if (filtering && hasMore && !entries.isCatchingUp && !isFetchingNextPage && !isFetchNextPageError)
+      void fetchNextPage();
+  }, [filtering, hasMore, entries.isCatchingUp, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
   const titleOf = useMemo(
     () => new Map((titles.data ?? []).map((item) => [item.activityId, item.activityTitle])),
@@ -396,7 +397,8 @@ export default function LedgerPage() {
   const committedPoints = asNumber(totals?.committedContributionPoints) ?? 0;
   const inFlightHours = asNumber(totals?.inFlightServiceHours) ?? 0;
   const inFlightPoints = asNumber(totals?.inFlightContributionPoints) ?? 0;
-  const entriesLoading = entries.isPending || entries.isCatchingUp;
+  const entriesLoading = entries.isPending ||
+    (!isFetchNextPageError && (entries.isCatchingUp || (filtering && hasMore)));
 
   return (
     <div className="space-y-6">
@@ -489,9 +491,11 @@ export default function LedgerPage() {
             </button>
           </div>
         )}
-        {entriesLoading ? (
+        {isFetchNextPageError && (entries.isCatchingUp || filtering) ? (
+          <ErrorState title="分录加载失败" description="没有读取到完整结果，请重试。" error={entries.error} onRetry={() => void fetchNextPage()} />
+        ) : entriesLoading ? (
           <SkeletonList rows={4} />
-        ) : entries.isError ? (
+        ) : entries.isError && !isFetchNextPageError ? (
           <ErrorState title="分录加载失败" error={entries.error} onRetry={() => void entries.refetch()} />
         ) : groups.length === 0 ? (
           <Card>
@@ -539,7 +543,9 @@ export default function LedgerPage() {
                 </div>
               ))}
             </div>
-            {filtering && hasMore ? (
+            {isFetchNextPageError ? (
+              <ErrorState title="更多分录加载失败" error={entries.error} onRetry={() => void fetchNextPage()} />
+            ) : filtering && hasMore ? (
               <p className="py-4 text-center text-xs text-ink-3">正在加载其余分录以完成筛选</p>
             ) : (
               <LoadMore
@@ -559,7 +565,7 @@ export default function LedgerPage() {
 
       <div className="px-4">
         <ButtonLink to="/ledger/proof" variant="secondary" block icon={<ScrollText size={17} />}>
-          查看时长证明
+          查看时长明细
         </ButtonLink>
       </div>
 

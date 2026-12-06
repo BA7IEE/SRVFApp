@@ -1096,7 +1096,7 @@ export default function TimeSettlementPage() {
       />
 
       <p className="px-4 text-xs text-ink-3">
-        分类时长决定队员端时长证明里的志愿服务、培训、组织与不计分四类时长；入账后只能通过
+        分类时长决定队员端时长明细里的志愿服务、培训、组织与不计分四类时长；入账后只能通过
         <Link to={`/manage/activities/${activityId}/time-corrections`} className="mx-1 text-navy">
           时长更正
         </Link>

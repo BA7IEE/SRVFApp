@@ -99,6 +99,10 @@ let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let booted = false;
 let identityGeneration: string | undefined;
 let refreshForbidden = false;
+let pendingIdentityRecovery: { accessToken: string; loginAt: string | null; expiresAt: number | null } | null = null;
+class IdentityChangedError extends Error {
+  constructor() { super('登录状态已变化，请重新进入。'); }
+}
 
 function usesSharedGeneration(): boolean {
   return getSettings().source === 'real' && sessionKind === 'h5';
@@ -168,6 +172,7 @@ function clearAccessOnly(): void {
 }
 
 function clearLocal(): void {
+  pendingIdentityRecovery = null;
   clearAccessOnly();
   writeStoredRefresh(null);
 }
@@ -187,6 +192,7 @@ function toAnonymous(bootError: string | null = null, bootRetryable = false): vo
 
 function adoptAccess(token: string, expiresIn: unknown): void {
   refreshForbidden = false;
+  pendingIdentityRecovery = null;
   authBridge.setAccess(token);
   const seconds = parseDuration(expiresIn);
   const expiresAt = Date.now() + seconds * 1000;
@@ -274,10 +280,19 @@ export function refreshSession(): Promise<boolean> {
 }
 
 async function loadIdentity(loginAt: string | null): Promise<void> {
+  const token = authBridge.getAccess();
+  const version = authBridge.getIdentityVersion();
+  const ensureCurrent = () => {
+    if (!token || token !== authBridge.getAccess() || version !== authBridge.getIdentityVersion())
+      throw new IdentityChangedError();
+  };
   const [me, capabilities] = await Promise.all([
     api.app.AppMeControllerGetMe(),
     api.app.AppMeControllerGetMeCapabilities(),
   ]);
+  ensureCurrent();
+  await authBridge.validateIdentity();
+  ensureCurrent();
   useSession.setState({
     status: 'authenticated',
     me: me.data,
@@ -288,14 +303,36 @@ async function loadIdentity(loginAt: string | null): Promise<void> {
   });
 }
 
+function canRetryIdentity(error: unknown): boolean {
+  return isApiError(error) && (error.isNetwork || error.status === 429 || error.status >= 500);
+}
+
+function deferIdentityRecovery(error: unknown, loginAt: string | null, expectedToken: string | null, expectedVersion: number): boolean {
+  const accessToken = authBridge.getAccess();
+  if (!accessToken || accessToken !== expectedToken || authBridge.getIdentityVersion() !== expectedVersion || !canRetryIdentity(error)) return false;
+  const expiresAt = pendingIdentityRecovery?.accessToken === accessToken
+    ? pendingIdentityRecovery.expiresAt : useSession.getState().expiresAt;
+  clearTimer();
+  pendingIdentityRecovery = { accessToken, loginAt, expiresAt };
+  toAnonymous('账号信息暂时读取失败，请稍后恢复登录。', true);
+  return true;
+}
+
 async function completeLogin(): Promise<void> {
+  const loginAt = new Date().toISOString();
+  const token = authBridge.getAccess();
+  const version = authBridge.getIdentityVersion();
   try {
-    await loadIdentity(new Date().toISOString());
+    await loadIdentity(loginAt);
   } catch (error) {
-    clearLocal();
-    toAnonymous();
+    if (error instanceof IdentityChangedError || token !== authBridge.getAccess() || version !== authBridge.getIdentityVersion()) throw error;
+    if (!deferIdentityRecovery(error, loginAt, token, version)) {
+      clearLocal();
+      toAnonymous();
+    }
     throw error;
   }
+  if (token !== authBridge.getAccess() || version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
   broadcast({ type: 'login' });
   setWecomAutoLoginAllowed(true);
 }
@@ -308,6 +345,9 @@ useSession.setState({
     booted = true;
     useSession.setState({ status: 'booting', bootError: null, bootRetryable: false });
     sessionKind = getSettings().sessionMode;
+    let refreshSucceeded = false;
+    let token: string | null = null;
+    let version = 0;
     try {
       if (sessionKind === 'token' && !readStoredRefresh()) {
         toAnonymous();
@@ -318,8 +358,15 @@ useSession.setState({
         toAnonymous();
         return;
       }
+      refreshSucceeded = true;
+      token = authBridge.getAccess();
+      version = authBridge.getIdentityVersion();
       await loadIdentity(null);
     } catch (error) {
+      // A successful refresh has already rotated the credential. Retry only the read-only
+      // identity requests; never replay that refresh or a one-time login authorization.
+      if (refreshSucceeded && (error instanceof IdentityChangedError || token !== authBridge.getAccess() || version !== authBridge.getIdentityVersion())) return;
+      if (refreshSucceeded && deferIdentityRecovery(error, null, token, version)) return;
       const retryable = isKnownRefreshThrottle(error);
       if (retryable) clearAccessOnly();
       else clearLocal();
@@ -329,6 +376,33 @@ useSession.setState({
 
   retryBoot: async () => {
     if (!useSession.getState().bootRetryable) return;
+    const pending = pendingIdentityRecovery;
+    if (pending) {
+      if (authBridge.getAccess() !== pending.accessToken) {
+        pendingIdentityRecovery = null;
+        return;
+      }
+      useSession.setState({ status: 'booting', bootError: null, bootRetryable: false });
+      const version = authBridge.getIdentityVersion();
+      try {
+        await authBridge.validateIdentity();
+        await loadIdentity(pending.loginAt);
+        if (pendingIdentityRecovery !== pending || authBridge.getAccess() !== pending.accessToken || version !== authBridge.getIdentityVersion()) return;
+        if (pending.expiresAt !== null) adoptAccess(pending.accessToken, Math.max(0, (pending.expiresAt - Date.now()) / 1000));
+        else pendingIdentityRecovery = null;
+        if (pending.loginAt) {
+          broadcast({ type: 'login' });
+          setWecomAutoLoginAllowed(true);
+        }
+      } catch (error) {
+        if (error instanceof IdentityChangedError || authBridge.getAccess() !== pending.accessToken || version !== authBridge.getIdentityVersion()) return;
+        if (!deferIdentityRecovery(error, pending.loginAt, pending.accessToken, version)) {
+          clearLocal();
+          toAnonymous(errorMessage(error));
+        }
+      }
+      return;
+    }
     booted = false;
     await useSession.getState().boot();
   },
@@ -477,7 +551,9 @@ useSession.setState({
 });
 
 // 传输层回调：access 失效时续登；续登也失败时回到登录页。
-authBridge.setRefreshHandler(() => refreshSession());
+// Identity recovery is deliberately read-only: a 401 here requires a new login, not a
+// second refresh that could rotate a credential while the recovery outcome is changing.
+authBridge.setRefreshHandler(() => pendingIdentityRecovery ? Promise.resolve(false) : refreshSession());
 authBridge.setUnauthorizedHandler(() => {
   clearLocal();
   toAnonymous();
@@ -493,8 +569,13 @@ useSettings.subscribe((state, previous) => {
 
 authBridge.setIdentityGuard(async () => {
   if (!usesSharedGeneration() || !identityGeneration || !authBridge.getAccess()) return;
+  const expectedMarker = identityGeneration;
+  const expectedVersion = authBridge.getIdentityVersion();
+  const expectedToken = authBridge.getAccess();
   const marker = await readGeneration();
-  if (marker !== identityGeneration) {
+  if (expectedMarker !== identityGeneration || expectedVersion !== authBridge.getIdentityVersion() || expectedToken !== authBridge.getAccess())
+    throw new IdentityChangedError();
+  if (marker !== expectedMarker) {
     clearLocal();
     identityGeneration = undefined;
     toAnonymous();

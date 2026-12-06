@@ -93,12 +93,12 @@ export function useLedgerEntries() {
     },
   });
   const pages = query.data?.pages ?? [];
-  const { fetchNextPage, hasNextPage, isFetchingNextPage } = query;
+  const { fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError } = query;
 
   // 第一页是较早的一段：有多页时立刻把最新一页取回来，首屏就是最新的分录。
   useEffect(() => {
-    if (pages.length === 1 && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [pages.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (pages.length === 1 && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [pages.length, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
   const run = pages.slice(1);
   const contiguous = run.length === 0 ? pages[0]?.page === 1 : run[run.length - 1]?.page === 2;

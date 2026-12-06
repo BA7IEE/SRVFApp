@@ -333,13 +333,14 @@ export default function ScanPunchPage() {
 
   const probing =
     sessions.length > 0 && sessions.some((session) => !probes[session.id] || probes[session.id].pending);
-  const mySessions = sessions.filter((session) => probes[session.id]?.state);
-  // 读取失败（且不是「没有参与身份」）的场次：全部失败算错误，部分失败只提示。
+  // 后台刷新失败时，查询库可能仍保留旧数据；不能把旧状态当作当前打卡依据。
+  const mySessions = sessions.filter((session) => probes[session.id]?.state && !probes[session.id]?.error);
+  // 未确认身份的场次若有读取失败，不能推断队员没有参与身份。
   const unreadable = sessions.filter((session) => {
     const probe = probes[session.id];
-    return !!probe && !probe.pending && !probe.state && !isNoIdentity(probe.error);
+    return !!probe && !probe.pending && (!probe.state || !!probe.error) && !isNoIdentity(probe.error);
   });
-  const failed = sessions.length > 0 && unreadable.length === sessions.length;
+  const failed = mySessions.length === 0 && unreadable.length > 0;
   const current = mySessions.find((session) => session.id === selected) ?? mySessions[0];
   const currentState = current ? probes[current.id]?.state : undefined;
   const retryProbes = () =>
@@ -386,7 +387,7 @@ export default function ScanPunchPage() {
           <h2 className="text-lg font-semibold text-ink">{activity.title}</h2>
         </Section>
 
-        {probing ? (
+        {probing && mySessions.length === 0 ? (
           <Section>
             <Skeleton className="h-24 rounded-card" />
           </Section>
@@ -405,6 +406,11 @@ export default function ScanPunchPage() {
           />
         ) : (
           <>
+            {probing && (
+              <Section>
+                <p className="text-sm text-ink-2">其他场次仍在加载，已显示的场次可以正常操作。</p>
+              </Section>
+            )}
             {unreadable.length > 0 && (
               <Section>
                 <div className="flex items-center justify-between gap-3 rounded-control bg-warn-tint px-3 py-2.5 text-sm text-warn-ink">
