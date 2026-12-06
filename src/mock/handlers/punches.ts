@@ -126,6 +126,7 @@ export const punchRoutes: RouteDef[] = [
     return {
       // 演示写入只实现了场次级定位策略，投影与演示写入保持一致。
       locationRequired: session.locationRequired,
+      attendanceStatus: open ? 'present' : last ? 'checked_out' : 'not_checked_in',
       isPresent: !!open,
       checkInAt: open?.checkInAt ?? last?.checkInAt ?? null,
       checkOutAllowedAt: open ? checkOutAllowedAt(open.checkInAt) : null,

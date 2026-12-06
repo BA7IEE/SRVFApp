@@ -22,6 +22,7 @@ const testState = vi.hoisted(() => {
     isPending: false,
     error: null,
     data: {
+      attendanceStatus: undefined as 'not_checked_in' | 'present' | 'checked_out' | undefined,
       locationRequired: undefined as boolean | undefined,
       isPresent: false,
       nextAllowedAction: 'check_in',
@@ -104,6 +105,7 @@ beforeEach(() => {
   });
   testState.activity.phase = 'ongoing';
   Object.assign(testState.probe.data, {
+    attendanceStatus: undefined,
     locationRequired: undefined,
     isPresent: false,
     nextAllowedAction: 'check_in',
@@ -117,6 +119,16 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it.each([
+    ['not_checked_in', false, '未签到'],
+    ['present', true, '已签到'],
+    ['checked_out', false, '已签退'],
+    ['checked_out', true, '状态待确认'],
+  ] as const)('按本人接口三态 %s 显示 %s', async (status, present, label) => {
+    Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: present });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByText(label)).length).toBeGreaterThan(0);
+  });
   it('在场状态转为 false 后只显示当前未在场，不误报未签到', async () => {
     Object.assign(testState.probe.data, { isPresent: true, nextAllowedAction: 'check_out' });
     const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;

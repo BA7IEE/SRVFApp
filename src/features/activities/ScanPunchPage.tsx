@@ -39,6 +39,16 @@ interface ProbeResult {
   state?: AppActivityPunchStateDto;
 }
 
+function punchStatusLabel(state?: AppActivityPunchStateDto): string {
+  if (!state) return '读取中';
+  const status: unknown = state.attendanceStatus;
+  if (status === 'present' && state.isPresent) return '已签到';
+  if (status === 'checked_out' && !state.isPresent) return '已签退';
+  if (status === 'not_checked_in' && !state.isPresent) return '未签到';
+  if (status === undefined || status === null) return state.isPresent ? '已签到' : '当前未在场';
+  return '状态待确认';
+}
+
 // 不保存二维码或账号信息。请求一旦发出，在收到明确回执前保留标记，
 // 避免刷新、切换账号或重新进入页面后把未知结果当成新的一次扫码。
 function pendingKey(activityId: string, sessionId: string) {
@@ -310,7 +320,7 @@ function PunchPanel({
         <HeroFigure
           className="mt-4 border-t border-hairline pt-4"
           label="当前状态"
-          value={state.isPresent ? '已签到' : '当前未在场'}
+          value={punchStatusLabel(state)}
           caption={
             state.isPresent
               ? `签到时间 ${fmtDateTime(state.checkInAt)}。${state.checkOutAllowedAt ? `最早可于 ${fmtTime(state.checkOutAllowedAt)} 签退，具体以场次考勤时间为准。` : '离开前请签退。'}`
@@ -588,7 +598,7 @@ export default function ScanPunchPage() {
                             {fmtRange(session.startAt, session.endAt)}
                           </span>
                         </span>
-                        <Tag>{state ? (state.isPresent ? '已签到' : '当前未在场') : '读取中'}</Tag>
+                        <Tag>{punchStatusLabel(state)}</Tag>
                       </button>
                     );
                   })}
