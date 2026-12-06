@@ -154,6 +154,7 @@ async function sendJson<T>(
       if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
       read = await readBody(await send(request, init, signal));
     } else {
+      if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
       authBridge.notifyUnauthorized();
     }
   }
@@ -194,6 +195,7 @@ const realTransport: Transport = {
         if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
         response = await send(request, init, pendingSignal ?? undefined);
       } else {
+        if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
         authBridge.notifyUnauthorized();
       }
     }
