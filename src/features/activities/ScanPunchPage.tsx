@@ -9,6 +9,7 @@ import type {
   AppActivityPunchStateDto,
 } from '@/api/generated/app/types';
 import { isApiError } from '@/api/errors';
+import { authBridge } from '@/api/auth-bridge';
 import { useSettings } from '@/api/settings';
 import { bj, fmtDateTime, fmtRange, fmtTime } from '@/lib/format';
 import { useGeolocation, type GeoPosition } from '@/lib/hooks';
@@ -32,6 +33,7 @@ import { readDemoPosition, readDemoQrToken } from './demo-qr';
 import { PunchReceiptCard } from './components/PunchReceiptCard';
 import { describePunchError, type PunchErrorInfo } from './components/punch-errors';
 import { activityListReturnPath } from './navigation';
+import { clearDirectScan, consumeDirectScan, peekDirectScan, type DirectScan } from './direct-scan';
 
 interface ProbeResult {
   pending: boolean;
@@ -159,11 +161,13 @@ function PunchPanel({
   session,
   state,
   isMock,
+  directScan,
 }: {
   activityId: string;
   session: AppActivityDetailSessionDto;
   state: AppActivityPunchStateDto;
   isMock: boolean;
+  directScan?: DirectScan;
 }) {
   const queryClient = useQueryClient();
   const { checkIn, checkOut } = usePunch(activityId, session.id);
@@ -173,6 +177,7 @@ function PunchPanel({
     token: string;
     key: string;
     action: 'check_in' | 'check_out';
+    identity?: { userId: string; version: number };
   } | null>(null);
   const attempted = useRef<string | null>(null);
   const scannerAccepting = useRef(false);
@@ -226,6 +231,15 @@ function PunchPanel({
     [queryClient, activityId, session.id],
   );
 
+  useEffect(() => {
+    if (!directScan || directScan.sessionId !== session.id || !consumeDirectScan(directScan)) return;
+    if (directScan.identityVersion !== authBridge.getIdentityVersion() || stateConflict || resultUnknown || mutation.isPending || directScan.actionCode !== action) {
+      queueMicrotask(() => { if (mounted.current) setFailure({ message: '考勤状态已变化', next: '请核对当前状态后重新扫码。' }); });
+      return;
+    }
+    queueMicrotask(() => { if (mounted.current) setIntent({ token: directScan.token, key: createOperationKey(), action, identity: { userId: directScan.userId, version: directScan.identityVersion } }); });
+  }, [directScan, session.id, action, mutation.isPending, stateConflict, resultUnknown]);
+
   const onScan = (text: string) => {
     if (!scannerAccepting.current || !text || stateConflict || resultUnknown || mutation.isPending) return;
     scannerAccepting.current = false;
@@ -268,6 +282,13 @@ function PunchPanel({
       attempted.current === intent.key
     )
       return;
+    if (intent.identity && intent.identity.version !== authBridge.getIdentityVersion()) {
+      attempted.current = intent.key;
+      queueMicrotask(() => {
+        if (mounted.current) { setIntent(null); setFailure({ message: '登录状态已变化', next: '请重新扫码。' }); }
+      });
+      return;
+    }
     const body: AppActivityPunchDto = { qrToken: intent.token, eventKey: intent.key };
     if (locationRequired && position) {
       body.longitude = Number(position.longitude.toFixed(7));
@@ -502,6 +523,7 @@ export default function ScanPunchPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const returnToActivity = () => {
+    clearDirectScan();
     navigate(`/activities/${activityId}`, {
       replace: true,
       state: { activityListReturnTo: activityListReturnPath(location.state) },
@@ -512,8 +534,9 @@ export default function ScanPunchPage() {
   const detail = useActivityDetail(activityId);
   const activity = detail.data;
   const sessions = activity?.sessions ?? [];
+  const [directScan] = useState(() => peekDirectScan(activityId));
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({});
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => directScan?.sessionId ?? null);
   const report = useCallback((sessionId: string, result: ProbeResult) => {
     setProbes((previous) => ({ ...previous, [sessionId]: result }));
   }, []);
@@ -528,7 +551,7 @@ export default function ScanPunchPage() {
     return !!probe && !probe.pending && (!probe.state || !!probe.error) && !isNoIdentity(probe.error);
   });
   const failed = mySessions.length === 0 && unreadable.length > 0;
-  const current = mySessions.find((session) => session.id === selected) ?? mySessions[0];
+  const current = mySessions.find((session) => session.id === selected) ?? (directScan && selected === directScan.sessionId ? undefined : mySessions[0]);
   const currentState = current ? probes[current.id]?.state : undefined;
   const retryProbes = () =>
     void queryClient.invalidateQueries({ queryKey: ['activities', 'punch-state', activityId] });
@@ -619,7 +642,7 @@ export default function ScanPunchPage() {
                         key={session.id}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => setSelected(session.id)}
+                        onClick={() => { clearDirectScan(); setSelected(session.id); }}
                         className={cn(
                           'flex w-full items-center justify-between gap-3 rounded-card border px-4 py-3 text-left transition-colors',
                           active ? 'border-ink bg-surface' : 'border-hairline bg-surface active:bg-surface-2',
@@ -648,9 +671,11 @@ export default function ScanPunchPage() {
                   session={current}
                   state={currentState}
                   isMock={source === 'mock'}
+                  directScan={directScan}
                 />
               </Section>
             )}
+            {!probing && !current && directScan && <ErrorState title="无法读取扫码场次" description="请确认账号和场次后重新扫码。" onRetry={retryProbes} />}
           </>
         )}
       </div>

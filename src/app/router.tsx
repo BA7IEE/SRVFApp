@@ -17,6 +17,7 @@ const memberRoutes: RouteObject[] = [
   { path: 'activities/:activityId', ...lazy(() => import('@/features/activities/ActivityDetailPage')) },
   { path: 'activities/:activityId/register', ...lazy(() => import('@/features/activities/RegisterPage')) },
   { path: 'activities/:activityId/scan', ...lazy(() => import('@/features/activities/ScanPunchPage')) },
+  { path: 'attendance/scan', ...lazy(() => import('@/features/activities/DirectScanPage')) },
   { path: 'my/activities', ...lazy(() => import('@/features/activities/MyActivitiesPage')) },
   { path: 'my/activities/:activityId/feedback', ...lazy(() => import('@/features/activities/FeedbackPage')) },
   { path: 'my/registrations', ...lazy(() => import('@/features/activities/MyRegistrationsPage')) },

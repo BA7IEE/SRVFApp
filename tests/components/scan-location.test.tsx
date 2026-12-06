@@ -4,8 +4,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
 import type * as Ui from '@/ui';
+import { setDirectScan, clearDirectScan } from '@/features/activities/direct-scan';
+import { authBridge } from '@/api/auth-bridge';
 
 const testState = vi.hoisted(() => {
+  const session = { me: { userId: 'test-user' } };
   const requestGeo = vi.fn();
   const geo = {
     state: 'ready',
@@ -53,8 +56,10 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, punch, probe, sessions, activity, geo };
+  return { requestGeo, mutate, punch, probe, sessions, activity, geo, session };
 });
+
+vi.mock('@/auth/session', () => ({ useSession: { getState: () => testState.session, setState: (value: typeof testState.session) => Object.assign(testState.session, value) } }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
@@ -97,6 +102,8 @@ vi.mock('@/ui', async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  clearDirectScan();
+  testState.session.me.userId = 'test-user';
   sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
@@ -125,6 +132,29 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it('外部扫码解析后只提交一次至指定场次', async () => {
+    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_in', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    expect(testState.mutate.mock.calls[0][0]).toMatchObject({ qrToken: 'synthetic-reference' });
+  });
+  it('扫码动作与现场状态不一致时不发起提交', async () => {
+    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_out', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('考勤状态已变化')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it('定位期间切换身份不能提交旧扫码', async () => {
+    testState.geo.state = 'locating'; testState.geo.position = null;
+    setDirectScan({ activityId: 'test', sessionId: 'required', actionCode: 'check_in', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    const view = render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    await screen.findByRole('heading', { name: '需要定位场' });
+    authBridge.invalidateIdentity();
+    testState.geo.state = 'ready'; testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+    view.rerender(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('登录状态已变化')).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
   it('正常签退显示服务端提供的签到和签退时间', async () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in', lastCheckInAt: '2026-12-06T11:12:21.835Z', lastCheckOutAt: '2026-12-06T11:56:11.860Z' });
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
