@@ -607,6 +607,46 @@ describe('场次签到定位', () => {
     expect(await screen.findByText(`${label}已记录`)).toBeInTheDocument();
   });
 
+  it('已结束的旧签到码被明确拒绝后提示换码，不自动重发', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22101, status: 409, message: '这张签到码已用于本次已结束的考勤', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-in', data: { code: 22101 } }));
+    testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_in', occurredAt: '2026-12-06T08:00:00Z' });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(await screen.findByText('请联系现场负责人更新签到码，再重新扫码。')).toBeInTheDocument();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+    expect(screen.queryByText('未能确认打卡结果')).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: '重新扫码' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
+    expect(testState.mutate.mock.calls[0][0].eventKey).not.toBe(testState.mutate.mock.calls[1][0].eventKey);
+  });
+  it.each([
+    ['GET', '/api/app/v1/activities/test/sessions/optional/punches/check-in', 409, { code: 22101 }],
+    ['POST', '/api/app/v1/activities/test/sessions/other/punches/check-in', 409, { code: 22101 }],
+    ['POST', '/api/app/v1/activities/test/sessions/optional/punches/check-in', 400, { code: 22101 }],
+    ['POST', '/api/app/v1/activities/test/sessions/optional/punches/check-in', 409, { code: 99999 }],
+  ])('不匹配的 22101 错误不得解除防重 (%s, %s, %s)', async (method, path, status, data) => {
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22101, status, message: '冲突', method, path, data }));
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(await screen.findByText('未能确认打卡结果')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('签到专用 22101 出现在签退接口时不得解除防重', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'present', isPresent: true, nextAllowedAction: 'check_out' });
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22101, status: 409, message: '冲突', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-out', data: { code: 22101 } }));
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签退' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(await screen.findByText('未能确认打卡结果')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+  });
+
   it.each([22088, 99999])('冲突或未知业务码 %s 不解除待核对', async (code) => {
     testState.mutate.mockRejectedValueOnce(
       new ApiError({
