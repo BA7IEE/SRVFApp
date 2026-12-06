@@ -48,6 +48,7 @@ import {
   useTemplateVersionOptions,
   useTimePolicyOptions,
 } from './api';
+import { TimePolicySummary } from './TimePolicyPublishWarning';
 
 type Mode = 'quick' | 'professional' | 'template' | 'emergency';
 type AllocationMode = CreateAppManagedActivityDto['allocationModeCode'];
@@ -1355,10 +1356,9 @@ export default function CreateActivityPage() {
                             },
                             {
                               label: '时长政策',
-                              value:
-                                timePolicies.data?.find(
-                                  (policy) => policy.versionId === form.timePolicyVersionId,
-                                )?.policyName ?? '沿用默认',
+                              value: <TimePolicySummary policyName={timePolicies.data?.find(
+                                (policy) => policy.versionId === form.timePolicyVersionId,
+                              )?.policyName} />,
                             },
                             {
                               label: '贡献政策',
