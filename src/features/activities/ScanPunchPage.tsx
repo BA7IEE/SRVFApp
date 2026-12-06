@@ -402,6 +402,7 @@ function PunchPanel({
 
   return (
     <div className="space-y-3">
+      {receipt && <div role="status" aria-live="polite"><PunchReceiptCard receipt={receipt} /></div>}
       <Card>
         <div className="flex items-start justify-between gap-2">
           <h3 className="text-base font-medium text-ink">{session.name}</h3>
@@ -431,7 +432,6 @@ function PunchPanel({
         )}
       </Card>
 
-      {receipt && <PunchReceiptCard receipt={receipt} />}
       {terminated && terminatedBlocked && !receipt && <p role="status" className="text-sm text-ink-2">{!state.isPresent ? (state.attendanceStatus === 'checked_out' ? '已完成签退。' : '当前没有待签退记录。') : Number.isFinite(closeAt) && now > closeAt ? '签退时间已过，请联系负责人处理。' : Number.isFinite(readyAt) ? `最早可于 ${fmtDateTime(new Date(readyAt).toISOString())} 签退。` : '暂时无法确认签退时间，请稍后重试。'}</p>}
 
       {stateConflict && (
