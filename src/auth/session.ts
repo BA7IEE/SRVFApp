@@ -99,6 +99,7 @@ let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let booted = false;
 let identityGeneration: string | undefined;
 let refreshForbidden = false;
+let localH5RefreshRejection = false;
 let pendingIdentityRecovery: { accessToken: string; loginAt: string | null; expiresAt: number | null } | null = null;
 class IdentityChangedError extends Error {
   constructor() { super('登录状态已变化，请重新进入。'); }
@@ -192,6 +193,7 @@ function toAnonymous(bootError: string | null = null, bootRetryable = false): vo
 
 function adoptAccess(token: string, expiresIn: unknown): void {
   refreshForbidden = false;
+  localH5RefreshRejection = false;
   pendingIdentityRecovery = null;
   authBridge.setAccess(token);
   const seconds = parseDuration(expiresIn);
@@ -245,16 +247,16 @@ async function doRefresh(): Promise<boolean> {
     // The backend throttle rejects before the refresh handler; it cannot have rotated the cookie.
     // Only trust the explicit business response, not an arbitrary gateway 429 body.
     if (isKnownRefreshThrottle(error)) throw error;
-    if (isApiError(error) && error.status === 401 && error.code === 10007 &&
+    if (sessionKind === 'h5' && isApiError(error) && error.status === 401 && error.code === 10007 &&
         typeof error.data === 'object' && error.data !== null && 'code' in error.data && error.data.code === 10007) {
-      // 服务端已明确拒绝无效/缺失的续登凭证，没有发生轮换；新标签可正常静默登录。
-      try {
-        await markGeneration('closed');
-      } finally {
-        clearLocal();
-        toAnonymous();
-        broadcast({ type: 'logout' });
-      }
+      // 10007 同时覆盖缺 Cookie、过期、撤销和重放，不能推断其他标签的会话状态。
+      // 不重放本标签的旧凭证，也不关闭共享代次或广播退出；成功的新登录会重置此标志。
+      refreshForbidden = true;
+      localH5RefreshRejection = true;
+      pendingIdentityRecovery = null;
+      identityGeneration = undefined;
+      clearAccessOnly();
+      toAnonymous();
       return false;
     }
     if (attempted) {
@@ -558,6 +560,7 @@ useSession.setState({
   },
 
   reset: () => {
+    localH5RefreshRejection = false;
     clearLocal();
     identityGeneration = undefined;
     sessionKind = getSettings().sessionMode;
@@ -570,6 +573,14 @@ useSession.setState({
 // second refresh that could rotate a credential while the recovery outcome is changing.
 authBridge.setRefreshHandler(() => pendingIdentityRecovery ? Promise.resolve(false) : refreshSession());
 authBridge.setUnauthorizedHandler(() => {
+  // A known H5 refresh rejection has already cleared this tab. Concurrent callers may
+  // each arrive here; keep this local until a new login adopts a fresh access token.
+  if (localH5RefreshRejection) {
+    pendingIdentityRecovery = null;
+    clearAccessOnly();
+    toAnonymous();
+    return;
+  }
   clearLocal();
   toAnonymous();
   broadcast({ type: 'logout' });
@@ -612,6 +623,11 @@ if (typeof BroadcastChannel !== 'undefined') {
         clearLocal();
         toAnonymous();
       } else if (message?.type === 'login' && useSession.getState().status !== 'authenticated') {
+        if (localH5RefreshRejection) {
+          // 另一标签已建立新的会话，可在共享锁下尝试读取新的凭证。
+          localH5RefreshRejection = false;
+          refreshForbidden = false;
+        }
         booted = false;
         void useSession.getState().boot();
       }
