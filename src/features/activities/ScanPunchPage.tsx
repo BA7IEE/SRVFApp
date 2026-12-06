@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { LocateFixed, QrCode, RefreshCw, ScanLine } from 'lucide-react';
@@ -37,6 +37,66 @@ interface ProbeResult {
   pending: boolean;
   error: unknown;
   state?: AppActivityPunchStateDto;
+}
+
+// 不保存二维码或账号信息。请求一旦发出，在收到明确回执前保留标记，
+// 避免刷新、切换账号或重新进入页面后把未知结果当成新的一次扫码。
+function pendingKey(activityId: string, sessionId: string) {
+  return `srvf-punch-pending:${activityId}:${sessionId}`;
+}
+function hasPending(key: string) {
+  try {
+    return sessionStorage.getItem(key) !== null;
+  } catch {
+    return true;
+  }
+}
+function claimPending(key: string, marker: string) {
+  try {
+    if (sessionStorage.getItem(key) !== null) return false;
+    sessionStorage.setItem(key, marker);
+    return sessionStorage.getItem(key) === marker;
+  } catch {
+    return false;
+  }
+}
+function clearPending(key: string, marker: string) {
+  try {
+    if (sessionStorage.getItem(key) !== marker) return;
+    sessionStorage.removeItem(key);
+    window.dispatchEvent(new CustomEvent('srvf-punch-settled', { detail: key }));
+  } catch {
+    /* 结果无法安全确认时继续阻止提交 */
+  }
+}
+
+// selfPunch 在事务创建考勤事件前返回的业务错误；与其余冲突或无效信封区分。
+const safeRejectStatus: Record<number, number> = {
+  22084: 404,
+  22085: 409,
+  22086: 409,
+  22087: 409,
+  22089: 409,
+  22090: 400,
+  22091: 400,
+  22092: 409,
+  22093: 409,
+  22094: 409,
+};
+function isDefiniteRejection(error: unknown, path: string) {
+  if (
+    !isApiError(error) ||
+    error.method !== 'POST' ||
+    error.path !== path ||
+    safeRejectStatus[error.code] !== error.status
+  )
+    return false;
+  return (
+    typeof error.data === 'object' &&
+    error.data !== null &&
+    'code' in error.data &&
+    error.data.code === error.code
+  );
 }
 
 /** 逐场次读取本人的打卡状态；没有参与身份的场次后端返回 22076。 */
@@ -85,8 +145,16 @@ function PunchPanel({
   const { checkIn, checkOut } = usePunch(activityId, session.id);
   const { state: geoState, position: geoPosition, error: geoError, request: requestGeo } = useGeolocation();
   const [demoPosition, setDemoPosition] = useState<GeoPosition | null>(null);
-  const [qrToken, setQrToken] = useState<string | null>(null);
-  const [eventKey, setEventKey] = useState(createOperationKey);
+  const [intent, setIntent] = useState<{
+    token: string;
+    key: string;
+    action: 'check_in' | 'check_out';
+  } | null>(null);
+  const attempted = useRef<string | null>(null);
+  const scannerAccepting = useRef(false);
+  const pendingId = pendingKey(activityId, session.id);
+  const [resultUnknown, setResultUnknown] = useState(() => hasPending(pendingId));
+  const mounted = useRef(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
@@ -96,21 +164,43 @@ function PunchPanel({
     if (session.locationRequired) requestGeo();
   }, [requestGeo, session.locationRequired]);
 
+  useEffect(() => {
+    mounted.current = true;
+    const onSettled = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === pendingId) setResultUnknown(hasPending(pendingId));
+    };
+    window.addEventListener('srvf-punch-settled', onSettled);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('srvf-punch-settled', onSettled);
+    };
+  }, [pendingId]);
+
   const position = geoPosition ?? demoPosition;
   const action = state.nextAllowedAction;
   const actionLabel = action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
-  const locationMissing = session.locationRequired && !position;
-  const canSubmit = !!qrToken && !locationMissing && !mutation.isPending;
+  const locationMissing = session.locationRequired && (!position || (geoState !== 'ready' && !demoPosition));
+  const locationInvalid =
+    !!position &&
+    (!Number.isFinite(position.longitude) ||
+      Math.abs(position.longitude) > 180 ||
+      !Number.isFinite(position.latitude) ||
+      Math.abs(position.latitude) > 90 ||
+      !Number.isFinite(position.accuracy) ||
+      position.accuracy < 0 ||
+      position.accuracy > 99999999.99);
 
-  const refreshState = () =>
-    void queryClient.invalidateQueries({ queryKey: activityKeys.punchState(activityId, session.id) });
+  const refreshState = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: activityKeys.punchState(activityId, session.id) }),
+    [queryClient, activityId, session.id],
+  );
 
   const onScan = (text: string) => {
+    if (!scannerAccepting.current || !text || resultUnknown || mutation.isPending) return;
+    scannerAccepting.current = false;
     setScannerOpen(false);
-    setQrToken(text);
-    // 新的二维码 = 新的一次意图：换防重键。重试不改内容，沿用同一个键。
-    setEventKey(createOperationKey());
+    setIntent({ token: text, key: createOperationKey(), action });
     setFailure(null);
     setReceipt(null);
   };
@@ -131,38 +221,73 @@ function PunchPanel({
     if (demo) setDemoPosition(demo);
   };
 
-  const submit = () => {
-    if (!qrToken) return;
-    setFailure(null);
-    const body: AppActivityPunchDto = { qrToken, eventKey };
+  useEffect(() => {
+    if (
+      !intent ||
+      intent.action !== action ||
+      locationMissing ||
+      (session.locationRequired && locationInvalid) ||
+      mutation.isPending ||
+      resultUnknown ||
+      attempted.current === intent.key
+    )
+      return;
+    const body: AppActivityPunchDto = { qrToken: intent.token, eventKey: intent.key };
     if (session.locationRequired && position) {
-      if (!Number.isFinite(position.longitude) || Math.abs(position.longitude) > 180 ||
-          !Number.isFinite(position.latitude) || Math.abs(position.latitude) > 90 ||
-          !Number.isFinite(position.accuracy) || position.accuracy < 0 || position.accuracy > 99999999.99) {
-        toast.error('定位信息无效', '请重新定位后再试。');
-        return;
-      }
       body.longitude = Number(position.longitude.toFixed(7));
       body.latitude = Number(position.latitude.toFixed(7));
       body.accuracy = Number(position.accuracy.toFixed(2));
     }
-    mutation.mutate(body, {
-      onSuccess: (data) => {
+    attempted.current = intent.key;
+    if (!claimPending(pendingId, intent.key)) {
+      queueMicrotask(() => {
+        if (mounted.current) setResultUnknown(true);
+      });
+      return;
+    }
+    void mutation.mutateAsync(body).then(
+      (data) => {
+        clearPending(pendingId, intent.key);
+        if (!mounted.current) return;
         setReceipt(data);
-        setQrToken(null);
-        setEventKey(createOperationKey());
+        setIntent(null);
       },
-      onError: (error) => {
+      (error: unknown) => {
         const info = describePunchError(error);
-        setFailure(info);
-        if (info.rescan || info.relocate) {
-          // 换了二维码或换了坐标就是新的请求：换防重键。结果未知（网络失败）时不动，下一次重试沿用原键。
-          if (info.rescan) setQrToken(null);
-          setEventKey(createOperationKey());
-        }
+        const endpoint = `/api/app/v1/activities/${activityId}/sessions/${session.id}/punches/${intent.action === 'check_in' ? 'check-in' : 'check-out'}`;
+        const unknown = !isDefiniteRejection(error, endpoint);
+        if (!unknown) clearPending(pendingId, intent.key);
+        if (!mounted.current) return;
+        setFailure(
+          unknown
+            ? { message: '未能确认打卡结果', next: '请先刷新打卡状态核对，或联系现场负责人。' }
+            : info.relocate
+              ? { ...info, next: '请重新定位后再扫码。', rescan: true }
+              : info,
+        );
+        if (unknown) setResultUnknown(true);
         if (info.refresh) refreshState();
       },
-    });
+    );
+  }, [
+    action,
+    activityId,
+    intent,
+    locationInvalid,
+    locationMissing,
+    mutation,
+    pendingId,
+    position,
+    refreshState,
+    resultUnknown,
+    session.id,
+    session.locationRequired,
+  ]);
+
+  const openScanner = () => {
+    if (resultUnknown || mutation.isPending) return;
+    scannerAccepting.current = true;
+    setScannerOpen(true);
   };
 
   return (
@@ -203,7 +328,8 @@ function PunchPanel({
                 variant="secondary"
                 size="sm"
                 icon={<QrCode size={15} />}
-                onClick={() => setScannerOpen(true)}
+                onClick={openScanner}
+                disabled={resultUnknown || mutation.isPending}
               >
                 重新扫码
               </Button>
@@ -221,15 +347,17 @@ function PunchPanel({
         <div>
           <StepTitle index={1}>定位</StepTitle>
           <p className="mt-1.5 pl-7 text-sm text-ink-2">
-            {position
-              ? `已获取位置，精度约 ${Math.round(position.accuracy)} 米。`
-              : geoState === 'locating'
-                ? '正在获取位置…'
-                : geoState === 'denied' || geoState === 'unavailable'
-                  ? geoError
-                  : session.locationRequired
-                    ? '本场次要求定位签到。'
-                    : '本场次不要求定位，可以跳过。'}
+            {session.locationRequired && locationInvalid
+              ? '定位信息无效，请重新定位。'
+              : position && !locationMissing
+                ? `已获取位置，精度约 ${Math.round(position.accuracy)} 米。`
+                : geoState === 'locating'
+                  ? '正在获取位置…'
+                  : geoState === 'denied' || geoState === 'unavailable'
+                    ? geoError
+                    : session.locationRequired
+                      ? '本场次要求定位签到。'
+                      : '本场次不要求定位，可以跳过。'}
           </p>
           {session.locationRequired && (
             <div className="mt-2 flex flex-wrap gap-2 pl-7">
@@ -254,45 +382,48 @@ function PunchPanel({
         <div className="border-t border-hairline pt-4">
           <StepTitle index={2}>扫码</StepTitle>
           <p className="mt-1.5 pl-7 text-sm text-ink-2">
-            {qrToken ? `已识别${actionLabel}二维码。` : `请扫描现场负责人展示的${actionLabel}二维码。`}
+            {intent ? `已识别${actionLabel}二维码。` : `请扫描现场负责人展示的${actionLabel}二维码。`}
           </p>
           <div className="mt-2 pl-7">
             <Button
               variant="secondary"
               size="sm"
               icon={<ScanLine size={15} />}
-              onClick={() => setScannerOpen(true)}
+              onClick={openScanner}
+              disabled={resultUnknown || mutation.isPending}
             >
-              {qrToken ? '重新扫码' : `扫码${actionLabel}`}
+              {intent ? '重新扫码' : `扫码${actionLabel}`}
             </Button>
           </div>
         </div>
 
         <div className="border-t border-hairline pt-4">
-          <StepTitle index={3}>提交</StepTitle>
+          <StepTitle index={3}>打卡结果</StepTitle>
           <p className="mt-1.5 pl-7 text-sm text-ink-2">
-            {locationMissing
-              ? '先完成定位，再提交。'
-              : qrToken
-                ? `确认${actionLabel}后提交，提交成功会显示回执。`
-                : '先扫码，再提交。'}
+            {resultUnknown
+              ? '结果尚未确认或浏览器无法安全保存状态，请先刷新状态核对，或联系现场负责人。'
+              : locationMissing && intent
+                ? '二维码已识别，获取定位后会自动提交。'
+                : mutation.isPending
+                  ? `正在${actionLabel}…`
+                  : intent && intent.action !== action
+                    ? '考勤状态已变化，请刷新后重新扫码。'
+                    : `扫码后自动${actionLabel}，成功后显示回执。`}
           </p>
-          <Button
-            variant="primary"
-            block
-            className="mt-3"
-            loading={mutation.isPending}
-            disabled={!canSubmit}
-            onClick={submit}
-          >
-            提交{actionLabel}
-          </Button>
+          {resultUnknown && (
+            <Button variant="secondary" className="mt-3" onClick={refreshState}>
+              刷新状态
+            </Button>
+          )}
         </div>
       </Card>
 
       <QrScanner
         open={scannerOpen}
-        onClose={() => setScannerOpen(false)}
+        onClose={() => {
+          scannerAccepting.current = false;
+          setScannerOpen(false);
+        }}
         onResult={onScan}
         title={`扫描${actionLabel}二维码`}
         hint={`只接受本场次的${actionLabel}二维码`}
@@ -318,7 +449,10 @@ export default function ScanPunchPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const returnToActivity = () => {
-    navigate(`/activities/${activityId}`, { replace: true, state: { activityListReturnTo: activityListReturnPath(location.state) } });
+    navigate(`/activities/${activityId}`, {
+      replace: true,
+      state: { activityListReturnTo: activityListReturnPath(location.state) },
+    });
   };
   const source = useSettings((settings) => settings.source);
   const queryClient = useQueryClient();
