@@ -38,6 +38,7 @@ const NEXT_STEPS: Record<number, Omit<PunchErrorInfo, 'message'>> = {
   22092: { next: '你已经签到，现在应该签退。', refresh: true },
   22093: { next: '还没有签到记录，请先签到。', refresh: true },
   22094: { next: '签到时长还不够，请稍后再签退。' },
+  22101: { next: '请联系现场负责人更新签到码，再重新扫码。', rescan: true },
 };
 
 /** 把打卡失败的错误翻译成「哪里出了问题 + 下一步」。 */
