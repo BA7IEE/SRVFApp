@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
 import type * as Ui from '@/ui';
@@ -138,6 +138,20 @@ describe('场次签到定位', () => {
 });
 
 describe('场次考勤时间', () => {
+  it('场次列表和详情一致显示提前离场', async () => {
+    Object.assign(testState.probe.data, { isPresent: false, attendanceStatus: 'early_departed' });
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    const first = await screen.findByRole('button', { name: /无需定位场/ });
+    expect(within(first).getByText('提前离场')).toBeInTheDocument();
+    const second = screen.getByRole('button', { name: /需要定位场/ });
+    expect(within(second).getByText('提前离场')).toBeInTheDocument();
+    fireEvent.click(second);
+    expect(screen.getAllByText('提前离场')).toHaveLength(3);
+  });
   it('终止活动只让本人在时间满足后签退，签退后仍显示结果', async () => {
     testState.terminated = true;
     Object.assign(testState.probe.data, {

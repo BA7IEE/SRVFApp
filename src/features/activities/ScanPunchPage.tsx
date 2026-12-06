@@ -44,6 +44,14 @@ type PunchSession = Pick<AppActivityDetailSessionDto, 'id' | 'name' | 'startAt' 
   checkOutCloseAt?: string;
 };
 
+function attendanceLabel(state: AppActivityPunchStateDto | undefined): string {
+  if (state?.isPresent) return '已签到';
+  if (state?.attendanceStatus === 'checked_out') return '已签退';
+  if (state?.attendanceStatus === 'early_departed') return '提前离场';
+  if (state?.attendanceStatus === 'not_checked_in') return '未签到';
+  return '当前未在场';
+}
+
 /** 逐场次读取本人的打卡状态；没有参与身份的场次后端返回 22076。 */
 function SessionProbe({
   activityId,
@@ -191,7 +199,7 @@ function PunchPanel({
         <HeroFigure
           className="mt-4 border-t border-hairline pt-4"
           label="当前状态"
-          value={state.isPresent ? '已签到' : state.attendanceStatus === 'checked_out' ? '已签退' : state.attendanceStatus === 'early_departed' ? '提前离场' : state.attendanceStatus === 'not_checked_in' ? '未签到' : '当前未在场'}
+          value={attendanceLabel(state)}
           caption={
             state.isPresent
               ? `签到时间 ${fmtDateTime(state.checkInAt)}。${state.checkOutAllowedAt ? `最早可于 ${fmtTime(state.checkOutAllowedAt)} 签退，具体以场次考勤时间为准。` : '离开前请签退。'}`
@@ -471,7 +479,7 @@ export default function ScanPunchPage() {
                             {fmtRange(session.startAt, session.endAt)}
                           </span>
                         </span>
-                        <Tag>{state?.isPresent ? '已签到' : state?.attendanceStatus === 'checked_out' ? '已签退' : state?.attendanceStatus === 'not_checked_in' ? '未签到' : '当前未在场'}</Tag>
+                        <Tag>{attendanceLabel(state)}</Tag>
                       </button>
                     );
                   })}
