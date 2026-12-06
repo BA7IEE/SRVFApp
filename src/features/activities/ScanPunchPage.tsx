@@ -112,6 +112,7 @@ const safeRejectStatus: Record<number, number> = {
   22092: 409,
   22093: 409,
   22094: 409,
+  22101: 409,
 };
 function isDefiniteRejection(error: unknown, path: string) {
   if (
@@ -121,6 +122,7 @@ function isDefiniteRejection(error: unknown, path: string) {
     safeRejectStatus[error.code] !== error.status
   )
     return false;
+  if (error.code === 22101 && !path.endsWith('/punches/check-in')) return false;
   return (
     typeof error.data === 'object' &&
     error.data !== null &&
@@ -204,6 +206,7 @@ function PunchPanel({
   const [scannerAttempt, setScannerAttempt] = useState<{ identityVersion: number } | null>(null);
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
+  const refreshedBoundary = useRef<string | null>(null);
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
   const now = useNow(1000).getTime();
   // 旧 API 未返回此字段时按场次配置，服务端拒绝时仍可启用岗位定位兜底。
@@ -238,7 +241,7 @@ function PunchPanel({
   const terminatedBlocked = terminated && (!state.isPresent || state.nextAllowedAction !== 'check_out' || (availability.kind === 'legacy' && (!Number.isFinite(readyAt) || !Number.isFinite(closeAt) || now < readyAt || now > closeAt)));
   const windowBlocked = availability.kind !== 'open' && availability.kind !== 'legacy';
   const awaitingState = !!receipt && ((receipt.eventTypeCode === 'check_in' && !state.isPresent) || (receipt.eventTypeCode === 'check_out' && state.isPresent));
-  const refreshBoundary = availability.kind === 'open' ? availability.value.closesAt : availability.kind === 'not_started' ? availability.value.opensAt : null;
+  const refreshBoundary = availability.kind === 'open' || (availability.kind === 'closed' && availability.value.status === 'open') ? availability.value.closesAt : availability.kind === 'not_started' ? availability.value.opensAt : null;
   const stateConflict = punchStateConflicts(state) || availability.kind === 'invalid';
   const actionLabel = availability.kind === 'legacy' && !terminated ? '考勤' : action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
@@ -267,13 +270,19 @@ function PunchPanel({
 
   useEffect(() => {
     if (!refreshBoundary || typeof stateUpdatedAt !== 'number') return;
+    const refreshKey = JSON.stringify([session.id, state.serverTime, stateUpdatedAt, refreshBoundary]);
+    if (refreshedBoundary.current === refreshKey) return;
     const boundary = Date.parse(refreshBoundary);
     const serverAt = Date.parse(state.serverTime);
     const remaining = boundary - serverAt - (now - stateUpdatedAt);
     if (!Number.isFinite(remaining)) return;
-    const timer = window.setTimeout(refreshState, Math.max(0, Math.min(remaining + 250, 2_147_000_000)));
+    const timer = window.setTimeout(() => {
+      if (refreshedBoundary.current === refreshKey) return;
+      refreshedBoundary.current = refreshKey;
+      refreshState();
+    }, Math.max(0, Math.min(remaining + 250, 2_147_000_000)));
     return () => window.clearTimeout(timer);
-  }, [refreshBoundary, state.serverTime, stateUpdatedAt, refreshState, now]);
+  }, [session.id, refreshBoundary, state.serverTime, stateUpdatedAt, refreshState, now]);
 
   useEffect(() => {
     if (!directScan || directScan.sessionId !== session.id || !consumeDirectScan(directScan)) return;
