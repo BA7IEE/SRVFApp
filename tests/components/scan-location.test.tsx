@@ -115,6 +115,46 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it('场次未要求但岗位要求定位时，按服务端要求获取定位并重新扫码提交', async () => {
+    testState.mutate.mockRejectedValueOnce(
+      new ApiError({
+        code: 22090,
+        status: 400,
+        message: '该岗位需要定位',
+        method: 'POST',
+        path: '/api/app/v1/activities/test/sessions/optional/punches/check-in',
+        data: { code: 22090 },
+      }),
+    );
+    testState.mutate.mockResolvedValueOnce({
+      eventTypeCode: 'check_in',
+      occurredAt: '2026-12-06T11:50:00Z',
+      geoVerified: true,
+      nextAllowedAction: 'check_out',
+    });
+    render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes>
+          <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText('请重新定位后再扫码。');
+    expect(testState.mutate.mock.calls[0]?.[0]).not.toHaveProperty('latitude');
+    await waitFor(() => expect(testState.requestGeo).toHaveBeenCalledOnce());
+    expect(screen.getByText('需定位签到')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: '重新扫码' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
+    expect(testState.mutate.mock.calls[1]?.[0]).toMatchObject({
+      longitude: 114.1234568,
+      latitude: 22.5678912,
+    });
+    expect(await screen.findByText('签到已记录')).toBeInTheDocument();
+  });
+
   it('无需定位时不自动请求、不发送坐标，切到要求定位的场次后才请求', async () => {
     render(
       <MemoryRouter initialEntries={['/activities/test/scan']}>
@@ -126,7 +166,7 @@ describe('场次签到定位', () => {
 
     await screen.findByRole('button', { name: /无需定位场/ });
     expect(testState.requestGeo).not.toHaveBeenCalled();
-    expect(screen.getByText('无需定位')).toBeInTheDocument();
+    expect(screen.getByText('场次未要求定位')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '重新定位' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));

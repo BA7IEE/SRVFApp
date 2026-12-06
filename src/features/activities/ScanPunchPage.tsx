@@ -159,10 +159,13 @@ function PunchPanel({
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
+  // 队员端详情不返回岗位级定位策略，服务端可能要求比场次更严格的定位。
+  const [positionLocationRequired, setPositionLocationRequired] = useState(false);
+  const locationRequired = session.locationRequired || positionLocationRequired;
 
   useEffect(() => {
-    if (session.locationRequired) requestGeo();
-  }, [requestGeo, session.locationRequired]);
+    if (locationRequired) requestGeo();
+  }, [requestGeo, locationRequired]);
 
   useEffect(() => {
     mounted.current = true;
@@ -180,7 +183,7 @@ function PunchPanel({
   const action = state.nextAllowedAction;
   const actionLabel = action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
-  const locationMissing = session.locationRequired && (!position || (geoState !== 'ready' && !demoPosition));
+  const locationMissing = locationRequired && (!position || (geoState !== 'ready' && !demoPosition));
   const locationInvalid =
     !!position &&
     (!Number.isFinite(position.longitude) ||
@@ -226,14 +229,14 @@ function PunchPanel({
       !intent ||
       intent.action !== action ||
       locationMissing ||
-      (session.locationRequired && locationInvalid) ||
+      (locationRequired && locationInvalid) ||
       mutation.isPending ||
       resultUnknown ||
       attempted.current === intent.key
     )
       return;
     const body: AppActivityPunchDto = { qrToken: intent.token, eventKey: intent.key };
-    if (session.locationRequired && position) {
+    if (locationRequired && position) {
       body.longitude = Number(position.longitude.toFixed(7));
       body.latitude = Number(position.latitude.toFixed(7));
       body.accuracy = Number(position.accuracy.toFixed(2));
@@ -258,6 +261,9 @@ function PunchPanel({
         const unknown = !isDefiniteRejection(error, endpoint);
         if (!unknown) clearPending(pendingId, intent.key);
         if (!mounted.current) return;
+        if (!unknown && isApiError(error) && (error.code === 22090 || error.code === 22091)) {
+          setPositionLocationRequired(true);
+        }
         setFailure(
           unknown
             ? { message: '未能确认打卡结果', next: '请先刷新打卡状态核对，或联系现场负责人。' }
@@ -275,13 +281,13 @@ function PunchPanel({
     intent,
     locationInvalid,
     locationMissing,
+    locationRequired,
     mutation,
     pendingId,
     position,
     refreshState,
     resultUnknown,
     session.id,
-    session.locationRequired,
   ]);
 
   const openScanner = () => {
@@ -295,7 +301,7 @@ function PunchPanel({
       <Card>
         <div className="flex items-start justify-between gap-2">
           <h3 className="text-base font-medium text-ink">{session.name}</h3>
-          <Tag>{session.locationRequired ? '需定位签到' : '无需定位'}</Tag>
+          <Tag>{locationRequired ? '需定位签到' : '场次未要求定位'}</Tag>
         </div>
         <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(session.startAt, session.endAt)}</p>
         <p className="mt-1 text-sm text-ink-2">{session.locationText || '地点待定'}</p>
@@ -347,7 +353,7 @@ function PunchPanel({
         <div>
           <StepTitle index={1}>定位</StepTitle>
           <p className="mt-1.5 pl-7 text-sm text-ink-2">
-            {session.locationRequired && locationInvalid
+            {locationRequired && locationInvalid
               ? '定位信息无效，请重新定位。'
               : position && !locationMissing
                 ? `已获取位置，精度约 ${Math.round(position.accuracy)} 米。`
@@ -355,11 +361,11 @@ function PunchPanel({
                   ? '正在获取位置…'
                   : geoState === 'denied' || geoState === 'unavailable'
                     ? geoError
-                    : session.locationRequired
+                    : locationRequired
                       ? '本场次要求定位签到。'
-                      : '本场次不要求定位，可以跳过。'}
+                      : '本场次不要求定位；岗位如有要求，扫码后会提示。'}
           </p>
-          {session.locationRequired && (
+          {locationRequired && (
             <div className="mt-2 flex flex-wrap gap-2 pl-7">
               <Button
                 variant="secondary"
