@@ -177,11 +177,11 @@ function PunchPanel({
         <HeroFigure
           className="mt-4 border-t border-hairline pt-4"
           label="当前状态"
-          value={state.isPresent ? '已签到' : '未签到'}
+          value={state.isPresent ? '已签到' : '当前未在场'}
           caption={
             state.isPresent
               ? `签到时间 ${fmtDateTime(state.checkInAt)}。${state.checkOutAllowedAt ? `最早可于 ${fmtTime(state.checkOutAllowedAt)} 签退，具体以场次考勤时间为准。` : '离开前请签退。'}`
-              : '到达现场后，扫描负责人展示的签到二维码。'
+              : '如需签到，请扫描负责人展示的签到二维码。'
           }
         />
       </Card>
@@ -446,7 +446,7 @@ export default function ScanPunchPage() {
                             {fmtRange(session.startAt, session.endAt)}
                           </span>
                         </span>
-                        <Tag>{state?.isPresent ? '已签到' : '未签到'}</Tag>
+                        <Tag>{state ? (state.isPresent ? '已签到' : '当前未在场') : '读取中'}</Tag>
                       </button>
                     );
                   })}
