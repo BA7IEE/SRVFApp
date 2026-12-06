@@ -11,6 +11,7 @@ import { fmtDateTime, fmtRange } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
 import { asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
+import { useMe } from '@/auth/session';
 import { toast } from '@/ui/Toast';
 import InsurancesPage from '@/features/ledger/InsurancesPage';
 import { Button, ButtonLink, Card, ErrorState, Section, Skeleton, TopBar } from '@/ui';
@@ -88,7 +89,10 @@ function RegisterForm({
     () => [...(activity.registrationForm?.fields ?? [])].sort((a, b) => a.sortOrder - b.sortOrder),
     [activity.registrationForm],
   );
-  const sessions = useMemo(() => invitationSessions(activity.sessions, invitation), [activity.sessions, invitation]);
+  const sessions = useMemo(
+    () => invitationSessions(activity.sessions, invitation),
+    [activity.sessions, invitation],
+  );
   const remaining = useMemo(
     () =>
       new Map(
@@ -128,8 +132,7 @@ function RegisterForm({
     event.preventDefault();
     attempted.current = true;
     const nextErrors = validateFields(fields, values);
-    const preferenceIssue =
-      activity.sessions.length > 0 ? validatePreferences(sessions, preferences) : null;
+    const preferenceIssue = activity.sessions.length > 0 ? validatePreferences(sessions, preferences) : null;
     setErrors(nextErrors);
     setPreferenceError(preferenceIssue);
     if (preferenceIssue || Object.keys(nextErrors).length > 0) {
@@ -186,7 +189,10 @@ function RegisterForm({
       </Section>
 
       {activity.sessions.length > 0 && (
-        <Section title="场次与岗位" hint={invitation?.sessionId ? '请在邀请范围内选择。' : '选择你要参加的场次和岗位。'}>
+        <Section
+          title="场次与岗位"
+          hint={invitation?.sessionId ? '请在邀请范围内选择。' : '选择你要参加的场次和岗位。'}
+        >
           <div ref={preferencesRef} className="scroll-mt-16">
             <PreferencePicker
               sessions={sessions}
@@ -243,7 +249,13 @@ function RegisterForm({
               {!insurance.data.eligible && (
                 <>
                   <p className="mt-1">没有找到覆盖活动日期的已审核保险，补充后才能报名。</p>
-                  <Button type="button" onClick={onOpenInsurance} variant="ghost" size="sm" className="mt-1 -ml-3">
+                  <Button
+                    type="button"
+                    onClick={onOpenInsurance}
+                    variant="ghost"
+                    size="sm"
+                    className="mt-1 -ml-3"
+                  >
                     去我的保险
                   </Button>
                 </>
@@ -268,16 +280,29 @@ function RegisterForm({
 
 export default function RegisterPage() {
   const { activityId = '' } = useParams();
+  const [params] = useSearchParams();
+  const invitationId = params.get('invitation');
+  const me = useMe();
+  return (
+    <RegisterActivity
+      key={JSON.stringify([activityId, invitationId, me?.userId ?? null])}
+      activityId={activityId}
+      invitationId={invitationId}
+    />
+  );
+}
+
+function RegisterActivity({ activityId, invitationId }: { activityId: string; invitationId: string | null }) {
   const [insuranceOpen, setInsuranceOpen] = useState(false);
   useEffect(() => {
     if (!insuranceOpen) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = previous; };
+    return () => {
+      document.body.style.overflow = previous;
+    };
   }, [insuranceOpen]);
-  const [params] = useSearchParams();
   const now = useNow();
-  const invitationId = params.get('invitation');
   const detail = useActivityDetail(activityId);
   const mine = useMyActivity(activityId);
   const activity = detail.data;
@@ -349,14 +374,20 @@ export default function RegisterPage() {
         invitation={invitation}
         onOpenInsurance={() => setInsuranceOpen(true)}
       />
-      {insuranceOpen && createPortal(
-        <div role="dialog" aria-modal="true" aria-label="我的保险" className="fixed inset-0 z-40 overflow-y-auto bg-surface">
-          <div className="mx-auto max-w-[560px] pb-8">
-            <InsurancesPage onClose={() => setInsuranceOpen(false)} />
-          </div>
-        </div>,
-        document.body,
-      )}
+      {insuranceOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="我的保险"
+            className="fixed inset-0 z-40 overflow-y-auto bg-surface"
+          >
+            <div className="mx-auto max-w-[560px] pb-8">
+              <InsurancesPage onClose={() => setInsuranceOpen(false)} />
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
