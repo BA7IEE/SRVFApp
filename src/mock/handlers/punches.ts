@@ -125,6 +125,11 @@ export const punchRoutes: RouteDef[] = [
       .at(-1);
     return {
       isPresent: !!open,
+      attendanceStatus: open ? 'present' : !last ? 'not_checked_in' : last.status === 'closed_zero' ? 'early_departed' : 'checked_out',
+      locationRequired: session.locationRequired,
+      lastCheckInAt: open?.checkInAt ?? last?.checkInAt ?? null,
+      lastCheckOutAt: !open && last?.status === 'closed_valid' ? last.checkOutAt : null,
+      lastEndedAt: !open ? last?.checkOutAt ?? null : null,
       checkInAt: open?.checkInAt ?? last?.checkInAt ?? null,
       checkOutAllowedAt: open ? checkOutAllowedAt(open.checkInAt) : null,
       distanceMeters: lastEvent?.distanceMeters == null ? null : String(lastEvent.distanceMeters),

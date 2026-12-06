@@ -3,7 +3,7 @@
 // surface: App 小程序
 // contractVersion: 0.72.0
 // generatorVersion: 1.0.0
-// inputDigest: sha256:081710f9e5571fde1e34a6b44b027d49604f0523f45d5b011de0614590be1219
+// inputDigest: sha256:6ba98c3511df22aa74b469ef181cd6d69cf90d836a0aa9fc963fbaa89cafdc97
 
 // 共用类型不在本文件重复定义 —— 从 shared 引入并再导出,保证仓内每个类型只有一份定义。
 import type { ApiEnvelope, PageResult, FetchRequest, Fetcher, ActivityPublishReviewResponseDto, AdminMetricBooleanConfigurationDto, AdminMetricChoiceConfigurationDto, AdminMetricChoiceOptionDto, AdminMetricDecimalConfigurationDto, AdminMetricDefinitionV1Dto, AdminMetricIntegerConfigurationDto, AdminMetricSetDefinitionV1Dto, AdminMetricSetItemDto, AdminMetricTextConfigurationDto, ContentAttachmentDto, ContentReadDetailDto, ContentReadListItemDto, PageResultDto, ReviewMetricDefinitionDto, ReviewMetricSetDto, UserLinkedMemberDto, UserResponseDto } from '../shared/types';
@@ -584,6 +584,11 @@ export interface AppActivityPunchReceiptDto {
 }
 
 export interface AppActivityPunchStateDto {
+  "lastCheckInAt"?: string | null;
+  "lastCheckOutAt"?: string | null;
+  "lastEndedAt"?: string | null;
+  "attendanceStatus": "not_checked_in" | "present" | "checked_out" | "early_departed";
+  "locationRequired": boolean;
   "isPresent": boolean;
   "checkInAt"?: string | null;
   "checkOutAllowedAt"?: string | null;
@@ -1368,6 +1373,17 @@ export interface AppManagedBulkPunchJobDto {
   "location"?: AppManagedOnsiteLocationDto;
 }
 
+export interface AppManagedBulkPunchLookupDto {
+  "status": "committed" | "unknown";
+  "jobId"?: string;
+  "jobStatus"?: string;
+  "actionCode"?: "check_in" | "check_out";
+}
+
+export interface AppManagedBulkPunchReceiptQueryDto {
+  "operationKey": string;
+}
+
 export interface AppManagedBulkPunchSelectionDto {
   "mode"?: "session-all";
   "statusCodes"?: string[];
@@ -1510,6 +1526,18 @@ export interface AppManagedProxyPunchDto {
   "location"?: AppManagedOnsiteLocationDto;
 }
 
+export interface AppManagedProxyPunchLookupDto {
+  "status": "committed" | "unknown";
+  "eventId"?: string;
+  "occurredAt"?: string;
+  "participationIdentityId"?: string;
+  "actionCode"?: "check_in" | "check_out";
+}
+
+export interface AppManagedProxyPunchReceiptQueryDto {
+  "eventKey": string;
+}
+
 export interface AppManagedPublishReviewSummaryDto {
   "latestRequestId"?: string | null;
   "requestType"?: "initial" | "change" | null;
@@ -1624,6 +1652,22 @@ export interface AppManagedResponsibilityAssignmentDto {
   "source": string;
   "reason"?: string | null;
   "member": AppManagedMemberSummaryDto;
+}
+
+export interface AppManagedSessionRosterItemDto {
+  "participationIdentityId": string;
+  "memberLabel": string;
+  "positionName": string | null;
+  "state": "not_checked_in" | "present" | "checked_out";
+  "allowedAction": "check_in" | "check_out" | null;
+  "locationRequired": boolean;
+}
+
+export interface AppManagedSessionRosterPageDto {
+  "items": AppManagedSessionRosterItemDto[];
+  "total": number;
+  "page": number;
+  "pageSize": number;
 }
 
 export interface AppManagedStaffScanDto {
@@ -2374,6 +2418,22 @@ export interface AppTeamJoinApplicationDto {
   "evaluationNote"?: Record<string, unknown> | null;
   "eliminationStage"?: Record<string, unknown> | null;
   "createdAt": string;
+}
+
+export interface AppTerminatedCheckoutDto {
+  "title": string;
+  "sessions": AppTerminatedCheckoutSessionDto[];
+}
+
+export interface AppTerminatedCheckoutSessionDto {
+  "id": string;
+  "name": string;
+  "startAt": string;
+  "endAt": string;
+  "locationText": string;
+  "locationRequired": boolean;
+  "checkOutOpenAt": string;
+  "checkOutCloseAt": string;
 }
 
 export interface AppTimeCorrectionCategoryDto {

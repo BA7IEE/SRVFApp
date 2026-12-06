@@ -23,6 +23,9 @@ export const activityKeys = {
   directory: (params: { q?: string; type?: string; date?: string }) => ['activities', 'directory', params] as const,
   mine: (status?: string) => ['activities', 'mine', status ?? 'all'] as const,
   detail: (activityId: string) => ['activities', 'detail', activityId] as const,
+  // Keep this context during the current checkout so the confirmed result remains visible;
+  // each subsequent mount revalidates the server's eligibility and deadline.
+  terminatedCheckout: (activityId: string) => ['terminated-checkout', activityId] as const,
   positions: (activityId: string) => ['activities', 'positions', activityId] as const,
   insurance: (activityId: string) => ['activities', 'insurance', activityId] as const,
   feedback: (activityId: string) => ['activities', 'feedback', activityId] as const,
@@ -73,6 +76,18 @@ export function useActivityDetail(activityId: string | undefined) {
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppActivitiesControllerFindOne(activityId ?? '')).then((r) => r.data),
     enabled: !!activityId,
+  });
+}
+
+/** 仅在公开详情不存在时查询本人仍有开放服务段的终止活动。 */
+export function useTerminatedCheckout(activityId: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: activityKeys.terminatedCheckout(activityId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () => api.app.AppTerminatedCheckoutControllerContext(activityId ?? '')).then((r) => r.data),
+    enabled: !!activityId && enabled,
+    retry: false,
+    refetchOnMount: 'always',
   });
 }
 

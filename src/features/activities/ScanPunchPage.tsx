@@ -11,7 +11,7 @@ import type {
 import { isApiError } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { fmtDateTime, fmtRange, fmtTime } from '@/lib/format';
-import { useGeolocation, type GeoPosition } from '@/lib/hooks';
+import { useGeolocation, useNow, type GeoPosition } from '@/lib/hooks';
 import { createOperationKey } from '@/lib/operation-key';
 import { cn } from '@/lib/cn';
 import { toast } from '@/ui/Toast';
@@ -27,7 +27,7 @@ import {
   Tag,
   TopBar,
 } from '@/ui';
-import { activityKeys, useActivityDetail, usePunch, usePunchState } from './api';
+import { activityKeys, useActivityDetail, usePunch, usePunchState, useTerminatedCheckout } from './api';
 import { readDemoPosition, readDemoQrToken } from './demo-qr';
 import { PunchReceiptCard } from './components/PunchReceiptCard';
 import { describePunchError, type PunchErrorInfo } from './components/punch-errors';
@@ -39,6 +39,19 @@ interface ProbeResult {
   state?: AppActivityPunchStateDto;
 }
 
+type PunchSession = Pick<AppActivityDetailSessionDto, 'id' | 'name' | 'startAt' | 'endAt' | 'locationText' | 'locationRequired'> & {
+  checkOutOpenAt?: string;
+  checkOutCloseAt?: string;
+};
+
+function attendanceLabel(state: AppActivityPunchStateDto | undefined): string {
+  if (state?.isPresent) return '已签到';
+  if (state?.attendanceStatus === 'checked_out') return '已签退';
+  if (state?.attendanceStatus === 'early_departed') return '提前离场';
+  if (state?.attendanceStatus === 'not_checked_in') return '未签到';
+  return '当前未在场';
+}
+
 /** 逐场次读取本人的打卡状态；没有参与身份的场次后端返回 22076。 */
 function SessionProbe({
   activityId,
@@ -46,7 +59,7 @@ function SessionProbe({
   onResult,
 }: {
   activityId: string;
-  session: AppActivityDetailSessionDto;
+  session: PunchSession;
   onResult: (sessionId: string, result: ProbeResult) => void;
 }) {
   const query = usePunchState(activityId, session.id);
@@ -75,11 +88,13 @@ function PunchPanel({
   session,
   state,
   isMock,
+  terminated,
 }: {
   activityId: string;
-  session: AppActivityDetailSessionDto;
+  session: PunchSession;
   state: AppActivityPunchStateDto;
   isMock: boolean;
+  terminated: boolean;
 }) {
   const queryClient = useQueryClient();
   const { checkIn, checkOut } = usePunch(activityId, session.id);
@@ -91,17 +106,24 @@ function PunchPanel({
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
+  const now = useNow(1000).getTime();
+  const locationRequired = state.locationRequired ?? session.locationRequired;
+  const openAt = session.checkOutOpenAt ? Date.parse(session.checkOutOpenAt) : NaN;
+  const closeAt = session.checkOutCloseAt ? Date.parse(session.checkOutCloseAt) : NaN;
+  const minimumAt = state.checkOutAllowedAt ? Date.parse(state.checkOutAllowedAt) : NaN;
+  const readyAt = Math.max(openAt, minimumAt);
+  const terminatedBlocked = terminated && (!state.isPresent || !Number.isFinite(readyAt) || !Number.isFinite(closeAt) || now < readyAt || now > closeAt);
 
   useEffect(() => {
-    if (session.locationRequired) requestGeo();
-  }, [requestGeo, session.locationRequired]);
+    if (locationRequired) requestGeo();
+  }, [requestGeo, locationRequired]);
 
   const position = geoPosition ?? demoPosition;
-  const action = state.nextAllowedAction;
+  const action = terminated ? 'check_out' : state.nextAllowedAction;
   const actionLabel = action === 'check_in' ? '签到' : '签退';
   const mutation = action === 'check_in' ? checkIn : checkOut;
-  const locationMissing = session.locationRequired && !position;
-  const canSubmit = !!qrToken && !locationMissing && !mutation.isPending;
+  const locationMissing = locationRequired && !position;
+  const canSubmit = !!qrToken && !locationMissing && !mutation.isPending && !terminatedBlocked;
 
   const refreshState = () =>
     void queryClient.invalidateQueries({ queryKey: activityKeys.punchState(activityId, session.id) });
@@ -132,10 +154,10 @@ function PunchPanel({
   };
 
   const submit = () => {
-    if (!qrToken) return;
+    if (!qrToken || !canSubmit) return;
     setFailure(null);
     const body: AppActivityPunchDto = { qrToken, eventKey };
-    if (session.locationRequired && position) {
+    if (locationRequired && position) {
       if (!Number.isFinite(position.longitude) || Math.abs(position.longitude) > 180 ||
           !Number.isFinite(position.latitude) || Math.abs(position.latitude) > 90 ||
           !Number.isFinite(position.accuracy) || position.accuracy < 0 || position.accuracy > 99999999.99) {
@@ -170,21 +192,27 @@ function PunchPanel({
       <Card>
         <div className="flex items-start justify-between gap-2">
           <h3 className="text-base font-medium text-ink">{session.name}</h3>
-          <Tag>{session.locationRequired ? '需定位签到' : '无需定位'}</Tag>
+          <Tag>{locationRequired ? '需定位' : '无需定位'}</Tag>
         </div>
         <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(session.startAt, session.endAt)}</p>
         <p className="mt-1 text-sm text-ink-2">{session.locationText || '地点待定'}</p>
         <HeroFigure
           className="mt-4 border-t border-hairline pt-4"
           label="当前状态"
-          value={state.isPresent ? '已签到' : '未签到'}
+          value={attendanceLabel(state)}
           caption={
             state.isPresent
               ? `签到时间 ${fmtDateTime(state.checkInAt)}。${state.checkOutAllowedAt ? `最早可于 ${fmtTime(state.checkOutAllowedAt)} 签退，具体以场次考勤时间为准。` : '离开前请签退。'}`
-              : '到达现场后，扫描负责人展示的签到二维码。'
+              : state.attendanceStatus === 'checked_out'
+                ? `签到时间 ${fmtDateTime(state.lastCheckInAt)}，签退时间 ${fmtDateTime(state.lastCheckOutAt)}。`
+                : state.attendanceStatus === 'early_departed'
+                  ? `签到时间 ${fmtDateTime(state.lastCheckInAt)}，离场时间 ${fmtDateTime(state.lastEndedAt)}。`
+                : '到达现场后，扫描负责人展示的签到二维码。'
           }
         />
       </Card>
+
+      {terminated && terminatedBlocked && <p role="status" className="text-sm text-ink-2">{!state.isPresent ? (state.attendanceStatus === 'checked_out' ? '已完成签退。' : '当前没有待签退记录。') : Number.isFinite(closeAt) && now > closeAt ? '签退时间已过，请联系负责人处理。' : Number.isFinite(readyAt) ? `最早可于 ${fmtDateTime(new Date(readyAt).toISOString())} 签退。` : '暂时无法确认签退时间，请稍后重试。'}</p>}
 
       {receipt && <PunchReceiptCard receipt={receipt} />}
 
@@ -204,6 +232,7 @@ function PunchPanel({
                 size="sm"
                 icon={<QrCode size={15} />}
                 onClick={() => setScannerOpen(true)}
+                disabled={terminatedBlocked}
               >
                 重新扫码
               </Button>
@@ -227,11 +256,11 @@ function PunchPanel({
                 ? '正在获取位置…'
                 : geoState === 'denied' || geoState === 'unavailable'
                   ? geoError
-                  : session.locationRequired
+                  : locationRequired
                     ? '本场次要求定位签到。'
                     : '本场次不要求定位，可以跳过。'}
           </p>
-          {session.locationRequired && (
+          {locationRequired && (
             <div className="mt-2 flex flex-wrap gap-2 pl-7">
               <Button
                 variant="secondary"
@@ -262,6 +291,7 @@ function PunchPanel({
               size="sm"
               icon={<ScanLine size={15} />}
               onClick={() => setScannerOpen(true)}
+              disabled={terminatedBlocked}
             >
               {qrToken ? '重新扫码' : `扫码${actionLabel}`}
             </Button>
@@ -323,7 +353,10 @@ export default function ScanPunchPage() {
   const source = useSettings((settings) => settings.source);
   const queryClient = useQueryClient();
   const detail = useActivityDetail(activityId);
-  const activity = detail.data;
+  const gone = isApiError(detail.error) && detail.error.isNotFound;
+  const terminated = useTerminatedCheckout(activityId, gone);
+  const terminatedAvailable = gone && terminated.isSuccess && !terminated.isFetching && !terminated.isError;
+  const activity = gone ? (terminatedAvailable ? terminated.data : undefined) : detail.isError ? undefined : detail.data;
   const sessions = activity?.sessions ?? [];
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({});
   const [selected, setSelected] = useState<string | null>(null);
@@ -346,7 +379,7 @@ export default function ScanPunchPage() {
   const retryProbes = () =>
     void queryClient.invalidateQueries({ queryKey: ['activities', 'punch-state', activityId] });
 
-  if (detail.isPending) {
+  if (detail.isPending || (gone && (terminated.isPending || terminated.isFetching))) {
     return (
       <div>
         <TopBar title="扫码考勤" back={returnToActivity} />
@@ -359,16 +392,16 @@ export default function ScanPunchPage() {
     );
   }
 
-  if (detail.isError || !activity) {
-    const gone = isApiError(detail.error) && detail.error.isNotFound;
+  if (!activity) {
+    const privateError = gone && terminated.isError && !(isApiError(terminated.error) && terminated.error.isNotFound);
     return (
       <div>
         <TopBar title="扫码考勤" back={returnToActivity} />
         <ErrorState
-          title={gone ? '活动当前不可打卡' : '加载失败'}
-          description={gone ? '活动可能已结束、已取消，或还没有发布。' : undefined}
-          error={gone ? undefined : detail.error}
-          onRetry={gone ? undefined : () => void detail.refetch()}
+          title={privateError ? '读取签退状态失败' : gone ? '活动当前不可打卡' : '加载失败'}
+          description={gone && !privateError ? '活动可能已结束、已取消，或签退时间已过。' : undefined}
+          error={privateError ? terminated.error : gone ? undefined : detail.error}
+          onRetry={privateError ? () => void terminated.refetch() : gone ? undefined : () => void detail.refetch()}
           className="pt-16"
         />
       </div>
@@ -446,7 +479,7 @@ export default function ScanPunchPage() {
                             {fmtRange(session.startAt, session.endAt)}
                           </span>
                         </span>
-                        <Tag>{state?.isPresent ? '已签到' : '未签到'}</Tag>
+                        <Tag>{attendanceLabel(state)}</Tag>
                       </button>
                     );
                   })}
@@ -461,6 +494,7 @@ export default function ScanPunchPage() {
                   session={current}
                   state={currentState}
                   isMock={source === 'mock'}
+                  terminated={terminatedAvailable}
                 />
               </Section>
             )}

@@ -18,7 +18,7 @@ import {
   Textarea,
   TopBar,
 } from '@/ui';
-import { useActivityDetail, useCancelMyRegistration, useMyActivity, useMyRegistration } from './api';
+import { useActivityDetail, useCancelMyRegistration, useMyActivity, useMyRegistration, useTerminatedCheckout } from './api';
 
 const CANCELLABLE = ['pending', 'pass', 'waitlisted'];
 const REAPPLY = ['cancelled', 'reject'];
@@ -46,6 +46,7 @@ export default function MyRegistrationDetailPage() {
   const activityId = registration.data?.activityId;
   const mine = useMyActivity(activityId);
   const detail = useActivityDetail(activityId);
+  const terminated = useTerminatedCheckout(activityId, isApiError(detail.error) && detail.error.isNotFound);
   const cancel = useCancelMyRegistration();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reason, setReason] = useState('');
@@ -78,7 +79,8 @@ export default function MyRegistrationDetailPage() {
   const record = registration.data;
   const status = record.statusCode;
   const activity = detail.data;
-  const canScan = status === 'pass' && activity?.statusCode === 'published';
+  const canFinishCheckout = terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0;
+  const canScan = (status === 'pass' && activity?.statusCode === 'published') || canFinishCheckout;
   const canReapply = REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
   const canCancel = CANCELLABLE.includes(status);
   const reviewNote = asText(record.reviewNote);
@@ -116,7 +118,7 @@ export default function MyRegistrationDetailPage() {
                     block
                     icon={<QrCode size={18} />}
                   >
-                    扫码签到
+                    {canFinishCheckout ? '查看签退' : '扫码签到'}
                   </ButtonLink>
                 )}
                 {canReapply && (
