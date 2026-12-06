@@ -14,6 +14,7 @@ import type {
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
   AppManagedOnsiteLocationDto,
+  AppManagedSessionRosterItemDto,
 } from '@/api/generated/app/types';
 import { getSettings } from '@/api/settings';
 import { withSignal } from '@/api/transport';
@@ -36,6 +37,8 @@ export const onsiteKeys = {
   qr: (activityId: string, sessionId: string) => ['manage', 'onsite', activityId, 'qr', sessionId] as const,
   qrSvg: (activityId: string, credentialId: string) =>
     ['manage', 'onsite', activityId, 'qr-svg', credentialId] as const,
+  roster: (activityId: string, sessionId: string) =>
+    ['manage', 'onsite', activityId, 'roster', sessionId] as const,
   checkIns: (activityId: string) => ['manage', 'onsite', activityId, 'check-ins'] as const,
   job: (activityId: string, jobId: string) => ['manage', 'onsite', activityId, 'job', jobId] as const,
   reviewItems: (activityId: string, sessionId: string, statusCode: string) =>
@@ -117,6 +120,18 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
     gcTime: 0,
     retry: false,
   });
+}
+
+/** 考勤责任人查看本场次可操作名单；返回按服务端权限裁剪。 */
+export function useSessionRoster(activityId: string, sessionId: string, enabled: boolean) {
+  return useInfiniteList<AppManagedSessionRosterItemDto>(
+    onsiteKeys.roster(activityId, sessionId),
+    (page) => api.app.AppManagedActivityAttendancesControllerListSessionRoster(activityId, sessionId, {
+      page,
+      pageSize: LIST_PAGE_SIZE,
+    }).then((response) => response.data),
+    enabled,
+  );
 }
 
 /** 打卡证据（含未签退的开放服务段），活动级分页。 */
@@ -547,9 +562,9 @@ export function useExecuteImportPreview(activityId: string) {
 
 // ───────────────────────── 演示数据（仅内置 Mock） ─────────────────────────
 //
-// 后端契约里没有「场次参与身份名单」「现场事件标识」「离线包列表」「导入预览列表」的读接口：
+// 后端契约里没有「现场事件标识」「离线包列表」「导入预览列表」的读接口：
 // - 打卡记录只回服务段，没有事件 ID，真实后端无法发起作废 / 替换；
-// - 报名列表没有场次与参与身份 ID，真实后端无法代签、按成员批量、提前离场闭合；
+// - 报名列表没有场次与参与身份 ID，名单改走场次考勤接口；演示模式仍由本地数据提供；
 // - 离线包与导入预览只有按 ID 的单条读，签发 / 上传得到的 ID 离开页面就找不到。
 // 内置演示数据源下，由这里直接读演示库补齐这些选项；真实后端下这些动作不提供。
 

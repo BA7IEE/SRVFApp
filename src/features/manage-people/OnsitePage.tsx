@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Copy, MapPin, ScanLine } from 'lucide-react';
 import type {
@@ -10,8 +10,11 @@ import type {
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
 } from '@/api/generated/app/types';
-import { isApiError } from '@/api/errors';
+import { isApiError, isResultUnknown } from '@/api/errors';
 import { useSettings } from '@/api/settings';
+import { authBridge } from '@/api/auth-bridge';
+import { useSession } from '@/auth/session';
+import { ONSITE_WRITE_CHANGED, hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
 import {
   fmtDateTime,
   fmtDateTimeShort,
@@ -89,6 +92,8 @@ import {
   useOfflineReviewItems,
   useOnsiteActivity,
   useOnsiteSessions,
+  useOnsiteRefresh,
+  useSessionRoster,
   useProxyPunch,
   useQrCredentials,
   useQrSvg,
@@ -174,24 +179,29 @@ interface TabProps {
   demo: DemoState;
 }
 
-/** 现场定位：本场次要求定位时才有值；演示数据源用签到点附近的演示坐标。 */
-function useOnsiteLocation(session: AppManagedActivitySessionDto) {
+/** 必须或可选定位；演示数据源用签到点附近的演示坐标。 */
+function useOnsiteLocation(session: AppManagedActivitySessionDto, required = session.locationRequired, optional = false) {
   const isMock = useSettings((settings) => settings.source) === 'mock';
   const geo = useGeolocation();
   const demo = useDemoLocation();
-  const position = session.locationRequired ? (isMock ? demo : geo.position) : null;
+  const position = required || optional ? (isMock ? demo : geo.position) : null;
 
   let note = '本场次不要求定位';
-  if (session.locationRequired) {
+  if (required) {
     if (isMock) note = '演示数据源：使用签到点附近的演示坐标';
     else if (geo.state === 'locating') note = '正在获取定位…';
     else if (geo.position) note = `定位已获取，精度约 ${Math.round(geo.position.accuracy)} 米`;
     else note = geo.error ?? '本场次要求定位，请先获取定位';
+  } else if (optional) {
+    if (geo.state === 'locating') note = '正在获取定位…';
+    else if (position) note = position.accuracy == null ? '定位已获取' : `定位已获取，精度约 ${Math.round(position.accuracy)} 米`;
+    else note = geo.error ?? '部分岗位可能要求定位，可先获取定位避免打卡失败';
   }
 
   return {
     position: position ?? undefined,
-    missing: session.locationRequired && !position,
+    missing: required && !position,
+    canRequest: (required || optional) && !position && !isMock,
     note,
     request: geo.request,
   };
@@ -204,7 +214,7 @@ function LocationLine({ location }: { location: OnsiteLocation }) {
     <div className="mt-3 flex items-center gap-2 text-sm text-ink-2">
       <MapPin size={16} className="shrink-0 text-ink-3" aria-hidden />
       <span className="min-w-0 flex-1">{location.note}</span>
-      {location.missing && (
+      {location.canRequest && (
         <Button size="sm" variant="secondary" onClick={location.request}>
           获取定位
         </Button>
@@ -811,11 +821,64 @@ function JobFailureList({ jobId, failed }: { jobId: string; failed: number }) {
   );
 }
 
-function ProxyBulkTab({ activityId, session, demo }: TabProps) {
-  const participants = demo.snapshot.participants;
-  const hasRoster = demo.available;
-  const present = participants.filter((item) => item.state === 'present');
-  const location = useOnsiteLocation(session);
+function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: TabProps & {
+  unknownOutcome: boolean;
+  onUnknown: () => void;
+}) {
+  const source = useSettings((state) => state.source);
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  const context = JSON.stringify([source, accountId, activityId, session.sessionId]);
+  const contextRef = useRef(context);
+  useLayoutEffect(() => {
+    contextRef.current = context;
+    return () => { contextRef.current = ''; };
+  }, [context]);
+  const reserving = useRef(false);
+  const [guard, setGuard] = useState<{ context: string; scope: string; state: 'checking' | 'ready' | 'blocked' | 'unavailable' }>({
+    context: '', scope: '', state: 'checking',
+  });
+  useEffect(() => {
+    let active = true;
+    if (source === 'mock') {
+      queueMicrotask(() => { if (active) setGuard({ context, scope: '', state: 'ready' }); });
+      return () => { active = false; };
+    }
+    let scope = '';
+    const refreshGuard = () => {
+      if (!active || !scope) return;
+      try { setGuard({ context, scope, state: hasOnsitePendingWrite(scope) ? 'blocked' : 'ready' }); }
+      catch { setGuard({ context, scope, state: 'unavailable' }); }
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || (scope && event.key === onsiteWriteStorageKey(scope))) refreshGuard();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(ONSITE_WRITE_CHANGED, refreshGuard);
+    void onsiteWriteScope(source, accountId, activityId, session.sessionId).then((value) => {
+      scope = value;
+      refreshGuard();
+    }).catch(() => {
+      if (active) setGuard({ context, scope: '', state: 'unavailable' });
+    });
+    return () => { active = false; window.removeEventListener('storage', onStorage); window.removeEventListener(ONSITE_WRITE_CHANGED, refreshGuard); };
+  }, [source, accountId, activityId, session.sessionId, context]);
+  const roster = useSessionRoster(activityId, session.sessionId, !demo.available);
+  const refresh = useOnsiteRefresh(activityId);
+  const participants = demo.available
+    ? demo.snapshot.participants.map((item) => ({
+        ...item,
+        memberLabel: item.name,
+        allowedAction: item.nextAction,
+        locationRequired: session.locationRequired,
+      }))
+    : [
+        ...new Map(
+          flattenPages(roster.data?.pages).map((item) => [item.participationIdentityId, item]),
+        ).values(),
+      ];
+  const present = demo.snapshot.participants.filter((item) => item.state === 'present');
+  const loading = demo.available ? demo.loading : roster.isPending;
+  const ready = !loading && (demo.available || (!roster.error && !roster.isFetching));
   const proxy = useProxyPunch(activityId, session.sessionId);
   const early = useEarlyDepartureClose(activityId, session.sessionId);
   const bulk = useBulkPunchJob(activityId, session.sessionId);
@@ -823,39 +886,118 @@ function ProxyBulkTab({ activityId, session, demo }: TabProps) {
   const earlyKey = useIntentKey();
   const bulkKey = useIntentKey();
   const [proxyId, setProxyId] = useState('');
-  const [proxyAction, setProxyAction] = useState<PunchAction>('check_in');
   const [proxyReason, setProxyReason] = useState('');
   const [earlyId, setEarlyId] = useState('');
   const [earlyReason, setEarlyReason] = useState('');
   const [bulkAction, setBulkAction] = useState<PunchAction>('check_in');
+  const [bulkMode, setBulkMode] = useState<'selected' | 'session-all'>('selected');
   const [bulkReason, setBulkReason] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [jobId, setJobId] = useState<string | null>(null);
   const job = useBulkJob(activityId, jobId);
-  // 名单重读后，已不在名单里的勾选自然失效。
-  const selected = picked.filter((id) => participants.some((item) => item.participationIdentityId === id));
-
-  const proxyValue = proxyId || participants[0]?.participationIdentityId || '';
+  const proxyTargets = participants.filter((item) => item.allowedAction !== null);
+  const proxyTarget = proxyTargets.find((item) => item.participationIdentityId === proxyId);
+  const proxyAction = proxyTarget?.allowedAction;
+  const bulkTargets = participants.filter((item) => item.allowedAction === bulkAction);
+  const selected = bulkTargets.filter((item) => picked.includes(item.participationIdentityId));
+  const proxyLocation = useOnsiteLocation(session, proxyTarget?.locationRequired ?? session.locationRequired);
+  const bulkLocation = useOnsiteLocation(
+    session,
+    bulkMode === 'session-all'
+      ? session.locationRequired || bulkTargets.some((item) => item.locationRequired)
+      : selected.some((item) => item.locationRequired),
+    bulkMode === 'session-all',
+  );
   const earlyValue = earlyId || present[0]?.participationIdentityId || '';
-  const bulkReady = hasRoster ? selected.length > 0 : true;
+  const [confirm, setConfirm] = useState<{ type: 'proxy' | 'bulk'; fingerprint: string } | null>(null);
+  const proxyFingerprint = JSON.stringify([proxyId, proxyAction, proxyReason, proxyLocation.position]);
+  const bulkFingerprint = JSON.stringify([
+    bulkAction,
+    bulkMode,
+    bulkReason,
+    selected.map((item) => item.participationIdentityId).sort(),
+    bulkLocation.position,
+  ]);
+  const guardReady = guard.context === context && guard.state === 'ready';
+  const busy = proxy.isPending || bulk.isPending || unknownOutcome || !guardReady;
+  const canProxy = ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
+  const canBulk = !!bulkReason.trim() && !bulkLocation.missing && (
+    bulkMode === 'session-all' ? !demo.available : ready && selected.length > 0 && selected.length <= 500
+  );
+  const terminalJob =
+    job.data && job.data.statusCode !== 'pending' && job.data.statusCode !== 'processing'
+      ? job.data.jobId
+      : null;
+  useEffect(() => {
+    if (terminalJob) refresh();
+  }, [terminalJob, refresh]);
 
-  const submitProxy = () => {
+  const reserve = async (kind: 'proxy' | 'bulk', operationKey: string, payload: unknown): Promise<string | null> => {
+    if (source === 'mock') return '';
+    const scope = guard.scope;
+    const version = authBridge.getIdentityVersion();
+    if (!scope || !accountId || !guardReady) return null;
+    setGuard({ context, scope, state: 'checking' });
+    try {
+      const accepted = await reserveOnsiteWrite(scope, kind, operationKey, payload);
+      if (!accepted) {
+        if (contextRef.current === context) setGuard({ context, scope, state: 'blocked' });
+        return null;
+      }
+      if (contextRef.current !== context || useSession.getState().me?.userId !== accountId || authBridge.getIdentityVersion() !== version) {
+        // No business request has been sent, so this reservation is safe to release.
+        await releaseOnsiteWrite(scope, operationKey);
+        return null;
+      }
+      return scope;
+    } catch {
+      if (contextRef.current === context) setGuard({ context, scope, state: 'unavailable' });
+      return null;
+    }
+  };
+
+  const settle = (scope: string, operationKey: string, kind: 'proxy' | 'bulk', error?: unknown) => {
+    if (source === 'mock') {
+      if (error && (isResultUnknown(error) || (isApiError(error) && error.status >= 500))) onUnknown();
+      return;
+    }
+    // A success receipt or an explicitly verified pre-commit business rejection clears the guard.
+    const definitive = error === undefined || isDefinitiveOnsiteRejection(error, kind, activityId, session.sessionId);
+    if (!definitive) {
+      if (contextRef.current === context) setGuard({ context, scope, state: 'blocked' });
+      return;
+    }
+    void releaseOnsiteWrite(scope, operationKey).then(() => {
+      if (contextRef.current === context) setGuard({ context, scope, state: 'ready' });
+    }).catch(() => {
+      if (contextRef.current === context) setGuard({ context, scope, state: 'unavailable' });
+    });
+  };
+
+  const submitProxy = async () => {
+    if (!canProxy || !proxyAction || busy || reserving.current || confirm?.fingerprint !== proxyFingerprint) return;
     const reason = proxyReason.trim();
-    proxy.mutate(
-      {
-        actionCode: proxyAction,
-        eventKey: proxyKey.next({ action: proxyAction, identity: proxyValue, reason }),
-        participationIdentityId: proxyValue,
-        reason,
-        location: location.position,
-      },
-      {
-        onSuccess: () => {
-          proxyKey.reset();
-          setProxyReason('');
-        },
-      },
-    );
+    const payload = {
+      actionCode: proxyAction,
+      participationIdentityId: proxyId,
+      reason,
+      location: proxyLocation.position,
+    };
+    const eventKey = proxyKey.next(payload);
+    reserving.current = true;
+    const scope = await reserve('proxy', eventKey, payload);
+    reserving.current = false;
+    setConfirm(null);
+    if (scope === null) return;
+    try {
+      await proxy.mutateAsync({ ...payload, eventKey });
+      settle(scope, eventKey, 'proxy');
+      proxyKey.reset();
+      setProxyReason('');
+      setProxyId('');
+    } catch (error) {
+      settle(scope, eventKey, 'proxy', error);
+    }
   };
 
   const submitEarly = () => {
@@ -875,22 +1017,31 @@ function ProxyBulkTab({ activityId, session, demo }: TabProps) {
     );
   };
 
-  const submitBulk = () => {
-    const reason = bulkReason.trim();
-    const ids = hasRoster ? selected : [];
-    const body: BulkPunchInput = {
-      operationKey: bulkKey.next({ action: bulkAction, reason, ids: hasRoster ? ids : 'session-all' }),
+  const submitBulk = async () => {
+    if (!canBulk || busy || reserving.current || confirm?.fingerprint !== bulkFingerprint) return;
+    const payload = {
       actionCode: bulkAction,
-      reason,
-      ...(hasRoster ? { participationIdentityIds: ids } : { selection: { mode: 'session-all' } }),
-      location: location.position,
+      reason: bulkReason.trim(),
+      ...(bulkMode === 'session-all'
+        ? { selection: { mode: 'session-all' as const } }
+        : { participationIdentityIds: selected.map((item) => item.participationIdentityId).sort() }),
+      location: bulkLocation.position,
     };
-    bulk.mutate(body, {
-      onSuccess: (receipt) => {
-        setJobId(receipt.jobId);
-        bulkKey.reset();
-      },
-    });
+    const body: BulkPunchInput = { ...payload, operationKey: bulkKey.next(payload) };
+    reserving.current = true;
+    const scope = await reserve('bulk', body.operationKey, payload);
+    reserving.current = false;
+    setConfirm(null);
+    if (scope === null) return;
+    try {
+      const receipt = await bulk.mutateAsync(body);
+      settle(scope, body.operationKey, 'bulk');
+      setJobId(receipt.jobId);
+      bulkKey.reset();
+      setPicked([]);
+    } catch (error) {
+      settle(scope, body.operationKey, 'bulk', error);
+    }
   };
 
   const toggle = (id: string, checked: boolean) =>
@@ -910,70 +1061,89 @@ function ProxyBulkTab({ activityId, session, demo }: TabProps) {
 
   return (
     <>
-      {hasRoster ? (
-        <Card flush>
-          <div className="p-4">
-            <CardHeader
-              title="本场次名单"
-              subtitle={`${participants.length} 人在册，${present.length} 人在场未签退`}
-            />
-          </div>
-          {demo.loading ? (
-            <SkeletonList rows={4} className="rounded-none border-0 border-t border-hairline" />
-          ) : (
-            <List className="rounded-none border-0 border-t border-hairline">
-              {participants.map((item) => (
-                <ListRow
-                  key={item.participationIdentityId}
-                  title={item.name}
-                  subtitle={[item.organization, item.positionName].filter(Boolean).join(' · ')}
-                  meta={
-                    <StatusBadge tone={toneOf(PARTICIPANT_STATE, item.state)}>
-                      {labelOf(PARTICIPANT_STATE, item.state)}
-                    </StatusBadge>
-                  }
-                />
-              ))}
-            </List>
-          )}
-        </Card>
-      ) : (
-        <Card>
-          <CardHeader title="本场次名单" subtitle="当前后端没有提供场次参与身份名单" />
-          <p className="mt-2 text-sm text-ink-2">
-            代签、提前离场闭合和按成员批量需要参与身份标识，这里暂时无法使用；仍可对整场次发起批量打卡。
-          </p>
-        </Card>
+      {(unknownOutcome || (guard.context === context && guard.state === 'blocked')) && (
+        <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
+          没有收到操作结果，可能已经生效。请先到打卡记录或批任务核对；当前页面暂停再次提交。
+        </div>
       )}
+      {guard.context === context && guard.state === 'unavailable' && (
+        <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
+          无法安全核对操作状态。请先查看打卡记录或批任务，再检查浏览器存储。
+        </div>
+      )}
+      <Card>
+        <CardHeader
+          title="本场次名单"
+          subtitle={!loading && !roster.error ? `已加载 ${participants.length} 人` : undefined}
+          action={
+            !demo.available && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={roster.isFetching || busy}
+                onClick={() => void roster.refetch()}
+              >
+                刷新名单
+              </Button>
+            )
+          }
+        />
+        <PageState
+          loading={loading}
+          error={!demo.available && !roster.isFetchNextPageError ? roster.error : null}
+          empty={participants.length === 0}
+          onRetry={() => void roster.refetch()}
+          emptyState={<EmptyState title="本场次没有考勤名单" />}
+        >
+          <List className="mt-3">
+            {participants.map((item) => (
+              <ListRow
+                key={item.participationIdentityId}
+                title={item.memberLabel}
+                subtitle={asText(item.positionName) ?? undefined}
+                meta={
+                  <StatusBadge tone={toneOf(PARTICIPANT_STATE, item.state)}>
+                    {labelOf(PARTICIPANT_STATE, item.state)}
+                  </StatusBadge>
+                }
+              />
+            ))}
+          </List>
+        </PageState>
+        {!demo.available && roster.isFetchNextPageError && (
+          <ErrorState
+            title="更多队员加载失败"
+            error={roster.error}
+            onRetry={() => void roster.fetchNextPage()}
+          />
+        )}
+        {!demo.available && !!roster.hasNextPage && !roster.error && (
+          <LoadMore
+            hasMore={!!roster.hasNextPage}
+            loading={roster.isFetchingNextPage}
+            onClick={() => void roster.fetchNextPage()}
+          />
+        )}
+      </Card>
 
-      {hasRoster && (
+      {!loading && proxyTargets.length > 0 && (
         <Card>
           <CardHeader title="代签" subtitle="队员不方便扫码时由你代为记录，会记入操作记录" />
           <Field className="mt-3" label="队员" htmlFor="proxy-member" required>
             <Select
               id="proxy-member"
-              value={proxyValue}
-              onChange={(event) => {
-                const id = event.target.value;
-                setProxyId(id);
-                const picked = participants.find((item) => item.participationIdentityId === id);
-                if (picked) setProxyAction(picked.nextAction);
-              }}
+              value={proxyTarget ? proxyId : ''}
+              onChange={(event) => setProxyId(event.target.value)}
+              disabled={busy || !ready}
             >
-              {participants.map((item) => (
+              <option value="">请选择队员</option>
+              {proxyTargets.map((item) => (
                 <option key={item.participationIdentityId} value={item.participationIdentityId}>
-                  {item.name}（{labelOf(PARTICIPANT_STATE, item.state)}）
+                  {item.memberLabel}（{item.allowedAction ? ACTION_LABEL[item.allowedAction] : ''}）
                 </option>
               ))}
             </Select>
           </Field>
-          <Segmented
-            className="mt-3"
-            ariaLabel="代签动作"
-            options={ACTION_OPTIONS}
-            value={proxyAction}
-            onChange={setProxyAction}
-          />
           <Field className="mt-3" label="代签原因" htmlFor="proxy-reason" required>
             <Textarea
               id="proxy-reason"
@@ -983,13 +1153,13 @@ function ProxyBulkTab({ activityId, session, demo }: TabProps) {
               placeholder="例如：队员手机没电，现场核对身份后代签"
             />
           </Field>
-          <LocationLine location={location} />
+          <LocationLine location={proxyLocation} />
           <Button
             className="mt-3"
             block
             loading={proxy.isPending}
-            disabled={!proxyValue || !proxyReason.trim() || location.missing}
-            onClick={submitProxy}
+            disabled={!canProxy || busy}
+            onClick={() => setConfirm({ type: 'proxy', fingerprint: proxyFingerprint })}
           >
             提交代签
           </Button>
@@ -997,7 +1167,7 @@ function ProxyBulkTab({ activityId, session, demo }: TabProps) {
         </Card>
       )}
 
-      {hasRoster && (
+      {demo.available && (
         <Card>
           <CardHeader
             title="提前离场闭合"
@@ -1048,53 +1218,50 @@ function ProxyBulkTab({ activityId, session, demo }: TabProps) {
       <Card>
         <CardHeader
           title="批量打卡"
-          subtitle={
-            hasRoster ? '勾选队员后发起，后台逐条处理并回报结果' : '对整场次发起，后台逐条处理并回报结果'
-          }
-          action={
-            hasRoster ? <span className="text-sm text-ink-2">已选 {selected.length} 人</span> : undefined
-          }
+          subtitle={bulkMode === 'session-all' ? '对本场次符合条件的人员发起' : '仅可选择本场次已加载且服务端允许该动作的队员'}
+          action={bulkMode === 'selected' ? <span className="text-sm text-ink-2">已选 {selected.length} 人</span> : undefined}
         />
-        {hasRoster && (
-          <>
-            <div className="mt-3 flex gap-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setPicked(participants.map((item) => item.participationIdentityId))}
-              >
-                全选
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={selected.length === 0}
-                onClick={() => setPicked([])}
-              >
-                清空
-              </Button>
-            </div>
-            <div className="mt-2 divide-y divide-hairline rounded-control border border-hairline">
-              {participants.map((item) => (
-                <Checkbox
-                  key={item.participationIdentityId}
-                  className="px-3 py-2.5"
-                  checked={selected.includes(item.participationIdentityId)}
-                  onChange={(checked) => toggle(item.participationIdentityId, checked)}
-                  label={item.name}
-                  description={`${labelOf(PARTICIPANT_STATE, item.state)} · ${item.organization}`}
-                />
-              ))}
-            </div>
-          </>
+        {!demo.available && (
+          <Segmented
+            className="mt-3"
+            ariaLabel="批量范围"
+            value={bulkMode}
+            options={[
+              { value: 'selected', label: '选择队员', disabled: busy },
+              { value: 'session-all', label: '整场次', disabled: busy },
+            ]}
+            onChange={(mode) => { setBulkMode(mode); setPicked([]); }}
+          />
         )}
         <Segmented
           className="mt-3"
           ariaLabel="批量动作"
-          options={ACTION_OPTIONS}
+          options={ACTION_OPTIONS.map((option) => ({ ...option, disabled: busy }))}
           value={bulkAction}
-          onChange={setBulkAction}
+          onChange={(action) => {
+            setBulkAction(action);
+            setPicked([]);
+          }}
         />
+        {bulkMode === 'selected' && (bulkTargets.length === 0 ? (
+          <p className="mt-3 text-sm text-ink-2">当前没有可批量{ACTION_LABEL[bulkAction]}的已加载队员。</p>
+        ) : (
+          <div className="mt-2 divide-y divide-hairline rounded-control border border-hairline">
+            {bulkTargets.map((item) => (
+              <Checkbox
+                key={item.participationIdentityId}
+                className="px-3 py-2.5"
+                checked={picked.includes(item.participationIdentityId)}
+                disabled={
+                  !ready || busy || (selected.length >= 500 && !picked.includes(item.participationIdentityId))
+                }
+                onChange={(checked) => toggle(item.participationIdentityId, checked)}
+                label={item.memberLabel}
+                description={labelOf(PARTICIPANT_STATE, item.state)}
+              />
+            ))}
+          </div>
+        ))}
         <Field className="mt-3" label="批量原因" htmlFor="bulk-reason" required>
           <Textarea
             id="bulk-reason"
@@ -1104,20 +1271,41 @@ function ProxyBulkTab({ activityId, session, demo }: TabProps) {
             placeholder="例如：现场网络中断，统一补记签到"
           />
         </Field>
-        <LocationLine location={location} />
+        <LocationLine location={bulkLocation} />
         <Button
           className="mt-3"
-          variant={hasRoster ? 'secondary' : 'primary'}
+          variant="secondary"
           block
           loading={bulk.isPending}
-          disabled={!bulkReady || !bulkReason.trim() || location.missing}
-          onClick={submitBulk}
+          disabled={!canBulk || busy}
+          onClick={() => setConfirm({ type: 'bulk', fingerprint: bulkFingerprint })}
         >
-          {hasRoster
-            ? `为所选 ${selected.length} 人批量${ACTION_LABEL[bulkAction]}`
-            : `为整场次批量${ACTION_LABEL[bulkAction]}`}
+          {bulkMode === 'session-all' ? '为整场次' : `为所选 ${selected.length} 人`}批量{ACTION_LABEL[bulkAction]}
         </Button>
       </Card>
+
+      <ConfirmDialog
+        open={confirm?.type === 'proxy' && confirm.fingerprint === proxyFingerprint && canProxy}
+        title="确认代签"
+        description={
+          proxyAction
+            ? `为${proxyTarget?.memberLabel}${ACTION_LABEL[proxyAction]}，操作会记入记录。`
+            : '该队员当前不可代签。'
+        }
+        confirmLabel="确认代签"
+        onConfirm={submitProxy}
+        onCancel={() => setConfirm(null)}
+        loading={busy}
+      />
+      <ConfirmDialog
+        open={confirm?.type === 'bulk' && confirm.fingerprint === bulkFingerprint && canBulk}
+        title={`确认批量${ACTION_LABEL[bulkAction]}`}
+        description={bulkMode === 'session-all' ? '为本场次符合条件的人员记录打卡，后台逐条执行。' : `为所选 ${selected.length} 人记录打卡，后台逐条执行。`}
+        confirmLabel="确认发起"
+        onConfirm={submitBulk}
+        onCancel={() => setConfirm(null)}
+        loading={busy}
+      />
 
       {jobId && (
         <Card>
@@ -2020,6 +2208,7 @@ export default function OnsitePage() {
   const sessionsQuery = useOnsiteSessions(activityId);
   const sessions = sessionsQuery.data ?? EMPTY_SESSIONS;
   const [pickedSessionId, setPickedSessionId] = useState('');
+  const [unknownSessions, setUnknownSessions] = useState<Record<string, boolean>>({});
   const [tab, setTab] = useState<TabKey>('qr');
   // 分区第一次打开后保持挂载：切走再回来，表单与预览、任务进度都还在。
   const [visited, setVisited] = useState<Partial<Record<TabKey, boolean>>>({ qr: true });
@@ -2101,7 +2290,14 @@ export default function OnsitePage() {
               )}
               {visited.proxy && (
                 <div key={`proxy-${session.sessionId}`} className="space-y-4" hidden={tab !== 'proxy'}>
-                  <ProxyBulkTab activityId={activityId} session={session} demo={demo} />
+                  <ProxyBulkTab
+                    key={`${activityId}:${session.sessionId}`}
+                    activityId={activityId}
+                    session={session}
+                    demo={demo}
+                    unknownOutcome={!!unknownSessions[session.sessionId]}
+                    onUnknown={() => setUnknownSessions((current) => ({ ...current, [session.sessionId]: true }))}
+                  />
                 </div>
               )}
               {visited.offline && (
