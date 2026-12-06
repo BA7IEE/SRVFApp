@@ -322,6 +322,7 @@ export default function ActivityDetailPage() {
             {canScan && (
               <ButtonLink
                 to={`/activities/${activityId}/scan`}
+                state={{ scanFromActivityDetail: activityId }}
                 variant="primary"
                 block
                 className="mt-3"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { LocateFixed, QrCode, RefreshCw, ScanLine } from 'lucide-react';
 import type {
@@ -315,6 +315,15 @@ function PunchPanel({
 
 export default function ScanPunchPage() {
   const { activityId = '' } = useParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returnToActivity = () => {
+    if ((location.state as { scanFromActivityDetail?: string } | null)?.scanFromActivityDetail === activityId) {
+      navigate(-1);
+    } else {
+      navigate(`/activities/${activityId}`, { replace: true });
+    }
+  };
   const source = useSettings((settings) => settings.source);
   const queryClient = useQueryClient();
   const detail = useActivityDetail(activityId);
@@ -343,7 +352,7 @@ export default function ScanPunchPage() {
   if (detail.isPending) {
     return (
       <div>
-        <TopBar title="扫码签到" back={`/activities/${activityId}`} />
+        <TopBar title="扫码签到" back={returnToActivity} />
         <div className="space-y-4 px-4 pt-4" aria-hidden>
           <Skeleton className="h-24 rounded-card" />
           <Skeleton className="h-48 rounded-card" />
@@ -357,7 +366,7 @@ export default function ScanPunchPage() {
     const gone = isApiError(detail.error) && detail.error.isNotFound;
     return (
       <div>
-        <TopBar title="扫码签到" back={`/activities/${activityId}`} />
+        <TopBar title="扫码签到" back={returnToActivity} />
         <ErrorState
           title={gone ? '活动当前不可打卡' : '加载失败'}
           description={gone ? '活动可能已结束、已取消，或还没有发布。' : undefined}
@@ -371,7 +380,7 @@ export default function ScanPunchPage() {
 
   return (
     <div>
-      <TopBar title="扫码签到" back={`/activities/${activityId}`} />
+      <TopBar title="扫码签到" back={returnToActivity} />
       {sessions.map((session) => (
         <SessionProbe key={session.id} activityId={activityId} session={session} onResult={report} />
       ))}
