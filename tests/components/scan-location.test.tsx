@@ -939,3 +939,44 @@ describe('independent boundary review', () => {
     vi.useRealTimers();
   });
 });
+
+describe('independent slow refresh review', () => {
+  it('新读回的窗口具有独立边界，可再次自动刷新', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-06T08:00:00Z'));
+    testState.queryClient.invalidateQueries.mockClear();
+    testState.setAvailability({action:'check_in',status:'open',opensAt:'2026-12-06T07:00:00Z',closesAt:'2026-12-06T08:00:00.900Z',reason:null});
+    const element=() => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    let view:ReturnType<typeof render>;
+    await act(async()=>{view=render(element())});
+    await act(async()=>{vi.advanceTimersByTime(1000);testState.now='2026-12-06T08:00:01Z';view.rerender(element())});
+    await act(async()=>{vi.advanceTimersByTime(500)});
+    expect(testState.queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+    testState.setAvailability({action:'check_in',status:'open',opensAt:'2026-12-06T07:00:00Z',closesAt:'2026-12-06T08:00:02.900Z',reason:null});
+    testState.probe.data.serverTime='2026-12-06T08:00:01.500Z';
+    testState.probe.dataUpdatedAt=Date.parse('2026-12-06T08:00:01.500Z');
+    testState.probe.data={...testState.probe.data};
+    await act(async()=>{testState.now='2026-12-06T08:00:01.500Z';view.rerender(element())});
+    await act(async()=>{vi.advanceTimersByTime(1500);testState.now='2026-12-06T08:00:03Z';view.rerender(element())});
+    await act(async()=>{vi.advanceTimersByTime(500)});
+    expect(testState.queryClient.invalidateQueries).toHaveBeenCalledTimes(2);
+    testState.probe.dataUpdatedAt=Date.parse('2026-12-06T08:00:00Z');
+    testState.probe.data.serverTime='2026-12-06T08:00:00Z';
+    vi.useRealTimers();
+  });
+  it('does not restart boundary refresh every second while its result is unavailable', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-06T08:00:00Z'));
+    testState.queryClient.invalidateQueries.mockClear();
+    testState.setAvailability({action:'check_in',status:'open',opensAt:'2026-12-06T07:00:00Z',closesAt:'2026-12-06T08:00:00.900Z',reason:null});
+    const element=() => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    let view:ReturnType<typeof render>;
+    await act(async()=>{view=render(element())});
+    for(let i=1;i<=4;i++) {
+      await act(async()=>{vi.advanceTimersByTime(1000);testState.now=`2026-12-06T08:00:0${i}Z`;view.rerender(element())});
+      await act(async()=>{vi.advanceTimersByTime(5)});
+    }
+    expect(testState.queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+});
