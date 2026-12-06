@@ -78,14 +78,14 @@ describe('场次考勤状态读取失败', () => {
     mount();
     expect(await screen.findByText('其他场次仍在加载，已显示的场次可以正常操作。')).toBeInTheDocument();
     expect(screen.getByText('场次 a')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码签到' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码考勤' })).toBeInTheDocument();
   });
 
   it('后台刷新失败时，即使有缓存也不允许按过期考勤状态操作', async () => {
     state.probes = { a: { ...ready, error: unavailable }, b: empty(noIdentity) };
     mount();
     expect(await screen.findByText('读取打卡状态失败')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '扫码考勤' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新加载' })).toBeInTheDocument();
   });
 
@@ -95,7 +95,7 @@ describe('场次考勤状态读取失败', () => {
     expect(await screen.findByText('有 1 个场次的状态没有读到。')).toBeInTheDocument();
     expect(screen.getByText('场次 a')).toBeInTheDocument();
     expect(screen.queryByText('场次 b')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码签到' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码考勤' })).toBeInTheDocument();
   });
 
   it('所有场次均明确无身份时才显示无身份提示', async () => {

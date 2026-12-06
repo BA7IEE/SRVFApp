@@ -23,8 +23,10 @@ const testState = vi.hoisted(() => {
   const read = vi.fn();
   const queryClient = { invalidateQueries: vi.fn(), setQueryData: vi.fn() };
   const punch = { mutateAsync: mutate, isPending: false };
+  let suppliedAvailability: Record<string, unknown> | 'legacy' | undefined;
   const probe = {
     isPending: false,
+    dataUpdatedAt: Date.parse('2026-12-06T08:00:00Z'),
     error: null,
     data: {
       lastCheckInAt: null as string | null,
@@ -34,6 +36,7 @@ const testState = vi.hoisted(() => {
       locationRequired: undefined as boolean | undefined,
       isPresent: false,
       nextAllowedAction: 'check_in',
+      get actionAvailability() { return suppliedAvailability === 'legacy' ? undefined : suppliedAvailability ?? { action: this.nextAllowedAction, status: 'open', opensAt: '2026-12-06T07:00:00Z', closesAt: '2026-12-06T10:00:00Z', reason: null }; },
       checkInAt: null,
       serverTime: '2026-12-06T08:00:00Z',
       checkOutAllowedAt: null,
@@ -58,7 +61,7 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, read, queryClient, punch, probe, sessions, activity, geo, setScanCallback: (callback: (value: string) => void) => { scanCallback = callback; }, getScanCallback: () => scanCallback, terminated: false, now: '2026-12-06T08:00:00Z' };
+  return { requestGeo, mutate, read, queryClient, punch, probe, sessions, activity, geo, setAvailability: (value: Record<string, unknown> | 'legacy' | undefined) => { suppliedAvailability = value; }, setScanCallback: (callback: (value: string) => void) => { scanCallback = callback; }, getScanCallback: () => scanCallback, terminated: false, now: '2026-12-06T08:00:00Z' };
 });
 
 vi.mock('@tanstack/react-query', () => ({
@@ -107,8 +110,12 @@ vi.mock('@/ui', async (importOriginal) => ({
   },
 }));
 
+const availabilityDescriptor = Object.getOwnPropertyDescriptor(testState.probe.data, 'actionAvailability')!;
+
 beforeEach(() => {
+  Object.defineProperty(testState.probe.data, 'actionAvailability', availabilityDescriptor);
   testState.terminated = false;
+  testState.setAvailability(undefined);
   testState.now = '2026-12-06T08:00:00Z';
   clearDirectScan();
   sessionStorage.clear();
@@ -140,6 +147,82 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('权威窗口与扫码', () => {
+  const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+  const availability = (status: string, opensAt = '2026-12-06T07:00:00Z', closesAt = '2026-12-06T10:00:00Z') => ({ action: 'check_in', status, opensAt, closesAt, reason: status === 'open' ? null : 'window_closed' });
+  it('已签退且签到窗口关闭，不显示可操作签到，也不发打卡请求', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
+    testState.setAvailability(availability('closed', undefined, '2026-12-06T07:59:00Z'));
+    render(page());
+    expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    expect(screen.queryByText('请扫描现场负责人展示的签到二维码。')).not.toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it.each(['checked_out', 'early_departed'] as const)('%s 在服务端确认开放时保留再次签到', async (status) => {
+    Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: false, nextAllowedAction: 'check_in' });
+    testState.setAvailability(availability('open'));
+    render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+  });
+  it('旧接口不声称可以签到，仍可中性扫码并由服务端最终校验', async () => {
+    testState.setAvailability('legacy');
+    Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
+    render(page());
+    expect(await screen.findByText('考勤时间以服务端核验为准。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码考勤' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+  });
+  it('刚过截止的旧开放快照不能继续签到', async () => {
+    testState.setAvailability(availability('open', undefined, '2026-12-06T08:00:01Z'));
+    testState.now = '2026-12-06T08:00:02Z';
+    render(page());
+    expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+  });
+  it('后台延长窗口后只在重新读取确认开放时恢复', async () => {
+    testState.setAvailability(availability('not_started', '2026-12-06T08:30:00Z'));
+    const view = render(page());
+    expect(await screen.findByText(/签到尚未开始/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    testState.setAvailability(availability('open'));
+    testState.probe.data = { ...testState.probe.data };
+    view.rerender(page());
+    await waitFor(() => expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled());
+  });
+  it('成功后在本人状态读回前不能再用旧状态扫码', async () => {
+    testState.setAvailability(availability('open'));
+    testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_in', occurredAt: '2026-12-06T08:00:00Z', geoVerified: false, nextAllowedAction: 'check_out' });
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(await screen.findByText('签到已记录')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    Object.assign(testState.probe.data, { attendanceStatus: 'present', isPresent: true, nextAllowedAction: 'check_out' });
+    testState.setAvailability({ ...availability('open'), action: 'check_out' });
+    testState.probe.data = { ...testState.probe.data };
+    view.rerender(page());
+    await waitFor(() => expect(screen.getByRole('button', { name: '扫码签退' })).toBeEnabled());
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+  it('结果未知时即使窗口关闭仍提示先核对结果', async () => {
+    sessionStorage.setItem('srvf-punch-pending:test:optional', 'synthetic-marker');
+    testState.setAvailability(availability('closed', undefined, '2026-12-06T07:59:00Z'));
+    render(page());
+    expect(await screen.findByText(/结果尚未确认/)).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+  it('窗口已关闭时直扫不自动提交', async () => {
+    testState.setAvailability(availability('closed', undefined, '2026-12-06T07:59:00Z'));
+    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_in', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
+    render(page());
+    expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+});
+
 describe('场次签到定位', () => {
   it('关闭后重新打开相机，旧相册回调不能代替新一次扫码', async () => {
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
@@ -163,6 +246,7 @@ describe('场次签到定位', () => {
   });
   it('终止活动未到最早签退时不能扫码，到时可扫码且完成后保留回执', async () => {
     testState.terminated = true;
+    testState.setAvailability('legacy');
     Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
     testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_out', occurredAt: '2026-12-06T08:31:00Z' });
     const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
@@ -183,6 +267,7 @@ describe('场次签到定位', () => {
   });
   it('终止活动提前扫签退码，到时也不会擅自补交旧码', async () => {
     testState.terminated = true;
+    testState.setAvailability('legacy');
     Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
     setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_out', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
     const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
