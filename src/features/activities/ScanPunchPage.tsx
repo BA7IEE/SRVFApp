@@ -193,11 +193,11 @@ function PunchPanel({
     identityVersion: number;
   } | null>(null);
   const attempted = useRef<string | null>(null);
-  const scannerAccepting = useRef(false);
+  const activeScanner = useRef<{ identityVersion: number } | null>(null);
   const pendingId = pendingKey(activityId, session.id);
   const [resultUnknown, setResultUnknown] = useState(() => hasPending(pendingId));
   const mounted = useRef(false);
-  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerAttempt, setScannerAttempt] = useState<{ identityVersion: number } | null>(null);
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
@@ -259,11 +259,17 @@ function PunchPanel({
     queueMicrotask(() => { if (mounted.current) setIntent({ token: directScan.token, key: createOperationKey(), action, identityVersion: directScan.identityVersion }); });
   }, [directScan, session.id, action, mutation.isPending, stateConflict, resultUnknown, terminatedBlocked]);
 
-  const onScan = (text: string) => {
-    if (!scannerAccepting.current || !text || terminatedBlocked || stateConflict || resultUnknown || mutation.isPending) return;
-    scannerAccepting.current = false;
-    setScannerOpen(false);
-    setIntent({ token: text, key: createOperationKey(), action, identityVersion: authBridge.getIdentityVersion() });
+  const onScan = (text: string, attempt: { identityVersion: number } | null) => {
+    if (!attempt || activeScanner.current !== attempt || !text || terminatedBlocked || stateConflict || resultUnknown || mutation.isPending) return;
+    activeScanner.current = null;
+    setScannerAttempt(null);
+    if (attempt.identityVersion !== authBridge.getIdentityVersion()) {
+      setIntent(null);
+      setReceipt(null);
+      setFailure({ message: '登录状态已变化', next: '请重新扫码。' });
+      return;
+    }
+    setIntent({ token: text, key: createOperationKey(), action, identityVersion: attempt.identityVersion });
     setFailure(null);
     setReceipt(null);
   };
@@ -272,7 +278,7 @@ function PunchPanel({
     setDemoBusy(true);
     try {
       const token = await readDemoQrToken(activityId, session.id, action);
-      if (token) onScan(token);
+      if (token) onScan(token, scannerAttempt);
       else toast.error('这个场次现在没有可用的演示二维码', '请换一个场次，或稍后再试。');
     } finally {
       setDemoBusy(false);
@@ -389,8 +395,9 @@ function PunchPanel({
 
   const openScanner = () => {
     if (terminatedBlocked || stateConflict || resultUnknown || mutation.isPending) return;
-    scannerAccepting.current = true;
-    setScannerOpen(true);
+    const attempt = { identityVersion: authBridge.getIdentityVersion() };
+    activeScanner.current = attempt;
+    setScannerAttempt(attempt);
   };
 
   return (
@@ -536,12 +543,13 @@ function PunchPanel({
       </Card>
 
       <QrScanner
-        open={scannerOpen}
+        open={scannerAttempt !== null}
         onClose={() => {
-          scannerAccepting.current = false;
-          setScannerOpen(false);
+          if (activeScanner.current !== scannerAttempt) return;
+          activeScanner.current = null;
+          setScannerAttempt(null);
         }}
-        onResult={onScan}
+        onResult={(text) => onScan(text, scannerAttempt)}
         title={`扫描${actionLabel}二维码`}
         hint={`只接受本场次的${actionLabel}二维码`}
         demo={
