@@ -10,6 +10,7 @@ import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import * as hooks from '@/lib/hooks';
 import OnsitePage from '@/features/manage-people/OnsitePage';
+import { onsiteWriteScope, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
 
 const at = '2026-12-06T08:00:00Z';
 const sessions = ['session-one', 'session-two'].map((sessionId) => ({
@@ -84,6 +85,148 @@ afterEach(() => {
 });
 
 describe('真实数据源现场作业', () => {
+  it.each(['proxy', 'bulk'] as const)('核查 %s 回执等待锁时切场次，返回后仍可核查原操作', async (kind) => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, kind, 'saved-pending-key', {});
+    let resume!: () => void;
+    let locked = false;
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+      request: (_name: string, _options: unknown, callback: () => unknown) => {
+        locked = true;
+        return new Promise((resolve) => { resume = () => resolve(callback()); });
+      },
+    } });
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [eligible], total: 1, page: 1, pageSize: 50 }),
+    );
+    if (kind === 'proxy') {
+      vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupProxyPunch').mockResolvedValue(
+        response({ status: 'committed', eventId: 'event-one', occurredAt: at, participationIdentityId: 'eligible', actionCode: 'check_in' }),
+      );
+    } else {
+      vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupBulkPunch').mockResolvedValue(
+        response({ status: 'committed', jobId: 'job-one', jobStatus: 'pending', actionCode: 'check_in' }),
+      );
+    }
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    await waitFor(() => expect(locked).toBe(true));
+    fireEvent.change(screen.getByLabelText('场次'), { target: { value: 'session-two' } });
+    await act(async () => resume());
+    fireEvent.change(screen.getByLabelText('场次'), { target: { value: 'session-one' } });
+    expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
+    expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
+  });
+
+  it('批量回执等待锁时换账号，不释放原账号的操作记录', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'bulk', 'saved-account-key', {});
+    let resume!: () => void;
+    let locked = false;
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+      request: (_name: string, _options: unknown, callback: () => unknown) => {
+        locked = true;
+        return new Promise((resolve) => { resume = () => resolve(callback()); });
+      },
+    } });
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [eligible], total: 1, page: 1, pageSize: 50 }),
+    );
+    vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupBulkPunch').mockResolvedValue(
+      response({ status: 'committed', jobId: 'job-one', jobStatus: 'pending', actionCode: 'check_in' }),
+    );
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    await waitFor(() => expect(locked).toBe(true));
+    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    await act(async () => resume());
+    expect(screen.queryByText('批量任务')).not.toBeInTheDocument();
+    act(() => useSession.setState({ me: { userId: 'operator-one' } as never }));
+    expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
+    expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
+  });
+
+  it('刷新后仅用保存的 key 查单次回执，unknown 不解锁，committed 才显示事件', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'proxy', 'saved-event-key', { secret: 'not sent again' });
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [eligible], total: 1, page: 1, pageSize: 50 }),
+    );
+    const write = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerProxyPunch');
+    const lookup = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupProxyPunch')
+      .mockResolvedValueOnce(response({ status: 'unknown' }))
+      .mockResolvedValueOnce(response({ status: 'committed', eventId: 'event-one', occurredAt: at, participationIdentityId: 'eligible', actionCode: 'check_in' }));
+    await mount();
+    expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '核查操作结果' }));
+    expect(await screen.findByText(/暂时查不到结果/)).toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledWith('activity-one', 'session-one', { eventKey: 'saved-event-key' });
+    expect(screen.getByRole('button', { name: '提交代签' })).toBeDisabled();
+    expect(localStorage.length).toBeGreaterThan(0);
+    cleanup();
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    expect(await screen.findByText(/已确认代签到/)).toBeInTheDocument();
+    expect(screen.queryByText(/没有收到操作结果/)).not.toBeInTheDocument();
+    expect(write).not.toHaveBeenCalled();
+    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    expect(screen.queryByText(/已确认代签到/)).not.toBeInTheDocument();
+  });
+
+  it('批量回执仅确认任务已创建，并读取任务进度', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'bulk', 'saved-bulk-key', {});
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [eligible], total: 1, page: 1, pageSize: 50 }),
+    );
+    const lookup = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupBulkPunch')
+      .mockResolvedValue(response({ status: 'committed', jobId: 'job-one', jobStatus: 'pending', actionCode: 'check_in' }));
+    const job = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerGetBulkPunchJob')
+      .mockResolvedValue(response({ jobId: 'job-one', statusCode: 'pending', total: 1, succeeded: 0, failed: 0, skipped: 0 }) as never);
+    const write = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerCreateBulkPunchJob');
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    expect(await screen.findByText(/已确认批量任务创建/)).toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledWith('activity-one', 'session-one', { operationKey: 'saved-bulk-key' });
+    await waitFor(() => expect(job).toHaveBeenCalledWith('activity-one', 'job-one'));
+    expect(write).not.toHaveBeenCalled();
+    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    expect(screen.queryByText('批量任务')).not.toBeInTheDocument();
+  });
+
+  it('回执缺少必要字段时保持锁定', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'proxy', 'saved-broken-key', {});
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [eligible], total: 1, page: 1, pageSize: 50 }),
+    );
+    vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupProxyPunch')
+      .mockResolvedValue(response({ status: 'committed' }));
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    expect(await screen.findByText(/暂时无法核对结果/)).toBeInTheDocument();
+    expect(screen.getByText(/没有收到操作结果/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '提交代签' })).toBeDisabled();
+  });
+
+  it('核查途中换账号，旧回执不能解除原账号锁或显示给新账号', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'proxy', 'saved-switch-key', {});
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [eligible], total: 1, page: 1, pageSize: 50 }),
+    );
+    let finish!: (value: unknown) => void;
+    const lookup = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupProxyPunch')
+      .mockImplementation(() => new Promise((resolve) => { finish = resolve; }) as never);
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    await act(async () => finish(response({ status: 'committed', eventId: 'event-one', occurredAt: at, participationIdentityId: 'eligible', actionCode: 'check_in' })));
+    expect(screen.queryByText(/已确认代签到/)).not.toBeInTheDocument();
+    act(() => useSession.setState({ me: { userId: 'operator-one' } as never }));
+    expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
+  });
   it('整场次名单中已知岗位要求定位时，获取定位前不能提交', async () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
       response({ items: [{ ...eligible, locationRequired: true }], total: 1, page: 1, pageSize: 50 }),

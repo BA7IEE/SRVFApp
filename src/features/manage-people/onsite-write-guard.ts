@@ -54,6 +54,20 @@ export function hasOnsitePendingWrite(scope: string): boolean {
   return localStorage.getItem(PREFIX + scope) !== null;
 }
 
+/** Read only the stored opaque operation key, failing closed on damaged records. */
+export function readOnsitePendingWrite(scope: string): OnsitePendingWrite | null {
+  const raw = localStorage.getItem(PREFIX + scope);
+  if (raw === null) return null;
+  let record: Partial<OnsitePendingWrite>;
+  try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
+  if (!record || record.version !== 1 || (record.kind !== 'proxy' && record.kind !== 'bulk') ||
+      typeof record.operationKey !== 'string' || !record.operationKey || record.operationKey.length > 128 ||
+      typeof record.payloadDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.payloadDigest)) {
+    throw new Error('待确认操作信息异常。');
+  }
+  return record as OnsitePendingWrite;
+}
+
 async function withScopeLock<T>(scope: string, run: () => T): Promise<T> {
   if (!navigator.locks) throw new Error('当前浏览器不支持安全的操作同步，请更换浏览器。');
   return navigator.locks.request(`srvf:onsite:write:${scope}`, { mode: 'exclusive' }, run);
@@ -81,16 +95,23 @@ export async function reserveOnsiteWrite(
   });
 }
 
-export async function releaseOnsiteWrite(scope: string, operationKey: string): Promise<void> {
-  await withScopeLock(scope, () => {
+export async function releaseOnsiteWrite(
+  scope: string,
+  operationKey: string,
+  expected?: { kind: OnsitePendingWrite['kind']; payloadDigest: string; stillCurrent: () => boolean },
+): Promise<boolean> {
+  return withScopeLock(scope, () => {
     const raw = localStorage.getItem(PREFIX + scope);
     if (raw === null) throw new Error('无法核对待确认操作，请检查后重试。');
     let record: Partial<OnsitePendingWrite>;
     try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
     if (record.version !== 1 || record.operationKey !== operationKey) throw new Error('待确认操作已变化。');
+    if (expected && (record.kind !== expected.kind || record.payloadDigest !== expected.payloadDigest)) throw new Error('待确认操作已变化。');
+    if (expected && !expected.stillCurrent()) return false;
     localStorage.removeItem(PREFIX + scope);
     if (hasOnsitePendingWrite(scope)) throw new Error('无法更新操作状态。');
     window.dispatchEvent(new Event(ONSITE_WRITE_CHANGED));
+    return true;
   });
 }
 
