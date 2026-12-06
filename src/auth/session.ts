@@ -7,7 +7,7 @@ import { getSettings, useSettings, type SessionMode } from '@/api/settings';
 import type { AppCapabilityResponseDto, AppMeResponseDto } from '@/api/generated/app/types';
 import type { LoginResponseDto } from '@/api/generated/auth/types';
 import { asText } from '@/lib/nullable';
-import { setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
+import { clearWecomAuthAttempt, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
 import { onGenerationChanged, readGeneration, writeGeneration } from './generation';
 
 /**
@@ -245,6 +245,18 @@ async function doRefresh(): Promise<boolean> {
     // The backend throttle rejects before the refresh handler; it cannot have rotated the cookie.
     // Only trust the explicit business response, not an arbitrary gateway 429 body.
     if (isKnownRefreshThrottle(error)) throw error;
+    if (isApiError(error) && error.status === 401 && error.code === 10007 &&
+        typeof error.data === 'object' && error.data !== null && 'code' in error.data && error.data.code === 10007) {
+      // 服务端已明确拒绝无效/缺失的续登凭证，没有发生轮换；新标签可正常静默登录。
+      try {
+        await markGeneration('closed');
+      } finally {
+        clearLocal();
+        toAnonymous();
+        broadcast({ type: 'logout' });
+      }
+      return false;
+    }
     if (attempted) {
       // 响应丢失或格式异常时，不知道服务端是否已经轮换；同步关闭旧版和新版的会话代次。
       refreshForbidden = true;
@@ -506,6 +518,7 @@ useSession.setState({
   },
 
   logout: async () => {
+    clearWecomAuthAttempt();
     setWecomAutoLoginAllowed(false);
     const kind = sessionKind;
     const stored = kind === 'token' ? readStoredRefresh() : null;
@@ -531,6 +544,7 @@ useSession.setState({
   },
 
   logoutAll: async () => {
+    clearWecomAuthAttempt();
     if (sessionKind !== 'token') {
       const confirmed = await useSession.getState().logout();
       if (!confirmed) throw new Error('已退出本机，但服务端没有确认退出。');
@@ -594,6 +608,7 @@ if (typeof BroadcastChannel !== 'undefined') {
     channel.onmessage = (event: MessageEvent<AuthMessage>) => {
       const message = event.data;
       if (message?.type === 'logout') {
+        clearWecomAuthAttempt();
         clearLocal();
         toAnonymous();
       } else if (message?.type === 'login' && useSession.getState().status !== 'authenticated') {

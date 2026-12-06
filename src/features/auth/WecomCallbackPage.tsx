@@ -5,8 +5,8 @@ import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession, useSessionStatus } from '@/auth/session';
 import { asText } from '@/lib/nullable';
-import { openWecom, safeWecomPath, takeWecomReturn } from './wecom-flow';
-import { Button, ButtonLink, Card, Spinner, toast } from '@/ui';
+import { clearWecomScanReturn, openWecom, readWecomScanReturn, safeWecomPath, takeWecomReturn, wecomServerReturnPath } from './wecom-flow';
+import { Button, Card, Spinner, toast } from '@/ui';
 
 export default function WecomCallbackPage() {
   const navigate = useNavigate();
@@ -15,6 +15,7 @@ export default function WecomCallbackPage() {
   const authenticated = useSessionStatus() === 'authenticated';
   const started = useRef(false);
   const intentRef = useRef<'login' | 'bind' | 'bind-self'>('login');
+  const returnRef = useRef('/');
   const [phase, setPhase] = useState<'working' | 'failed'>('working');
   const [reason, setReason] = useState<string | null>(null);
 
@@ -24,6 +25,7 @@ export default function WecomCallbackPage() {
     started.current = true;
     const result = takeWecomReturn();
     if (!result) {
+      returnRef.current = readWecomScanReturn() ?? '/';
       queueMicrotask(() => {
         setReason('本次授权已取消、失效，或不是从当前浏览器发起。请重新发起授权。');
         setPhase('failed');
@@ -32,6 +34,7 @@ export default function WecomCallbackPage() {
     }
     const { intent, code, state, returnTo } = result;
     intentRef.current = intent;
+    returnRef.current = safeWecomPath(returnTo);
 
     const fail = (message: string) => {
       setPhase('failed');
@@ -51,7 +54,7 @@ export default function WecomCallbackPage() {
           if (data.bindingRequired) {
             navigate('/auth/bind', {
               replace: true,
-              state: { mode: 'wecom', bindingTicket: asText(data.bindingTicket), returnPath: returnTo },
+              state: { mode: 'wecom', bindingTicket: asText(data.bindingTicket), returnPath: safeWecomPath(returnTo) },
             });
             return;
           }
@@ -69,10 +72,11 @@ export default function WecomCallbackPage() {
           // 登录时发现身份未绑定：这次授权已经换到绑定票据，直接带去绑定页。
           navigate('/auth/bind', {
             replace: true,
-            state: { mode: 'wecom', bindingTicket, returnPath: safeWecomPath(returnPath) },
+            state: { mode: 'wecom', bindingTicket, returnPath: safeWecomPath(returnTo || returnPath) },
           });
           return;
         }
+        clearWecomScanReturn();
         navigate(safeWecomPath(returnTo || returnPath), { replace: true });
       },
       (error: unknown) => fail(errorMessage(error)),
@@ -84,11 +88,11 @@ export default function WecomCallbackPage() {
     const authorize =
       intent === 'bind-self'
         ? api.auth.AuthControllerAuthorizeWecomBindSelf({ returnPath: '/me/account' })
-        : api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: '/' });
+        : api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: wecomServerReturnPath(returnRef.current) });
     void authorize.then(
       ({ data }) => {
         try {
-          openWecom(data.authorizeUrl, intent);
+          openWecom(data.authorizeUrl, intent, returnRef.current);
         } catch (error) {
           setReason(errorMessage(error));
         }
@@ -117,9 +121,9 @@ export default function WecomCallbackPage() {
           <Button block onClick={retry}>
             重新发起授权
           </Button>
-          <ButtonLink to={authenticated ? '/me/account' : '/login'} variant="secondary" block>
+          <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { state: authenticated ? undefined : { from: returnRef.current } })} variant="secondary" block>
             {authenticated ? '返回账号与安全' : '返回登录页'}
-          </ButtonLink>
+          </Button>
         </div>
       </Card>
     </div>
