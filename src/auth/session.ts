@@ -239,7 +239,10 @@ async function doRefresh(version: number): Promise<boolean> {
       if (!data || data.tokenType !== 'Bearer' || typeof data.accessToken !== 'string' || !data.accessToken)
         throw new Error('续登响应无效，请重新登录。');
       adoptAccess(data.accessToken, data.expiresIn);
-      if (usesSharedGeneration() && !identityGeneration) await markGeneration('active');
+      if (usesSharedGeneration() && !identityGeneration) {
+        await markGeneration('active');
+        assertIdentityVersion(version);
+      }
     } else {
       const stored = readStoredRefresh();
       if (!stored) return false;
@@ -270,14 +273,21 @@ async function doRefresh(version: number): Promise<boolean> {
     if (attempted) {
       // 响应丢失或格式异常时，不知道服务端是否已经轮换；同步关闭旧版和新版的会话代次。
       refreshForbidden = true;
+      const closing = markGeneration('closed');
+      const closingVersion = authBridge.getIdentityVersion();
+      let superseded: boolean;
       try {
-        await markGeneration('closed');
+        await closing;
       } finally {
-        clearLocal();
-        setWecomAutoLoginAllowed(false);
-        toAnonymous('登录状态无法确认，请重新登录。');
-        broadcast({ type: 'logout' });
+        superseded = authBridge.getIdentityVersion() !== closingVersion;
+        if (!superseded) {
+          clearLocal();
+          setWecomAutoLoginAllowed(false);
+          toAnonymous('登录状态无法确认，请重新登录。');
+          broadcast({ type: 'logout' });
+        }
       }
+      if (superseded) return false;
     }
     if (isApiError(error) && error.status === 401) {
       // 10007：续登凭证失效，服务端已清 Cookie / 撤销 family。
@@ -609,10 +619,17 @@ useSession.setState({
       if (!confirmed) throw new Error('已退出本机，但服务端没有确认退出。');
       return 0;
     }
-    const { data } = await api.auth.AuthControllerLogoutAll();
-    clearLocal();
-    toAnonymous();
-    broadcast({ type: 'logout' });
+    authBridge.invalidateIdentity();
+    const version = authBridge.getIdentityVersion();
+    const { data } = await withLock(() => {
+      assertIdentityVersion(version);
+      return api.auth.AuthControllerLogoutAll();
+    });
+    if (authBridge.getIdentityVersion() === version) {
+      clearLocal();
+      toAnonymous();
+      broadcast({ type: 'logout' });
+    }
     return data.revokedCount;
   },
 

@@ -98,3 +98,16 @@ it.each(['password', 'wecom', 'refresh', 'logout'] as const)('H5 %s delayed resp
   try { expect(authBridge.getAccess()).toBe('new-account-access'); }
   finally { useSession.getState().reset(); }
 });
+it('logout all response for an older account cannot clear a newer account', async () => {
+  const { api, authBridge, useSession } = await setup();
+  let finish!: (value: unknown) => void;
+  const delayed = new Promise((resolve) => { finish = resolve; });
+  const logout = vi.spyOn(api.auth, 'AuthControllerLogoutAll').mockReturnValueOnce(delayed as never);
+  const pending = useSession.getState().logoutAll();
+  await vi.waitFor(() => expect(logout).toHaveBeenCalledOnce());
+  authBridge.invalidateIdentity(); authBridge.setAccess('new-account-access');
+  finish({ data: { revokedCount: 1 } });
+  await pending;
+  expect(authBridge.getAccess()).toBe('new-account-access');
+  useSession.getState().reset();
+});
