@@ -37,6 +37,7 @@ import {
 } from './components/RegistrationForm';
 import { QualificationNotice } from './components/QualificationNotice';
 import { describeRegistrationError, type RegistrationErrorInfo } from './components/registration-errors';
+import { invitationSessions } from './invitation-scope';
 
 function FormSkeleton() {
   return (
@@ -83,6 +84,7 @@ function RegisterForm({
     () => [...(activity.registrationForm?.fields ?? [])].sort((a, b) => a.sortOrder - b.sortOrder),
     [activity.registrationForm],
   );
+  const sessions = useMemo(() => invitationSessions(activity.sessions, invitation), [activity.sessions, invitation]);
   const remaining = useMemo(
     () =>
       new Map(
@@ -123,7 +125,7 @@ function RegisterForm({
     attempted.current = true;
     const nextErrors = validateFields(fields, values);
     const preferenceIssue =
-      activity.sessions.length > 0 ? validatePreferences(activity.sessions, preferences) : null;
+      activity.sessions.length > 0 ? validatePreferences(sessions, preferences) : null;
     setErrors(nextErrors);
     setPreferenceError(preferenceIssue);
     if (preferenceIssue || Object.keys(nextErrors).length > 0) {
@@ -137,7 +139,7 @@ function RegisterForm({
       operationKey: key,
       formVersion: activity.formVersion ?? null,
       answers: buildAnswers(fields, values),
-      preferences: buildPreferences(activity.sessions, preferences),
+      preferences: buildPreferences(sessions, preferences),
     };
     const onSuccess = (receipt: { registrationId: string }) =>
       navigate(`/my/registrations/${receipt.registrationId}`, { replace: true });
@@ -180,10 +182,10 @@ function RegisterForm({
       </Section>
 
       {activity.sessions.length > 0 && (
-        <Section title="场次与岗位" hint="选择你要参加的场次和岗位。">
+        <Section title="场次与岗位" hint={invitation?.sessionId ? '请在邀请范围内选择。' : '选择你要参加的场次和岗位。'}>
           <div ref={preferencesRef} className="scroll-mt-16">
             <PreferencePicker
-              sessions={activity.sessions}
+              sessions={sessions}
               remaining={remaining}
               value={preferences}
               onChange={changePreferences}

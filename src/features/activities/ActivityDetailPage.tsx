@@ -43,6 +43,7 @@ import {
 } from './api';
 import { QualificationNotice } from './components/QualificationNotice';
 import { SessionList } from './components/SessionList';
+import { directInvitationPreferences } from './invitation-scope';
 
 const REAPPLY_STATUSES = ['pending', 'waitlisted', 'cancelled', 'reject'];
 
@@ -117,7 +118,8 @@ export default function ActivityDetailPage() {
       ? session?.positions.find((item) => item.id === invitation.positionId)
       : undefined;
     const hasPositions = activity.sessions.some((item) => item.positions.length > 0);
-    const direct = !needsForm && (!hasPositions || (!!session && !!position));
+    const validScope = (!invitation.sessionId || !!session) && (!invitation.positionId || !!position);
+    const direct = validScope && !needsForm && (!hasPositions || (!!session && !!position));
     if (!direct) {
       // 有必填表单或需要自己挑岗位：到报名页按邀请范围填完再提交。
       navigate(
@@ -125,10 +127,7 @@ export default function ActivityDetailPage() {
       );
       return;
     }
-    const preferences =
-      session && position
-        ? [{ sessionId: session.id, positionIds: [position.id] }]
-        : activity.sessions.map((item) => ({ sessionId: item.id, positionIds: [] }));
+    const preferences = directInvitationPreferences(activity.sessions, invitation);
     accept.mutate(
       {
         invitationId: invitation.invitationId,

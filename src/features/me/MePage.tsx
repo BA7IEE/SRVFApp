@@ -34,7 +34,7 @@ const ACCOUNT_ENTRIES = [
   { to: '/me/profile', label: '个人资料', hint: '昵称与队员信息', icon: UserCog },
   { to: '/me/account', label: '账号与安全', hint: '密码、手机号与绑定', icon: ShieldCheck },
   { to: '/me/team-join', label: '入队申请', hint: '申请进度与门槛', icon: UserPlus },
-  { to: '/me/settings', label: '设置', hint: '外观、数据源与关于', icon: Settings },
+  { to: '/me/settings', label: '设置', hint: '外观与账号设置', icon: Settings },
 ] as const;
 
 function IdentityCard() {

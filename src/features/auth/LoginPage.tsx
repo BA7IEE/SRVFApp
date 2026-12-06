@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, Server } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
-import { useSettings } from '@/api/settings';
+import { lockRuntimeSettings, useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import { claimWecomAutoLogin, openWecom, safeWecomPath } from './wecom-flow';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
@@ -266,7 +266,7 @@ export default function LoginPage() {
         </div>
       </Card>
 
-      <div className="mt-auto pt-6">
+      {!lockRuntimeSettings && <div className="mt-auto pt-6">
         <button
           type="button"
           onClick={() => setSourceOpen(true)}
@@ -276,7 +276,7 @@ export default function LoginPage() {
           数据源：{source === 'mock' ? '内置演示数据' : '真实 API'}
           <span className="font-medium text-navy">切换</span>
         </button>
-      </div>
+      </div>}
 
       {openingWecom && <p role="status" className="mt-3 text-sm text-ink-2">正在通过企业微信登录…</p>}
       {status === 'booting' && (
