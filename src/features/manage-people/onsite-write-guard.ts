@@ -54,6 +54,20 @@ export function hasOnsitePendingWrite(scope: string): boolean {
   return localStorage.getItem(PREFIX + scope) !== null;
 }
 
+/** Read only the stored opaque operation key, failing closed on damaged records. */
+export function readOnsitePendingWrite(scope: string): OnsitePendingWrite | null {
+  const raw = localStorage.getItem(PREFIX + scope);
+  if (raw === null) return null;
+  let record: Partial<OnsitePendingWrite>;
+  try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
+  if (!record || record.version !== 1 || (record.kind !== 'proxy' && record.kind !== 'bulk') ||
+      typeof record.operationKey !== 'string' || !record.operationKey || record.operationKey.length > 128 ||
+      typeof record.payloadDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.payloadDigest)) {
+    throw new Error('待确认操作信息异常。');
+  }
+  return record as OnsitePendingWrite;
+}
+
 async function withScopeLock<T>(scope: string, run: () => T): Promise<T> {
   if (!navigator.locks) throw new Error('当前浏览器不支持安全的操作同步，请更换浏览器。');
   return navigator.locks.request(`srvf:onsite:write:${scope}`, { mode: 'exclusive' }, run);
