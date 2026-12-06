@@ -1,7 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
-import { hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
+import { hasOnsitePendingWrite, matchesEarlyReceiptTarget, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
@@ -41,6 +41,17 @@ describe('现场写入未确认保护', () => {
     expect(isDefinitiveOnsiteRejection(error(22090, 500), 'proxy', 'activity', 'session')).toBe(false);
     expect(isDefinitiveOnsiteRejection(error(-1, 0), 'proxy', 'activity', 'session')).toBe(false);
     expect(isDefinitiveOnsiteRejection(error(22090, 400), 'bulk', 'activity', 'session')).toBe(false);
+  });
+  it('提前离场只保存目标摘要，并验证回执对应原目标后才可安全释放', async () => {
+    const scope = await onsiteWriteScope('real', 'operator', 'activity', 'session');
+    await reserveOnsiteWrite(scope, 'early', 'synthetic-random-key', { participationIdentityId: 'synthetic-member-id', reason: 'private reason' });
+    const record = readOnsitePendingWrite(scope)!;
+    expect(JSON.stringify(record)).not.toMatch(/synthetic-member-id|private reason/);
+    expect(await matchesEarlyReceiptTarget(record, 'synthetic-member-id')).toBe(true);
+    expect(await matchesEarlyReceiptTarget(record, 'another-member-id')).toBe(false);
+    await expect(releaseOnsiteWrite(scope, record.operationKey, { kind: 'early', payloadDigest: record.payloadDigest, targetDigest: '0'.repeat(64), stillCurrent: () => true })).rejects.toThrow();
+    expect(hasOnsitePendingWrite(scope)).toBe(true);
+    expect(await releaseOnsiteWrite(scope, record.operationKey, { kind: 'early', payloadDigest: record.payloadDigest, targetDigest: record.targetDigest, stillCurrent: () => true })).toBe(true);
   });
   it('提前离场只对对应接口明确的写前拒绝解锁，冲突与不确定错误保持待查', () => {
     const path = '/api/app/v1/my/managed-activities/activity/onsite/sessions/session/early-departure-close';

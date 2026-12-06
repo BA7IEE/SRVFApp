@@ -15,7 +15,7 @@ import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
 import { authBridge } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
-import { ONSITE_WRITE_CHANGED, hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
+import { ONSITE_WRITE_CHANGED, hasOnsitePendingWrite, matchesEarlyReceiptTarget, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
 import {
   fmtDateTime,
   fmtDateTimeShort,
@@ -986,7 +986,7 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
   };
 
   const lookupPendingReceipt = async () => {
-    if (lookingUp.current || source !== 'real' || guard.context !== context || guard.state !== 'blocked' || !guard.scope || proxy.isPending || bulk.isPending) return;
+    if (lookingUp.current || source !== 'real' || guard.context !== context || guard.state !== 'blocked' || !guard.scope || proxy.isPending || early.isPending || bulk.isPending) return;
     const scope = guard.scope;
     const version = authBridge.getIdentityVersion();
     const stillCurrent = () => contextRef.current === context && useSession.getState().me?.userId === accountId && authBridge.getIdentityVersion() === version;
@@ -998,8 +998,17 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
     try {
       const pending = readOnsitePendingWrite(scope);
       if (!pending) throw new Error('待确认记录已变化');
-      if (pending.kind === 'early') { setLookupMessage('暂时无法自动核对提前离场结果，请联系负责人确认；不要重复提交。'); return; }
-      if (pending.kind === 'proxy') {
+      if (pending.kind === 'early') {
+        const { data } = await api.app.AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt(activityId, session.sessionId, { eventKey: pending.operationKey });
+        if (!stillCurrent()) return;
+        if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
+        if (data.status !== 'committed' || data.actionCode !== 'early_departure_close' || typeof data.eventId !== 'string' || !data.eventId || typeof data.participationIdentityId !== 'string' || !data.participationIdentityId || typeof data.occurredAt !== 'string' || !Number.isFinite(Date.parse(data.occurredAt))) throw new Error('回执不完整');
+        if (!(await matchesEarlyReceiptTarget(pending, data.participationIdentityId)) || !stillCurrent()) throw new Error('回执目标不一致');
+        const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, targetDigest: pending.targetDigest, stillCurrent });
+        if (!released || !stillCurrent()) return;
+        setLookupMessage(`已确认提前离场：${fmtDateTime(data.occurredAt)}。该服务段工时和贡献均记为 0。`);
+        refresh();
+      } else if (pending.kind === 'proxy') {
         const { data } = await api.app.AppManagedActivityOnsiteOperationsControllerLookupProxyPunch(activityId, session.sessionId, { eventKey: pending.operationKey });
         if (!stillCurrent()) return;
         if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }

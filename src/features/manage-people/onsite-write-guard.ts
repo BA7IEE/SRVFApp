@@ -13,6 +13,7 @@ export interface OnsitePendingWrite {
   kind: 'proxy' | 'bulk' | 'early';
   operationKey: string;
   payloadDigest: string;
+  targetDigest?: string;
 }
 
 /**
@@ -64,7 +65,8 @@ export function readOnsitePendingWrite(scope: string): OnsitePendingWrite | null
   try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
   if (!record || record.version !== 1 || (record.kind !== 'proxy' && record.kind !== 'bulk' && record.kind !== 'early') ||
       typeof record.operationKey !== 'string' || !record.operationKey || record.operationKey.length > 128 ||
-      typeof record.payloadDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.payloadDigest)) {
+      typeof record.payloadDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.payloadDigest) ||
+      (record.kind === 'early' && (typeof record.targetDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.targetDigest)))) {
     throw new Error('待确认操作信息异常。');
   }
   return record as OnsitePendingWrite;
@@ -84,11 +86,14 @@ export async function reserveOnsiteWrite(
   if (typeof crypto.randomUUID !== 'function') throw new Error('当前浏览器无法安全生成操作标识。');
   const salt = crypto.randomUUID();
   const payloadDigest = await digest(JSON.stringify([salt, kind, payload]));
+  const targetId = kind === 'early' && typeof payload === 'object' && payload !== null && 'participationIdentityId' in payload ? payload.participationIdentityId : undefined;
+  if (kind === 'early' && (typeof targetId !== 'string' || !targetId)) throw new Error('待处理队员未确认。');
+  const targetDigest = kind === 'early' ? await digest(JSON.stringify(['early-target-v1', operationKey, targetId])) : undefined;
   return withScopeLock(scope, () => {
     if (hasOnsitePendingWrite(scope)) return false;
     // Discard the random salt. A stored digest cannot be checked against guesses
     // of low-entropy coordinates or reasons; it is only a non-reversible marker.
-    const record: OnsitePendingWrite = { version: 1, kind, operationKey, payloadDigest };
+    const record: OnsitePendingWrite = { version: 1, kind, operationKey, payloadDigest, ...(targetDigest ? { targetDigest } : {}) };
     const serialized = JSON.stringify(record);
     localStorage.setItem(PREFIX + scope, serialized);
     if (localStorage.getItem(PREFIX + scope) !== serialized) throw new Error('无法保存操作状态，未发起提交。');
@@ -100,7 +105,7 @@ export async function reserveOnsiteWrite(
 export async function releaseOnsiteWrite(
   scope: string,
   operationKey: string,
-  expected?: { kind: OnsitePendingWrite['kind']; payloadDigest: string; stillCurrent: () => boolean },
+  expected?: { kind: OnsitePendingWrite['kind']; payloadDigest: string; targetDigest?: string; stillCurrent: () => boolean },
 ): Promise<boolean> {
   return withScopeLock(scope, () => {
     const raw = localStorage.getItem(PREFIX + scope);
@@ -108,7 +113,7 @@ export async function releaseOnsiteWrite(
     let record: Partial<OnsitePendingWrite>;
     try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
     if (record.version !== 1 || record.operationKey !== operationKey) throw new Error('待确认操作已变化。');
-    if (expected && (record.kind !== expected.kind || record.payloadDigest !== expected.payloadDigest)) throw new Error('待确认操作已变化。');
+    if (expected && (record.kind !== expected.kind || record.payloadDigest !== expected.payloadDigest || (expected.kind === 'early' && record.targetDigest !== expected.targetDigest))) throw new Error('待确认操作已变化。');
     if (expected && !expected.stillCurrent()) return false;
     localStorage.removeItem(PREFIX + scope);
     if (hasOnsitePendingWrite(scope)) throw new Error('无法更新操作状态。');
@@ -119,4 +124,10 @@ export async function releaseOnsiteWrite(
 
 export function onsiteWriteStorageKey(scope: string): string {
   return PREFIX + scope;
+}
+
+/** 对只读回执中的目标进行单向核对；不在浏览器存储人员 ID。 */
+export async function matchesEarlyReceiptTarget(record: OnsitePendingWrite, identityId: string): Promise<boolean> {
+  if (record.kind !== 'early' || !record.targetDigest || !identityId) return false;
+  return await digest(JSON.stringify(['early-target-v1', record.operationKey, identityId])) === record.targetDigest;
 }

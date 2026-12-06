@@ -142,6 +142,35 @@ describe('真实模式提前离场', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(button).toBeDisabled();
   });
+  it.each([true, false])('只在提前离场回执与原目标匹配=%s 时解除待确认', async (matches) => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'early', 'saved-early-key', { participationIdentityId: 'ineligible', reason: 'private reason' });
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
+    vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt').mockResolvedValue(response({ status: 'committed', eventId: 'synthetic-event', occurredAt: at, participationIdentityId: matches ? 'ineligible' : 'wrong-target', actionCode: 'early_departure_close' }));
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    if (matches) {
+      expect(await screen.findByText(/已确认提前离场/)).toBeInTheDocument();
+      expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).toBeNull();
+    } else {
+      expect(await screen.findByText(/暂时无法核对结果/)).toBeInTheDocument();
+      expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
+    }
+  });
+  it('回执请求期间切换账号，不释放原账号待确认记录', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'early', 'saved-early-key', { participationIdentityId: 'ineligible', reason: 'private reason' });
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
+    let resolveReceipt!: (value: ReturnType<typeof response>) => void;
+    vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt').mockReturnValue(new Promise((resolve) => { resolveReceipt = resolve as typeof resolveReceipt; }));
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    await waitFor(() => expect(resolveReceipt).toBeDefined());
+    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    await act(async () => resolveReceipt(response({ status: 'committed', eventId: 'evt', occurredAt: at, participationIdentityId: 'ineligible', actionCode: 'early_departure_close' })));
+    expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
+    expect(screen.queryByText(/已确认提前离场/)).not.toBeInTheDocument();
+  });
   it('请求结果未知后，刷新页面仍阻止再次提交且不丢失待核对记录', async () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
     const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockRejectedValue(new Error('synthetic network failure'));
@@ -157,8 +186,9 @@ describe('真实模式提前离场', () => {
     await mount();
     expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '按提前离场闭合' })).toBeDisabled();
+    vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt').mockResolvedValue(response({ status: 'unknown' }));
     fireEvent.click(screen.getByRole('button', { name: '核查操作结果' }));
-    expect(await screen.findByText(/暂时无法自动核对提前离场结果/)).toBeInTheDocument();
+    expect(await screen.findByText(/暂时查不到结果/)).toBeInTheDocument();
     expect(close).toHaveBeenCalledOnce();
   });
 });
