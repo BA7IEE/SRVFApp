@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dev-dist/
+coverage/
+.vite/
+
+.env.local
+.env.*.local
+
+# 本机 pnpm store 指向（见 .npmrc.example），不提交
+.npmrc
+
+# 本机权限设置，不提交
+.claude/settings.local.json
+
+.DS_Store
+*.log

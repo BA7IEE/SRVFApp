@@ -1,0 +1,113 @@
+import { useEffect } from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { LogOut, Settings, ShieldAlert } from 'lucide-react';
+import { api } from '@/api/client';
+import { qk } from '@/api/query';
+import { useMe, useSession, useSessionStatus } from '@/auth/session';
+import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
+import { cn } from '@/lib/cn';
+import { Button, ButtonLink, Spinner, TabBar } from '@/ui';
+
+/** 一级页：显示底部导航。 */
+const TAB_ROOTS = ['/', '/activities', '/ledger', '/manage', '/me'];
+
+export function useUnreadCount(): number {
+  const status = useSessionStatus();
+  const { data } = useQuery({
+    queryKey: qk.unreadCount,
+    queryFn: async () => (await api.app.NotificationAppControllerUnreadCount()).data.unreadCount,
+    enabled: status === 'authenticated',
+    staleTime: 30_000,
+  });
+  return data ?? 0;
+}
+
+export function BootScreen() {
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-4">
+      <img src="/logo.svg" alt="" width={45} height={56} className="h-14 w-auto" />
+      <Spinner size={20} className="text-ink-3" />
+    </div>
+  );
+}
+
+function AccessDenied() {
+  const me = useMe();
+  const logout = useSession((state) => state.logout);
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
+      <div className="mb-4 flex size-14 items-center justify-center rounded-full bg-warn-tint text-warn">
+        <ShieldAlert size={26} />
+      </div>
+      <h1 className="text-lg font-semibold text-ink">当前账号无法使用队员端</h1>
+      <p className="mt-1.5 max-w-[26em] text-sm text-ink-2">
+        {labelOf(APP_ACCESS_REASON, me?.appAccessReason)}。请联系管理员处理后再试。
+      </p>
+      <div className="mt-6 flex w-full max-w-[320px] flex-col gap-2">
+        <ButtonLink to="/me/settings" variant="secondary" block icon={<Settings size={17} />}>
+          数据源与会话设置
+        </ButtonLink>
+        <Button variant="ghost" block icon={<LogOut size={17} />} onClick={() => void logout()}>
+          退出登录
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** 登录闸：启动时恢复会话；未登录去登录页；已登录但不可用队员端给说明。 */
+export function RequireAuth() {
+  const status = useSessionStatus();
+  const me = useMe();
+  const location = useLocation();
+  const boot = useSession((state) => state.boot);
+
+  useEffect(() => {
+    void boot();
+  }, [boot]);
+
+  if (status === 'booting') return <BootScreen />;
+  if (status === 'anonymous') {
+    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+  }
+  if (me && !me.canUseApp && location.pathname !== '/me/settings') return <AccessDenied />;
+  return <Outlet />;
+}
+
+/** 应用外壳：页面内容 + 一级页的底部导航。 */
+export function AppLayout() {
+  const location = useLocation();
+  const showTabs = TAB_ROOTS.includes(location.pathname);
+  const unread = useUnreadCount();
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [location.pathname]);
+
+  return (
+    <div
+      className={cn(
+        'min-h-dvh',
+        showTabs
+          ? 'pb-[calc(var(--tabbar-height)+var(--safe-bottom)+20px)]'
+          : 'pb-[calc(1.5rem+var(--safe-bottom))]',
+      )}
+    >
+      <Outlet />
+      {showTabs && <TabBar unread={unread} />}
+    </div>
+  );
+}
+
+export function NotFoundPage() {
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
+      <p className="text-hero font-semibold text-ink">404</p>
+      <p className="mt-2 text-sm text-ink-2">这个页面不存在，或者已经移动了。</p>
+      <ButtonLink to="/" variant="secondary" className="mt-5">
+        回到首页
+      </ButtonLink>
+    </div>
+  );
+}

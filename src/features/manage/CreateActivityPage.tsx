@@ -1,0 +1,1432 @@
+import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { AlertTriangle, Copy, ListChecks, Plus, Trash2, Zap } from 'lucide-react';
+import { api } from '@/api/client';
+import type {
+  AppEmergencyActivityCreationDto,
+  AppProfessionalActivityCreationDto,
+  AppQuickActivityCreationDto,
+  CreateAppManagedActivityDto,
+} from '@/api/generated/app/types';
+import { errorMessage } from '@/api/errors';
+import { useMe } from '@/auth/session';
+import { cn } from '@/lib/cn';
+import { bj, fmtDateTime, fmtRange, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
+import {
+  ACTIVITY_TYPE,
+  ACTIVITY_TYPE_PARENT,
+  ACTIVITY_TYPE_PARENT_OF,
+  ALLOCATION_MODE,
+  ATTENDANCE_ROLE,
+  GENDER_REQUIREMENT,
+  REGISTRATION_MODE,
+  labelOf,
+} from '@/lib/labels';
+import { asText } from '@/lib/nullable';
+import { useAppMutation } from '@/lib/query';
+import {
+  Button,
+  Card,
+  Checkbox,
+  EmptyState,
+  ErrorState,
+  Field,
+  Input,
+  KeyValue,
+  Select,
+  Skeleton,
+  Switch,
+  Textarea,
+  TopBar,
+} from '@/ui';
+import {
+  useCommandKey,
+  useContributionPolicyOptions,
+  useControlPlane,
+  useMetricSetOptions,
+  useOrganizationOptions,
+  useTemplateVersionOptions,
+  useTimePolicyOptions,
+} from './api';
+
+type Mode = 'quick' | 'professional' | 'template' | 'emergency';
+type AllocationMode = CreateAppManagedActivityDto['allocationModeCode'];
+type RegistrationMode = NonNullable<CreateAppManagedActivityDto['registrationModeCode']>;
+type VisibilityCode = NonNullable<CreateAppManagedActivityDto['visibilityCode']>;
+type PlaceVisibility = AppQuickActivityCreationDto['defaultPlaceVisibilityCode'];
+
+const MODES = [
+  { value: 'quick', title: '快速创建', description: '只填必要信息，草稿生成后再补场次与岗位', icon: Zap },
+  { value: 'professional', title: '专业创建', description: '一次填完场次、岗位与结算策略', icon: ListChecks },
+  { value: 'template', title: '从模板创建', description: '套用现成模板，自动生成场次与岗位', icon: Copy },
+  { value: 'emergency', title: '应急创建', description: '先发紧急呼叫，草稿后补齐', icon: AlertTriangle },
+] as const satisfies readonly { value: Mode; title: string; description: string; icon: typeof Zap }[];
+
+// 步骤名要能在 360px 宽的四等分里完整显示（每格最多 4 个字）。
+const STEPS = ['基本信息', '时间地点', '报名设置', '确认'] as const;
+
+const PLACE_VISIBILITY: Record<PlaceVisibility, string> = {
+  public: '公开',
+  accepted: '报名通过后可见',
+  staff: '工作人员可见',
+  command: '指挥可见',
+};
+
+const METRIC_CHOICES = [
+  { value: '', label: '暂不配置，创建后再定' },
+  { value: 'not_required', label: '无需填报成果' },
+  { value: 'required', label: '必须填报成果' },
+] as const;
+
+const MEMBERSHIP_TYPE: Record<string, string> = {
+  PRIMARY: '主组织',
+  SECONDARY: '第二组织',
+  TEMPORARY: '临时',
+  SUPPORT: '支援',
+};
+
+const SUBMIT_LABEL: Record<Mode, string> = {
+  quick: '创建草稿',
+  professional: '创建草稿',
+  template: '从模板创建草稿',
+  emergency: '发出紧急呼叫',
+};
+
+interface PositionDraft {
+  key: string;
+  name: string;
+  code: string;
+  attendanceRoleCode: string;
+  capacity: string;
+}
+
+interface SessionDraft {
+  key: string;
+  name: string;
+  code: string;
+  startAt: string;
+  endAt: string;
+  locationText: string;
+  capacity: string;
+  positions: PositionDraft[];
+}
+
+interface FormState {
+  title: string;
+  organizationId: string;
+  activityTypeCode: string;
+  allocationModeCode: AllocationMode;
+  description: string;
+  startAt: string;
+  endAt: string;
+  location: string;
+  capacity: string;
+  registrationDeadline: string;
+  registrationModeCode: RegistrationMode;
+  visibilityCode: VisibilityCode;
+  isPublicRegistration: boolean;
+  requiresInsurance: boolean;
+  genderRequirementCode: string;
+  templateVersionId: string;
+  placeVisibility: PlaceVisibility;
+  callOrganizationIds: string[];
+  metricChoice: string;
+  timePolicyVersionId: string;
+  contributionPolicyVersionId: string;
+  sessions: SessionDraft[];
+}
+
+type Errors = Record<string, string>;
+
+let keySequence = 0;
+const nextKey = () => `draft-${(keySequence += 1)}`;
+
+function initialForm(): FormState {
+  const start = bj().add(1, 'day').hour(9).minute(0).second(0).millisecond(0);
+  const end = bj().add(1, 'day').hour(17).minute(0).second(0).millisecond(0);
+  return {
+    title: '',
+    organizationId: '',
+    activityTypeCode: '',
+    allocationModeCode: 'first_come',
+    description: '',
+    startAt: toDateTimeLocal(start.toISOString()),
+    endAt: toDateTimeLocal(end.toISOString()),
+    location: '',
+    capacity: '',
+    registrationDeadline: '',
+    registrationModeCode: 'open_apply',
+    visibilityCode: 'internal',
+    isPublicRegistration: true,
+    requiresInsurance: false,
+    genderRequirementCode: '',
+    templateVersionId: '',
+    placeVisibility: 'public',
+    callOrganizationIds: [],
+    metricChoice: '',
+    timePolicyVersionId: '',
+    contributionPolicyVersionId: '',
+    sessions: [],
+  };
+}
+
+function defaultSession(form: FormState, index: number): SessionDraft {
+  return {
+    key: nextKey(),
+    name: index === 0 ? '主场次' : `场次 ${index + 1}`,
+    code: `S${index + 1}`,
+    startAt: form.startAt,
+    endAt: form.endAt,
+    locationText: form.location,
+    capacity: form.capacity,
+    positions: [{ key: nextKey(), name: '队员', code: 'member', attendanceRoleCode: 'member', capacity: '' }],
+  };
+}
+
+const time = (value: string) => (value ? Date.parse(fromDateTimeLocal(value)) : NaN);
+const optionalNumber = (value: string) => (value.trim() === '' ? null : Number(value));
+
+function isPositiveInteger(value: string): boolean {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 1;
+}
+
+/** 每一步的就地校验：只拦后端也会拒绝的输入，错误挂在对应字段上。 */
+function validateStep(step: number, form: FormState, mode: Mode): Errors {
+  const errors: Errors = {};
+  if (step === 0) {
+    if (!form.title.trim()) errors.title = '请填写活动标题';
+    else if (form.title.trim().length > 200) errors.title = '活动标题不能超过 200 字';
+    if (!form.organizationId) errors.organizationId = '请选择活动组织';
+    if (mode === 'template' && !form.templateVersionId) errors.templateVersionId = '请选择模板版本';
+    if (mode !== 'template' && !form.activityTypeCode) errors.activityTypeCode = '请选择活动类型';
+  }
+  if (step === 1) {
+    const start = time(form.startAt);
+    const end = time(form.endAt);
+    const deadline = time(form.registrationDeadline);
+    if (!form.startAt) errors.startAt = '请选择开始时间';
+    if (!form.endAt) errors.endAt = '请选择结束时间';
+    if (!Number.isNaN(start) && !Number.isNaN(end) && start >= end) errors.endAt = '结束时间必须晚于开始时间';
+    if (!form.location.trim()) errors.location = '请填写活动地点';
+    if (form.capacity && !isPositiveInteger(form.capacity)) errors.capacity = '名额必须是大于 0 的整数';
+    if (!Number.isNaN(deadline) && !Number.isNaN(end) && deadline > end)
+      errors.registrationDeadline = '报名截止时间不能晚于活动结束时间';
+    if (mode === 'professional') {
+      if (form.sessions.length === 0) errors.sessions = '至少需要一个场次';
+      form.sessions.forEach((session, index) => {
+        const prefix = `sessions.${index}`;
+        if (!session.name.trim()) errors[`${prefix}.name`] = '请填写场次名称';
+        if (!session.code.trim()) errors[`${prefix}.code`] = '请填写场次编码';
+        if (!session.locationText.trim()) errors[`${prefix}.locationText`] = '请填写场次地点';
+        const sessionStart = time(session.startAt);
+        const sessionEnd = time(session.endAt);
+        if (Number.isNaN(sessionStart) || Number.isNaN(sessionEnd))
+          errors[`${prefix}.time`] = '请选择场次起止时间';
+        else if (sessionStart >= sessionEnd) errors[`${prefix}.time`] = '场次结束时间必须晚于开始时间';
+        else if (!Number.isNaN(start) && !Number.isNaN(end) && (sessionStart < start || sessionEnd > end))
+          errors[`${prefix}.time`] = '场次时间必须落在活动时间内';
+        if (session.capacity && !isPositiveInteger(session.capacity))
+          errors[`${prefix}.capacity`] = '名额必须是大于 0 的整数';
+        if (session.positions.length === 0) errors[`${prefix}.positions`] = '至少需要一个岗位';
+        session.positions.forEach((position, positionIndex) => {
+          const positionKey = `${prefix}.positions.${positionIndex}`;
+          if (!position.name.trim()) errors[`${positionKey}.name`] = '请填写岗位名称';
+          if (!position.code.trim()) errors[`${positionKey}.code`] = '请填写岗位编码';
+          if (position.capacity && !isPositiveInteger(position.capacity))
+            errors[`${positionKey}.capacity`] = '名额必须是大于 0 的整数';
+        });
+      });
+    }
+  }
+  if (step === 2 && mode === 'emergency' && form.callOrganizationIds.length === 0) {
+    errors.callOrganizationIds = '请至少选择一个呼叫组织';
+  }
+  return errors;
+}
+
+interface Payload {
+  mode: Mode;
+  body:
+    | CreateAppManagedActivityDto
+    | AppProfessionalActivityCreationDto
+    | AppQuickActivityCreationDto
+    | AppEmergencyActivityCreationDto;
+}
+
+interface Catalog {
+  metricSets: {
+    id: string;
+    code: string;
+    version: number;
+    schemaVersion: 1;
+    definitionHash: string;
+    name: string;
+  }[];
+  timePolicies: { policyId: string; versionId: string; definitionHash: string; policyName: string }[];
+  contributionPolicies: {
+    policyId: string;
+    versionId: string;
+    definitionHash: string;
+    evaluatorVersion: number;
+    policyName: string;
+  }[];
+}
+
+const shift = (iso: string, minutes: number) => new Date(Date.parse(iso) + minutes * 60_000).toISOString();
+
+function buildPayload(
+  mode: Mode,
+  form: FormState,
+  operationKey: string,
+  memberId: string,
+  catalog: Catalog,
+): Payload {
+  const startAt = fromDateTimeLocal(form.startAt);
+  const endAt = fromDateTimeLocal(form.endAt);
+  const capacity = optionalNumber(form.capacity);
+  const registrationDeadline = form.registrationDeadline
+    ? fromDateTimeLocal(form.registrationDeadline)
+    : null;
+  if (mode === 'template') {
+    return {
+      mode,
+      body: {
+        operationKey,
+        title: form.title.trim(),
+        organizationId: form.organizationId,
+        startAt,
+        endAt,
+        location: form.location.trim(),
+        templateVersionId: form.templateVersionId,
+        confirmedCapacity: capacity,
+        defaultPlaceVisibilityCode: form.placeVisibility,
+      },
+    };
+  }
+  if (mode === 'emergency') {
+    return {
+      mode,
+      body: {
+        operationKey,
+        title: form.title.trim(),
+        organizationId: form.organizationId,
+        startAt,
+        endAt,
+        location: form.location.trim(),
+        initiatorMemberId: memberId,
+        activityTypeCode: form.activityTypeCode,
+        allocationModeCode: form.allocationModeCode,
+        organizationIds: form.callOrganizationIds,
+      },
+    };
+  }
+  if (mode === 'quick') {
+    return {
+      mode,
+      body: {
+        title: form.title.trim(),
+        activityTypeCode: form.activityTypeCode,
+        allocationModeCode: form.allocationModeCode,
+        organizationId: form.organizationId,
+        startAt,
+        endAt,
+        location: form.location.trim(),
+        description: form.description.trim() || undefined,
+        capacity: capacity ?? undefined,
+        genderRequirementCode: form.genderRequirementCode || undefined,
+        registrationDeadline,
+        isPublicRegistration: form.isPublicRegistration,
+        requiresInsurance: form.requiresInsurance,
+        registrationModeCode: form.registrationModeCode,
+        visibilityCode: form.visibilityCode,
+      },
+    };
+  }
+  const metricSet = catalog.metricSets.find((set) => set.id === form.metricChoice);
+  const timePolicy = catalog.timePolicies.find((policy) => policy.versionId === form.timePolicyVersionId);
+  const contributionPolicy = catalog.contributionPolicies.find(
+    (policy) => policy.versionId === form.contributionPolicyVersionId,
+  );
+  return {
+    mode,
+    body: {
+      operationKey,
+      title: form.title.trim(),
+      organizationId: form.organizationId,
+      startAt,
+      endAt,
+      location: form.location.trim(),
+      activityTypeCode: form.activityTypeCode,
+      allocationModeCode: form.allocationModeCode,
+      description: form.description.trim() || undefined,
+      capacity,
+      genderRequirementCode: form.genderRequirementCode || undefined,
+      registrationDeadline,
+      isPublicRegistration: form.isPublicRegistration,
+      requiresInsurance: form.requiresInsurance,
+      registrationModeCode: form.registrationModeCode,
+      visibilityCode: form.visibilityCode,
+      sessions: form.sessions.map((session, index) => {
+        const sessionStart = fromDateTimeLocal(session.startAt);
+        const sessionEnd = fromDateTimeLocal(session.endAt);
+        return {
+          session: {
+            code: session.code.trim(),
+            name: session.name.trim(),
+            startAt: sessionStart,
+            endAt: sessionEnd,
+            locationText: session.locationText.trim(),
+            capacity: optionalNumber(session.capacity),
+            checkInOpenAt: shift(sessionStart, -30),
+            checkInCloseAt: shift(sessionStart, 45),
+            checkOutOpenAt: shift(sessionEnd, -30),
+            checkOutCloseAt: shift(sessionEnd, 30),
+            locationRequired: true,
+            radiusMeters: 200,
+            sortOrder: index,
+          },
+          positions: session.positions.map((position, positionIndex) => ({
+            code: position.code.trim(),
+            name: position.name.trim(),
+            attendanceRoleCode: position.attendanceRoleCode,
+            capacity: optionalNumber(position.capacity),
+            sortOrder: positionIndex,
+          })),
+        };
+      }),
+      metricSelection:
+        form.metricChoice && metricSet
+          ? {
+              metricRequirementCode: form.metricChoice as 'not_required' | 'required',
+              metricSetPointer: {
+                id: metricSet.id,
+                code: metricSet.code,
+                version: metricSet.version,
+                schemaVersion: metricSet.schemaVersion,
+                definitionHash: metricSet.definitionHash,
+              },
+            }
+          : undefined,
+      timePolicySelection: timePolicy
+        ? {
+            activity: {
+              mode: 'explicit',
+              pointer: {
+                policyId: timePolicy.policyId,
+                versionId: timePolicy.versionId,
+                definitionHash: timePolicy.definitionHash,
+              },
+            },
+            sessionOverrides: [],
+            positionOverrides: [],
+          }
+        : undefined,
+      contributionPolicySelection: contributionPolicy
+        ? {
+            activity: {
+              mode: 'explicit',
+              pointer: {
+                policyId: contributionPolicy.policyId,
+                versionId: contributionPolicy.versionId,
+                definitionHash: contributionPolicy.definitionHash,
+                evaluatorVersion: contributionPolicy.evaluatorVersion,
+              },
+            },
+            positionOverrides: [],
+          }
+        : undefined,
+    },
+  };
+}
+
+async function submitPayload(payload: Payload): Promise<string> {
+  if (payload.mode === 'template') {
+    return (
+      await api.app.AppManagedActivityCreationControllerQuick(payload.body as AppQuickActivityCreationDto)
+    ).data.activity.activityId;
+  }
+  if (payload.mode === 'professional') {
+    return (
+      await api.app.AppManagedActivityCreationControllerProfessional(
+        payload.body as AppProfessionalActivityCreationDto,
+      )
+    ).data.activity.activityId;
+  }
+  if (payload.mode === 'emergency') {
+    return (
+      await api.app.AppManagedActivityCreationControllerEmergency(
+        payload.body as AppEmergencyActivityCreationDto,
+      )
+    ).data.activity.activityId;
+  }
+  return (await api.app.AppManagedActivitiesControllerCreate(payload.body as CreateAppManagedActivityDto))
+    .data.activity.id;
+}
+
+function ModeSelector({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }) {
+  return (
+    <div role="radiogroup" aria-label="创建方式" className="grid grid-cols-2 gap-2 px-4">
+      {MODES.map((entry) => {
+        const Icon = entry.icon;
+        const selected = entry.value === mode;
+        return (
+          <button
+            key={entry.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            onClick={() => onChange(entry.value)}
+            className={cn(
+              'flex flex-col items-start gap-1 rounded-card border p-3 text-left transition-colors',
+              selected ? 'border-ink bg-surface' : 'border-hairline bg-surface-2 active:bg-surface-3',
+            )}
+          >
+            <span className="flex items-center gap-1.5 text-base font-medium text-ink">
+              <Icon size={17} className={selected ? 'text-brand' : 'text-ink-2'} />
+              {entry.title}
+            </span>
+            <span className="text-xs leading-relaxed text-ink-2">{entry.description}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Stepper({ step }: { step: number }) {
+  return (
+    <ol className="grid grid-cols-4 gap-1.5 px-4" aria-label="创建步骤">
+      {STEPS.map((label, index) => {
+        const current = index === step;
+        const reached = index <= step;
+        return (
+          <li key={label} aria-current={current ? 'step' : undefined} className="min-w-0">
+            <div className={cn('h-1 rounded-full', reached ? 'bg-ink' : 'bg-surface-3')} />
+            <p className={cn('mt-1.5 truncate text-xs', current ? 'font-medium text-ink' : 'text-ink-3')}>
+              {index + 1}. {label}
+            </p>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function SessionEditor({
+  form,
+  errors,
+  onChange,
+}: {
+  form: FormState;
+  errors: Errors;
+  onChange: (sessions: SessionDraft[]) => void;
+}) {
+  const update = (index: number, patch: Partial<SessionDraft>) => {
+    onChange(
+      form.sessions.map((session, current) => (current === index ? { ...session, ...patch } : session)),
+    );
+  };
+  const updatePosition = (sessionIndex: number, positionIndex: number, patch: Partial<PositionDraft>) => {
+    onChange(
+      form.sessions.map((session, current) =>
+        current === sessionIndex
+          ? {
+              ...session,
+              positions: session.positions.map((position, index) =>
+                index === positionIndex ? { ...position, ...patch } : position,
+              ),
+            }
+          : session,
+      ),
+    );
+  };
+  return (
+    <div className="space-y-3">
+      <div className="flex items-end justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight text-ink">场次与岗位</h2>
+          <p className="mt-0.5 text-sm text-ink-2">
+            签到与签退窗口按场次起止时间自动生成：提前 30 分钟开放签到，结束后 30 分钟关闭签退。
+          </p>
+        </div>
+      </div>
+      {errors.sessions && <p className="text-sm text-danger-ink">{errors.sessions}</p>}
+      {form.sessions.map((session, index) => {
+        const prefix = `sessions.${index}`;
+        return (
+          <Card key={session.key} className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-md font-semibold text-ink">场次 {index + 1}</h3>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<Trash2 size={15} />}
+                onClick={() => onChange(form.sessions.filter((_, current) => current !== index))}
+                disabled={form.sessions.length === 1}
+              >
+                删除场次
+              </Button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="名称" required htmlFor={`${prefix}.name`} error={errors[`${prefix}.name`]}>
+                <Input
+                  id={`${prefix}.name`}
+                  value={session.name}
+                  onChange={(event) => update(index, { name: event.target.value })}
+                  invalid={!!errors[`${prefix}.name`]}
+                />
+              </Field>
+              <Field
+                label="编码"
+                required
+                htmlFor={`${prefix}.code`}
+                error={errors[`${prefix}.code`]}
+                hint="同一活动内唯一"
+              >
+                <Input
+                  id={`${prefix}.code`}
+                  value={session.code}
+                  onChange={(event) => update(index, { code: event.target.value })}
+                  invalid={!!errors[`${prefix}.code`]}
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="开始" required htmlFor={`${prefix}.startAt`} error={errors[`${prefix}.time`]}>
+                <Input
+                  id={`${prefix}.startAt`}
+                  type="datetime-local"
+                  value={session.startAt}
+                  onChange={(event) => update(index, { startAt: event.target.value })}
+                  invalid={!!errors[`${prefix}.time`]}
+                />
+              </Field>
+              <Field label="结束" required htmlFor={`${prefix}.endAt`}>
+                <Input
+                  id={`${prefix}.endAt`}
+                  type="datetime-local"
+                  value={session.endAt}
+                  onChange={(event) => update(index, { endAt: event.target.value })}
+                  invalid={!!errors[`${prefix}.time`]}
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <Field
+                label="地点"
+                required
+                htmlFor={`${prefix}.locationText`}
+                error={errors[`${prefix}.locationText`]}
+                className="col-span-2"
+              >
+                <Input
+                  id={`${prefix}.locationText`}
+                  value={session.locationText}
+                  onChange={(event) => update(index, { locationText: event.target.value })}
+                  invalid={!!errors[`${prefix}.locationText`]}
+                />
+              </Field>
+              <Field
+                label="名额"
+                htmlFor={`${prefix}.capacity`}
+                error={errors[`${prefix}.capacity`]}
+                hint="留空为不限"
+              >
+                <Input
+                  id={`${prefix}.capacity`}
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  value={session.capacity}
+                  onChange={(event) => update(index, { capacity: event.target.value })}
+                  invalid={!!errors[`${prefix}.capacity`]}
+                />
+              </Field>
+            </div>
+            <div className="space-y-2 border-t border-hairline pt-3">
+              <p className="text-sm font-medium text-ink">岗位</p>
+              {errors[`${prefix}.positions`] && (
+                <p className="text-sm text-danger-ink">{errors[`${prefix}.positions`]}</p>
+              )}
+              {session.positions.map((position, positionIndex) => {
+                const positionKey = `${prefix}.positions.${positionIndex}`;
+                return (
+                  <div key={position.key} className="grid grid-cols-12 items-start gap-2">
+                    <div className="col-span-4">
+                      <Input
+                        aria-label={`场次 ${index + 1} 岗位 ${positionIndex + 1} 名称`}
+                        placeholder="岗位名称"
+                        value={position.name}
+                        onChange={(event) =>
+                          updatePosition(index, positionIndex, { name: event.target.value })
+                        }
+                        invalid={!!errors[`${positionKey}.name`]}
+                      />
+                      {errors[`${positionKey}.name`] && (
+                        <p className="mt-1 text-sm text-danger-ink">{errors[`${positionKey}.name`]}</p>
+                      )}
+                    </div>
+                    <div className="col-span-3">
+                      <Input
+                        aria-label={`场次 ${index + 1} 岗位 ${positionIndex + 1} 编码`}
+                        placeholder="编码"
+                        value={position.code}
+                        onChange={(event) =>
+                          updatePosition(index, positionIndex, { code: event.target.value })
+                        }
+                        invalid={!!errors[`${positionKey}.code`]}
+                      />
+                      {errors[`${positionKey}.code`] && (
+                        <p className="mt-1 text-sm text-danger-ink">{errors[`${positionKey}.code`]}</p>
+                      )}
+                    </div>
+                    <div className="col-span-3">
+                      <Select
+                        aria-label={`场次 ${index + 1} 岗位 ${positionIndex + 1} 考勤角色`}
+                        value={position.attendanceRoleCode}
+                        onChange={(event) =>
+                          updatePosition(index, positionIndex, { attendanceRoleCode: event.target.value })
+                        }
+                      >
+                        {Object.keys(ATTENDANCE_ROLE).map((role) => (
+                          <option key={role} value={role}>
+                            {labelOf(ATTENDANCE_ROLE, role)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="col-span-2">
+                      <Input
+                        aria-label={`场次 ${index + 1} 岗位 ${positionIndex + 1} 名额`}
+                        placeholder="名额"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        value={position.capacity}
+                        onChange={(event) =>
+                          updatePosition(index, positionIndex, { capacity: event.target.value })
+                        }
+                        invalid={!!errors[`${positionKey}.capacity`]}
+                      />
+                      {errors[`${positionKey}.capacity`] && (
+                        <p className="mt-1 text-sm text-danger-ink">{errors[`${positionKey}.capacity`]}</p>
+                      )}
+                    </div>
+                    {session.positions.length > 1 && (
+                      <div className="col-span-12 -mt-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={<Trash2 size={14} />}
+                          onClick={() =>
+                            update(index, {
+                              positions: session.positions.filter((_, current) => current !== positionIndex),
+                            })
+                          }
+                        >
+                          删除岗位
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Plus size={15} />}
+                onClick={() =>
+                  update(index, {
+                    positions: [
+                      ...session.positions,
+                      { key: nextKey(), name: '', code: '', attendanceRoleCode: 'member', capacity: '' },
+                    ],
+                  })
+                }
+              >
+                添加岗位
+              </Button>
+            </div>
+          </Card>
+        );
+      })}
+      <Button
+        variant="secondary"
+        block
+        icon={<Plus size={16} />}
+        onClick={() => onChange([...form.sessions, defaultSession(form, form.sessions.length)])}
+      >
+        添加场次
+      </Button>
+    </div>
+  );
+}
+
+export default function CreateActivityPage() {
+  const navigate = useNavigate();
+  const me = useMe();
+  const memberId = asText(me?.memberId) ?? '';
+  const [mode, setMode] = useState<Mode>('quick');
+  const [step, setStep] = useState(0);
+  const [form, setForm] = useState<FormState>(initialForm);
+  const [errors, setErrors] = useState<Errors>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const commandKey = useCommandKey();
+
+  const controlPlane = useControlPlane();
+  const organizations = useOrganizationOptions();
+  const templates = useTemplateVersionOptions(mode === 'template' ? form.organizationId : '');
+  const plannedFrom = Number.isNaN(time(form.startAt)) ? '' : fromDateTimeLocal(form.startAt);
+  const plannedUntil = Number.isNaN(time(form.endAt)) ? '' : fromDateTimeLocal(form.endAt);
+  const metricSets = useMetricSetOptions(mode === 'professional' ? form.organizationId : '');
+  const timePolicies = useTimePolicyOptions(
+    mode === 'professional' ? form.organizationId : '',
+    plannedFrom,
+    plannedUntil,
+  );
+  const contributionPolicies = useContributionPolicyOptions(
+    mode === 'professional' ? form.organizationId : '',
+    plannedFrom,
+    plannedUntil,
+  );
+
+  const catalog = useMemo<Catalog>(
+    () => ({
+      metricSets: metricSets.data ?? [],
+      timePolicies: timePolicies.data ?? [],
+      contributionPolicies: contributionPolicies.data ?? [],
+    }),
+    [metricSets.data, timePolicies.data, contributionPolicies.data],
+  );
+
+  const organizationName =
+    organizations.data?.find((organization) => organization.organizationId === form.organizationId)?.name ??
+    '—';
+  const templateName =
+    templates.data?.find((template) => template.id === form.templateVersionId)?.name ?? '—';
+  const creationUnavailable = controlPlane.data?.creationAvailability === 'unavailable';
+
+  /**
+   * 场次里没单独改过的项跟随活动：场次时间、地点、名额留空或与活动旧值相同时，
+   * 活动改了它们就一起改；场次自己改过之后不再跟随。
+   */
+  const patch = (values: Partial<FormState>) =>
+    setForm((current) => {
+      const next = { ...current, ...values };
+      if (values.sessions || current.sessions.length === 0) return next;
+      const follows = (sessionValue: string, activityValue: string) =>
+        sessionValue === '' || sessionValue === activityValue;
+      next.sessions = current.sessions.map((session) => ({
+        ...session,
+        startAt:
+          values.startAt !== undefined && follows(session.startAt, current.startAt)
+            ? values.startAt
+            : session.startAt,
+        endAt:
+          values.endAt !== undefined && follows(session.endAt, current.endAt) ? values.endAt : session.endAt,
+        locationText:
+          values.location !== undefined && follows(session.locationText, current.location)
+            ? values.location
+            : session.locationText,
+        capacity:
+          values.capacity !== undefined && follows(session.capacity, current.capacity)
+            ? values.capacity
+            : session.capacity,
+      }));
+      return next;
+    });
+
+  const changeMode = (next: Mode) => {
+    setMode(next);
+    setErrors({});
+    setSubmitError(null);
+    setForm((current) => {
+      const withTemplate = next === 'template' ? current : { ...current, templateVersionId: '' };
+      if (next === 'professional' && withTemplate.sessions.length === 0)
+        return { ...withTemplate, sessions: [defaultSession(withTemplate, 0)] };
+      return next === 'professional' ? withTemplate : { ...withTemplate, sessions: [] };
+    });
+  };
+
+  const create = useAppMutation({
+    mutationFn: submitPayload,
+    successMessage: mode === 'emergency' ? '紧急呼叫已发出，草稿已创建' : '草稿已创建',
+    onSuccess: (activityId) => {
+      commandKey.reset();
+      navigate(`/manage/activities/${activityId}`);
+    },
+    onError: (error) => setSubmitError(errorMessage(error)),
+  });
+
+  const goNext = () => {
+    const found = validateStep(step, form, mode);
+    setErrors(found);
+    if (Object.keys(found).length > 0) return;
+    setSubmitError(null);
+    setStep((current) => Math.min(STEPS.length - 1, current + 1));
+  };
+
+  const submit = () => {
+    for (let index = 0; index < STEPS.length - 1; index += 1) {
+      const found = validateStep(index, form, mode);
+      if (Object.keys(found).length > 0) {
+        setErrors(found);
+        setStep(index);
+        return;
+      }
+    }
+    if (!memberId) {
+      setSubmitError('当前账号没有关联队员，无法发起活动');
+      return;
+    }
+    setErrors({});
+    setSubmitError(null);
+    const payload = buildPayload(mode, form, '', memberId, catalog);
+    const operationKey = commandKey.next(JSON.stringify(payload.body));
+    create.mutate({ ...payload, body: { ...payload.body, operationKey } as Payload['body'] });
+  };
+
+  const activityTypeGroups = useMemo(
+    () =>
+      Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
+        parent,
+        label: labelOf(ACTIVITY_TYPE_PARENT, parent),
+        codes: Object.keys(ACTIVITY_TYPE).filter((code) => ACTIVITY_TYPE_PARENT_OF[code] === parent),
+      })),
+    [],
+  );
+
+  return (
+    <div className="pb-8">
+      <TopBar title="新建活动" back="/manage" />
+      <div className="space-y-5 pt-4">
+        <ModeSelector mode={mode} onChange={changeMode} />
+
+        {creationUnavailable && (
+          <div
+            role="status"
+            className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
+          >
+            活动新建暂未开放：当前部署的新建控制面已关闭，现在提交会被拒绝。
+          </div>
+        )}
+
+        <Stepper step={step} />
+
+        {organizations.isPending ? (
+          <div className="space-y-3 px-4">
+            <Skeleton className="h-11 rounded-control" />
+            <Skeleton className="h-11 rounded-control" />
+            <Skeleton className="h-24 rounded-control" />
+          </div>
+        ) : organizations.isError ? (
+          <ErrorState
+            title="读不到可发起活动的组织"
+            error={organizations.error}
+            onRetry={() => void organizations.refetch()}
+          />
+        ) : (organizations.data?.length ?? 0) === 0 ? (
+          <EmptyState
+            title="你还没有可以发起活动的组织"
+            description="需要成为正式队员并加入一个非根组织，才能发起活动。"
+          />
+        ) : (
+          <div className="space-y-4 px-4">
+            {step === 0 && (
+              <>
+                <Field label="活动标题" required htmlFor="title" error={errors.title}>
+                  <Input
+                    id="title"
+                    value={form.title}
+                    onChange={(event) => patch({ title: event.target.value })}
+                    placeholder="例如：12 月水域救援演练"
+                    invalid={!!errors.title}
+                    maxLength={200}
+                  />
+                </Field>
+                <Field
+                  label="活动组织"
+                  required
+                  htmlFor="organizationId"
+                  error={errors.organizationId}
+                  hint={
+                    form.organizationId
+                      ? `你在此组织的身份：${MEMBERSHIP_TYPE[organizations.data?.find((item) => item.organizationId === form.organizationId)?.membershipType ?? ''] ?? '成员'}`
+                      : '只能选择你所属的组织'
+                  }
+                >
+                  <Select
+                    id="organizationId"
+                    value={form.organizationId}
+                    onChange={(event) => patch({ organizationId: event.target.value, templateVersionId: '' })}
+                    invalid={!!errors.organizationId}
+                  >
+                    <option value="">请选择</option>
+                    {organizations.data?.map((organization) => (
+                      <option key={organization.organizationId} value={organization.organizationId}>
+                        {organization.pathLabel}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                {mode === 'template' ? (
+                  <Field
+                    label="模板版本"
+                    required
+                    htmlFor="templateVersionId"
+                    error={errors.templateVersionId}
+                    hint={form.organizationId ? '模板决定活动类型、场次与岗位结构' : '先选择活动组织'}
+                  >
+                    <Select
+                      id="templateVersionId"
+                      value={form.templateVersionId}
+                      onChange={(event) => patch({ templateVersionId: event.target.value })}
+                      disabled={!form.organizationId || templates.isPending}
+                      invalid={!!errors.templateVersionId}
+                    >
+                      <option value="">{templates.isPending ? '正在读取模板' : '请选择'}</option>
+                      {templates.data?.map((template) => (
+                        <option key={template.id} value={template.id}>
+                          {template.family.name} · {template.name}（v{template.version}）
+                        </option>
+                      ))}
+                    </Select>
+                    {templates.isError && (
+                      <p className="text-sm text-danger-ink">
+                        读不到模板列表：{errorMessage(templates.error)}
+                      </p>
+                    )}
+                  </Field>
+                ) : (
+                  <Field label="活动类型" required htmlFor="activityTypeCode" error={errors.activityTypeCode}>
+                    <Select
+                      id="activityTypeCode"
+                      value={form.activityTypeCode}
+                      onChange={(event) => patch({ activityTypeCode: event.target.value })}
+                      invalid={!!errors.activityTypeCode}
+                    >
+                      <option value="">请选择</option>
+                      {activityTypeGroups.map((group) => (
+                        <optgroup key={group.parent} label={group.label}>
+                          {group.codes.map((code) => (
+                            <option key={code} value={code}>
+                              {labelOf(ACTIVITY_TYPE, code)}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
+                <Field label="分配方式" htmlFor="allocationModeCode" hint="决定报名通过后如何分配岗位">
+                  <Select
+                    id="allocationModeCode"
+                    value={form.allocationModeCode}
+                    onChange={(event) => patch({ allocationModeCode: event.target.value as AllocationMode })}
+                  >
+                    {Object.keys(ALLOCATION_MODE).map((code) => (
+                      <option key={code} value={code}>
+                        {labelOf(ALLOCATION_MODE, code)}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                {mode !== 'template' && mode !== 'emergency' && (
+                  <Field label="活动说明" htmlFor="description" hint="队员在活动详情里看到的内容">
+                    <Textarea
+                      id="description"
+                      value={form.description}
+                      onChange={(event) => patch({ description: event.target.value })}
+                      placeholder="集合安排、装备要求、注意事项"
+                    />
+                  </Field>
+                )}
+              </>
+            )}
+
+            {step === 1 && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="开始时间" required htmlFor="startAt" error={errors.startAt}>
+                    <Input
+                      id="startAt"
+                      type="datetime-local"
+                      value={form.startAt}
+                      onChange={(event) => patch({ startAt: event.target.value })}
+                      invalid={!!errors.startAt}
+                    />
+                  </Field>
+                  <Field label="结束时间" required htmlFor="endAt" error={errors.endAt}>
+                    <Input
+                      id="endAt"
+                      type="datetime-local"
+                      value={form.endAt}
+                      onChange={(event) => patch({ endAt: event.target.value })}
+                      invalid={!!errors.endAt}
+                    />
+                  </Field>
+                </div>
+                <Field
+                  label={mode === 'emergency' ? '粗略地点' : '活动地点'}
+                  required
+                  htmlFor="location"
+                  error={errors.location}
+                  hint={mode === 'emergency' ? '紧急呼叫只发粗略地点，精确位置后补' : undefined}
+                >
+                  <Input
+                    id="location"
+                    value={form.location}
+                    onChange={(event) => patch({ location: event.target.value })}
+                    placeholder={mode === 'emergency' ? '例如：梧桐山北坡一带' : '例如：龙岗训练基地'}
+                    invalid={!!errors.location}
+                  />
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  {mode !== 'emergency' && (
+                    <Field label="名额" htmlFor="capacity" error={errors.capacity} hint="留空为不限">
+                      <Input
+                        id="capacity"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        value={form.capacity}
+                        onChange={(event) => patch({ capacity: event.target.value })}
+                        invalid={!!errors.capacity}
+                      />
+                    </Field>
+                  )}
+                  {(mode === 'quick' || mode === 'professional') && (
+                    <Field
+                      label="报名截止"
+                      htmlFor="registrationDeadline"
+                      error={errors.registrationDeadline}
+                      hint="留空为活动结束前"
+                    >
+                      <Input
+                        id="registrationDeadline"
+                        type="datetime-local"
+                        value={form.registrationDeadline}
+                        onChange={(event) => patch({ registrationDeadline: event.target.value })}
+                        invalid={!!errors.registrationDeadline}
+                      />
+                    </Field>
+                  )}
+                </div>
+                {mode === 'professional' && (
+                  <SessionEditor form={form} errors={errors} onChange={(sessions) => patch({ sessions })} />
+                )}
+              </>
+            )}
+
+            {step === 2 && mode === 'template' && (
+              <>
+                <Card className="text-sm text-ink-2">
+                  报名方式、可见范围与保险要求由模板决定，创建后可在活动设置里调整。
+                </Card>
+                <Field
+                  label="地点可见范围"
+                  htmlFor="placeVisibility"
+                  hint="模板文字地点转换成活动地点快照时使用"
+                >
+                  <Select
+                    id="placeVisibility"
+                    value={form.placeVisibility}
+                    onChange={(event) => patch({ placeVisibility: event.target.value as PlaceVisibility })}
+                  >
+                    {(Object.keys(PLACE_VISIBILITY) as PlaceVisibility[]).map((code) => (
+                      <option key={code} value={code}>
+                        {PLACE_VISIBILITY[code]}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </>
+            )}
+
+            {step === 2 && mode === 'emergency' && (
+              <>
+                <div>
+                  <h2 className="text-lg font-semibold tracking-tight text-ink">呼叫范围</h2>
+                  <p className="mt-0.5 text-sm text-ink-2">
+                    创建后会立即向所选组织的队员发出紧急呼叫。呼叫只通知，不占用名额。
+                  </p>
+                </div>
+                {errors.callOrganizationIds && (
+                  <p className="text-sm text-danger-ink">{errors.callOrganizationIds}</p>
+                )}
+                <Card className="space-y-3">
+                  {organizations.data?.map((organization) => (
+                    <Checkbox
+                      key={organization.organizationId}
+                      checked={form.callOrganizationIds.includes(organization.organizationId)}
+                      onChange={(checked) =>
+                        patch({
+                          callOrganizationIds: checked
+                            ? [...form.callOrganizationIds, organization.organizationId]
+                            : form.callOrganizationIds.filter((id) => id !== organization.organizationId),
+                        })
+                      }
+                      label={organization.name}
+                      description={organization.pathLabel}
+                    />
+                  ))}
+                </Card>
+              </>
+            )}
+
+            {step === 2 && (mode === 'quick' || mode === 'professional') && (
+              <>
+                <Field label="报名方式" htmlFor="registrationModeCode">
+                  <Select
+                    id="registrationModeCode"
+                    value={form.registrationModeCode}
+                    onChange={(event) =>
+                      patch({ registrationModeCode: event.target.value as RegistrationMode })
+                    }
+                  >
+                    {Object.keys(REGISTRATION_MODE).map((code) => (
+                      <option key={code} value={code}>
+                        {labelOf(REGISTRATION_MODE, code)}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="可见范围" htmlFor="visibilityCode">
+                  <Select
+                    id="visibilityCode"
+                    value={form.visibilityCode}
+                    onChange={(event) => patch({ visibilityCode: event.target.value as VisibilityCode })}
+                  >
+                    <option value="internal">队员可见</option>
+                    <option value="invitation">仅受邀人可见</option>
+                  </Select>
+                </Field>
+                <Card className="space-y-4">
+                  <Switch
+                    checked={form.isPublicRegistration}
+                    onChange={(checked) => patch({ isPublicRegistration: checked })}
+                    label="公开报名"
+                    description="关闭后队员不能自助报名，只能由负责人录入"
+                  />
+                  <Switch
+                    checked={form.requiresInsurance}
+                    onChange={(checked) => patch({ requiresInsurance: checked })}
+                    label="要求有效保险"
+                    description="报名时会校验保险是否覆盖活动日期"
+                  />
+                </Card>
+                <Field label="性别要求" htmlFor="genderRequirementCode">
+                  <Select
+                    id="genderRequirementCode"
+                    value={form.genderRequirementCode}
+                    onChange={(event) => patch({ genderRequirementCode: event.target.value })}
+                  >
+                    <option value="">不限</option>
+                    {Object.keys(GENDER_REQUIREMENT)
+                      .filter((code) => code !== 'any')
+                      .map((code) => (
+                        <option key={code} value={code}>
+                          {labelOf(GENDER_REQUIREMENT, code)}
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+                {mode === 'professional' && (
+                  <>
+                    <div className="border-t border-hairline pt-4">
+                      <h2 className="text-lg font-semibold tracking-tight text-ink">结算与成果策略</h2>
+                      <p className="mt-0.5 text-sm text-ink-2">
+                        留空则沿用组织默认策略，创建后可在活动设置里调整。
+                      </p>
+                    </div>
+                    <Field label="成果指标" htmlFor="metricChoice" error={errors.metricChoice}>
+                      <Select
+                        id="metricChoice"
+                        value={form.metricChoice}
+                        onChange={(event) => patch({ metricChoice: event.target.value })}
+                        disabled={metricSets.isPending}
+                      >
+                        {METRIC_CHOICES.map((choice) => (
+                          <option key={choice.value} value={choice.value}>
+                            {choice.label}
+                          </option>
+                        ))}
+                        {metricSets.data?.map((set) => (
+                          <option key={set.id} value={set.id}>
+                            必须填报 · {set.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field
+                      label="时长政策"
+                      htmlFor="timePolicy"
+                      hint={plannedFrom && plannedUntil ? undefined : '先填好起止时间'}
+                    >
+                      <Select
+                        id="timePolicy"
+                        value={form.timePolicyVersionId}
+                        onChange={(event) => patch({ timePolicyVersionId: event.target.value })}
+                        disabled={!plannedFrom || !plannedUntil || timePolicies.isPending}
+                      >
+                        <option value="">沿用默认</option>
+                        {timePolicies.data?.map((policy) => (
+                          <option key={policy.versionId} value={policy.versionId}>
+                            {policy.policyName}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field
+                      label="贡献政策"
+                      htmlFor="contributionPolicy"
+                      hint={plannedFrom && plannedUntil ? undefined : '先填好起止时间'}
+                    >
+                      <Select
+                        id="contributionPolicy"
+                        value={form.contributionPolicyVersionId}
+                        onChange={(event) => patch({ contributionPolicyVersionId: event.target.value })}
+                        disabled={!plannedFrom || !plannedUntil || contributionPolicies.isPending}
+                      >
+                        <option value="">沿用默认</option>
+                        {contributionPolicies.data?.map((policy) => (
+                          <option key={policy.versionId} value={policy.versionId}>
+                            {policy.policyName}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  </>
+                )}
+              </>
+            )}
+
+            {step === 3 && (
+              <>
+                <Card>
+                  <KeyValue
+                    items={[
+                      { label: '创建方式', value: MODES.find((entry) => entry.value === mode)?.title },
+                      { label: '标题', value: form.title },
+                      { label: '组织', value: organizationName },
+                      ...(mode === 'template'
+                        ? [{ label: '模板', value: templateName }]
+                        : [{ label: '类型', value: labelOf(ACTIVITY_TYPE, form.activityTypeCode) }]),
+                      {
+                        label: '时间',
+                        value: fmtRange(fromDateTimeLocal(form.startAt), fromDateTimeLocal(form.endAt)),
+                      },
+                      { label: '地点', value: form.location },
+                      { label: '名额', value: form.capacity ? `${form.capacity} 人` : '不限' },
+                      ...(mode === 'quick' || mode === 'professional'
+                        ? [
+                            {
+                              label: '报名截止',
+                              value: form.registrationDeadline
+                                ? fmtDateTime(fromDateTimeLocal(form.registrationDeadline))
+                                : '活动结束前',
+                            },
+                            {
+                              label: '报名方式',
+                              value: labelOf(REGISTRATION_MODE, form.registrationModeCode),
+                            },
+                            {
+                              label: '可见范围',
+                              value: form.visibilityCode === 'invitation' ? '仅受邀人可见' : '队员可见',
+                            },
+                            { label: '公开报名', value: form.isPublicRegistration ? '是' : '否' },
+                            { label: '保险', value: form.requiresInsurance ? '要求有效保险' : '不要求' },
+                          ]
+                        : []),
+                      ...(mode === 'professional'
+                        ? [
+                            {
+                              label: '场次',
+                              value: `${form.sessions.length} 个，共 ${form.sessions.reduce((sum, session) => sum + session.positions.length, 0)} 个岗位`,
+                            },
+                            {
+                              label: '成果指标',
+                              value:
+                                METRIC_CHOICES.find((choice) => choice.value === form.metricChoice)?.label ??
+                                metricSets.data?.find((set) => set.id === form.metricChoice)?.name ??
+                                '—',
+                            },
+                            {
+                              label: '时长政策',
+                              value:
+                                timePolicies.data?.find(
+                                  (policy) => policy.versionId === form.timePolicyVersionId,
+                                )?.policyName ?? '沿用默认',
+                            },
+                            {
+                              label: '贡献政策',
+                              value:
+                                contributionPolicies.data?.find(
+                                  (policy) => policy.versionId === form.contributionPolicyVersionId,
+                                )?.policyName ?? '沿用默认',
+                            },
+                          ]
+                        : []),
+                      ...(mode === 'template'
+                        ? [{ label: '地点可见范围', value: PLACE_VISIBILITY[form.placeVisibility] }]
+                        : []),
+                      ...(mode === 'emergency'
+                        ? [
+                            {
+                              label: '呼叫组织',
+                              value: form.callOrganizationIds
+                                .map(
+                                  (id) =>
+                                    organizations.data?.find((item) => item.organizationId === id)?.name ??
+                                    id,
+                                )
+                                .join('、'),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </Card>
+                <p className="text-sm text-ink-2">
+                  {mode === 'emergency'
+                    ? '提交后立即向呼叫组织发出紧急呼叫，并生成草稿。补齐场次与岗位后才能提交发布审核。'
+                    : '提交后生成草稿，队员看不到；补齐信息并通过发布审核后才会公开。'}
+                </p>
+              </>
+            )}
+
+            {submitError && (
+              <p
+                role="alert"
+                className="rounded-control border border-hairline bg-danger-tint px-3.5 py-2.5 text-sm text-danger-ink"
+              >
+                {submitError}
+              </p>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <Button
+                variant="secondary"
+                block
+                onClick={() => (step === 0 ? navigate('/manage') : setStep((current) => current - 1))}
+                disabled={create.isPending}
+              >
+                {step === 0 ? '取消' : '上一步'}
+              </Button>
+              {step < STEPS.length - 1 ? (
+                <Button block onClick={goNext}>
+                  下一步
+                </Button>
+              ) : (
+                <Button block onClick={submit} loading={create.isPending} disabled={creationUnavailable}>
+                  {SUBMIT_LABEL[mode]}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1058 @@
+import { createElement, type ComponentType } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { useSettings } from '@/api/settings';
+import SettlementPage from '@/features/settlement/SettlementPage';
+import TimeCorrectionsPage from '@/features/settlement/TimeCorrectionsPage';
+import TimeSettlementPage from '@/features/settlement/TimeSettlementPage';
+import { bj } from '@/lib/format';
+import { dispatch, getDb, resetDb } from '@/mock/engine';
+import { DEMO_PASSWORD } from '@/mock/handlers/auth';
+import type { MockPunchEvent } from '@/mock/types';
+
+const call = (
+  method: string,
+  path: string,
+  body?: Record<string, unknown>,
+  query?: Record<string, unknown>,
+) => dispatch({ method, path, body, query });
+
+const login = (username: string) => call('POST', '/api/auth/v1/login', { username, password: DEMO_PASSWORD });
+
+async function expectCode(promise: Promise<unknown>, code: number): Promise<void> {
+  await expect(promise).rejects.toMatchObject({ code });
+}
+
+const base = '/api/app/v1/my/managed-activities';
+const at = (day: number, hour: number, minute = 0) =>
+  bj().add(day, 'day').hour(hour).minute(minute).second(0).millisecond(0).toDate().toISOString();
+
+interface Workbench {
+  run?: {
+    statusCode: string;
+    currentDraftVersion: number | null;
+    currentSubmittedVersion: number | null;
+    currentPostedVersion: number | null;
+  };
+  seal?: { id: string };
+  draft?: { id: string; version: number };
+  submitted?: { id: string; version: number };
+  posted?: { id: string; version: number };
+  closure?: { revision: number; settlementVersionId: string };
+  gaps: { gapCode: string; count: number }[];
+}
+
+interface DraftItem {
+  identityId: string;
+  decisionCode: 'pending' | 'determined';
+  resultCode: string | null;
+  recognizedServiceHours: number | null;
+  member: { id: string };
+}
+
+/** 现场补签退：把 act-04 两条未闭合的服务段闭合（演示库里由现场作业完成，这里直接补事件）。 */
+function closeOpenSegments(): void {
+  const db = getDb();
+  const add = (memberId: string, sessionId: string, occurredAt: string, eventKey: string) => {
+    const participation = db.participations.find(
+      (candidate) =>
+        candidate.activityId === 'act-04' &&
+        candidate.sessionId === sessionId &&
+        candidate.memberId === memberId,
+    );
+    if (!participation) throw new Error(`缺少参与身份 ${memberId}/${sessionId}`);
+    const event: MockPunchEvent = {
+      id: `pe-${eventKey}`,
+      activityId: 'act-04',
+      sessionId,
+      participationIdentityId: participation.id,
+      memberId,
+      eventTypeCode: 'check_out',
+      occurredAt,
+      eventKey,
+      sourceCode: 'staff',
+      longitude: 114.05,
+      latitude: 22.55,
+      accuracy: 12,
+      distanceMeters: 18,
+      geoVerified: true,
+      lowAccuracy: false,
+      reason: '现场补签退',
+      targetEventId: null,
+    };
+    db.punchEvents.push(event);
+  };
+  add('m-06', 's-04b', at(-2, 17, 30), 'test-m06-out');
+  add('m-08', 's-04a', at(-2, 12, 5), 'test-m08-out');
+}
+
+/** 封场 → 生成草稿 → 认定全部未决项。 */
+async function sealAndDraft(): Promise<{ draftVersion: number; sealId: string }> {
+  await login('chenlan');
+  const seal = (await call('POST', `${base}/act-04/evidence-seals`)).data as { sealId: string };
+  const generated = (
+    await call('POST', `${base}/act-04/settlement/generate`, { operationKey: 'op-generate-04' })
+  ).data as {
+    settlementVersion: number;
+  };
+  const items = (await call('GET', `${base}/act-04/settlement/items`, undefined, { pageSize: 200 })).data as {
+    items: DraftItem[];
+  };
+  const db = getDb();
+  for (const item of items.items.filter((candidate) => candidate.decisionCode === 'pending')) {
+    const hasEvents = db.punchEvents.some((event) => event.participationIdentityId === item.identityId);
+    await call('PATCH', `${base}/act-04/settlement/items/${item.identityId}`, {
+      expectedDraftVersion: generated.settlementVersion,
+      resultCode: hasEvents ? 'present' : 'absent',
+      recognizedServiceHours: hasEvents ? 3.17 : 0,
+      recognizedContributionPoints: hasEvents ? 0.5 : 0,
+      reason: hasEvents ? '重复签到，按首次签到与末次签退认定' : '报名后未到场',
+    });
+  }
+  return { draftVersion: generated.settlementVersion, sealId: seal.sealId };
+}
+
+interface SubmittedVersion {
+  settlementVersionId: string;
+  settlementVersion: number;
+}
+
+/** 一审（管理员）→ 终审（负责人）：演示账号只有一名审核人，这里把提交人换成没有账号的发起人。 */
+async function reviewAndPost(versionId: string, sealId: string): Promise<{ postingBatchId: string }> {
+  const state = getDb().settlement['act-04'];
+  const version = state?.versions.find((candidate) => candidate.id === versionId);
+  if (!version) throw new Error('缺少已提交版本');
+  version.submittedByUserId = 'u-07';
+  const detail = (await call('GET', `${base}/act-04/settlement/versions/${versionId}`)).data as {
+    version: {
+      evidenceRevision: number;
+      populationRevision: number;
+      workflowRevision: number;
+      contentHash: string;
+    };
+  };
+  const expectation = {
+    evidenceSealId: sealId,
+    evidenceRevision: detail.version.evidenceRevision,
+    populationRevision: detail.version.populationRevision,
+    workflowRevision: detail.version.workflowRevision,
+    contentHash: detail.version.contentHash,
+  };
+  await login('admin');
+  await call('POST', `/api/admin/v1/attendance-settlements/${versionId}/first-approve`, {
+    operationKey: 'op-first-approve-04',
+    ...expectation,
+  });
+  await login('chenlan');
+  const final = (
+    await call('POST', `/api/admin/v1/attendance-settlements/${versionId}/final-approve`, {
+      operationKey: 'op-final-approve-04',
+      ...expectation,
+    })
+  ).data as { postingBatchId: string };
+  return { postingBatchId: final.postingBatchId };
+}
+
+/** act-04 从封场一路走到入账。 */
+async function postAct04(): Promise<{ versionId: string; sealId: string; postingBatchId: string }> {
+  closeOpenSegments();
+  const { draftVersion, sealId } = await sealAndDraft();
+  const submitted = (
+    await call('POST', `${base}/act-04/settlement/submit`, {
+      operationKey: 'op-submit-04',
+      expectedDraftVersion: draftVersion,
+      evidenceSealId: sealId,
+      confirmation: true,
+    })
+  ).data as SubmittedVersion;
+  const { postingBatchId } = await reviewAndPost(submitted.settlementVersionId, sealId);
+  return { versionId: submitted.settlementVersionId, sealId, postingBatchId };
+}
+
+/**
+ * 按接口拼一份时长更正变更集：根分录铺满全部条目，未改动的填当前有效金额
+ * （基础版本已有更正账本时取最新补记值），哈希取更正账本或根清单的内容哈希。
+ */
+async function timeChangeSet(
+  activityId: string,
+  baseVersionId: string,
+  timeRevisionId: string,
+  adjust: (entryId: string, seconds: number) => number | null,
+) {
+  const ledger = (
+    await call('GET', `${base}/${activityId}/time-settlement/revisions/${timeRevisionId}/ledger`, undefined, {
+      pageSize: 200,
+    })
+  ).data as {
+    contentHash: string;
+    resultPage: { items: { id: string; recognizedSeconds: number }[] };
+  };
+  const roots = ledger.resultPage.items;
+  let baseHash = ledger.contentHash;
+  const effective = new Map(roots.map((entry) => [entry.id, entry.recognizedSeconds]));
+  try {
+    const report = (
+      await call(
+        'GET',
+        `${base}/${activityId}/time-settlement/versions/${baseVersionId}/correction-ledger`,
+        undefined,
+        { pageSize: 200 },
+      )
+    ).data as {
+      contentHash: string;
+      resultPage: { items: { rootEntryId: string; entryTypeCode: string; secondsDelta: number }[] };
+    };
+    baseHash = report.contentHash;
+    for (const entry of report.resultPage.items) {
+      if (entry.entryTypeCode === 'credit') effective.set(entry.rootEntryId, entry.secondsDelta);
+    }
+  } catch {
+    // 基础版本还没有更正账本：沿用根清单的内容哈希。
+  }
+  return {
+    schemaVersion: 2,
+    results: [],
+    segments: [],
+    timeCorrection: {
+      baseSettlementVersionId: baseVersionId,
+      baseTimeLedgerHash: baseHash,
+      reason: '现场记录与签退时间不一致',
+      items: roots.map((entry) => {
+        const current = effective.get(entry.id) ?? entry.recognizedSeconds;
+        return { rootEntryId: entry.id, recognizedSeconds: adjust(entry.id, current) ?? current };
+      }),
+    },
+  };
+}
+
+/** 在路由里渲染一个页面（不带 JSX，本文件是 .ts）。 */
+function renderPage(Page: ComponentType, segment: string, activityId: string) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        MemoryRouter,
+        { initialEntries: [`/manage/activities/${activityId}/${segment}`] },
+        createElement(
+          Routes,
+          null,
+          createElement(Route, {
+            path: `/manage/activities/:activityId/${segment}`,
+            element: createElement(Page),
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+beforeEach(() => {
+  resetDb();
+});
+
+describe('结算种子', () => {
+  it('act-05 已过一审等待终审；act-06 已入账并关账', async () => {
+    await login('chenlan');
+    const act05 = (await call('GET', `${base}/act-05/settlement`)).data as Workbench;
+    expect(act05.run?.statusCode).toBe('pending_final_review');
+    expect(act05.draft?.version).toBe(1);
+    expect(act05.submitted?.version).toBe(2);
+    expect(act05.closure).toBeUndefined();
+
+    const act06 = (await call('GET', `${base}/act-06/settlement`)).data as Workbench;
+    expect(act06.run?.statusCode).toBe('correction_open');
+    expect(act06.posted?.version).toBe(3);
+    expect(act06.closure?.settlementVersionId).toBe('sv-06-3');
+  });
+
+  it('act-06 的账本、时长证明与更正账本自洽', async () => {
+    const db = getDb();
+    const identityOf = (memberId: string) =>
+      db.participations.find(
+        (participation) => participation.activityId === 'act-06' && participation.memberId === memberId,
+      )?.id ?? '';
+    const proofSeconds = (memberId: string) =>
+      db.timeProof
+        .filter((item) => item.participationIdentityId === identityOf(memberId))
+        .reduce((total, item) => total + item.recognizedSeconds, 0);
+    // m-05：根分录 36000 + 冲销 −36000 + 补记 32400。
+    expect(proofSeconds('m-05')).toBe(32400);
+    expect(proofSeconds('m-13')).toBe(36480);
+    expect(db.timeProof.every((item) => item.sourceMode === 'classified_time_ledger')).toBe(true);
+    expect(
+      db.ledger.some((entry) => entry.activityId === 'act-06' && entry.entryTypeCode === 'service_reversal'),
+    ).toBe(true);
+
+    await login('chenlan');
+    const report = (await call('GET', `${base}/act-06/time-settlement/versions/sv-06-3/correction-ledger`))
+      .data as {
+      netSecondsDelta: string;
+      reversalSecondsTotal: string;
+      replacementSecondsTotal: string;
+      resultPage: { items: { entryTypeCode: string; secondsDelta: number }[] };
+    };
+    expect(report.netSecondsDelta).toBe('-3600');
+    expect(report.reversalSecondsTotal).toBe('-36000');
+    expect(report.replacementSecondsTotal).toBe('32400');
+    expect(report.resultPage.items).toHaveLength(2);
+  });
+});
+
+describe('非法状态转移', () => {
+  it('待终审的活动不能再提交、生成草稿或编辑草稿项', async () => {
+    await login('chenlan');
+    await expectCode(
+      call('POST', `${base}/act-05/settlement/submit`, {
+        operationKey: 'op-bad-submit',
+        expectedDraftVersion: 1,
+        evidenceSealId: 'seal-05-1',
+        confirmation: true,
+      }),
+      20052,
+    );
+    await expectCode(
+      call('POST', `${base}/act-05/settlement/generate`, { operationKey: 'op-bad-generate' }),
+      20051,
+    );
+    await expectCode(
+      call('PATCH', `${base}/act-05/settlement/items/pi-r-05-001-s-05a`, {
+        expectedDraftVersion: 1,
+        resultCode: 'present',
+        recognizedServiceHours: 1,
+        recognizedContributionPoints: 0.5,
+        reason: '测试',
+      }),
+      20128,
+    );
+    await expectCode(
+      call('POST', `${base}/act-05/settlement/close`, {
+        operationKey: 'op-bad-close',
+        expectedSettlementVersionId: 'sv-05-2',
+        expectedPostingBatchId: 'pb-none',
+      }),
+      20117,
+    );
+  });
+
+  it('有未闭合服务段时不能封场', async () => {
+    await login('chenlan');
+    await expectCode(call('POST', `${base}/act-04/evidence-seals`), 20041);
+  });
+
+  it('提交人不可终审；一审人不可再终审', async () => {
+    await login('chenlan');
+    await expectCode(
+      call('POST', '/api/admin/v1/attendance-settlements/sv-05-2/final-approve', {
+        operationKey: 'op-self-final',
+        evidenceSealId: 'seal-05-1',
+        evidenceRevision: 1,
+        populationRevision: 1,
+        workflowRevision: 1,
+        contentHash: 'x',
+      }),
+      20063,
+    );
+    await login('linhai');
+    await expectCode(
+      call('POST', '/api/admin/v1/attendance-settlements/sv-05-2/final-approve', {
+        operationKey: 'op-same-reviewer',
+        evidenceSealId: 'seal-05-1',
+        evidenceRevision: 1,
+        populationRevision: 1,
+        workflowRevision: 1,
+        contentHash: 'x',
+      }),
+      20064,
+    );
+  });
+
+  it('更正：非待审不可审核、未通过不可准备、未准备不可生效、不可自审', async () => {
+    await login('chenlan');
+    await expectCode(
+      call('POST', `${base}/act-06/time-corrections/tc-06-001/review`, {
+        actionCode: 'approve',
+        expectedRequestVersion: 1,
+      }),
+      20103,
+    );
+    await expectCode(
+      call('POST', `${base}/act-06/time-corrections/tc-06-002/prepare`, {
+        expectedBaseSettlementVersionId: 'sv-06-3',
+        operationKey: 'op-bad-prepare',
+      }),
+      20106,
+    );
+    await expectCode(
+      call('POST', `${base}/act-06/time-corrections/tc-06-002/commit`, {
+        expectedBaseSettlementVersionId: 'sv-06-3',
+        operationKey: 'op-bad-commit',
+        correctionApplicationId: 'ca-none',
+        postingBatchId: 'pb-none',
+      }),
+      20106,
+    );
+    // 已退回的申请不是待审：先撞状态闸门。
+    await expectCode(
+      call('POST', `${base}/act-06/time-corrections/tc-06-003/review`, {
+        actionCode: 'approve',
+        expectedRequestVersion: 1,
+      }),
+      20103,
+    );
+  });
+
+  it('更正变更集形状不合规一律 20102；第三版暂未开放', async () => {
+    await login('chenlan');
+    const submit = (requestedChangeJson: Record<string, unknown>, operationKey: string) =>
+      call('POST', `${base}/act-06/time-corrections`, {
+        participationIdentityId: null,
+        requestTypeCode: 'time',
+        requestedChangeJson,
+        reason: '测试',
+        operationKey,
+      });
+    await expectCode(submit({ schemaVersion: 1, results: [], segments: [] }, 'op-v1-change'), 20102);
+    await expectCode(
+      submit(
+        {
+          schemaVersion: 2,
+          results: [],
+          segments: [],
+          timeCorrection: { baseSettlementVersionId: 'sv-06-3' },
+        },
+        'op-v2-short',
+      ),
+      20102,
+    );
+    await expectCode(
+      submit(
+        { schemaVersion: 3, results: [], segments: [], timeCorrection: {}, allocations: [] },
+        'op-v3-change',
+      ),
+      50100,
+    );
+  });
+});
+
+describe('生成 → 提交 → 审核 → 入账 → 关账', () => {
+  it('走完整条链；没有时长结算时时长证明退回旧链认定', async () => {
+    closeOpenSegments();
+    const { draftVersion, sealId } = await sealAndDraft();
+    const submitted = (
+      await call('POST', `${base}/act-04/settlement/submit`, {
+        operationKey: 'op-submit-04',
+        expectedDraftVersion: draftVersion,
+        evidenceSealId: sealId,
+        confirmation: true,
+      })
+    ).data as SubmittedVersion;
+    expect(submitted.settlementVersion).toBe(2);
+
+    // 同键同意图重放；换意图冲突。
+    const replay = (
+      await call('POST', `${base}/act-04/settlement/submit`, {
+        operationKey: 'op-submit-04',
+        expectedDraftVersion: draftVersion,
+        evidenceSealId: sealId,
+        confirmation: true,
+      })
+    ).data as SubmittedVersion;
+    expect(replay.settlementVersionId).toBe(submitted.settlementVersionId);
+    await expectCode(
+      call('POST', `${base}/act-04/settlement/submit`, {
+        operationKey: 'op-submit-04',
+        expectedDraftVersion: draftVersion + 1,
+        evidenceSealId: sealId,
+        confirmation: true,
+      }),
+      20061,
+    );
+
+    const { postingBatchId } = await reviewAndPost(submitted.settlementVersionId, sealId);
+    const closed = (
+      await call('POST', `${base}/act-04/settlement/close`, {
+        operationKey: 'op-close-04',
+        expectedSettlementVersionId: submitted.settlementVersionId,
+        expectedPostingBatchId: postingBatchId,
+      })
+    ).data as { outcome: string; revision: number; gaps: { gapCode: string }[] };
+    expect(closed).toMatchObject({ outcome: 'closed', revision: 1, gaps: [] });
+
+    const db = getDb();
+    expect(
+      db.ledger.some((entry) => entry.activityId === 'act-04' && entry.entryTypeCode === 'service_credit'),
+    ).toBe(true);
+    expect(
+      db.timeProof
+        .filter((item) => item.activityId === 'act-04')
+        .every((item) => item.sourceMode === 'legacy_ledger'),
+    ).toBe(true);
+    expect(
+      db.timeProof.some(
+        (item) => item.activityId === 'act-04' && item.sourceCategoryCode === 'legacy_recognized_service',
+      ),
+    ).toBe(true);
+  });
+
+  it('分类时长：认定 → 准备 → 随结算送审 → 入账后走分类账本', async () => {
+    closeOpenSegments();
+    const { draftVersion, sealId } = await sealAndDraft();
+    const workbench = (await call('GET', `${base}/act-04/time-settlement`)).data as {
+      draft: { evidenceRevision: number; populationRevision: number; workflowRevision: number } | null;
+      ready: boolean;
+      blockers: { code: string; count: number }[];
+    };
+    expect(workbench.ready).toBe(false);
+    expect(workbench.blockers.map((blocker) => blocker.code)).toContain('allocation_required');
+
+    const sources = (
+      await call('GET', `${base}/act-04/time-settlement/sources`, undefined, { pageSize: 200 })
+    ).data as {
+      items: { sourceSegmentId: string; resultCode: string; blockerCode: string | null }[];
+    };
+    const valid = sources.items.filter((source) => source.resultCode === 'valid');
+    expect(valid.length).toBeGreaterThan(30);
+    let index = 0;
+    for (const source of valid) {
+      index += 1;
+      await call('POST', `${base}/act-04/time-settlement/allocations`, {
+        operationKey: `op-alloc-04-${String(index).padStart(3, '0')}`,
+        expectedDraftVersion: draftVersion,
+        expectedEvidenceSealId: sealId,
+        sourceSegmentId: source.sourceSegmentId,
+        expectedRevision: 0,
+        expectedEvidenceRevision: workbench.draft!.evidenceRevision,
+        expectedPopulationRevision: workbench.draft!.populationRevision,
+        expectedWorkflowRevision: workbench.draft!.workflowRevision,
+        recognitionModeCode: 'automatic',
+        evidenceAttachmentIds: [],
+      });
+    }
+
+    const ready = (await call('GET', `${base}/act-04/time-settlement`)).data as {
+      ready: boolean;
+      blockers: { code: string }[];
+    };
+    expect(ready.blockers).toEqual([]);
+
+    const prepared = (
+      await call('POST', `${base}/act-04/time-settlement/prepare`, {
+        operationKey: 'op-time-prepare-04',
+        expectedDraftVersion: draftVersion,
+        expectedEvidenceSealId: sealId,
+        expectedTimeRevision: 0,
+      })
+    ).data as { timeRevisionId: string; bucketCount: number; sourceCount: number; bucketContentHash: string };
+    expect(prepared.bucketCount % 4).toBe(0);
+    expect(prepared.sourceCount % 4).toBe(0);
+
+    const submitted = (
+      await call('POST', `${base}/act-04/time-settlement/submit`, {
+        operationKey: 'op-time-submit-04',
+        expectedDraftVersion: draftVersion,
+        expectedEvidenceSealId: sealId,
+        timeRevisionId: prepared.timeRevisionId,
+        expectedBucketContentHash: prepared.bucketContentHash,
+      })
+    ).data as SubmittedVersion & { kindCode: string; timeRevisionId: string };
+    expect(submitted.kindCode).toBe('submitted');
+    // 时长送审连带提交结算草稿。
+    expect(submitted.settlementVersion).toBe(2);
+
+    const shadow = (
+      await call('GET', `${base}/act-04/time-settlement/revisions/${submitted.timeRevisionId}/shadow`)
+    ).data as {
+      summary: { total: number; matched: number; notComparable: number };
+    };
+    expect(shadow.summary.total).toBeGreaterThan(0);
+
+    await reviewAndPost(submitted.settlementVersionId, sealId);
+    const db = getDb();
+    expect(
+      db.timeProof
+        .filter((item) => item.activityId === 'act-04')
+        .every((item) => item.sourceMode === 'classified_time_ledger'),
+    ).toBe(true);
+    const ledgerReport = (
+      await call('GET', `${base}/act-04/time-settlement/revisions/${submitted.timeRevisionId}/ledger`)
+    ).data as {
+      entryCount: number;
+      recognizedSecondsTotal: string;
+    };
+    expect(ledgerReport.entryCount).toBeGreaterThan(0);
+    expect(Number(ledgerReport.recognizedSecondsTotal)).toBeGreaterThan(0);
+  });
+});
+
+describe('关账闸门', () => {
+  it('入账后现场又出现打卡：封场过期，关账被拦下并列出原因', async () => {
+    const posted = await postAct04();
+    // 入账之后现场补了一条签到：封场凭证的证据修订已过期，还多出一条未闭合服务段。
+    const db = getDb();
+    const participation = db.participations.find(
+      (candidate) =>
+        candidate.activityId === 'act-04' && candidate.sessionId === 's-04a' && candidate.memberId === 'm-13',
+    );
+    if (!participation) throw new Error('缺少参与身份 m-13/s-04a');
+    const event: MockPunchEvent = {
+      id: 'pe-test-late-in',
+      activityId: 'act-04',
+      sessionId: 's-04a',
+      participationIdentityId: participation.id,
+      memberId: 'm-13',
+      eventTypeCode: 'check_in',
+      occurredAt: at(-2, 9, 5),
+      eventKey: 'test-m13-in',
+      sourceCode: 'staff',
+      longitude: 114.05,
+      latitude: 22.55,
+      accuracy: 12,
+      distanceMeters: 18,
+      geoVerified: true,
+      lowAccuracy: false,
+      reason: '现场补签到',
+      targetEventId: null,
+    };
+    db.punchEvents.push(event);
+
+    const blocked = (
+      await call('POST', `${base}/act-04/settlement/close`, {
+        operationKey: 'op-close-04-blocked',
+        expectedSettlementVersionId: posted.versionId,
+        expectedPostingBatchId: posted.postingBatchId,
+      })
+    ).data as {
+      outcome: string;
+      gaps: { gapCode: string; count: number }[];
+      checks: { gapCode: string; passed: boolean }[];
+    };
+    expect(blocked.outcome).toBe('blocked');
+    expect(blocked.gaps.map((gap) => gap.gapCode)).toContain('evidence_not_sealed');
+    expect(blocked.gaps.map((gap) => gap.gapCode)).toContain('pending_work_exists');
+    expect(blocked.checks).toHaveLength(8);
+    expect(getDb().settlement['act-04']?.closure).toBeNull();
+  });
+});
+
+describe('时长更正', () => {
+  it('审核 → 准备 → 生效：旧关账失效，更正账本累计，账本与证明同步', async () => {
+    await login('chenlan');
+    const reviewed = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-002/review`, {
+        actionCode: 'approve',
+        expectedRequestVersion: 1,
+        note: '已核对现场记录',
+      })
+    ).data as { outcome: string; statusCode: string; runStatus: string };
+    expect(reviewed).toMatchObject({
+      outcome: 'reviewed',
+      statusCode: 'approved',
+      runStatus: 'correction_open',
+    });
+
+    const prepared = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-002/prepare`, {
+        expectedBaseSettlementVersionId: 'sv-06-3',
+        operationKey: 'op-prepare-06-002',
+      })
+    ).data as {
+      applicationId: string;
+      postingBatchId: string;
+      settlementVersionId: string;
+      replayed: boolean;
+    };
+    expect(prepared.replayed).toBe(false);
+    const replay = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-002/prepare`, {
+        expectedBaseSettlementVersionId: 'sv-06-3',
+        operationKey: 'op-prepare-06-002',
+      })
+    ).data as { applicationId: string; replayed: boolean };
+    expect(replay).toMatchObject({ applicationId: prepared.applicationId, replayed: true });
+
+    const committed = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-002/commit`, {
+        expectedBaseSettlementVersionId: 'sv-06-3',
+        operationKey: 'op-commit-06-002',
+        correctionApplicationId: prepared.applicationId,
+        postingBatchId: prepared.postingBatchId,
+      })
+    ).data as { correctionStatus: string; settlementVersion: number; settlementVersionId: string };
+    expect(committed).toMatchObject({ correctionStatus: 'applied', settlementVersion: 4 });
+
+    const db = getDb();
+    const state = db.settlement['act-06']!;
+    expect(state.run.statusCode).toBe('posted');
+    expect(state.closure).toBeNull();
+    expect(db.activities.find((activity) => activity.id === 'act-06')?.closureStatus).toBe(
+      'attendance-final-review',
+    );
+
+    const identityOf = (memberId: string) =>
+      db.participations.find(
+        (participation) => participation.activityId === 'act-06' && participation.memberId === memberId,
+      )?.id ?? '';
+    const proofSeconds = (memberId: string) =>
+      db.timeProof
+        .filter((item) => item.participationIdentityId === identityOf(memberId))
+        .reduce((total, item) => total + item.recognizedSeconds, 0);
+    expect(proofSeconds('m-05')).toBe(32400);
+    expect(proofSeconds('m-13')).toBe(36000);
+
+    const report = (
+      await call(
+        'GET',
+        `${base}/act-06/time-settlement/versions/${committed.settlementVersionId}/correction-ledger`,
+      )
+    ).data as {
+      netSecondsDelta: string;
+      resultPage: { total: number };
+    };
+    // 累计链：m-05 的一对（−3600）+ m-13 的一对（−480）。
+    expect(report.resultPage.total).toBe(4);
+    expect(report.netSecondsDelta).toBe('-4080');
+
+    // 另一张已退回的申请还开着：结算已回到「已入账」，重新提交被状态闸门拦下。
+    const returned = getDb().timeCorrections.find((request) => request.requestId === 'tc-06-003');
+    if (!returned) throw new Error('缺少已退回的申请');
+    await expectCode(
+      call('POST', `${base}/act-06/time-corrections/tc-06-003/resubmit`, {
+        participationIdentityId: returned.participationIdentityId,
+        requestTypeCode: 'time',
+        requestedChangeJson: returned.requestedChangeJson,
+        reason: '已补充末段在岗说明',
+        operationKey: 'op-resubmit-06-003-drift',
+      }),
+      20099,
+    );
+    const blocked = (
+      await call('POST', `${base}/act-06/settlement/close`, {
+        operationKey: 'op-reclose-06-blocked',
+        expectedSettlementVersionId: committed.settlementVersionId,
+        expectedPostingBatchId: prepared.postingBatchId,
+      })
+    ).data as { outcome: string; gaps: { gapCode: string }[] };
+    expect(blocked.outcome).toBe('blocked');
+    expect(blocked.gaps.map((gap) => gap.gapCode)).toContain('pending_work_exists');
+
+    // 新发起一张整场更正：结算回到「更正处理中」，已退回的那张才能重新提交；基础版本已推进 ⇒ 作废。
+    const workbench = (await call('GET', `${base}/act-06/time-settlement`)).data as {
+      latestRevision: { timeRevisionId: string } | null;
+    };
+    const revisionId = workbench.latestRevision?.timeRevisionId ?? '';
+    let changed = 0;
+    const changeSet = await timeChangeSet(
+      'act-06',
+      committed.settlementVersionId,
+      revisionId,
+      (_entryId, seconds) => {
+        if (changed === 0 && seconds > 3600) {
+          changed += 1;
+          return seconds - 1800;
+        }
+        return null;
+      },
+    );
+    const created = (
+      await call('POST', `${base}/act-06/time-corrections`, {
+        participationIdentityId: null,
+        requestTypeCode: 'time',
+        requestedChangeJson: changeSet,
+        reason: '现场记录显示末段提前离场',
+        operationKey: 'op-create-06-null',
+      })
+    ).data as { requestId: string; statusCode: string };
+    expect(created.statusCode).toBe('pending');
+
+    const voided = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-003/resubmit`, {
+        participationIdentityId: returned.participationIdentityId,
+        requestTypeCode: 'time',
+        requestedChangeJson: returned.requestedChangeJson,
+        reason: '已补充末段在岗说明',
+        operationKey: 'op-resubmit-06-003-drift',
+      })
+    ).data as { outcome: string; currentSettlementVersionId: string | null };
+    expect(voided.outcome).toBe('voided');
+    expect(voided.currentSettlementVersionId).toBe(committed.settlementVersionId);
+    expect(getDb().timeCorrections.find((request) => request.requestId === 'tc-06-003')?.statusCode).toBe(
+      'voided',
+    );
+
+    // 驳回新申请释放通道（提交人不能自审，这里换管理员），再重新关账。
+    await login('admin');
+    const rejected = (
+      await call('POST', `${base}/act-06/time-corrections/${created.requestId}/review`, {
+        actionCode: 'reject',
+        expectedRequestVersion: 1,
+        note: '与现场记录不符，不予更正',
+      })
+    ).data as { outcome: string; statusCode: string; runStatus: string };
+    expect(rejected).toMatchObject({ outcome: 'reviewed', statusCode: 'rejected', runStatus: 'posted' });
+
+    // 成果域种子给 act-06 留了两条失败 / 死信的批任务；后端关账闸门只认 succeeded / cancelled 为完成，
+    // 这里模拟批任务已人工取消。
+    for (const job of getDb().batchJobs) {
+      if (job.activityId === 'act-06' && job.statusCode !== 'succeeded' && job.statusCode !== 'cancelled')
+        job.statusCode = 'cancelled';
+    }
+
+    // 生效后不自动重新关账；重新关账走原来的关账命令。
+    await login('chenlan');
+    const closed = (
+      await call('POST', `${base}/act-06/settlement/close`, {
+        operationKey: 'op-reclose-06',
+        expectedSettlementVersionId: committed.settlementVersionId,
+        expectedPostingBatchId: prepared.postingBatchId,
+      })
+    ).data as { outcome: string; revision: number; gaps: { gapCode: string; count: number }[] };
+    expect(closed.gaps).toEqual([]);
+    expect(closed).toMatchObject({ outcome: 'closed', revision: 1 });
+  });
+
+  it('退回后重新提交：旧申请作废，新申请待审', async () => {
+    await login('chenlan');
+    const detail = (await call('GET', `${base}/act-06/time-corrections/tc-06-003`)).data as {
+      requestedChangeJson: Record<string, unknown>;
+      reason: string;
+    };
+    const previous = getDb().timeCorrections.find((request) => request.requestId === 'tc-06-003');
+    if (!previous) throw new Error('缺少已退回的申请');
+    // 重新提交必须沿用原申请的目标身份，否则后端判变更集不合规。
+    await expectCode(
+      call('POST', `${base}/act-06/time-corrections/tc-06-003/resubmit`, {
+        participationIdentityId: null,
+        requestTypeCode: 'time',
+        requestedChangeJson: detail.requestedChangeJson,
+        reason: '已补充末段在岗说明',
+        operationKey: 'op-resubmit-06-003-bad',
+      }),
+      20102,
+    );
+    const resubmitted = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-003/resubmit`, {
+        participationIdentityId: previous.participationIdentityId,
+        requestTypeCode: 'time',
+        requestedChangeJson: detail.requestedChangeJson,
+        reason: '已补充末段在岗说明',
+        operationKey: 'op-resubmit-06-003',
+      })
+    ).data as { outcome: string; requestId: string; statusCode: string };
+    expect(resubmitted).toMatchObject({ outcome: 'resubmitted', statusCode: 'pending' });
+    expect(resubmitted.requestId).not.toBe('tc-06-003');
+
+    // 提交人不能审自己的申请。
+    await expectCode(
+      call('POST', `${base}/act-06/time-corrections/${resubmitted.requestId}/review`, {
+        actionCode: 'approve',
+        expectedRequestVersion: 1,
+      }),
+      20104,
+    );
+
+    const list = (await call('GET', `${base}/act-06/time-corrections`, undefined, { pageSize: 50 })).data as {
+      items: { requestId: string; statusCode: string }[];
+    };
+    expect(list.items.find((item) => item.requestId === 'tc-06-003')?.statusCode).toBe('voided');
+    expect(list.items.find((item) => item.requestId === resubmitted.requestId)?.statusCode).toBe('pending');
+  });
+
+  it('后台生效任务：入队 → 轮询推进 → 生效；失败后可重试', async () => {
+    await login('chenlan');
+    await call('POST', `${base}/act-06/time-corrections/tc-06-002/review`, {
+      actionCode: 'approve',
+      expectedRequestVersion: 1,
+    });
+    const prepared = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-002/prepare`, {
+        expectedBaseSettlementVersionId: 'sv-06-3',
+        operationKey: 'op-prepare-job-06',
+      })
+    ).data as { applicationId: string; postingBatchId: string };
+    const job = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-002/commit-jobs`, {
+        expectedBaseSettlementVersionId: 'sv-06-3',
+        operationKey: 'op-job-06',
+        correctionApplicationId: prepared.applicationId,
+        postingBatchId: prepared.postingBatchId,
+      })
+    ).data as { jobId: string; stage: string; applied: boolean };
+    expect(job).toMatchObject({ stage: 'queued', applied: false });
+
+    // 让生效在核验档失败：把基础版本的时长修订摘掉，模拟环境变化。
+    const state = getDb().timeSettlement['act-06']!;
+    const saved = state.revisions;
+    state.revisions = saved.filter((revision) => revision.settlementVersionId !== 'sv-06-3');
+    const stages: string[] = [];
+    for (let poll = 0; poll < 3; poll += 1) {
+      const detail = (await call('GET', `${base}/act-06/time-corrections/tc-06-002/commit-jobs/${job.jobId}`))
+        .data as {
+        stage: string;
+        retryAllowed: boolean;
+      };
+      stages.push(detail.stage);
+      if (detail.stage === 'failed') expect(detail.retryAllowed).toBe(true);
+    }
+    expect(stages).toEqual(['executing', 'verifying', 'failed']);
+
+    state.revisions = saved;
+    const retried = (
+      await call('POST', `${base}/act-06/time-corrections/tc-06-002/commit-jobs/${job.jobId}/retry`)
+    ).data as {
+      stage: string;
+      attempt: number;
+    };
+    expect(retried).toMatchObject({ stage: 'queued', attempt: 2 });
+    for (let poll = 0; poll < 3; poll += 1) {
+      await call('GET', `${base}/act-06/time-corrections/tc-06-002/commit-jobs/${job.jobId}`);
+    }
+    const done = (await call('GET', `${base}/act-06/time-corrections/tc-06-002/commit-jobs/${job.jobId}`))
+      .data as { stage: string; applied: boolean };
+    expect(done).toMatchObject({ stage: 'applied', applied: true });
+  });
+});
+
+// ───────────────────────── 页面渲染 ─────────────────────────
+
+describe('页面渲染', () => {
+  beforeEach(() => {
+    useSettings.getState().setMockLatency(0);
+  });
+
+  it('活动结算：三种状态都能渲染出下一步', async () => {
+    await login('chenlan');
+    const act04 = renderPage(SettlementPage, 'settlement', 'act-04');
+    expect(await screen.findByText('现场证据尚未封场')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '封场' })).toBeInTheDocument();
+    act04.unmount();
+
+    const act05 = renderPage(SettlementPage, 'settlement', 'act-05');
+    expect(await screen.findByText('待终审')).toBeInTheDocument();
+    expect(screen.getByText('草稿 v1')).toBeInTheDocument();
+    expect(screen.getByText('送审 v2')).toBeInTheDocument();
+    act05.unmount();
+
+    renderPage(SettlementPage, 'settlement', 'act-06');
+    expect(await screen.findByText('更正处理中')).toBeInTheDocument();
+    expect(screen.getAllByText('关账第 1 版').length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: '去处理更正申请' })).toBeInTheDocument();
+  });
+
+  it('活动结算：草稿可编辑，点开一行能认定', async () => {
+    closeOpenSegments();
+    await sealAndDraft();
+    renderPage(SettlementPage, 'settlement', 'act-04');
+    expect(await screen.findByRole('button', { name: '提交送审' })).toBeInTheDocument();
+    const rows = await screen.findAllByRole('button', { name: /认定/ });
+    fireEvent.click(rows[0]!);
+    expect(await screen.findByRole('button', { name: '保存认定' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/认定依据/)).toBeInTheDocument();
+  });
+
+  it('分类时长结算：没有草稿时说明原因；有草稿时列出待认定服务段', async () => {
+    await login('chenlan');
+    const act05 = renderPage(TimeSettlementPage, 'time-settlement', 'act-05');
+    expect(await screen.findByText('现在不能认定分类时长')).toBeInTheDocument();
+    act05.unmount();
+
+    closeOpenSegments();
+    await sealAndDraft();
+    renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
+    expect(await screen.findByRole('button', { name: /一键自动认定/ })).toBeInTheDocument();
+    const rows = await screen.findAllByRole('button', { name: /待认定/ });
+    fireEvent.click(rows[0]!);
+    expect(await screen.findByRole('button', { name: '按政策自动认定' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '保存手工认定' })).toBeInTheDocument();
+  });
+
+  it('时长更正：能看列表、打开详情、打开发起表单', async () => {
+    await login('chenlan');
+    renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+    await waitFor(() => expect(screen.getByRole('button', { name: '发起更正' })).toBeEnabled());
+    const rows = await screen.findAllByRole('button', { name: /待审核/ });
+    fireEvent.click(rows[0]!);
+    expect(await screen.findByText('变更内容')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '通过' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: '发起更正' }));
+    expect(await screen.findByRole('button', { name: '提交更正申请' })).toBeInTheDocument();
+    expect(screen.getByLabelText('更正目标')).toBeInTheDocument();
+    expect(screen.getAllByLabelText('认定时长（分钟）').length).toBeGreaterThan(0);
+  });
+});
+
+describe('页面走通整条流程', () => {
+  beforeEach(() => {
+    useSettings.getState().setMockLatency(0);
+  });
+
+  it('活动结算：从页面提交送审', async () => {
+    closeOpenSegments();
+    await sealAndDraft();
+    renderPage(SettlementPage, 'settlement', 'act-04');
+    fireEvent.click(await screen.findByRole('button', { name: '提交送审' }));
+    const confirm = await screen.findAllByRole('button', { name: '提交送审' });
+    fireEvent.click(confirm[confirm.length - 1]!);
+    await waitFor(() => expect(screen.getByText('待初审')).toBeInTheDocument());
+    expect(getDb().settlement['act-04']?.run.statusCode).toBe('pending_first_review');
+  });
+
+  it('分类时长结算：自动认定 → 准备 → 随结算送审', async () => {
+    closeOpenSegments();
+    await sealAndDraft();
+    renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
+    const bulk = await screen.findByRole('button', { name: /一键自动认定/ });
+    // 服务段列表加载完才能点：按钮在列表到齐前是禁用的。
+    await waitFor(() => expect(bulk).toBeEnabled());
+    fireEvent.click(bulk);
+    fireEvent.click(await screen.findByRole('button', { name: '准备分类时长' }, { timeout: 25_000 }));
+    fireEvent.click(await screen.findByRole('button', { name: '随结算送审' }));
+    const confirm = await screen.findAllByRole('button', { name: '提交送审' });
+    fireEvent.click(confirm[confirm.length - 1]!);
+    await waitFor(() => expect(screen.getByText('待初审')).toBeInTheDocument());
+    const state = getDb().timeSettlement['act-04'];
+    expect(state?.revisions.at(-1)?.kindCode).toBe('submitted');
+    expect(getDb().settlement['act-04']?.run.statusCode).toBe('pending_first_review');
+  }, 30_000);
+
+  it('时长更正：后台生效任务入队后显示进度', async () => {
+    await login('chenlan');
+    renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+    const rows = await screen.findAllByRole('button', { name: /待审核/ });
+    fireEvent.click(rows[0]!);
+    fireEvent.click(await screen.findByRole('button', { name: '通过' }));
+    fireEvent.click(await screen.findByRole('button', { name: '准备生效' }));
+    fireEvent.click(await screen.findByRole('button', { name: '后台生效' }));
+    expect(await screen.findByText('后台生效任务')).toBeInTheDocument();
+    expect(screen.getByText('任务在后台推进，页面会自动刷新。')).toBeInTheDocument();
+    expect(getDb().timeCorrections.find((request) => request.requestId === 'tc-06-002')?.job?.stage).not.toBe(
+      'applied',
+    );
+  });
+
+  it('时长更正：从页面审核 → 准备 → 生效', async () => {
+    await login('chenlan');
+    renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+    const rows = await screen.findAllByRole('button', { name: /待审核/ });
+    fireEvent.click(rows[0]!);
+    fireEvent.click(await screen.findByRole('button', { name: '通过' }));
+    fireEvent.click(await screen.findByRole('button', { name: '准备生效' }));
+    fireEvent.click(await screen.findByRole('button', { name: '立即生效' }));
+    const confirm = await screen.findAllByRole('button', { name: '确认生效' });
+    fireEvent.click(confirm[confirm.length - 1]!);
+    await waitFor(() => expect(screen.getByText(/更正已生效/)).toBeInTheDocument());
+    const db = getDb();
+    expect(db.timeCorrections.find((request) => request.requestId === 'tc-06-002')?.statusCode).toBe(
+      'applied',
+    );
+    expect(db.settlement['act-06']?.closure).toBeNull();
+  });
+});
+

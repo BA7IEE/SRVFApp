@@ -1,0 +1,845 @@
+import { useCallback, useRef } from 'react';
+import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { api } from '@/api/client';
+import type {
+  AppActivityTimeCorrectionCommitResultDto,
+  AppActivityTimeCorrectionDetailDto,
+  AppActivityTimeCorrectionJobDto,
+  AppActivityTimeCorrectionListItemDto,
+  AppActivityTimeCorrectionPrepareResultDto,
+  AppActivityTimeCorrectionResubmitResultDto,
+  AppActivityTimeCorrectionReviewResultDto,
+  AppActivityTimeCorrectionSubmitResultDto,
+  AppCommitActivityTimeCorrectionDto,
+  AppEvidenceSealResultDto,
+  AppManagedActivityDetailDto,
+  AppRecognizeTimeSettlementDto,
+  AppSettlementCloseResponseDto,
+  AppSettlementGenerateResponseDto,
+  AppSettlementItemDto,
+  AppSettlementSubmitResponseDto,
+  AppSettlementUpdateDraftItemDto,
+  AppSettlementUpdatedDraftItemResponseDto,
+  AppSettlementVersionDetailResponseDto,
+  AppSettlementWorkbenchResponseDto,
+  AppSubmitActivityTimeCorrectionDto,
+  AppTimeCorrectionEntryDto,
+  AppTimeCorrectionReportDto,
+  AppTimeLedgerEntryDto,
+  AppTimeLedgerReportDto,
+  AppTimeSettlementAllocationResultDto,
+  AppTimeSettlementBucketDto,
+  AppTimeSettlementBucketSourceDto,
+  AppTimeSettlementDraftDto,
+  AppTimeSettlementResultDto,
+  AppTimeSettlementRevisionDto,
+  AppTimeSettlementSourceDto,
+  AppTimeSettlementWorkbenchDto,
+  AppTimeShadowItemDto,
+  AppTimeShadowReportDto,
+} from '@/api/generated/app/types';
+import type { PageResult } from '@/api/generated/shared/types';
+import { withSignal } from '@/api/transport';
+import { useOperationKey } from '@/lib/operation-key';
+import { useAppMutation, useInfiniteList } from '@/lib/query';
+
+/**
+ * 结算域（活动结算 / 分类时长结算 / 时长更正）的查询键、读 hook 与写命令。
+ * 键统一以 ['settlement', activityId, ...] 开头；活动详情复用管理端总览域的键，缓存互通。
+ * 写命令一律走 `useAppMutation`（失败自动提示），成功后刷新本域；影响账本与活动闭环的命令再刷新对应域。
+ */
+
+export const settlementKeys = {
+  all: ['settlement'] as const,
+  workbench: (activityId: string) => ['settlement', activityId, 'workbench'] as const,
+  items: (activityId: string, filters: SettlementItemFilters) =>
+    ['settlement', activityId, 'items', filters] as const,
+  version: (activityId: string, versionId: string) =>
+    ['settlement', activityId, 'version', versionId] as const,
+  timeWorkbench: (activityId: string) => ['settlement', activityId, 'time', 'workbench'] as const,
+  timeSources: (activityId: string) => ['settlement', activityId, 'time', 'sources'] as const,
+  timeBuckets: (activityId: string, timeRevisionId: string) =>
+    ['settlement', activityId, 'time', timeRevisionId, 'buckets'] as const,
+  timeBucketSources: (activityId: string, timeRevisionId: string) =>
+    ['settlement', activityId, 'time', timeRevisionId, 'bucket-sources'] as const,
+  timeLedger: (activityId: string, timeRevisionId: string) =>
+    ['settlement', activityId, 'time', timeRevisionId, 'ledger'] as const,
+  timeShadow: (activityId: string, timeRevisionId: string) =>
+    ['settlement', activityId, 'time', timeRevisionId, 'shadow'] as const,
+  correctionLedger: (activityId: string, settlementVersionId: string) =>
+    ['settlement', activityId, 'time', 'correction-ledger', settlementVersionId] as const,
+  corrections: (activityId: string, baseSettlementVersionId: string) =>
+    ['settlement', activityId, 'corrections', baseSettlementVersionId] as const,
+  correction: (activityId: string, requestId: string) =>
+    ['settlement', activityId, 'correction', requestId] as const,
+  job: (activityId: string, requestId: string, jobId: string) =>
+    ['settlement', activityId, 'correction', requestId, 'job', jobId] as const,
+};
+
+const LIST_PAGE_SIZE = 50;
+const REPORT_PAGE_SIZE = 100;
+
+/**
+ * 报告型接口（账本 / 影子核对 / 更正账本）把分页放在 `resultPage` 里，报告头和分录同一次返回。
+ * 读 hook 仍走 `useInfiniteList`（摊平用 flattenPages），这里只把 pages 的类型补回报告头。
+ */
+type ReportInfinite<T, R> = Omit<ReturnType<typeof useInfiniteList<T>>, 'data'> & {
+  data?: InfiniteData<PageResult<T> & { report: R }>;
+};
+
+function withReport<T, R>(query: ReturnType<typeof useInfiniteList<T>>): ReportInfinite<T, R> {
+  return query as ReportInfinite<T, R>;
+}
+
+/** 逐人结果列表的筛选；result 用后端的结果码闭集。 */
+export type SettlementResultFilter = NonNullable<AppSettlementItemDto['resultCode']>;
+
+export interface SettlementItemFilters {
+  session?: string;
+  result?: SettlementResultFilter;
+  q?: string;
+}
+
+/**
+ * 后端把草稿与最新修订标成必填，运行时在「还没有草稿 / 还没有修订」时给 null。
+ * 页面按可空处理，不假装它一定存在。
+ */
+export interface TimeSettlementWorkbench extends Omit<
+  AppTimeSettlementWorkbenchDto,
+  'draft' | 'latestRevision'
+> {
+  draft: AppTimeSettlementDraftDto | null;
+  latestRevision: AppTimeSettlementRevisionDto | null;
+}
+
+// ───────────────────────── 读 ─────────────────────────
+
+/** 活动详情（负责人、闭环状态）；键与管理端总览域一致。 */
+export function useSettlementActivity(activityId: string | undefined) {
+  return useQuery({
+    queryKey: ['manage', 'activity', activityId ?? ''] as const,
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
+        (response) => response.data as AppManagedActivityDetailDto,
+      ),
+    enabled: !!activityId,
+  });
+}
+
+export function useSettlementWorkbench(activityId: string | undefined) {
+  return useQuery({
+    queryKey: settlementKeys.workbench(activityId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivitiesControllerSettlementWorkbench(activityId ?? ''),
+      ).then((response) => response.data as AppSettlementWorkbenchResponseDto),
+    enabled: !!activityId,
+  });
+}
+
+/** 当前草稿版本的逐人结果。 */
+export function useSettlementItems(
+  activityId: string | undefined,
+  filters: SettlementItemFilters = {},
+  enabled = true,
+) {
+  return useInfiniteList<AppSettlementItemDto>(
+    settlementKeys.items(activityId ?? '', filters),
+    (page: number) =>
+      api.app
+        .AppManagedActivitiesControllerSettlementItems(activityId ?? '', {
+          page,
+          pageSize: LIST_PAGE_SIZE,
+          session: filters.session || undefined,
+          result: filters.result || undefined,
+          q: filters.q || undefined,
+        })
+        .then((response) => response.data),
+    !!activityId && enabled,
+  );
+}
+
+export function useSettlementVersion(
+  activityId: string | undefined,
+  versionId: string | undefined,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: settlementKeys.version(activityId ?? '', versionId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivitiesControllerSettlementVersionDetail(activityId ?? '', versionId ?? ''),
+      ).then((response) => response.data as AppSettlementVersionDetailResponseDto),
+    enabled: !!activityId && !!versionId && enabled,
+  });
+}
+
+export function useTimeSettlementWorkbench(activityId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: settlementKeys.timeWorkbench(activityId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityTimeSettlementControllerWorkbench(activityId ?? ''),
+      ).then((response) => response.data as TimeSettlementWorkbench),
+    enabled: !!activityId && enabled,
+  });
+}
+
+/** 服务段与它们的时长认定（需要草稿与有效封场凭证）。 */
+export function useTimeSources(activityId: string | undefined, enabled = true) {
+  return useInfiniteList<AppTimeSettlementSourceDto>(
+    settlementKeys.timeSources(activityId ?? ''),
+    (page: number) =>
+      api.app
+        .AppManagedActivityTimeSettlementControllerSources(activityId ?? '', {
+          page,
+          pageSize: LIST_PAGE_SIZE,
+        })
+        .then((response) => response.data),
+    !!activityId && enabled,
+  );
+}
+
+export function useTimeBuckets(
+  activityId: string | undefined,
+  timeRevisionId: string | undefined,
+  enabled = true,
+) {
+  return useInfiniteList<AppTimeSettlementBucketDto>(
+    settlementKeys.timeBuckets(activityId ?? '', timeRevisionId ?? ''),
+    (page: number) =>
+      api.app
+        .AppManagedActivityTimeSettlementControllerBuckets(activityId ?? '', timeRevisionId ?? '', {
+          page,
+          pageSize: REPORT_PAGE_SIZE,
+        })
+        .then((response) => response.data),
+    !!activityId && !!timeRevisionId && enabled,
+  );
+}
+
+export function useTimeBucketSources(
+  activityId: string | undefined,
+  timeRevisionId: string | undefined,
+  enabled = true,
+) {
+  return useInfiniteList<AppTimeSettlementBucketSourceDto>(
+    settlementKeys.timeBucketSources(activityId ?? '', timeRevisionId ?? ''),
+    (page: number) =>
+      api.app
+        .AppManagedActivityTimeSettlementControllerBucketSources(activityId ?? '', timeRevisionId ?? '', {
+          page,
+          pageSize: REPORT_PAGE_SIZE,
+        })
+        .then((response) => response.data),
+    !!activityId && !!timeRevisionId && enabled,
+  );
+}
+
+/** 时长账本报告：pages[0] 是报告头（批次、清单、分类合计），摊平后是分录。 */
+export function useTimeLedger(
+  activityId: string | undefined,
+  timeRevisionId: string | undefined,
+  enabled = true,
+) {
+  return withReport<AppTimeLedgerEntryDto, AppTimeLedgerReportDto>(
+    useInfiniteList<AppTimeLedgerEntryDto>(
+      settlementKeys.timeLedger(activityId ?? '', timeRevisionId ?? ''),
+      async (page: number) => {
+        const response = await api.app.AppManagedActivityTimeSettlementControllerLedger(
+          activityId ?? '',
+          timeRevisionId ?? '',
+          { page, pageSize: REPORT_PAGE_SIZE },
+        );
+        const report = response.data as AppTimeLedgerReportDto;
+        return { ...report.resultPage, report };
+      },
+      !!activityId && !!timeRevisionId && enabled,
+    ),
+  );
+}
+
+/** 影子核对：新链分类时长与旧链认定的逐人对照。 */
+export function useTimeShadow(
+  activityId: string | undefined,
+  timeRevisionId: string | undefined,
+  enabled = true,
+) {
+  return withReport<AppTimeShadowItemDto, AppTimeShadowReportDto>(
+    useInfiniteList<AppTimeShadowItemDto>(
+      settlementKeys.timeShadow(activityId ?? '', timeRevisionId ?? ''),
+      async (page: number) => {
+        const response = await api.app.AppManagedActivityTimeSettlementControllerShadow(
+          activityId ?? '',
+          timeRevisionId ?? '',
+          { page, pageSize: REPORT_PAGE_SIZE },
+        );
+        const report = response.data as AppTimeShadowReportDto;
+        return { ...report.resultPage, report };
+      },
+      !!activityId && !!timeRevisionId && enabled,
+    ),
+  );
+}
+
+/** 更正账本：某个已入账版本的冲销 / 补记累计链。 */
+export function useCorrectionLedger(
+  activityId: string | undefined,
+  settlementVersionId: string | undefined,
+  enabled = true,
+) {
+  return withReport<AppTimeCorrectionEntryDto, AppTimeCorrectionReportDto>(
+    useInfiniteList<AppTimeCorrectionEntryDto>(
+      settlementKeys.correctionLedger(activityId ?? '', settlementVersionId ?? ''),
+      async (page: number) => {
+        const response = await api.app.AppManagedActivityTimeSettlementControllerCorrectionLedger(
+          activityId ?? '',
+          settlementVersionId ?? '',
+          { page, pageSize: REPORT_PAGE_SIZE },
+        );
+        const report = response.data as AppTimeCorrectionReportDto;
+        return { ...report.resultPage, report };
+      },
+      !!activityId && !!settlementVersionId && enabled,
+    ),
+  );
+}
+
+/**
+ * 更正申请列表。负责人可以看全部；审核人必须指定基础版本（后端 20219）。
+ * baseSettlementVersionId 传空串表示不带筛选。
+ */
+export function useTimeCorrections(
+  activityId: string | undefined,
+  baseSettlementVersionId: string,
+  enabled = true,
+) {
+  return useInfiniteList<AppActivityTimeCorrectionListItemDto>(
+    settlementKeys.corrections(activityId ?? '', baseSettlementVersionId),
+    (page: number) =>
+      api.app
+        .AppManagedActivityTimeCorrectionControllerList(activityId ?? '', {
+          page,
+          pageSize: LIST_PAGE_SIZE,
+          baseSettlementVersionId: baseSettlementVersionId || undefined,
+        })
+        .then((response) => response.data),
+    !!activityId && enabled,
+  );
+}
+
+export function useTimeCorrection(
+  activityId: string | undefined,
+  requestId: string | undefined,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: settlementKeys.correction(activityId ?? '', requestId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityTimeCorrectionControllerDetail(activityId ?? '', requestId ?? '', {
+          page: 1,
+          pageSize: REPORT_PAGE_SIZE,
+        }),
+      ).then((response) => response.data as AppActivityTimeCorrectionDetailDto),
+    enabled: !!activityId && !!requestId && enabled,
+  });
+}
+
+/** 后台生效任务：没生效前每 2 秒轮询一次。 */
+export function useCommitJob(
+  activityId: string | undefined,
+  requestId: string | undefined,
+  jobId: string | undefined,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: settlementKeys.job(activityId ?? '', requestId ?? '', jobId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityTimeCorrectionJobsControllerDetail(
+          activityId ?? '',
+          requestId ?? '',
+          jobId ?? '',
+        ),
+      ).then((response) => response.data as AppActivityTimeCorrectionJobDto),
+    enabled: !!activityId && !!requestId && !!jobId && enabled,
+    refetchInterval: (query) => {
+      const stage = query.state.data?.stage;
+      return stage === 'applied' || stage === 'failed' ? false : 2000;
+    },
+  });
+}
+
+// ───────────────────────── 刷新与幂等键 ─────────────────────────
+
+/** 刷新本域全部缓存。 */
+export function useInvalidateSettlement() {
+  const queryClient = useQueryClient();
+  return useCallback(() => queryClient.invalidateQueries({ queryKey: settlementKeys.all }), [queryClient]);
+}
+
+/** 结算结论变了（送审、入账、更正生效）之后，队员端账本与活动闭环也要跟着刷新。 */
+export function useInvalidateFacts(activityId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['ledger'] });
+    void queryClient.invalidateQueries({ queryKey: ['manage', 'activity', activityId ?? ''] });
+    void queryClient.invalidateQueries({ queryKey: ['manage', 'activities'] });
+  }, [queryClient, activityId]);
+}
+
+/**
+ * 幂等键：一次意图一个键。
+ * - 同一份意图（同样的表单内容）重试沿用同一个键，后端据此重放首次结果；
+ * - 意图变了（内容改了、换了操作）换新键，否则后端返回操作键冲突；
+ * - 成功后 `reset(intent)`，下次发起是新的意图。
+ */
+export function useIntentKeys() {
+  const { rotate } = useOperationKey();
+  const keys = useRef(new Map<string, string>());
+  const next = useCallback(
+    (intent: string) => {
+      const existing = keys.current.get(intent);
+      if (existing) return existing;
+      const value = rotate();
+      keys.current.set(intent, value);
+      return value;
+    },
+    [rotate],
+  );
+  const reset = useCallback((intent?: string) => {
+    if (intent === undefined) keys.current.clear();
+    else keys.current.delete(intent);
+  }, []);
+  return { next, reset };
+}
+
+// ───────────────────────── 活动结算 ─────────────────────────
+
+/** 封场：冻结现场证据版本。 */
+export function useSealEvidence(activityId: string | undefined) {
+  const invalidate = useInvalidateSettlement();
+  return useAppMutation<AppEvidenceSealResultDto, void>({
+    mutationFn: () =>
+      api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '').then((response) => response.data),
+    successMessage: '现场证据已封场',
+    onSuccess: () => invalidate(),
+  });
+}
+
+/** 生成结算草稿。 */
+export function useGenerateSettlement(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const intent = 'generate';
+  return useAppMutation<AppSettlementGenerateResponseDto, void>({
+    mutationFn: () =>
+      api.app
+        .AppManagedActivitiesControllerGenerateSettlement(activityId ?? '', { operationKey: next(intent) })
+        .then((response) => response.data),
+    successMessage: '结算草稿已生成',
+    onSuccess: () => {
+      reset(intent);
+      invalidate();
+    },
+  });
+}
+
+/** 认定 / 调整某一个人的结算结果。 */
+export function useUpdateDraftItem(activityId: string | undefined) {
+  const invalidate = useInvalidateSettlement();
+  return useAppMutation<
+    AppSettlementUpdatedDraftItemResponseDto,
+    { identityId: string; body: AppSettlementUpdateDraftItemDto }
+  >({
+    mutationFn: ({ identityId, body }) =>
+      api.app
+        .AppManagedActivitiesControllerUpdateSettlementDraftItem(activityId ?? '', identityId, body)
+        .then((response) => response.data),
+    successMessage: '已保存认定结果',
+    onSuccess: () => invalidate(),
+  });
+}
+
+interface SubmitVars {
+  expectedDraftVersion: number;
+  evidenceSealId: string;
+}
+
+/** 提交送审：草稿 → 送审版本，由审核人初审与终审。 */
+export function useSubmitSettlement(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const invalidateFacts = useInvalidateFacts(activityId);
+  const intentOf = (vars: SubmitVars) => `submit:${vars.expectedDraftVersion}:${vars.evidenceSealId}`;
+  return useAppMutation<AppSettlementSubmitResponseDto, SubmitVars>({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivitiesControllerSubmitSettlement(activityId ?? '', {
+          operationKey: next(intentOf(vars)),
+          expectedDraftVersion: vars.expectedDraftVersion,
+          evidenceSealId: vars.evidenceSealId,
+          confirmation: true,
+        })
+        .then((response) => response.data),
+    successMessage: '已提交送审',
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+      invalidateFacts();
+    },
+  });
+}
+
+/** 退回后重新提交：把当前草稿作为被退回版本的新一版送审。 */
+export function useResubmitSettlement(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const invalidateFacts = useInvalidateFacts(activityId);
+  const intentOf = (vars: SubmitVars & { versionId: string }) =>
+    `resubmit:${vars.versionId}:${vars.expectedDraftVersion}:${vars.evidenceSealId}`;
+  return useAppMutation<AppSettlementSubmitResponseDto, SubmitVars & { versionId: string }>({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivitiesControllerResubmitSettlement(activityId ?? '', vars.versionId, {
+          operationKey: next(intentOf(vars)),
+          expectedDraftVersion: vars.expectedDraftVersion,
+          evidenceSealId: vars.evidenceSealId,
+          confirmation: true,
+        })
+        .then((response) => response.data),
+    successMessage: '已重新提交送审',
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+      invalidateFacts();
+    },
+  });
+}
+
+/** 关账：八类闸门全过才落关账记录。 */
+export function useCloseSettlement(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const invalidateFacts = useInvalidateFacts(activityId);
+  const intentOf = (vars: { expectedSettlementVersionId: string; expectedPostingBatchId: string }) =>
+    `close:${vars.expectedSettlementVersionId}:${vars.expectedPostingBatchId}`;
+  return useAppMutation<
+    AppSettlementCloseResponseDto,
+    { expectedSettlementVersionId: string; expectedPostingBatchId: string }
+  >({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivitiesControllerCloseSettlement(activityId ?? '', {
+          operationKey: next(intentOf(vars)),
+          expectedSettlementVersionId: vars.expectedSettlementVersionId,
+          expectedPostingBatchId: vars.expectedPostingBatchId,
+        })
+        .then((response) => response.data),
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+      invalidateFacts();
+    },
+  });
+}
+
+// ───────────────────────── 分类时长结算 ─────────────────────────
+
+type AllocateVars = Omit<AppRecognizeTimeSettlementDto, 'operationKey'>;
+
+const allocateIntent = (vars: AllocateVars) =>
+  `allocate:${vars.sourceSegmentId}:${vars.expectedRevision}:${vars.recognitionModeCode}:${vars.expectedEvidenceSealId}:${JSON.stringify(vars.slices ?? [])}:${vars.manualReason ?? ''}`;
+
+/** 单条服务段的时长认定（自动或手工）。 */
+export function useAllocateTime(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  return useAppMutation<AppTimeSettlementAllocationResultDto, AllocateVars>({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivityTimeSettlementControllerAllocate(activityId ?? '', {
+          ...vars,
+          operationKey: next(allocateIntent(vars)),
+        })
+        .then((response) => response.data),
+    successMessage: '时长认定已保存',
+    onSuccess: (_data, vars) => {
+      reset(allocateIntent(vars));
+      invalidate();
+    },
+  });
+}
+
+/**
+ * 一键自动认定：按顺序逐条提交，每条一个幂等键；中途失败就停下，已完成的保留。
+ * onProgress 用来在按钮上显示进度。
+ */
+export function useAllocateAllTime(
+  activityId: string | undefined,
+  onProgress?: (done: number, total: number) => void,
+) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  return useAppMutation<number, AllocateVars[]>({
+    mutationFn: async (items) => {
+      let done = 0;
+      for (const vars of items) {
+        await api.app.AppManagedActivityTimeSettlementControllerAllocate(activityId ?? '', {
+          ...vars,
+          operationKey: next(allocateIntent(vars)),
+        });
+        reset(allocateIntent(vars));
+        done += 1;
+        onProgress?.(done, items.length);
+      }
+      return done;
+    },
+    successMessage: '全部服务段已自动认定',
+    onSettled: () => invalidate(),
+  });
+}
+
+/** 准备分类时长：把当前认定整理成一份草稿修订。 */
+export function usePrepareTimeSettlement(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const intentOf = (vars: {
+    expectedDraftVersion: number;
+    expectedEvidenceSealId: string;
+    expectedTimeRevision: number;
+  }) =>
+    `time-prepare:${vars.expectedDraftVersion}:${vars.expectedEvidenceSealId}:${vars.expectedTimeRevision}`;
+  return useAppMutation<
+    AppTimeSettlementResultDto,
+    { expectedDraftVersion: number; expectedEvidenceSealId: string; expectedTimeRevision: number }
+  >({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivityTimeSettlementControllerPrepare(activityId ?? '', {
+          operationKey: next(intentOf(vars)),
+          expectedDraftVersion: vars.expectedDraftVersion,
+          expectedEvidenceSealId: vars.expectedEvidenceSealId,
+          expectedTimeRevision: vars.expectedTimeRevision,
+        })
+        .then((response) => response.data),
+    successMessage: '分类时长已准备',
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+    },
+  });
+}
+
+/** 随结算送审：连带把结算草稿提交为一版送审版本。 */
+export function useSubmitTimeSettlement(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const invalidateFacts = useInvalidateFacts(activityId);
+  const intentOf = (vars: {
+    expectedDraftVersion: number;
+    expectedEvidenceSealId: string;
+    timeRevisionId: string;
+    expectedBucketContentHash: string;
+  }) =>
+    `time-submit:${vars.expectedDraftVersion}:${vars.expectedEvidenceSealId}:${vars.timeRevisionId}:${vars.expectedBucketContentHash}`;
+  return useAppMutation<
+    AppTimeSettlementResultDto,
+    {
+      expectedDraftVersion: number;
+      expectedEvidenceSealId: string;
+      timeRevisionId: string;
+      expectedBucketContentHash: string;
+    }
+  >({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivityTimeSettlementControllerSubmit(activityId ?? '', {
+          operationKey: next(intentOf(vars)),
+          expectedDraftVersion: vars.expectedDraftVersion,
+          expectedEvidenceSealId: vars.expectedEvidenceSealId,
+          timeRevisionId: vars.timeRevisionId,
+          expectedBucketContentHash: vars.expectedBucketContentHash,
+        })
+        .then((response) => response.data),
+    successMessage: '分类时长已随结算送审',
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+      invalidateFacts();
+    },
+  });
+}
+
+// ───────────────────────── 时长更正 ─────────────────────────
+
+/** 写入生成客户端时，把可空标量包成它声明的形状（运行时就是身份 id 或 null）。 */
+const nullableId = (value: string | null) => value as unknown as Record<string, unknown> | null;
+
+export type CorrectionSubmitVars = Omit<
+  AppSubmitActivityTimeCorrectionDto,
+  'operationKey' | 'participationIdentityId'
+> & {
+  /** 更正目标：身份 id，或 null 表示整场活动。 */
+  participationIdentityId: string | null;
+};
+
+const correctionSubmitIntent = (vars: CorrectionSubmitVars) =>
+  `correction-submit:${vars.participationIdentityId === null ? 'activity' : String(vars.participationIdentityId)}:${vars.requestTypeCode}:${vars.reason}:${JSON.stringify(vars.requestedChangeJson)}`;
+
+/** 发起更正申请。 */
+export function useSubmitCorrection(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  return useAppMutation<AppActivityTimeCorrectionSubmitResultDto, CorrectionSubmitVars>({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivityTimeCorrectionControllerSubmit(activityId ?? '', {
+          ...vars,
+          participationIdentityId: nullableId(vars.participationIdentityId),
+          operationKey: next(correctionSubmitIntent(vars)),
+        })
+        .then((response) => response.data),
+    successMessage: '更正申请已提交',
+    onSuccess: (_data, vars) => {
+      reset(correctionSubmitIntent(vars));
+      invalidate();
+    },
+  });
+}
+
+/** 退回后重新提交：旧申请作废，生成一张新的待审申请。 */
+export function useResubmitCorrection(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const intentOf = (vars: CorrectionSubmitVars & { requestId: string }) =>
+    `correction-resubmit:${vars.requestId}:${correctionSubmitIntent(vars)}`;
+  return useAppMutation<
+    AppActivityTimeCorrectionResubmitResultDto,
+    CorrectionSubmitVars & { requestId: string }
+  >({
+    mutationFn: ({ requestId, ...vars }) =>
+      api.app
+        .AppManagedActivityTimeCorrectionControllerResubmit(activityId ?? '', requestId, {
+          ...vars,
+          participationIdentityId: nullableId(vars.participationIdentityId),
+          operationKey: next(intentOf({ requestId, ...vars })),
+        })
+        .then((response) => response.data),
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+    },
+  });
+}
+
+/** 审核更正申请：通过 / 退回 / 拒绝。 */
+export function useReviewCorrection(activityId: string | undefined) {
+  const invalidate = useInvalidateSettlement();
+  return useAppMutation<
+    AppActivityTimeCorrectionReviewResultDto,
+    {
+      requestId: string;
+      actionCode: 'approve' | 'return' | 'reject';
+      expectedRequestVersion: number;
+      note?: string;
+    }
+  >({
+    mutationFn: ({ requestId, actionCode, expectedRequestVersion, note }) =>
+      api.app
+        .AppManagedActivityTimeCorrectionControllerReview(activityId ?? '', requestId, {
+          actionCode,
+          expectedRequestVersion,
+          note: note?.trim() ? note.trim() : undefined,
+        })
+        .then((response) => response.data),
+    onSuccess: () => invalidate(),
+  });
+}
+
+/** 准备生效：生成新的结算版本与入账批次（不入账）。 */
+export function usePrepareCorrection(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const intentOf = (vars: { requestId: string; expectedBaseSettlementVersionId: string }) =>
+    `correction-prepare:${vars.requestId}:${vars.expectedBaseSettlementVersionId}`;
+  return useAppMutation<
+    AppActivityTimeCorrectionPrepareResultDto,
+    { requestId: string; expectedBaseSettlementVersionId: string }
+  >({
+    mutationFn: (vars) =>
+      api.app
+        .AppManagedActivityTimeCorrectionControllerPrepare(activityId ?? '', vars.requestId, {
+          expectedBaseSettlementVersionId: vars.expectedBaseSettlementVersionId,
+          operationKey: next(intentOf(vars)),
+        })
+        .then((response) => response.data),
+    successMessage: '更正已准备，可以生效',
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+    },
+  });
+}
+
+type CorrectionCommitVars = { requestId: string } & Omit<AppCommitActivityTimeCorrectionDto, 'operationKey'>;
+
+/** 立即生效：冲销旧分录、补记新分录，旧关账失效。 */
+export function useCommitCorrection(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const invalidateFacts = useInvalidateFacts(activityId);
+  const intentOf = (vars: CorrectionCommitVars) =>
+    `correction-commit:${vars.requestId}:${vars.correctionApplicationId}:${vars.postingBatchId}`;
+  return useAppMutation<AppActivityTimeCorrectionCommitResultDto, CorrectionCommitVars>({
+    mutationFn: ({ requestId, ...vars }) =>
+      api.app
+        .AppManagedActivityTimeCorrectionControllerCommit(activityId ?? '', requestId, {
+          ...vars,
+          operationKey: next(intentOf({ requestId, ...vars })),
+        })
+        .then((response) => response.data),
+    successMessage: '更正已生效',
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+      invalidateFacts();
+    },
+  });
+}
+
+/** 后台生效：入队一个任务，由轮询推进。 */
+export function useEnqueueCommitJob(activityId: string | undefined) {
+  const { next, reset } = useIntentKeys();
+  const invalidate = useInvalidateSettlement();
+  const intentOf = (vars: CorrectionCommitVars) =>
+    `correction-job:${vars.requestId}:${vars.correctionApplicationId}:${vars.postingBatchId}`;
+  return useAppMutation<AppActivityTimeCorrectionJobDto, CorrectionCommitVars>({
+    mutationFn: ({ requestId, ...vars }) =>
+      api.app
+        .AppManagedActivityTimeCorrectionJobsControllerEnqueue(activityId ?? '', requestId, {
+          ...vars,
+          operationKey: next(intentOf({ requestId, ...vars })),
+        })
+        .then((response) => response.data),
+    successMessage: '后台生效任务已入队',
+    onSuccess: (_data, vars) => {
+      reset(intentOf(vars));
+      invalidate();
+    },
+  });
+}
+
+/** 重试失败的后台生效任务。 */
+export function useRetryCommitJob(activityId: string | undefined) {
+  const invalidate = useInvalidateSettlement();
+  return useAppMutation<AppActivityTimeCorrectionJobDto, { requestId: string; jobId: string }>({
+    mutationFn: ({ requestId, jobId }) =>
+      api.app
+        .AppManagedActivityTimeCorrectionJobsControllerRetry(activityId ?? '', requestId, jobId)
+        .then((response) => response.data),
+    successMessage: '任务已重新入队',
+    onSuccess: () => invalidate(),
+  });
+}

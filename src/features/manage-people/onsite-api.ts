@@ -1,0 +1,856 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '@/api/client';
+import { isResultUnknown } from '@/api/errors';
+import type {
+  AppActivityPunchReceiptDto,
+  AppManagedActivityCheckInDto,
+  AppManagedActivitySessionDto,
+  AppManagedActivitySessionPositionDto,
+  AppManagedAttendanceQrCredentialDto,
+  AppManagedImportExecuteDto,
+  AppManagedOfflinePackageDto,
+  AppManagedOfflinePackageIssueReceiptDto,
+  AppManagedOfflineReviewItemDto,
+  AppManagedOnsiteBatchJobReceiptDto,
+  AppManagedOnsiteLocationDto,
+} from '@/api/generated/app/types';
+import { getSettings } from '@/api/settings';
+import { withSignal } from '@/api/transport';
+import { useOperationKey } from '@/lib/operation-key';
+import { useAppMutation, useInfiniteList } from '@/lib/query';
+import { toast } from '@/ui/Toast';
+import type { MockDb } from '@/mock/types';
+
+/**
+ * 管理端·现场作业的查询键、读 hook 与写命令。
+ * 键统一以 ['manage', 'onsite', activityId, …] 开头，写成功后刷新本活动下的全部现场缓存。
+ */
+
+export const onsiteKeys = {
+  all: ['manage', 'onsite'] as const,
+  activity: (activityId: string) => ['manage', 'onsite', activityId] as const,
+  sessions: (activityId: string) => ['manage', 'onsite', activityId, 'sessions'] as const,
+  positions: (activityId: string, sessionId: string) =>
+    ['manage', 'onsite', activityId, 'positions', sessionId] as const,
+  qr: (activityId: string, sessionId: string) => ['manage', 'onsite', activityId, 'qr', sessionId] as const,
+  qrSvg: (activityId: string, credentialId: string) =>
+    ['manage', 'onsite', activityId, 'qr-svg', credentialId] as const,
+  checkIns: (activityId: string) => ['manage', 'onsite', activityId, 'check-ins'] as const,
+  job: (activityId: string, jobId: string) => ['manage', 'onsite', activityId, 'job', jobId] as const,
+  reviewItems: (activityId: string, sessionId: string, statusCode: string) =>
+    ['manage', 'onsite', activityId, 'review-items', sessionId, statusCode] as const,
+  preview: (activityId: string, previewId: string) =>
+    ['manage', 'onsite', activityId, 'import-preview', previewId] as const,
+};
+
+const LOOKUP_PAGE_SIZE = 100;
+const LIST_PAGE_SIZE = 50;
+const POLL_INTERVAL_MS = 1000;
+
+/** 写操作失败且没收到回执：结果未知，提示核对而不是重试。 */
+export const RESULT_UNKNOWN_HINT = '没有收到回执，操作可能已经生效。请刷新核对后再操作。';
+
+// ───────────────────────── 读 ─────────────────────────
+
+export function useOnsiteActivity(activityId: string | undefined) {
+  return useQuery({
+    queryKey: onsiteKeys.activity(activityId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
+        (r) => r.data,
+      ),
+    enabled: !!activityId,
+  });
+}
+
+export function useOnsiteSessions(activityId: string | undefined) {
+  return useQuery({
+    queryKey: onsiteKeys.sessions(activityId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivitiesControllerListSessions(activityId ?? '', {
+          page: 1,
+          pageSize: LOOKUP_PAGE_SIZE,
+        }),
+      ).then((r) => r.data.items as AppManagedActivitySessionDto[]),
+    enabled: !!activityId,
+  });
+}
+
+export function useOnsitePositions(activityId: string | undefined, sessionId: string | undefined) {
+  return useQuery({
+    queryKey: onsiteKeys.positions(activityId ?? '', sessionId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivitiesControllerListSessionPositions(activityId ?? '', sessionId ?? '', {
+          page: 1,
+          pageSize: LOOKUP_PAGE_SIZE,
+        }),
+      ).then((r) => r.data.items as AppManagedActivitySessionPositionDto[]),
+    enabled: !!activityId && !!sessionId,
+  });
+}
+
+/** 场次签到码 / 签退码的版本与状态（不含可用 token）。 */
+export function useQrCredentials(activityId: string | undefined, sessionId: string | undefined) {
+  return useQuery({
+    queryKey: onsiteKeys.qr(activityId ?? '', sessionId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityAttendanceQrControllerList(activityId ?? '', sessionId ?? ''),
+      ).then((r) => r.data),
+    enabled: !!activityId && !!sessionId,
+  });
+}
+
+/** 受保护二维码的 SVG 文本：只在内存里，不进持久缓存。 */
+export function useQrSvg(activityId: string | undefined, credentialId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: onsiteKeys.qrSvg(activityId ?? '', credentialId ?? ''),
+    queryFn: () =>
+      api.svg(
+        `/api/app/v1/my/managed-activities/${activityId ?? ''}/qr-credentials/${credentialId ?? ''}/render`,
+      ),
+    enabled: enabled && !!activityId && !!credentialId,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+/** 打卡证据（已闭合的服务段），活动级分页。 */
+export function useCheckIns(activityId: string | undefined) {
+  return useInfiniteList(
+    onsiteKeys.checkIns(activityId ?? ''),
+    (page: number) =>
+      api.app
+        .AppManagedActivityAttendancesControllerListCheckIns(activityId ?? '', {
+          page,
+          pageSize: LIST_PAGE_SIZE,
+        })
+        .then(
+          (r) =>
+            r.data as {
+              items: AppManagedActivityCheckInDto[];
+              total: number;
+              page: number;
+              pageSize: number;
+            },
+        ),
+    !!activityId,
+  );
+}
+
+/** 批量代签任务进度：未收束时每秒轮询。 */
+export function useBulkJob(activityId: string | undefined, jobId: string | null) {
+  return useQuery({
+    queryKey: onsiteKeys.job(activityId ?? '', jobId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityOnsiteOperationsControllerGetBulkPunchJob(activityId ?? '', jobId ?? ''),
+      ).then((r) => r.data),
+    enabled: !!activityId && !!jobId,
+    refetchInterval: (query) => {
+      const status = query.state.data?.statusCode;
+      return status === 'pending' || status === 'processing' ? POLL_INTERVAL_MS : false;
+    },
+  });
+}
+
+/** 批任务里失败的条目（导入执行、批量代签共用）。 */
+export function useJobFailures(jobId: string | null) {
+  return useQuery({
+    queryKey: ['manage', 'onsite', 'job-failures', jobId ?? ''] as const,
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppMyActivityBatchJobsControllerListItems(jobId ?? '', {
+          page: 1,
+          pageSize: LIST_PAGE_SIZE,
+          status: 'failed',
+        }),
+      ).then((r) => r.data.items as { itemId: string; itemKey: string; safeMessage: unknown }[]),
+    enabled: !!jobId,
+    retry: false,
+  });
+}
+
+export function useOfflineReviewItems(
+  activityId: string | undefined,
+  sessionId: string | undefined,
+  statusCode: 'pending' | 'approved' | 'rejected',
+) {
+  return useInfiniteList(
+    onsiteKeys.reviewItems(activityId ?? '', sessionId ?? '', statusCode),
+    (page: number) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerListOfflineReviewItems(activityId ?? '', {
+          page,
+          pageSize: LIST_PAGE_SIZE,
+          sessionId: sessionId || undefined,
+          statusCode,
+        })
+        .then(
+          (r) =>
+            r.data as {
+              items: AppManagedOfflineReviewItemDto[];
+              total: number;
+              page: number;
+              pageSize: number;
+            },
+        ),
+    !!activityId,
+  );
+}
+
+export function useImportPreview(activityId: string | undefined, previewId: string | null) {
+  return useQuery({
+    queryKey: onsiteKeys.preview(activityId ?? '', previewId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityOnsiteOperationsControllerGetImportPreview(
+          activityId ?? '',
+          previewId ?? '',
+          {
+            page: 1,
+            pageSize: LOOKUP_PAGE_SIZE,
+          },
+        ),
+      ).then((r) => r.data),
+    enabled: !!activityId && !!previewId,
+  });
+}
+
+// ───────────────────────── 写 ─────────────────────────
+
+/**
+ * 幂等键：一次意图一个键。
+ * 同一份表单内容重试沿用同一个键；内容改了、重新发起就换新键；成功后 reset，下次是新的意图。
+ */
+export function useIntentKey() {
+  const { rotate } = useOperationKey();
+  const last = useRef<{ intent: string; key: string } | null>(null);
+  const next = useCallback(
+    (intent: unknown) => {
+      const fingerprint = JSON.stringify(intent ?? null);
+      if (last.current?.intent === fingerprint) return last.current.key;
+      const value = rotate();
+      last.current = { intent: fingerprint, key: value };
+      return value;
+    },
+    [rotate],
+  );
+  const reset = useCallback(() => {
+    last.current = null;
+  }, []);
+  return { next, reset };
+}
+
+/** 演示数据源下，写操作成功后要重读演示库（名单、事件标识、离线包、预览）。 */
+type DemoListener = () => void;
+const demoListeners = new Set<DemoListener>();
+
+/** 写成功后刷新本活动的现场缓存，并通知演示数据重读。 */
+export function useOnsiteRefresh(activityId: string) {
+  const queryClient = useQueryClient();
+  return useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: onsiteKeys.activity(activityId) });
+    for (const listener of demoListeners) listener();
+  }, [activityId, queryClient]);
+}
+
+interface CommandOptions<TData> {
+  successMessage?: string;
+  onSuccess?: (data: TData) => void;
+  onError?: (error: unknown) => void;
+}
+
+function useOnsiteCommand<TData, TVars>(
+  activityId: string,
+  run: (vars: TVars) => Promise<TData>,
+  options: CommandOptions<TData> = {},
+) {
+  const refresh = useOnsiteRefresh(activityId);
+  return useAppMutation({
+    mutationFn: run,
+    successMessage: options.successMessage,
+    onSuccess: (data) => {
+      refresh();
+      options.onSuccess?.(data);
+    },
+    onError: (error) => {
+      if (isResultUnknown(error)) toast.info('没有收到回执', RESULT_UNKNOWN_HINT);
+      options.onError?.(error);
+    },
+  });
+}
+
+export function useIssueQr(activityId: string, sessionId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({ action, operationKey }: { action: 'check-in' | 'check-out'; operationKey: string }) =>
+      api.app
+        .AppManagedActivityAttendanceQrControllerIssue(activityId, sessionId, action, { operationKey })
+        .then((r) => r.data as AppManagedAttendanceQrCredentialDto),
+    { successMessage: '签到码已重新签发' },
+  );
+}
+
+export function useRevokeQr(activityId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({
+      credentialId,
+      reason,
+      operationKey,
+    }: {
+      credentialId: string;
+      reason: string;
+      operationKey: string;
+    }) =>
+      api.app
+        .AppManagedActivityAttendanceQrControllerRevoke(activityId, credentialId, { operationKey, reason })
+        .then((r) => r.data as AppManagedAttendanceQrCredentialDto),
+    { successMessage: '二维码已作废' },
+  );
+}
+
+export interface StaffScanInput {
+  actionCode: 'check_in' | 'check_out';
+  eventKey: string;
+  memberCredential: string;
+  location?: AppManagedOnsiteLocationDto;
+}
+
+export function useStaffScan(activityId: string, sessionId: string) {
+  return useOnsiteCommand(
+    activityId,
+    (input: StaffScanInput) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerStaffScan(activityId, sessionId, input)
+        .then((r) => r.data),
+    { successMessage: '已记录现场打卡' },
+  );
+}
+
+export interface ProxyPunchInput {
+  actionCode: 'check_in' | 'check_out';
+  eventKey: string;
+  participationIdentityId: string;
+  reason: string;
+  location?: AppManagedOnsiteLocationDto;
+}
+
+export function useProxyPunch(activityId: string, sessionId: string) {
+  return useOnsiteCommand(
+    activityId,
+    (input: ProxyPunchInput) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerProxyPunch(activityId, sessionId, input)
+        .then((r) => r.data),
+    { successMessage: '代签已记录' },
+  );
+}
+
+export interface EarlyDepartureInput {
+  participationIdentityId: string;
+  reason: string;
+  eventKey: string;
+}
+
+export function useEarlyDepartureClose(activityId: string, sessionId: string) {
+  return useOnsiteCommand(
+    activityId,
+    (input: EarlyDepartureInput) =>
+      api.app
+        .AppManagedActivityOnsitePunchesControllerEarlyClose(activityId, sessionId, input)
+        .then((r) => r.data),
+    { successMessage: '已按提前离场闭合' },
+  );
+}
+
+export interface BulkPunchInput {
+  operationKey: string;
+  actionCode: 'check_in' | 'check_out';
+  reason: string;
+  participationIdentityIds?: string[];
+  selection?: { mode: 'session-all'; statusCodes?: string[]; positionId?: string };
+  location?: AppManagedOnsiteLocationDto;
+}
+
+export function useBulkPunchJob(activityId: string, sessionId: string) {
+  return useOnsiteCommand(
+    activityId,
+    (input: BulkPunchInput) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerCreateBulkPunchJob(activityId, sessionId, input)
+        .then((r) => r.data),
+    { successMessage: '批量任务已创建' },
+  );
+}
+
+export function useIssueOfflinePackage(activityId: string, sessionId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({ deviceId, operationKey }: { deviceId: string; operationKey: string }) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerIssueOfflinePackage(activityId, sessionId, {
+          operationKey,
+          deviceId,
+        })
+        .then((r) => r.data as AppManagedOfflinePackageIssueReceiptDto),
+    { successMessage: '离线包已签发' },
+  );
+}
+
+export function useRevokeOfflinePackage(activityId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({ packageId, reason, operationKey }: { packageId: string; reason: string; operationKey: string }) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerRevokeOfflinePackage(activityId, packageId, {
+          operationKey,
+          reason,
+        })
+        .then((r) => r.data as AppManagedOfflinePackageDto),
+    { successMessage: '离线包已作废' },
+  );
+}
+
+export interface OfflineUploadInput {
+  packageId: string;
+  packageToken: string;
+  sequence: number;
+  priorHash: string;
+  eventKey: string;
+  actionCode: 'check_in' | 'check_out';
+  deviceTime: string;
+  memberCredential: string;
+  signature: string;
+  location?: AppManagedOnsiteLocationDto;
+}
+
+export function useUploadOfflineEvent(activityId: string, onError?: (error: unknown) => void) {
+  return useOnsiteCommand(
+    activityId,
+    ({ packageId, ...body }: OfflineUploadInput) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerUploadOfflineEvent(activityId, packageId, body)
+        .then((r) => r.data),
+    { successMessage: '离线事件已上传', onError },
+  );
+}
+
+export function useResolveOfflineReview(activityId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({
+      reviewItemId,
+      action,
+      reason,
+      operationKey,
+    }: {
+      reviewItemId: string;
+      action: 'approve' | 'reject';
+      reason: string;
+      operationKey: string;
+    }) =>
+      action === 'approve'
+        ? api.app
+            .AppManagedActivityOnsiteOperationsControllerApproveOfflineReviewItem(activityId, reviewItemId, {
+              operationKey,
+              reason,
+            })
+            .then((r) => r.data as AppManagedOfflineReviewItemDto)
+        : api.app
+            .AppManagedActivityOnsiteOperationsControllerRejectOfflineReviewItem(activityId, reviewItemId, {
+              operationKey,
+              reason,
+            })
+            .then((r) => r.data as AppManagedOfflineReviewItemDto),
+    { successMessage: '复核已处理' },
+  );
+}
+
+export function useVoidPunchEvent(activityId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({ eventId, reason, operationKey }: { eventId: string; reason: string; operationKey: string }) =>
+      api.app
+        .AppManagedActivityOnsitePunchesControllerVoidEvent(activityId, eventId, { operationKey, reason })
+        .then((r) => r.data as AppActivityPunchReceiptDto),
+    { successMessage: '事件已作废' },
+  );
+}
+
+export function useReplacePunchEvent(activityId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({ eventId, reason, operationKey }: { eventId: string; reason: string; operationKey: string }) =>
+      api.app
+        .AppManagedActivityOnsitePunchesControllerReplaceEvent(activityId, eventId, { operationKey, reason })
+        .then((r) => r.data as AppActivityPunchReceiptDto),
+    { successMessage: '事件已替换' },
+  );
+}
+
+export function useCreateImportPreview(activityId: string, sessionId: string) {
+  return useOnsiteCommand(
+    activityId,
+    async ({ reason, file, operationKey }: { reason: string; file: File; operationKey: string }) => {
+      const form = new FormData();
+      form.set('operationKey', operationKey);
+      form.set('reason', reason);
+      // 浏览器给 .csv 的类型不一定是 text/csv，按文件名归一，后端仍会解析内容。
+      const upload =
+        file.name.toLowerCase().endsWith('.csv') && file.type !== 'text/csv'
+          ? new File([file], file.name, { type: 'text/csv' })
+          : file;
+      form.set('file', upload);
+      const response = await api.form<AppManagedOnsiteBatchJobReceiptDto>(
+        `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/import-previews`,
+        form,
+      );
+      return response.data;
+    },
+    { successMessage: '预览已生成' },
+  );
+}
+
+export function useExecuteImportPreview(activityId: string) {
+  return useOnsiteCommand(
+    activityId,
+    ({
+      previewId,
+      fileDigest,
+      parserVersion,
+      previewHash,
+      operationKey,
+    }: {
+      previewId: string;
+      fileDigest: string;
+      parserVersion: AppManagedImportExecuteDto['parserVersion'];
+      previewHash: string;
+      operationKey: string;
+    }) =>
+      api.app
+        .AppManagedActivityOnsiteOperationsControllerExecuteImportPreview(activityId, previewId, {
+          operationKey,
+          fileDigest,
+          parserVersion,
+          previewHash,
+        })
+        .then((r) => r.data),
+    { successMessage: '导入已执行' },
+  );
+}
+
+// ───────────────────────── 演示数据（仅内置 Mock） ─────────────────────────
+//
+// 后端契约里没有「场次参与身份名单」「现场事件标识」「离线包列表」「导入预览列表」的读接口：
+// - 打卡记录只回服务段，没有事件 ID，真实后端无法发起作废 / 替换；
+// - 报名列表没有场次与参与身份 ID，真实后端无法代签、按成员批量、提前离场闭合；
+// - 离线包与导入预览只有按 ID 的单条读，签发 / 上传得到的 ID 离开页面就找不到。
+// 内置演示数据源下，由这里直接读演示库补齐这些选项；真实后端下这些动作不提供。
+
+export interface DemoParticipant {
+  participationIdentityId: string;
+  memberId: string;
+  name: string;
+  organization: string;
+  positionName: string | null;
+  state: 'not_checked_in' | 'present' | 'checked_out';
+  nextAction: 'check_in' | 'check_out';
+}
+
+export interface DemoSegmentEvents {
+  sessionId: string;
+  checkInEventId: string;
+  checkOutEventId: string | null;
+  checkInSource: string;
+  checkOutSource: string | null;
+  checkInCorrected: boolean;
+  checkOutCorrected: boolean;
+}
+
+export interface DemoPackage {
+  id: string;
+  sessionId: string;
+  deviceId: string;
+  packageVersion: number;
+  statusCode: string;
+  validUntil: string;
+  uploadUntil: string;
+  nextExpectedSequence: number;
+  packageToken: string;
+}
+
+export interface DemoPreview {
+  jobId: string;
+  sessionId: string;
+  statusCode: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  executed: boolean;
+}
+
+export interface DemoSnapshot {
+  participants: DemoParticipant[];
+  segments: Record<string, DemoSegmentEvents>;
+  packages: DemoPackage[];
+  previews: DemoPreview[];
+  memberNames: Record<string, string>;
+}
+
+const EMPTY_SNAPSHOT: DemoSnapshot = {
+  participants: [],
+  segments: {},
+  packages: [],
+  previews: [],
+  memberNames: {},
+};
+
+async function loadDemoSnapshot(activityId: string, sessionId: string): Promise<DemoSnapshot> {
+  const [{ getDb }, { buildSegments }] = await Promise.all([
+    import('@/mock/engine'),
+    import('@/mock/domain/segments'),
+  ]);
+  const db: MockDb = getDb();
+  const memberNames: Record<string, string> = {};
+  for (const member of db.members) memberNames[member.id] = member.realName;
+  const organizationName = (id: string | null) =>
+    db.organizations.find((item) => item.id === id)?.name ?? '—';
+
+  const allSegments = buildSegments(db, activityId);
+  const segments: Record<string, DemoSegmentEvents> = {};
+  for (const segment of allSegments) {
+    if (segment.status !== 'closed_valid' && segment.status !== 'closed_zero') continue;
+    const checkIn = db.punchEvents.find((event) => event.id === segment.checkInEventId);
+    const replacement = segment.checkOutEventId
+      ? db.punchEvents.find(
+          (event) => event.eventTypeCode === 'replace' && event.targetEventId === segment.checkOutEventId,
+        )
+      : undefined;
+    const close = replacement ?? db.punchEvents.find((event) => event.id === segment.checkOutEventId);
+    const corrected = (eventId: string | null) =>
+      !!eventId && db.punchEvents.some((event) => event.targetEventId === eventId);
+    segments[segment.id] = {
+      sessionId: segment.sessionId,
+      checkInEventId: segment.checkInEventId,
+      checkOutEventId: segment.checkOutEventId,
+      checkInSource: checkIn?.sourceCode ?? 'self',
+      checkOutSource: close?.sourceCode ?? null,
+      checkInCorrected: corrected(segment.checkInEventId),
+      checkOutCorrected: corrected(segment.checkOutEventId),
+    };
+  }
+
+  const participants: DemoParticipant[] = db.participations
+    .filter(
+      (item) =>
+        item.activityId === activityId && item.sessionId === sessionId && item.statusCode === 'active',
+    )
+    .map((item) => {
+      const member = db.members.find((candidate) => candidate.id === item.memberId);
+      const mine = allSegments.filter(
+        (segment) => segment.participationIdentityId === item.id && segment.sessionId === sessionId,
+      );
+      const open = mine.find((segment) => segment.status === 'open');
+      const position = db.positions.find((candidate) => candidate.id === item.positionId);
+      return {
+        participationIdentityId: item.id,
+        memberId: item.memberId,
+        name: member?.realName ?? '未知成员',
+        organization: organizationName(member?.primaryOrganizationId ?? null),
+        positionName: position?.name ?? null,
+        state: open ? 'present' : mine.length > 0 ? 'checked_out' : 'not_checked_in',
+        nextAction: open ? 'check_out' : 'check_in',
+      };
+    });
+
+  const state = db.onsite[activityId];
+  const packages: DemoPackage[] = (state?.offlinePackages ?? []).map((item) => ({
+    id: item.id,
+    sessionId: item.sessionId,
+    deviceId: item.deviceId,
+    packageVersion: item.packageVersion,
+    statusCode: item.statusCode,
+    validUntil: item.validUntil,
+    uploadUntil: item.uploadUntil,
+    nextExpectedSequence: item.nextExpectedSequence,
+    packageToken: item.packageToken,
+  }));
+  const previews: DemoPreview[] = (state?.importPreviews ?? []).map((item) => ({
+    jobId: item.jobId,
+    sessionId: item.sessionId,
+    statusCode: item.statusCode,
+    total: item.total,
+    succeeded: item.succeeded,
+    failed: item.failed,
+    executed: item.executed,
+  }));
+  return { participants, segments, packages, previews, memberNames };
+}
+
+/** 演示库快照：只在 Mock 数据源下加载；写操作成功后自动重读。 */
+export function useDemoSnapshot(
+  activityId: string | undefined,
+  sessionId: string | undefined,
+): {
+  snapshot: DemoSnapshot;
+  available: boolean;
+  loading: boolean;
+} {
+  const available = getSettings().source === 'mock';
+  const [version, setVersion] = useState(0);
+  const [loaded, setLoaded] = useState<{ key: string; snapshot: DemoSnapshot } | null>(null);
+  const key = `${activityId ?? ''}:${sessionId ?? ''}:${version}`;
+
+  useEffect(() => {
+    const listener = () => setVersion((current) => current + 1);
+    demoListeners.add(listener);
+    return () => {
+      demoListeners.delete(listener);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!available || !activityId || !sessionId) return;
+    let alive = true;
+    loadDemoSnapshot(activityId, sessionId).then(
+      (next) => {
+        if (alive) setLoaded({ key, snapshot: next });
+      },
+      () => {
+        if (alive) setLoaded({ key, snapshot: EMPTY_SNAPSHOT });
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [available, activityId, sessionId, key]);
+
+  const ready = loaded?.key === key;
+  return {
+    snapshot: available && ready ? loaded.snapshot : EMPTY_SNAPSHOT,
+    available,
+    loading: available && !!activityId && !!sessionId && !ready,
+  };
+}
+
+async function demoMemberCredential(memberId: string): Promise<string> {
+  const [{ getDb }, { hash, mockToken }] = await Promise.all([import('@/mock/engine'), import('@/mock/kit')]);
+  const now = new Date();
+  const userId = getDb().users.find((user) => user.memberId === memberId)?.id ?? '';
+  return mockToken({
+    v: 1,
+    purpose: 'attendance-member-credential',
+    userId,
+    memberId,
+    credentialVersion: 0,
+    issuedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+    nonce: hash(memberId, now.getTime(), Math.random()).slice(0, 16),
+  });
+}
+
+/** 模拟队员出示成员凭证（工作人员扫码的演示入口）。 */
+export function useDemoMemberCredential() {
+  const [pending, setPending] = useState(false);
+  const issue = useCallback(async (memberId: string) => {
+    setPending(true);
+    try {
+      return await demoMemberCredential(memberId);
+    } finally {
+      setPending(false);
+    }
+  }, []);
+  return { issue, pending };
+}
+
+export interface DemoOfflineDraft {
+  sequence: number;
+  priorHash: string;
+  eventKey: string;
+  deviceTime: string;
+  memberCredential: string;
+  signature: string;
+  location: AppManagedOnsiteLocationDto;
+}
+
+/** 按演示库的链规则给一条离线事件填好序号、前序哈希与签名。 */
+export async function buildDemoOfflineDraft(
+  pkg: Pick<DemoPackage, 'id' | 'nextExpectedSequence' | 'packageToken'>,
+  memberId: string,
+  actionCode: 'check_in' | 'check_out',
+): Promise<DemoOfflineDraft> {
+  const [{ hash }, { DEMO_VENUE }] = await Promise.all([import('@/mock/kit'), import('@/mock/domain/punch')]);
+  const sequence = pkg.nextExpectedSequence;
+  const priorHash = hash('offline-chain', pkg.id, sequence - 1);
+  const eventKey = `demo-${pkg.id}-${sequence}-${Date.now().toString(36)}`;
+  const deviceTime = new Date().toISOString();
+  const memberCredential = await demoMemberCredential(memberId);
+  const location = {
+    longitude: DEMO_VENUE.longitude + 0.0002,
+    latitude: DEMO_VENUE.latitude + 0.0002,
+    accuracy: 12,
+  };
+  const eventPayloadHash = hash(
+    'offline-event',
+    pkg.id,
+    sequence,
+    priorHash,
+    eventKey,
+    actionCode,
+    deviceTime,
+    memberCredential,
+    location.longitude,
+    location.latitude,
+    location.accuracy,
+  );
+  return {
+    sequence,
+    priorHash,
+    eventKey,
+    deviceTime,
+    memberCredential,
+    signature: hash('offline-signature', pkg.packageToken, eventPayloadHash),
+    location,
+  };
+}
+
+/** 演示定位：内置 Mock 的签到点固定在别处，测试机不在现场时用签到点附近的坐标。 */
+export function useDemoLocation(): AppManagedOnsiteLocationDto | null {
+  const available = getSettings().source === 'mock';
+  const [location, setLocation] = useState<AppManagedOnsiteLocationDto | null>(null);
+
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    void import('@/mock/domain/punch').then(({ DEMO_VENUE }) => {
+      if (alive) {
+        setLocation({
+          longitude: DEMO_VENUE.longitude + 0.0002,
+          latitude: DEMO_VENUE.latitude + 0.0002,
+          accuracy: 12,
+        });
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [available]);
+
+  return location;
+}
+
+/** 给本场次还没签到的人生成一份示例 CSV。 */
+export function buildDemoImportCsv(participants: DemoParticipant[]): string {
+  const rows = participants
+    .filter((item) => item.state === 'not_checked_in')
+    .map(
+      (item) => `${item.participationIdentityId},check_in,${new Date().toISOString()},114.0581,22.5433,14`,
+    );
+  return ['participationIdentityId,actionCode,occurredAt,longitude,latitude,accuracy', ...rows].join('\n');
+}

@@ -1,0 +1,357 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { CalendarX2, Search, SlidersHorizontal, X } from 'lucide-react';
+import { fmtDateTimeShort } from '@/lib/format';
+import { useDebouncedValue } from '@/lib/hooks';
+import { asNumber, asText } from '@/lib/nullable';
+import {
+  ACTIVITY_TYPE,
+  ACTIVITY_TYPE_PARENT,
+  ACTIVITY_TYPE_PARENT_OF,
+  REGISTRATION_STATUS,
+  labelOf,
+  toneOf,
+} from '@/lib/labels';
+import { flattenPages } from '@/lib/query';
+import { cn } from '@/lib/cn';
+import {
+  Button,
+  Chip,
+  EmptyState,
+  ErrorState,
+  Field,
+  IconButton,
+  Input,
+  LoadMore,
+  PageHeader,
+  Radio,
+  Segmented,
+  Sheet,
+  Skeleton,
+  StatusBadge,
+} from '@/ui';
+import { useAvailableActivities, useDirectoryActivities, useMyActivities } from './api';
+import { ActivityCard } from './components/ActivityCard';
+
+type Tab = 'available' | 'mine' | 'all';
+
+interface ActivityListItem {
+  key: string;
+  id: string;
+  title: string;
+  activityTypeCode: string;
+  startAt: string;
+  endAt: string;
+  location: string;
+  registrationStatusCode?: string;
+  capacity: number | null;
+  deadline: string | null;
+}
+
+const TABS = [
+  { value: 'available', label: '可报名' },
+  { value: 'mine', label: '我的' },
+  { value: 'all', label: '全部' },
+] as const;
+
+const MINE_STATUSES = ['pass', 'pending', 'waitlisted', 'reject', 'cancelled'] as const;
+
+const TYPE_GROUPS = Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
+  parent,
+  label: labelOf(ACTIVITY_TYPE_PARENT, parent),
+  children: Object.entries(ACTIVITY_TYPE_PARENT_OF)
+    .filter(([, parentCode]) => parentCode === parent)
+    .map(([code]) => ({ code, label: labelOf(ACTIVITY_TYPE, code) })),
+}));
+
+function CardSkeleton() {
+  return (
+    <div className="space-y-2.5" aria-hidden>
+      {[0, 1, 2].map((index) => (
+        <div key={index} className="flex gap-3.5 rounded-card border border-hairline bg-surface p-3.5">
+          <Skeleton className="h-14 w-12 shrink-0" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-3 w-1/3" />
+            <Skeleton className="h-3 w-2/3" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function ActivitiesPage() {
+  const [params, setParams] = useSearchParams();
+  const tab = (TABS.find((item) => item.value === params.get('tab'))?.value ?? 'available') as Tab;
+  const q = params.get('q') ?? '';
+  const type = params.get('type') ?? '';
+  const date = params.get('date') ?? '';
+  const status = params.get('status') ?? '';
+  const [search, setSearch] = useState(q);
+  const debounced = useDebouncedValue(search, 300);
+  const [filterOpen, setFilterOpen] = useState(false);
+
+  const update = (patch: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(patch)) {
+      if (!value) next.delete(key);
+      else next.set(key, value);
+    }
+    setParams(next, { replace: true });
+  };
+
+  useEffect(() => {
+    if (debounced !== q) update({ q: debounced || undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debounced]);
+
+  const available = useAvailableActivities(tab === 'available');
+  const directory = useDirectoryActivities(
+    { q: q || undefined, type: type || undefined, date: date || undefined },
+    tab === 'all',
+  );
+  const mine = useMyActivities(status || undefined, tab === 'mine');
+  const active = tab === 'available' ? available : tab === 'mine' ? mine : directory;
+
+  // 三个接口的 DTO 不同，统一成卡片需要的形状。
+  const items = useMemo<ActivityListItem[]>(() => {
+    const keyword = q.trim().toLowerCase();
+    const matches = (item: { title: string; activityTypeCode: string }) =>
+      (tab === 'all' || !type || item.activityTypeCode === type) &&
+      (tab === 'all' || !keyword || item.title.toLowerCase().includes(keyword));
+    if (tab === 'mine') {
+      return flattenPages(mine.data?.pages)
+        .filter(matches)
+        .map((item) => ({
+          key: item.myRegistrationId,
+          id: item.activityId,
+          title: item.title,
+          activityTypeCode: item.activityTypeCode,
+          startAt: item.startAt,
+          endAt: item.endAt,
+          location: item.location,
+          registrationStatusCode: item.myRegistrationStatusCode,
+          capacity: null,
+          deadline: null,
+        }));
+    }
+    if (tab === 'available') {
+      // 「可报名」「我的」两个接口没有筛选参数：类型与关键词只在已加载的数据里筛。
+      return flattenPages(available.data?.pages)
+        .filter(matches)
+        .map((item) => ({
+          key: item.id,
+          id: item.id,
+          title: item.title,
+          activityTypeCode: item.activityTypeCode,
+          startAt: item.startAt,
+          endAt: item.endAt,
+          location: item.location,
+          capacity: asNumber(item.capacity),
+          deadline: asText(item.registrationDeadline),
+        }));
+    }
+    return flattenPages(directory.data?.pages).map((item) => ({
+      key: item.id,
+      id: item.id,
+      title: item.title,
+      activityTypeCode: item.activityTypeCode,
+      startAt: item.startAt,
+      endAt: item.endAt,
+      location: item.location,
+      capacity: null,
+      deadline: null,
+    }));
+  }, [tab, type, q, mine.data, available.data, directory.data]);
+
+  const filterCount = (type ? 1 : 0) + (date && tab === 'all' ? 1 : 0);
+  const emptyTitle =
+    tab === 'available' ? '暂时没有可报名的活动' : tab === 'mine' ? '还没有报名记录' : '没有符合条件的活动';
+  const emptyDescription =
+    q || type
+      ? '换个关键词或类型再试试。'
+      : tab === 'mine'
+        ? '去「可报名」看看有什么活动。'
+        : '有新活动发布后会出现在这里。';
+
+  return (
+    <div>
+      <PageHeader
+        title="活动"
+        actions={
+          <IconButton label="筛选" onClick={() => setFilterOpen(true)} className="relative">
+            <SlidersHorizontal size={20} />
+            {filterCount > 0 && (
+              <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-brand" />
+            )}
+          </IconButton>
+        }
+      />
+
+      <div className="space-y-3 px-4">
+        <Segmented
+          options={TABS}
+          value={tab}
+          onChange={(value) => update({ tab: value === 'available' ? undefined : value })}
+          ariaLabel="活动列表视图"
+        />
+
+        <div className="relative">
+          <Search
+            aria-hidden
+            size={17}
+            className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-3"
+          />
+          <Input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="搜索活动名称"
+            aria-label="搜索活动名称"
+            className="pr-10 pl-10"
+          />
+          {search && (
+            <IconButton
+              label="清除搜索"
+              size="sm"
+              onClick={() => setSearch('')}
+              className="absolute top-1/2 right-1.5 -translate-y-1/2"
+            >
+              <X size={16} />
+            </IconButton>
+          )}
+        </div>
+
+        {tab === 'mine' && (
+          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">
+            <Chip selected={!status} onClick={() => update({ status: undefined })}>
+              全部
+            </Chip>
+            {MINE_STATUSES.map((code) => (
+              <Chip key={code} selected={status === code} onClick={() => update({ status: code })}>
+                {labelOf(REGISTRATION_STATUS, code)}
+              </Chip>
+            ))}
+          </div>
+        )}
+
+        {type && (
+          <div className="flex items-center gap-2 text-sm text-ink-2">
+            <span>类型：{labelOf(ACTIVITY_TYPE, type)}</span>
+            <button
+              type="button"
+              onClick={() => update({ type: undefined })}
+              className="font-medium text-navy"
+            >
+              清除
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-3 px-4">
+        {active.isPending ? (
+          <CardSkeleton />
+        ) : active.isError ? (
+          <ErrorState error={active.error} onRetry={() => void active.refetch()} />
+        ) : items.length === 0 ? (
+          <EmptyState icon={<CalendarX2 size={22} />} title={emptyTitle} description={emptyDescription} />
+        ) : (
+          <div
+            className={cn(
+              'space-y-2.5 transition-opacity',
+              active.isFetching && !active.isFetchingNextPage && 'opacity-70',
+            )}
+          >
+            {items.map((item) => (
+              <ActivityCard
+                key={item.key}
+                id={item.id}
+                title={item.title}
+                activityTypeCode={item.activityTypeCode}
+                startAt={item.startAt}
+                endAt={item.endAt}
+                location={item.location}
+                status={
+                  item.registrationStatusCode ? (
+                    <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.registrationStatusCode)}>
+                      {labelOf(REGISTRATION_STATUS, item.registrationStatusCode)}
+                    </StatusBadge>
+                  ) : undefined
+                }
+                footer={
+                  tab === 'available' && (item.capacity || item.deadline) ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
+                      {item.capacity ? <span>名额 {item.capacity} 人</span> : null}
+                      {item.deadline ? <span>报名截止 {fmtDateTimeShort(item.deadline)}</span> : null}
+                    </div>
+                  ) : undefined
+                }
+              />
+            ))}
+            <LoadMore
+              loading={active.isFetchingNextPage}
+              hasMore={!!active.hasNextPage}
+              onClick={() => void active.fetchNextPage()}
+              endLabel={tab === 'all' ? '已显示全部活动' : '没有更多了'}
+            />
+          </div>
+        )}
+      </div>
+
+      <Sheet
+        open={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        title="筛选活动"
+        description={
+          tab === 'all' ? '「全部」列表由服务端筛选。' : '「可报名」「我的」列表在已加载的数据里筛选。'
+        }
+        footer={
+          <div className="flex gap-2">
+            <Button variant="secondary" block onClick={() => update({ type: undefined, date: undefined })}>
+              重置
+            </Button>
+            <Button variant="primary" block onClick={() => setFilterOpen(false)}>
+              完成
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-5">
+          <Field
+            label="日期"
+            hint={tab === 'all' ? '与该日有交集的活动（UTC 自然日）。' : '仅「全部」列表支持按日期筛选。'}
+          >
+            <Input
+              type="date"
+              value={date}
+              disabled={tab !== 'all'}
+              onChange={(event) => update({ date: event.target.value || undefined })}
+            />
+          </Field>
+
+          <div className="space-y-3">
+            <p className="text-sm font-medium text-ink">活动类型</p>
+            <Radio checked={!type} onChange={() => update({ type: undefined })} label="全部类型" />
+            {TYPE_GROUPS.map((group) => (
+              <div key={group.parent} className="space-y-2">
+                <p className="text-xs font-medium text-ink-3">{group.label}</p>
+                <div className="space-y-2.5">
+                  {group.children.map((child) => (
+                    <Radio
+                      key={child.code}
+                      checked={type === child.code}
+                      onChange={() => update({ type: child.code })}
+                      label={child.label}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Sheet>
+    </div>
+  );
+}

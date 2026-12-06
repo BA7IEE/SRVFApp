@@ -1,0 +1,254 @@
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQueries } from '@tanstack/react-query';
+import { Plus } from 'lucide-react';
+import { api } from '@/api/client';
+import type { AppManagedActivityDetailDto, AppManagedActivityListItemDto } from '@/api/generated/app/types';
+import { fmtRange } from '@/lib/format';
+import { useNow } from '@/lib/hooks';
+import { ACTIVITY_STATUS, CLOSURE_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { flattenPages } from '@/lib/query';
+import {
+  Button,
+  ButtonLink,
+  Card,
+  Chip,
+  EmptyState,
+  ErrorState,
+  HeroFigure,
+  LoadMore,
+  PageHeader,
+  Skeleton,
+  SkeletonList,
+  StatusBadge,
+  Tag,
+} from '@/ui';
+import { PhaseBadge } from '@/features/activities/components/ActivityCard';
+import { manageKeys, useArchivedManagedActivities, useControlPlane, useManagedActivities } from './api';
+
+const TABS = [
+  { value: 'all', label: '全部' },
+  { value: 'draft', label: '草稿' },
+  { value: 'review', label: '待审核' },
+  { value: 'published', label: '已发布' },
+  { value: 'ended', label: '已结束' },
+  { value: 'cancelled', label: '已取消' },
+  { value: 'archived', label: '已归档' },
+] as const;
+
+type Tab = (typeof TABS)[number]['value'];
+
+const RELATIONSHIP: Record<AppManagedActivityListItemDto['relationship'], string> = {
+  initiator: '发起人',
+  owner: '负责人',
+  collaborator: '协办',
+};
+
+/**
+ * 「已结束」按阶段判断：活动结束后在结算闭环前仍是 published，闭环并完结后才是 completed；
+ * 提前终止的活动同样算已结束。已取消的活动归「已取消」。
+ */
+function inTab(
+  tab: Tab,
+  item: AppManagedActivityListItemDto,
+  closureStatus: string | undefined,
+  now: Date,
+): boolean {
+  const ended = Date.parse(item.endAt) < now.getTime();
+  switch (tab) {
+    case 'all':
+    case 'archived':
+      return true;
+    case 'draft':
+      return item.statusCode === 'draft' && closureStatus !== 'publish-review-pending';
+    case 'review':
+      return item.statusCode === 'draft' && closureStatus === 'publish-review-pending';
+    case 'published':
+      return item.statusCode === 'published' && !ended;
+    case 'ended':
+      return ended && ['published', 'completed', 'terminated'].includes(item.statusCode);
+    case 'cancelled':
+      return item.statusCode === 'cancelled';
+  }
+}
+
+function ManagedActivityCard({
+  item,
+  detail,
+}: {
+  item: AppManagedActivityListItemDto;
+  detail: AppManagedActivityDetailDto | undefined;
+}) {
+  const closureStatus = detail?.closure.status;
+  const waitlisted = detail?.counts.waitlistedRegistrations ?? 0;
+  return (
+    <Link
+      to={`/manage/activities/${item.activityId}`}
+      className="block rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="line-clamp-2 text-base font-medium leading-snug text-ink">{item.title}</h3>
+        <StatusBadge tone={toneOf(ACTIVITY_STATUS, item.statusCode)}>
+          {labelOf(ACTIVITY_STATUS, item.statusCode)}
+        </StatusBadge>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
+        {closureStatus ? (
+          <StatusBadge tone={toneOf(CLOSURE_STATUS, closureStatus)}>
+            {labelOf(CLOSURE_STATUS, closureStatus)}
+          </StatusBadge>
+        ) : (
+          <Skeleton className="h-5 w-20" />
+        )}
+        <Tag>{RELATIONSHIP[item.relationship]}</Tag>
+      </div>
+      <p className="mt-2 text-sm text-ink-2 tabular">{fmtRange(item.startAt, item.endAt)}</p>
+      <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline pt-2.5">
+        <span className="min-w-0 truncate text-sm text-ink-2">{item.nextAction ?? '暂无待办'}</span>
+        <span className="shrink-0 text-sm text-ink-2">
+          待审报名 <strong className="font-semibold text-ink tabular">{item.pendingRegistrations}</strong>
+          {waitlisted > 0 && (
+            <>
+              {' · '}候补 <strong className="font-semibold text-ink tabular">{waitlisted}</strong>
+            </>
+          )}
+        </span>
+      </div>
+      {item.staleDraft && <p className="mt-2 text-sm text-warn-ink">长期未处理的草稿，可以在详情页归档</p>}
+    </Link>
+  );
+}
+
+export default function ManageHomePage() {
+  const [tab, setTab] = useState<Tab>('all');
+  const now = useNow(60_000);
+  const controlPlane = useControlPlane();
+  const active = useManagedActivities();
+  const archived = useArchivedManagedActivities(tab === 'archived');
+  const source = tab === 'archived' ? archived : active;
+  const items = useMemo(() => flattenPages(source.data?.pages), [source.data]);
+
+  // 列表项不带责任闭环状态与候补数：按活动读详情，同一活动在详情页复用同一份缓存。
+  const details = useQueries({
+    queries: items.map((item) => ({
+      queryKey: manageKeys.detail(item.activityId),
+      queryFn: async () => (await api.app.AppManagedActivitiesControllerDetail(item.activityId)).data,
+    })),
+  });
+  const detailById = useMemo(() => {
+    const map = new Map<string, AppManagedActivityDetailDto>();
+    items.forEach((item, index) => {
+      const detail = details[index]?.data;
+      if (detail) map.set(item.activityId, detail);
+    });
+    return map;
+  }, [items, details]);
+
+  const filtered = items.filter((item) =>
+    inTab(tab, item, detailById.get(item.activityId)?.closure.status, now),
+  );
+  const closurePending = (tab === 'draft' || tab === 'review') && details.some((detail) => detail.isPending);
+  const creationAvailability = controlPlane.data?.creationAvailability;
+  const tabLabel = TABS.find((entry) => entry.value === tab)?.label ?? '';
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="活动管理"
+        subtitle="我发起、负责或协办的活动"
+        actions={
+          creationAvailability === 'unavailable' ? (
+            <Button size="sm" disabled icon={<Plus size={16} />}>
+              新建活动
+            </Button>
+          ) : (
+            <ButtonLink to="/manage/activities/new" size="sm" icon={<Plus size={16} />}>
+              新建活动
+            </ButtonLink>
+          )
+        }
+      />
+
+      {controlPlane.data && creationAvailability !== 'enabled' && (
+        <div
+          role="status"
+          className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
+        >
+          {creationAvailability === 'unavailable'
+            ? '活动新建暂未开放：当前部署的新建控制面已关闭，已有活动仍可正常管理。'
+            : '活动新建处于试点状态：只有试点范围内的组织可以新建，遇到「暂未开放」提示请联系管理员。'}
+        </div>
+      )}
+
+      {source.isPending ? (
+        <div className="space-y-4 px-4">
+          <Card>
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="mt-2 h-12 w-24" />
+          </Card>
+          <SkeletonList rows={4} />
+        </div>
+      ) : source.isError ? (
+        <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
+      ) : items.length === 0 ? (
+        <EmptyState title="还没有管理的活动" description="创建第一个活动，或等负责人把你加为协办。" />
+      ) : (
+        <>
+          {tab === 'all' && (
+            <div className="px-4">
+              <Card>
+                <HeroFigure
+                  label="我管理的活动"
+                  value={active.data?.pages[0]?.total ?? items.length}
+                  unit="场"
+                  caption="按最近更新排序；已归档的活动在「已归档」里。"
+                />
+              </Card>
+            </div>
+          )}
+
+          <div className="no-scrollbar flex gap-2 overflow-x-auto px-4" role="group" aria-label="按状态筛选">
+            {TABS.map((entry) => (
+              <Chip key={entry.value} selected={entry.value === tab} onClick={() => setTab(entry.value)}>
+                {entry.label}
+              </Chip>
+            ))}
+          </div>
+
+          {closurePending ? (
+            <div className="px-4">
+              <SkeletonList rows={2} />
+            </div>
+          ) : filtered.length === 0 ? (
+            source.hasNextPage ? (
+              <p className="px-4 text-sm text-ink-2">已加载的活动里没有{tabLabel}的，继续加载更多看看。</p>
+            ) : (
+              <EmptyState title={`没有${tabLabel}的活动`} description="换一个筛选看看。" className="py-8" />
+            )
+          ) : (
+            <div className="space-y-2.5 px-4">
+              {filtered.map((item) => (
+                <ManagedActivityCard
+                  key={item.activityId}
+                  item={item}
+                  detail={detailById.get(item.activityId)}
+                />
+              ))}
+            </div>
+          )}
+
+          {(source.hasNextPage || source.isFetchingNextPage) && (
+            <div className="px-4">
+              <LoadMore
+                loading={source.isFetchingNextPage}
+                hasMore={source.hasNextPage}
+                onClick={() => void source.fetchNextPage()}
+              />
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,1107 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { dispatch, getDb, resetDb } from '@/mock/engine';
+import { DEMO_PASSWORD } from '@/mock/handlers/auth';
+import type { MockOutcomeState, MockSettlementState } from '@/mock/types';
+
+const BASE = '/api/app/v1/my/managed-activities';
+
+const call = (
+  method: string,
+  path: string,
+  body?: Record<string, unknown>,
+  query?: Record<string, unknown>,
+) => dispatch({ method, path, body, query });
+
+const login = (username: string) => call('POST', '/api/auth/v1/login', { username, password: DEMO_PASSWORD });
+
+async function expectCode(promise: Promise<unknown>, code: number): Promise<void> {
+  await expect(promise).rejects.toMatchObject({ code });
+}
+
+interface ListPage {
+  items: {
+    activityId: string;
+    statusCode: string;
+    relationship: string;
+    pendingRegistrations: number;
+    staleDraft: boolean;
+    nextAction: string | null;
+  }[];
+  total: number;
+}
+
+interface Detail {
+  activity: {
+    id: string;
+    title: string;
+    statusCode: string;
+    organizationId: string;
+    capacity: number | null;
+    description: string | null;
+    coverImageUrl: string | null;
+    galleryImageUrls: string[];
+    workflowRevision: number;
+  };
+  initiator?: { id: string };
+  owner?: { id: string };
+  myResponsibility?: {
+    responsibilityType: string;
+    canManageRegistrations: boolean;
+    canManageAttendance: boolean;
+  };
+  publishReview: {
+    latestRequestId: string | null;
+    requestType: string | null;
+    status: string | null;
+    canDirectPublish: boolean;
+  };
+  counts: { pendingRegistrations: number; waitlistedRegistrations: number };
+  closure: { status: string; nextAction: string | null };
+}
+
+interface CreationResult {
+  activity: { activityId: string; createdStatusCode: string };
+  mode: string;
+  replayed: boolean;
+  followUpItems: { itemCode: string; statusCode: string }[];
+}
+
+const shift = (iso: string, minutes: number) => new Date(Date.parse(iso) + minutes * 60_000).toISOString();
+
+const professionalBody = (operationKey: string) => {
+  const startAt = shift(new Date().toISOString(), 24 * 60);
+  const endAt = shift(startAt, 6 * 60);
+  return {
+    operationKey,
+    title: '城市搜救队绳索训练',
+    organizationId: 'org-city',
+    activityTypeCode: 'team_training',
+    allocationModeCode: 'qualification_rank',
+    startAt,
+    endAt,
+    location: '龙岗训练基地',
+    description: '绳索系统搭建与上升下降练习。',
+    capacity: 12,
+    isPublicRegistration: true,
+    requiresInsurance: true,
+    sessions: [
+      {
+        session: {
+          code: 'S1',
+          name: '上午场',
+          startAt,
+          endAt: shift(endAt, -60),
+          locationText: '龙岗训练基地 A 区',
+          capacity: 12,
+          checkInOpenAt: shift(startAt, -30),
+          checkInCloseAt: shift(startAt, 30),
+          checkOutOpenAt: shift(endAt, -90),
+          checkOutCloseAt: shift(endAt, -30),
+          locationRequired: true,
+          radiusMeters: 150,
+        },
+        positions: [
+          { code: 'member', name: '参训队员', attendanceRoleCode: 'member', capacity: 10 },
+          { code: 'coach', name: '教练', attendanceRoleCode: 'coach', capacity: 2 },
+        ],
+      },
+    ],
+    metricSelection: {
+      metricRequirementCode: 'required',
+      metricSetPointer: {
+        id: 'ms-02',
+        code: 'training_outcome',
+        version: 1,
+        schemaVersion: 1,
+        definitionHash: getDb().catalog.metricSets[1].definitionHash,
+      },
+    },
+  };
+};
+
+function seedClosure(activityId: string, closedAt: string): void {
+  const state: MockSettlementState = {
+    run: {
+      id: `run-${activityId}`,
+      statusCode: 'closed',
+      currentDraftVersion: null,
+      currentSubmittedVersion: null,
+      currentPostedVersion: 1,
+      currentClosureRevision: 1,
+    },
+    seals: [],
+    versions: [],
+    items: {},
+    closure: {
+      id: `clo-${activityId}`,
+      revision: 1,
+      statusCode: 'active',
+      settlementVersionId: 'sv-1',
+      postingBatchId: 'pb-1',
+      closedAt,
+      archiveWaitingUntil: shift(closedAt, 30 * 24 * 60),
+    },
+    gaps: [],
+  };
+  getDb().settlement[activityId] = state;
+}
+
+beforeEach(() => {
+  resetDb();
+});
+
+describe('列表与权限', () => {
+  it('负责人看到自己管理的活动；默认不含归档，按状态筛选', async () => {
+    await login('chenlan');
+    const all = (await call('GET', BASE, undefined, { pageSize: 100 })).data as ListPage;
+    const ids = all.items.map((item) => item.activityId);
+    expect(ids).toContain('act-01');
+    expect(ids).toContain('act-14');
+    expect(ids).not.toContain('act-12'); // 已归档
+    expect(ids).not.toContain('act-13'); // 林海负责
+
+    const byId = new Map(all.items.map((item) => [item.activityId, item]));
+    expect(byId.get('act-01')?.relationship).toBe('owner');
+    expect(byId.get('act-02')?.pendingRegistrations).toBe(4);
+    expect(byId.get('act-07')?.staleDraft).toBe(false);
+    expect(byId.get('act-08')?.nextAction).toBe('等待发布审核');
+
+    const drafts = (await call('GET', BASE, undefined, { statusCode: 'draft', pageSize: 100 }))
+      .data as ListPage;
+    expect(drafts.items.map((item) => item.activityId).sort()).toEqual(['act-07', 'act-08', 'act-09']);
+    const archived = (await call('GET', BASE, undefined, { statusCode: 'archived' })).data as ListPage;
+    expect(archived.items.map((item) => item.activityId)).toEqual(['act-12']);
+    const withArchived = (await call('GET', BASE, undefined, { includeArchived: true, pageSize: 100 }))
+      .data as ListPage;
+    expect(withArchived.items.map((item) => item.activityId)).toContain('act-12');
+  });
+
+  it('协办人看得到活动，但改不了活动本身；非管理者与未登录被拒', async () => {
+    await login('linhai');
+    const list = (await call('GET', BASE, undefined, { pageSize: 100 })).data as ListPage;
+    const ids = list.items.map((item) => item.activityId);
+    expect(ids).toContain('act-02');
+    expect(ids).toContain('act-05');
+    expect(ids).not.toContain('act-06'); // 只是到场者
+
+    const detail = (await call('GET', `${BASE}/act-02`)).data as Detail;
+    expect(detail.myResponsibility).toMatchObject({
+      responsibilityType: 'collaborator',
+      canManageRegistrations: true,
+      canManageAttendance: false,
+    });
+    expect(detail.owner?.id).toBe('m-01');
+    await expectCode(call('PATCH', `${BASE}/act-02`, { description: '协办人不能改' }), 30100);
+    await expectCode(call('GET', `${BASE}/act-01`), 30100);
+    await expectCode(call('GET', `${BASE}/act-99`), 20001);
+  });
+
+  it('未登录访问管理端一律 40100', async () => {
+    resetDb();
+    await expectCode(call('GET', BASE), 40100);
+    await expectCode(call('GET', `${BASE}/act-01`), 40100);
+    await expectCode(
+      call('POST', `${BASE}/act-07/cancel`, {
+        reason: 'x',
+        strongConfirmed: true,
+        operationKey: 'op-anon-0001',
+      }),
+      40100,
+    );
+  });
+
+  it('志愿者看不到任何管理活动，也不能发起', async () => {
+    await login('zhoumo');
+    const list = (await call('GET', BASE)).data as ListPage;
+    expect(list.total).toBe(0);
+    await expectCode(call('GET', `${BASE}/organization-options`), 20019);
+    await expectCode(
+      call('POST', BASE, {
+        title: 'x',
+        activityTypeCode: 'team_training',
+        allocationModeCode: 'first_come',
+        organizationId: 'org-volunteer',
+        startAt: shift(new Date().toISOString(), 60),
+        endAt: shift(new Date().toISOString(), 120),
+        location: 'x',
+      }),
+      20019,
+    );
+  });
+});
+
+describe('创建', () => {
+  const startAt = shift(new Date().toISOString(), 24 * 60);
+  const endAt = shift(startAt, 8 * 60);
+
+  it('快速创建生成草稿，发起人是本人', async () => {
+    await login('chenlan');
+    const created = (
+      await call('POST', BASE, {
+        title: '城市队夜间体能训练',
+        activityTypeCode: 'team_training',
+        allocationModeCode: 'first_come',
+        organizationId: 'org-city',
+        startAt,
+        endAt,
+        location: '笔架山公园',
+        capacity: 20,
+        registrationDeadline: shift(endAt, -60),
+      })
+    ).data as Detail;
+    expect(created.activity.statusCode).toBe('draft');
+    expect(created.initiator?.id).toBe('m-01');
+    expect(created.owner).toBeUndefined();
+    expect(created.closure).toMatchObject({ status: 'draft', nextAction: '提交发布审核' });
+    expect(created.publishReview.canDirectPublish).toBe(false);
+
+    const list = (await call('GET', BASE, undefined, { pageSize: 100 })).data as ListPage;
+    expect(list.items[0].activityId).toBe(created.activity.id);
+  });
+
+  it('快速创建校验：时间、截止、组织、类型', async () => {
+    await login('chenlan');
+    const base = {
+      title: 'x',
+      activityTypeCode: 'team_training',
+      allocationModeCode: 'first_come',
+      organizationId: 'org-city',
+      startAt,
+      endAt,
+      location: '地点',
+    };
+    await expectCode(call('POST', BASE, { ...base, startAt: endAt, endAt: startAt }), 20015);
+    await expectCode(call('POST', BASE, { ...base, registrationDeadline: shift(endAt, 30) }), 20016);
+    await expectCode(call('POST', BASE, { ...base, organizationId: 'org-hq' }), 20011);
+    await expectCode(call('POST', BASE, { ...base, organizationId: 'org-water' }), 20020);
+    await expectCode(call('POST', BASE, { ...base, organizationId: 'org-none' }), 11001);
+    await expectCode(call('POST', BASE, { ...base, activityTypeCode: 'not_a_type' }), 20012);
+    await expectCode(call('POST', BASE, { ...base, genderRequirementCode: 'x' }), 20013);
+    await expectCode(call('POST', BASE, { ...base, capacity: 0 }), 20014);
+    await expectCode(call('POST', BASE, { ...base, title: '  ' }), 40000);
+  });
+
+  it('专业创建原子写入场次、岗位与指标选择；同键重放、换内容冲突', async () => {
+    await login('chenlan');
+    const body = professionalBody('op-professional-0001');
+    const first = (await call('POST', `${BASE}/professional`, body)).data as CreationResult;
+    expect(first).toMatchObject({ mode: 'professional', replayed: false });
+    expect(first.followUpItems).toEqual([]);
+    const activityId = first.activity.activityId;
+    expect(getDb().sessions.filter((session) => session.activityId === activityId)).toHaveLength(1);
+    expect(getDb().positions.filter((position) => position.activityId === activityId)).toHaveLength(2);
+    expect(getDb().outcomes[activityId]).toMatchObject({
+      metricRequirementCode: 'required',
+      metricSetVersionId: 'ms-02',
+      confirmedRevisionId: null,
+    });
+    expect(getDb().activities.find((activity) => activity.id === activityId)).toMatchObject({
+      statusCode: 'draft',
+      origin: 'professional',
+      ownerMemberId: null,
+    });
+
+    const replay = (await call('POST', `${BASE}/professional`, body)).data as CreationResult;
+    expect(replay).toMatchObject({ replayed: true, activity: { activityId } });
+    expect(getDb().activities.filter((activity) => activity.title === body.title)).toHaveLength(1);
+
+    await expectCode(call('POST', `${BASE}/professional`, { ...body, title: '换了标题' }), 40000);
+
+    const detail = (await call('GET', `${BASE}/${activityId}`)).data as Detail;
+    expect(detail.activity.capacity).toBe(12);
+  });
+
+  it('专业创建校验：场次编码重复、时间越界、指标集不存在', async () => {
+    await login('chenlan');
+    const body = professionalBody('op-professional-0002');
+    const duplicated = {
+      ...body,
+      sessions: [
+        body.sessions[0],
+        { ...body.sessions[0], session: { ...body.sessions[0].session, name: '下午场' } },
+      ],
+    };
+    await expectCode(call('POST', `${BASE}/professional`, duplicated), 20131);
+    const outOfRange = {
+      ...body,
+      sessions: [
+        { ...body.sessions[0], session: { ...body.sessions[0].session, endAt: shift(body.endAt, 60) } },
+      ],
+    };
+    await expectCode(call('POST', `${BASE}/professional`, outOfRange), 20134);
+    const badWindow = {
+      ...body,
+      sessions: [
+        {
+          ...body.sessions[0],
+          session: { ...body.sessions[0].session, checkInOpenAt: body.sessions[0].session.checkInCloseAt },
+        },
+      ],
+    };
+    await expectCode(call('POST', `${BASE}/professional`, badWindow), 20135);
+    await expectCode(
+      call('POST', `${BASE}/professional`, {
+        ...body,
+        metricSelection: { metricRequirementCode: 'required', metricSetPointer: { id: 'ms-none' } },
+      }),
+      20167,
+    );
+    await expectCode(call('POST', `${BASE}/professional`, { ...body, operationKey: 'short' }), 40000);
+  });
+
+  it('从模板创建物化模板场次；同键换内容 20162，未知模板 20161', async () => {
+    await login('chenlan');
+    const body = {
+      operationKey: 'op-template-0001',
+      title: '梧桐山轮值（12 月）',
+      organizationId: 'org-city',
+      startAt,
+      endAt,
+      location: '梧桐山北门',
+      templateVersionId: 'tv-duty-v3',
+      defaultPlaceVisibilityCode: 'public',
+      confirmedCapacity: 12,
+    };
+    const first = (await call('POST', `${BASE}/from-template`, body)).data as CreationResult;
+    expect(first).toMatchObject({ mode: 'quick', replayed: false });
+    const activity = getDb().activities.find((candidate) => candidate.id === first.activity.activityId);
+    expect(activity).toMatchObject({
+      statusCode: 'draft',
+      origin: 'quick',
+      templateVersionId: 'tv-duty-v3',
+      activityTypeCode: 'wutongshan_duty',
+      capacity: 12,
+    });
+    expect(getDb().sessions.filter((session) => session.activityId === activity?.id)).toHaveLength(1);
+
+    expect((await call('POST', `${BASE}/from-template`, body)).data).toMatchObject({ replayed: true });
+    await expectCode(call('POST', `${BASE}/from-template`, { ...body, location: '别处' }), 20162);
+    await expectCode(
+      call('POST', `${BASE}/from-template`, {
+        ...body,
+        operationKey: 'op-template-0002',
+        templateVersionId: 'tv-none',
+      }),
+      20161,
+    );
+  });
+
+  it('应急创建冻结呼叫受众并返回补齐事项；不能直接走正式发布', async () => {
+    await login('chenlan');
+    const before = getDb().notifications.length;
+    const body = {
+      operationKey: 'op-emergency-0001',
+      title: '暴雨山体滑坡搜救',
+      organizationId: 'org-city',
+      startAt,
+      endAt,
+      location: '梧桐山北坡（粗略）',
+      initiatorMemberId: 'm-01',
+      activityTypeCode: 'rescue_mission',
+      allocationModeCode: 'first_come',
+      organizationIds: ['org-city'],
+    };
+    const result = (await call('POST', `${BASE}/emergency`, body)).data as CreationResult;
+    expect(result.mode).toBe('emergency');
+    expect(result.followUpItems.find((item) => item.itemCode === 'session')?.statusCode).toBe('pending');
+    expect(result.followUpItems.find((item) => item.itemCode === 'equipment')?.statusCode).toBe(
+      'unrepresentable',
+    );
+    const activityId = result.activity.activityId;
+    expect(getDb().notifications.length).toBeGreaterThan(before);
+    const calls = getDb().notifications.filter(
+      (notification) => notification.title === '紧急呼叫：暴雨山体滑坡搜救',
+    );
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.some((notification) => notification.targetMemberId === 'm-05')).toBe(true);
+    expect(calls.some((notification) => notification.targetMemberId === 'm-01')).toBe(false);
+    expect(calls.some((notification) => notification.targetMemberId === 'm-02')).toBe(false); // 山地队，不在呼叫范围
+
+    await expectCode(
+      call('POST', `${BASE}/${activityId}/publish-reviews`, {
+        operationKey: 'op-emergency-publish',
+        confirmation: true,
+      }),
+      20030,
+    );
+    await expectCode(
+      call('POST', `${BASE}/emergency`, { ...body, operationKey: 'op-emergency-0002', memberIds: ['m-05'] }),
+      40000,
+    );
+    await expectCode(
+      call('POST', `${BASE}/emergency`, {
+        ...body,
+        operationKey: 'op-emergency-0003',
+        organizationIds: ['org-water'],
+      }),
+      30100,
+    );
+  });
+
+  it('控制面关闭时新建命令 20163，状态接口如实返回', async () => {
+    await login('chenlan');
+    getDb().controlPlane = { mode: 'off', creationAvailability: 'unavailable' };
+    expect((await call('GET', `${BASE}/control-plane/status`)).data).toEqual({
+      mode: 'off',
+      creationAvailability: 'unavailable',
+    });
+    await expectCode(call('POST', `${BASE}/professional`, professionalBody('op-professional-0003')), 20163);
+    await expectCode(
+      call('POST', `${BASE}/from-template`, {
+        operationKey: 'op-template-0003',
+        title: 'x',
+        organizationId: 'org-city',
+        startAt,
+        endAt,
+        location: 'x',
+        templateVersionId: 'tv-duty-v3',
+        defaultPlaceVisibilityCode: 'public',
+      }),
+      20163,
+    );
+  });
+
+  it('选项接口按发起资格过滤', async () => {
+    await login('chenlan');
+    const organizations = (await call('GET', `${BASE}/organization-options`)).data as {
+      organizationId: string;
+      membershipType?: string;
+    }[];
+    expect(organizations.map((item) => item.organizationId).sort()).toEqual(['org-city', 'org-training']);
+    expect(organizations.find((item) => item.organizationId === 'org-city')?.membershipType).toBe('PRIMARY');
+
+    const templates = (
+      await call('GET', `${BASE}/template-version-options`, undefined, { organizationId: 'org-city' })
+    ).data as { items: { id: string }[]; total: number };
+    expect(templates.total).toBeGreaterThanOrEqual(5);
+    expect(templates.items.map((item) => item.id)).toContain('tv-rescue-v2');
+    await expectCode(
+      call('GET', `${BASE}/template-version-options`, undefined, { organizationId: 'org-water' }),
+      20020,
+    );
+
+    const timePolicies = (
+      await call('GET', `${BASE}/time-policy-options`, undefined, {
+        organizationId: 'org-city',
+        plannedFrom: startAt,
+        plannedUntil: endAt,
+      })
+    ).data as { items: { versionId: string }[] };
+    expect(timePolicies.items.map((item) => item.versionId)).toContain('tp-rescue-v1');
+    const metricSets = (
+      await call('GET', `${BASE}/metric-set-options`, undefined, { organizationId: 'org-city' })
+    ).data as { items: { id: string }[] };
+    expect(metricSets.items.map((item) => item.id)).toContain('ms-rescue');
+    const contributionPolicies = (
+      await call('GET', `${BASE}/contribution-policy-options`, undefined, {
+        organizationId: 'org-city',
+        plannedFrom: startAt,
+        plannedUntil: endAt,
+      })
+    ).data as { items: { versionId: string }[] };
+    expect(contributionPolicies.items.map((item) => item.versionId)).toContain('cp-training-v1');
+  });
+});
+
+describe('更新、删除与克隆', () => {
+  it('草稿可直改；已发布只放行展示字段；待审核与终态拒绝', async () => {
+    await login('chenlan');
+    const draft = (await call('PATCH', `${BASE}/act-07`, { title: '12 月水域救援演练（改）', capacity: 24 }))
+      .data as Detail;
+    expect(draft.activity).toMatchObject({
+      title: '12 月水域救援演练（改）',
+      capacity: 24,
+      workflowRevision: 2,
+    });
+
+    const published = (await call('PATCH', `${BASE}/act-02`, { description: '补充：集合时间提前 15 分钟。' }))
+      .data as Detail;
+    expect(published.activity.description).toContain('提前 15 分钟');
+    await expectCode(call('PATCH', `${BASE}/act-02`, { title: '改标题' }), 20037);
+    await expectCode(call('PATCH', `${BASE}/act-08`, { title: '审核中不能改' }), 20032);
+    // 活动结束但尚未完结（仍是 published）：展示字段可直改；已完结 / 已取消一律拒改。
+    expect(
+      ((await call('PATCH', `${BASE}/act-04`, { description: '补充：下午实操改在 B 区。' })).data as Detail)
+        .activity.description,
+    ).toContain('B 区');
+    await expectCode(call('PATCH', `${BASE}/act-10`, { description: '已取消' }), 20030);
+    await expectCode(call('PATCH', `${BASE}/act-12`, { description: '已归档' }), 20030);
+    await expectCode(
+      call('PATCH', `${BASE}/act-07`, {
+        startAt: '2026-12-30T10:00:00.000Z',
+        endAt: '2026-12-30T09:00:00.000Z',
+      }),
+      20015,
+    );
+    await expectCode(call('PATCH', `${BASE}/act-07`, {}), 40000);
+  });
+
+  it('只允许删除没有任何记录的草稿', async () => {
+    await login('chenlan');
+    const deleted = (await call('DELETE', `${BASE}/act-07`)).data as Detail['activity'];
+    expect(deleted).toMatchObject({
+      id: 'act-07',
+      statusCode: 'draft',
+      coverImageUrl: null,
+      galleryImageUrls: [],
+    });
+    await expectCode(call('GET', `${BASE}/act-07`), 20001);
+    await expectCode(call('DELETE', `${BASE}/act-09`), 20030); // 有审核记录
+    await expectCode(call('DELETE', `${BASE}/act-02`), 20037); // 已发布
+    await expectCode(call('DELETE', `${BASE}/act-10`), 20030); // 已取消
+  });
+
+  it('克隆只复制配置，生成新草稿', async () => {
+    await login('chenlan');
+    const result = (
+      await call('POST', `${BASE}/act-02/clone`, {
+        title: '2027 深圳马拉松赛事保障',
+        organizationId: 'org-city',
+      })
+    ).data as { activityId: string };
+    const clone = getDb().activities.find((activity) => activity.id === result.activityId);
+    expect(clone).toMatchObject({
+      title: '2027 深圳马拉松赛事保障',
+      organizationId: 'org-city',
+      statusCode: 'draft',
+      initiatorMemberId: 'm-01',
+      ownerMemberId: null,
+      publishReview: null,
+      coverImageUrl: null,
+    });
+    expect(getDb().sessions.filter((session) => session.activityId === result.activityId)).toHaveLength(2);
+    expect(getDb().positions.filter((position) => position.activityId === result.activityId)).toHaveLength(7);
+    expect(getDb().registrationForms[result.activityId]?.fields).toHaveLength(6);
+    expect(getDb().qualificationRules[result.activityId]?.[0].rules).toHaveLength(3);
+
+    // 克隆件的发起人是操作者本人：必须对目标组织有发起资格。
+    await expectCode(call('POST', `${BASE}/act-01/clone`, {}), 20020);
+    await expectCode(call('POST', `${BASE}/act-02/clone`, {}), 20020);
+  });
+});
+
+describe('生命周期', () => {
+  it('提交初次发布审核：生成 pending、闭环状态同步、同键重放', async () => {
+    await login('chenlan');
+    const body = { operationKey: 'op-publish-0001', confirmation: true };
+    const review = (await call('POST', `${BASE}/act-07/publish-reviews`, body)).data as {
+      id: string;
+      requestType: string;
+      status: string;
+      submittedByUserId: string;
+    };
+    expect(review).toMatchObject({ requestType: 'initial', status: 'pending', submittedByUserId: 'u-01' });
+    const detail = (await call('GET', `${BASE}/act-07`)).data as Detail;
+    expect(detail.closure).toMatchObject({ status: 'publish-review-pending', nextAction: '等待发布审核' });
+    expect(detail.publishReview).toMatchObject({
+      latestRequestId: review.id,
+      status: 'pending',
+      canDirectPublish: false,
+    });
+
+    expect((await call('POST', `${BASE}/act-07/publish-reviews`, body)).data).toMatchObject({
+      id: review.id,
+    });
+    await expectCode(
+      call('POST', `${BASE}/act-07/publish-reviews`, {
+        operationKey: 'op-publish-0001',
+        confirmation: false,
+      }),
+      40000,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-07/publish-reviews`, { operationKey: 'op-publish-0002', confirmation: true }),
+      20032,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-07/publish-reviews`, {
+        operationKey: 'op-publish-0001',
+        confirmation: true,
+        extra: 1,
+      }),
+      20143,
+    );
+    await expectCode(call('POST', `${BASE}/act-02/publish-reviews`, body), 20143); // 同键换活动
+    await expectCode(
+      call('POST', `${BASE}/act-02/publish-reviews`, { operationKey: 'op-publish-0004', confirmation: true }),
+      20030,
+    ); // 已发布
+    await expectCode(
+      call('POST', `${BASE}/act-08/publish-reviews`, { operationKey: 'op-publish-0003', confirmation: true }),
+      20032,
+    );
+  });
+
+  it('只有发起人能提交或撤回；直接发布只是发起审核', async () => {
+    await login('chenlan');
+    await expectCode(call('POST', `${BASE}/act-01/direct-publish`), 30100); // 负责人但不是发起人
+    await expectCode(call('POST', `${BASE}/act-08/direct-publish`), 20032);
+
+    const detail = (await call('POST', `${BASE}/act-07/direct-publish`)).data as Detail;
+    expect(detail.activity.statusCode).toBe('draft');
+    expect(detail.publishReview.status).toBe('pending');
+
+    const withdrawn = (await call('POST', `${BASE}/act-07/withdraw-publish-review`)).data as {
+      status: string;
+    };
+    expect(withdrawn.status).toBe('withdrawn');
+    expect(((await call('GET', `${BASE}/act-07`)).data as Detail).closure).toMatchObject({
+      status: 'draft',
+      nextAction: '提交发布审核',
+    });
+    await expectCode(call('POST', `${BASE}/act-07/reviews/withdraw`), 20004);
+  });
+
+  it('变更审核：负责人提交提案，批准前不改活动', async () => {
+    await login('chenlan');
+    const body = {
+      operationKey: 'op-change-0001',
+      confirmation: true,
+      activityPatch: { title: '2026 深圳马拉松赛事保障（改）' },
+      sessions: { create: [], update: [], cancel: [] },
+      positions: { create: [], update: [], cancel: [] },
+    };
+    const review = (await call('POST', `${BASE}/act-02/change-reviews`, body)).data as {
+      requestType: string;
+      status: string;
+      requestVersion: number;
+    };
+    expect(review).toMatchObject({ requestType: 'change', status: 'pending', requestVersion: 1 });
+    const detail = (await call('GET', `${BASE}/act-02`)).data as Detail;
+    expect(detail.activity.title).toBe('2026 深圳马拉松赛事保障');
+    expect(detail.publishReview).toMatchObject({ requestType: 'change', status: 'pending' });
+
+    await expectCode(
+      call('POST', `${BASE}/act-02/change-reviews`, { ...body, operationKey: 'op-change-0002' }),
+      20032,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-02/change-reviews`, {
+        ...body,
+        operationKey: 'op-change-0003',
+        activityPatch: { organizationId: 'org-city' },
+      }),
+      20032,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-07/change-reviews`, { ...body, operationKey: 'op-change-0004' }),
+      20030,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-14/change-reviews`, {
+        ...body,
+        operationKey: 'op-change-0005',
+        activityPatch: { organizationId: 'org-training' },
+      }),
+      20022,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-14/change-reviews`, {
+        ...body,
+        operationKey: 'op-change-0006',
+        confirmation: false,
+      }),
+      40000,
+    );
+
+    const legacy = (
+      await call('POST', `${BASE}/act-14/submit-change-review`, { activity: { description: '改说明' } })
+    ).data as { requestType: string };
+    expect(legacy.requestType).toBe('change');
+  });
+
+  it('取消：首场开始前、需强确认与原因；同键重放，换内容 20142', async () => {
+    await login('chenlan');
+    const body = { reason: '场地临时封闭', strongConfirmed: true, operationKey: 'op-cancel-0001' };
+    const result = (await call('POST', `${BASE}/act-14/cancel`, body)).data as {
+      statusCode: string;
+      reason: string;
+    };
+    expect(result).toMatchObject({ statusCode: 'cancelled', reason: '场地临时封闭' });
+    const detail = (await call('GET', `${BASE}/act-14`)).data as Detail;
+    expect(detail.activity.statusCode).toBe('cancelled');
+    expect(detail.closure).toMatchObject({ status: 'cancelled', nextAction: null });
+
+    expect((await call('POST', `${BASE}/act-14/cancel`, body)).data).toMatchObject({
+      statusCode: 'cancelled',
+    });
+    await expectCode(call('POST', `${BASE}/act-14/cancel`, { ...body, reason: '换个理由' }), 20142);
+    await expectCode(
+      call('POST', `${BASE}/act-03/cancel`, {
+        ...body,
+        operationKey: 'op-cancel-0002',
+        strongConfirmed: false,
+      }),
+      40000,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-03/cancel`, { ...body, operationKey: 'op-cancel-0002', reason: ' ' }),
+      40000,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-01/cancel`, { ...body, operationKey: 'op-cancel-0003' }),
+      20030,
+    ); // 已开始
+    await expectCode(
+      call('POST', `${BASE}/act-10/cancel`, { ...body, operationKey: 'op-cancel-0004' }),
+      20030,
+    ); // 已取消
+  });
+
+  it('协办人不能取消或终止活动', async () => {
+    await login('linhai');
+    await expectCode(
+      call('POST', `${BASE}/act-02/cancel`, {
+        reason: 'x',
+        strongConfirmed: true,
+        operationKey: 'op-cancel-0005',
+      }),
+      30100,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-05/terminate`, { reason: 'x', operationKey: 'op-terminate-0009' }),
+      30100,
+    );
+  });
+
+  it('取消草稿会作废在途审核', async () => {
+    await login('chenlan');
+    await call('POST', `${BASE}/act-08/cancel`, {
+      reason: '计划调整',
+      strongConfirmed: true,
+      operationKey: 'op-cancel-0006',
+    });
+    const detail = (await call('GET', `${BASE}/act-08`)).data as Detail;
+    expect(detail.publishReview.status).toBe('cancelled');
+    await expectCode(call('POST', `${BASE}/act-08/withdraw-publish-review`), 20004);
+  });
+
+  it('终止：只限已开始且已发布的活动，未结束场次的签到码作废', async () => {
+    await login('chenlan');
+    const body = { reason: '雷雨天气提前结束', operationKey: 'op-terminate-0001' };
+    const result = (await call('POST', `${BASE}/act-01/terminate`, body)).data as { statusCode: string };
+    expect(result.statusCode).toBe('terminated');
+    const detail = (await call('GET', `${BASE}/act-01`)).data as Detail;
+    expect(detail.activity.statusCode).toBe('terminated');
+    expect(detail.closure.status).toBe('published');
+    const checkIns = getDb().qrCredentials.filter(
+      (credential) => credential.activityId === 'act-01' && credential.actionCode === 'check_in',
+    );
+    expect(checkIns.every((credential) => credential.statusCode === 'revoked')).toBe(true);
+
+    await expectCode(
+      call('POST', `${BASE}/act-02/terminate`, { ...body, operationKey: 'op-terminate-0002' }),
+      20030,
+    ); // 尚未开始
+    await expectCode(
+      call('POST', `${BASE}/act-07/terminate`, { ...body, operationKey: 'op-terminate-0003' }),
+      20030,
+    ); // 草稿
+  });
+
+  it('归档与反归档：草稿要够陈旧，结算路径要关账且过等待期', async () => {
+    await login('chenlan');
+    await expectCode(call('POST', `${BASE}/act-07/archive`, { operationKey: 'op-archive-0001' }), 20155);
+    await expectCode(call('POST', `${BASE}/act-10/archive`, { operationKey: 'op-archive-0002' }), 20030); // 已取消不可归档
+    await expectCode(call('POST', `${BASE}/act-04/archive`, { operationKey: 'op-archive-0003' }), 20156); // 未关账
+
+    seedClosure('act-06', new Date().toISOString());
+    await expectCode(call('POST', `${BASE}/act-06/archive`, { operationKey: 'op-archive-0004' }), 20157);
+
+    const activity = getDb().activities.find((candidate) => candidate.id === 'act-07');
+    if (activity) activity.updatedAt = shift(new Date().toISOString(), -40 * 24 * 60);
+    const archived = (
+      await call('POST', `${BASE}/act-07/archive`, { reason: '长期未处理', operationKey: 'op-archive-0005' })
+    ).data as { statusCode: string; reasonCode: string; archivedFromStatusCode: string };
+    expect(archived).toMatchObject({
+      statusCode: 'archived',
+      reasonCode: 'stale_draft',
+      archivedFromStatusCode: 'draft',
+    });
+    expect(
+      ((await call('GET', BASE, undefined, { statusCode: 'archived' })).data as ListPage).items.map(
+        (item) => item.activityId,
+      ),
+    ).toContain('act-07');
+    await expectCode(call('PATCH', `${BASE}/act-07`, { title: '归档后不能改' }), 20030);
+
+    const restored = (await call('POST', `${BASE}/act-07/unarchive`, { operationKey: 'op-unarchive-0001' }))
+      .data as { statusCode: string; reasonCode: null };
+    expect(restored).toMatchObject({ statusCode: 'draft', reasonCode: null });
+    expect(((await call('GET', `${BASE}/act-07`)).data as Detail).closure.status).toBe('draft');
+    await expectCode(call('POST', `${BASE}/act-07/unarchive`, { operationKey: 'op-unarchive-0002' }), 20030);
+
+    seedClosure('act-06', shift(new Date().toISOString(), -40 * 24 * 60));
+    const settled = (await call('POST', `${BASE}/act-06/archive`, { operationKey: 'op-archive-0006' }))
+      .data as { reasonCode: string };
+    expect(settled.reasonCode).toBe('settled');
+  });
+});
+
+describe('责任关系', () => {
+  it('查看负责人与协办；候选人是到场者或组织成员', async () => {
+    await login('chenlan');
+    const responsibilities = (await call('GET', `${BASE}/act-02/responsibilities`)).data as {
+      initiator?: { id: string };
+      owner?: { memberId: string };
+      collaborators: { memberId: string; canManageRegistrations: boolean }[];
+      legacyUnassigned: boolean;
+    };
+    expect(responsibilities.initiator?.id).toBe('m-01');
+    expect(responsibilities.owner?.memberId).toBe('m-01');
+    expect(responsibilities.collaborators.map((item) => item.memberId)).toEqual(['m-02']);
+    expect(responsibilities.legacyUnassigned).toBe(false);
+
+    const options = (await call('GET', `${BASE}/act-02/collaborator-options`, undefined, { pageSize: 100 }))
+      .data as { items: { id: string; eligibilitySource: string }[]; total: number };
+    const ids = options.items.map((item) => item.id);
+    expect(ids).toContain('m-08'); // 保障队成员
+    expect(ids).toContain('m-04'); // 到场者
+    expect(ids).not.toContain('m-01');
+    expect(ids).not.toContain('m-02');
+    expect(options.items.find((item) => item.id === 'm-04')?.eligibilitySource).toBe('participant');
+    expect(options.items.some((item) => item.eligibilitySource === 'organization-member')).toBe(true);
+    const searched = (await call('GET', `${BASE}/act-02/collaborator-options`, undefined, { q: '何静' }))
+      .data as { items: { id: string }[] };
+    expect(searched.items.map((item) => item.id)).toEqual(['m-08']);
+    await login('linhai');
+    await expectCode(call('GET', `${BASE}/act-01/collaborator-options`), 30100); // 不是负责人：候选列表不可见
+  });
+
+  it('新增与结束协办', async () => {
+    await login('chenlan');
+    const added = (
+      await call('POST', `${BASE}/act-02/collaborators`, {
+        memberId: 'm-08',
+        canManageRegistrations: true,
+        canManageAttendance: true,
+        reason: '协助审核',
+      })
+    ).data as { id: string; status: string; member: { id: string } };
+    expect(added).toMatchObject({ status: 'active', member: { id: 'm-08' } });
+    await expectCode(
+      call('POST', `${BASE}/act-02/collaborators`, {
+        memberId: 'm-08',
+        canManageRegistrations: true,
+        canManageAttendance: false,
+      }),
+      20034,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-02/collaborators`, {
+        memberId: 'm-09',
+        canManageRegistrations: false,
+        canManageAttendance: false,
+      }),
+      20035,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-02/collaborators`, {
+        memberId: 'm-03',
+        canManageRegistrations: true,
+        canManageAttendance: false,
+      }),
+      20035,
+    ); // 既不到场也不属于保障队
+
+    const ended = (await call('DELETE', `${BASE}/act-02/collaborators/${added.id}`)).data as {
+      status: string;
+      endedAt: string;
+    };
+    expect(ended.status).toBe('ended');
+    expect(ended.endedAt).toBeTruthy();
+    await expectCode(call('DELETE', `${BASE}/act-02/collaborators/${added.id}`), 20005);
+  });
+
+  it('协办人不能管理责任关系', async () => {
+    await login('linhai');
+    await expectCode(
+      call('POST', `${BASE}/act-02/collaborators`, {
+        memberId: 'm-08',
+        canManageRegistrations: true,
+        canManageAttendance: false,
+      }),
+      30100,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-02/transfer-owner`, {
+        newOwnerMemberId: 'm-08',
+        reason: 'x',
+        retainPreviousOwnerAsCollaborator: false,
+      }),
+      30100,
+    );
+    await expectCode(call('DELETE', `${BASE}/act-02/collaborators/col-02-01`), 30100);
+    await expectCode(call('GET', `${BASE}/act-02/collaborator-options`), 30100);
+  });
+
+  it('移交负责人：原子切换，原负责人可留任协办', async () => {
+    await login('chenlan');
+    const retained = (
+      await call('POST', `${BASE}/act-02/transfer-owner`, {
+        newOwnerMemberId: 'm-08',
+        reason: '休假期间由何静负责',
+        retainPreviousOwnerAsCollaborator: true,
+      })
+    ).data as {
+      owner?: { memberId: string };
+      collaborators: { memberId: string; canManageRegistrations: boolean; canManageAttendance: boolean }[];
+    };
+    expect(retained.owner?.memberId).toBe('m-08');
+    expect(retained.collaborators.map((item) => item.memberId).sort()).toEqual(['m-01', 'm-02']);
+    const detail = (await call('GET', `${BASE}/act-02`)).data as Detail;
+    expect(detail.owner?.id).toBe('m-08');
+    expect(detail.myResponsibility).toMatchObject({
+      responsibilityType: 'collaborator',
+      canManageRegistrations: true,
+      canManageAttendance: true,
+    });
+
+    // act-01 的发起人是郑宇：移交后陈岚既不是负责人也不是发起人，整条活动从她的列表消失。
+    const handed = (
+      await call('POST', `${BASE}/act-01/transfer-owner`, {
+        newOwnerMemberId: 'm-08',
+        reason: '交接',
+        retainPreviousOwnerAsCollaborator: false,
+      })
+    ).data as { owner?: { memberId: string }; collaborators: { memberId: string }[] };
+    expect(handed.owner?.memberId).toBe('m-08');
+    expect(handed.collaborators.map((item) => item.memberId)).toEqual(['m-13']); // 原有协办保留，前负责人不留任
+    const list = (await call('GET', BASE, undefined, { pageSize: 100 })).data as ListPage;
+    expect(list.items.map((item) => item.activityId)).not.toContain('act-01');
+    await expectCode(
+      call('POST', `${BASE}/act-01/transfer-owner`, {
+        newOwnerMemberId: 'm-08',
+        reason: '重复',
+        retainPreviousOwnerAsCollaborator: false,
+      }),
+      30100,
+    );
+    await expectCode(call('GET', `${BASE}/act-01`), 30100);
+    await expectCode(
+      call('POST', `${BASE}/act-04/transfer-owner`, {
+        newOwnerMemberId: 'm-03',
+        reason: '志愿者不能当负责人',
+        retainPreviousOwnerAsCollaborator: false,
+      }),
+      20035,
+    );
+  });
+
+  it('移交发起人：仅草稿、无在途审核、新发起人须有资格', async () => {
+    await login('chenlan');
+    await expectCode(
+      call('POST', `${BASE}/act-02/transfer-initiator`, { newInitiatorMemberId: 'm-08', reason: 'x' }),
+      20030,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-08/transfer-initiator`, { newInitiatorMemberId: 'm-08', reason: 'x' }),
+      20032,
+    );
+    await expectCode(
+      call('POST', `${BASE}/act-07/transfer-initiator`, { newInitiatorMemberId: 'm-08', reason: 'x' }),
+      20020,
+    ); // 不属于水域队
+    await expectCode(
+      call('POST', `${BASE}/act-07/transfer-initiator`, { newInitiatorMemberId: 'm-01', reason: 'x' }),
+      20034,
+    );
+
+    const moved = (
+      await call('POST', `${BASE}/act-07/transfer-initiator`, {
+        newInitiatorMemberId: 'm-04',
+        reason: '由水域队接手',
+      })
+    ).data as { initiator?: { id: string } };
+    expect(moved.initiator?.id).toBe('m-04');
+    await expectCode(call('PATCH', `${BASE}/act-07`, { title: '不再是发起人' }), 30100);
+  });
+});
+
+describe('媒体与收尾工作台', () => {
+  it('封面与相册只能清空；附件必须属于本活动', async () => {
+    await login('chenlan');
+    expect((await call('PUT', `${BASE}/act-02/cover`, { attachmentId: null })).data).toMatchObject({
+      activity: { coverImageUrl: null },
+    });
+    expect((await call('PUT', `${BASE}/act-02/gallery`, { attachmentIds: [] })).data).toMatchObject({
+      activity: { galleryImageUrls: [] },
+    });
+    await expectCode(call('PUT', `${BASE}/act-02/cover`, { attachmentId: 'att-01' }), 20001);
+    await expectCode(call('PUT', `${BASE}/act-02/gallery`, { attachmentIds: ['att-01'] }), 20001);
+    await expectCode(call('PUT', `${BASE}/act-02/cover`, {}), 40000);
+  });
+
+  it('收尾工作台：成果事实与提示；协办人不可见', async () => {
+    await login('chenlan');
+    delete getDb().outcomes['act-06'];
+    const unconfigured = (await call('GET', `${BASE}/act-06/ending-workbench`)).data as {
+      metricRequirementCode: string;
+      notices: { code: string }[];
+      currentConfirmed: null;
+    };
+    expect(unconfigured.metricRequirementCode).toBe('unconfigured');
+    expect(unconfigured.notices.map((notice) => notice.code)).toContain('metric_selection_unconfigured');
+    expect(unconfigured.currentConfirmed).toBeNull();
+
+    const outcome: MockOutcomeState = {
+      metricRequirementCode: 'required',
+      metricSelectionRevision: 2,
+      metricSetVersionId: 'ms-01',
+      metricSetName: '活动参与指标集',
+      selectable: false,
+      revisions: [
+        {
+          outcomeRevisionId: 'out-06-01',
+          activityId: 'act-06',
+          revision: 1,
+          metricSetVersionId: 'ms-01',
+          metricSetDefinitionHash: 'h',
+          statusCode: 'confirmed',
+          kind: 'initial',
+          priorRevisionId: null,
+          createdAt: '2026-11-10T10:00:00.000Z',
+          confirmedAt: '2026-11-10T12:00:00.000Z',
+          values: [
+            {
+              valueRevisionId: 'v1',
+              metricDefinitionId: 'md-count',
+              value: 10,
+              sourceCode: 'manual',
+              evidenceAttachmentIds: [],
+            },
+          ],
+        },
+        {
+          outcomeRevisionId: 'out-06-02',
+          activityId: 'act-06',
+          revision: 2,
+          metricSetVersionId: 'ms-01',
+          metricSetDefinitionHash: 'h',
+          statusCode: 'draft',
+          kind: 'correction',
+          priorRevisionId: 'out-06-01',
+          createdAt: '2026-11-12T10:00:00.000Z',
+          confirmedAt: null,
+          values: [],
+        },
+      ],
+      confirmedRevisionId: 'out-06-01',
+      candidates: [],
+    };
+    getDb().outcomes['act-06'] = outcome;
+    const workbench = (await call('GET', `${BASE}/act-06/ending-workbench`)).data as {
+      activityStatusCode: string;
+      currentConfirmed: { id: string; valueCount: number };
+      pendingDraft: { kind: string; baseConfirmedRevision: number };
+      notices: { code: string; target: string }[];
+    };
+    expect(workbench.activityStatusCode).toBe('completed');
+    expect(workbench.currentConfirmed).toMatchObject({ id: 'out-06-01', valueCount: 1 });
+    expect(workbench.pendingDraft).toMatchObject({ kind: 'correction', baseConfirmedRevision: 1 });
+    expect(workbench.notices).toEqual([{ code: 'correction_pending', target: 'outcome_history' }]);
+
+    await login('linhai');
+    await expectCode(call('GET', `${BASE}/act-06/ending-workbench`), 30100);
+  });
+});

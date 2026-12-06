@@ -1,0 +1,117 @@
+/**
+ * 现场手册 / Field Instrument —— 设计令牌。
+ *
+ * 规则：
+ * - 行动色只有盾标蓝一个（#19478A）；队服红（#C4001B）只用于警示、紧急与「进行中」。
+ * - 蓝色在文字 / 链接 / 选中这些角色里用 navy 这组名字，值与行动色同源，不另造第二种蓝。
+ * - 信息态用中性的石板灰蓝，避免和行动蓝混在一起被读成「可点」。
+ * - 状态永远是「形状 + 颜色 + 文字」，不靠颜色单独表意；金色只用于身份徽记。
+ * - 图表色是另一套（--series-*），已用 dataviz 校验器在两种模式的表面色上验证。
+ */
+
+:root {
+  color-scheme: light;
+
+  /* 表面与墨色 */
+  --page: #f3f4f6;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --surface-3: #eef0f4;
+  --ink: #0a1426;
+  --ink-2: #5e6a80;
+  --ink-3: #8a94a6;
+  --hairline: #e3e7ed;
+  --hairline-strong: #cfd5df;
+
+  /* 品牌：盾标蓝（主色，唯一的行动色） */
+  --brand: #19478a;
+  --brand-deep: #123566;
+  --brand-bright: #2f66c2;
+  --brand-tint: #e5ecf7;
+  --navy: #19478a;
+  --navy-tint: #e5ecf7;
+  --gold: #c9a24a;
+  --gold-tint: #f8f0dc;
+  --gold-ink: #7a5c14;
+
+  /* 状态（始终配图标与文字） */
+  --ok: #2e8b57;
+  --ok-tint: #e7f4ec;
+  --ok-ink: #1c6b3f;
+  --warn: #b26a00;
+  --warn-tint: #fdf1dc;
+  --warn-ink: #8a5200;
+  --info: #4f6279;
+  --info-tint: #edf0f4;
+  --info-ink: #3a4a60;
+  /* 队服红：警示、紧急、进行中 */
+  --danger: #c4001b;
+  --danger-tint: #ffedee;
+  --danger-ink: #a30016;
+
+  /* 图表：分类（固定顺序，勿循环） */
+  --series-1: #c4001b; /* 志愿服务 */
+  --series-2: #1f5fbf; /* 培训 */
+  --series-3: #0e8f83; /* 组织 */
+  --series-other: #aeb6c2; /* 不计分 / 其他 */
+  --chart-grid: #e7e9ee;
+  --chart-axis: #c2c7d0;
+
+  /* 形状与节奏 */
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-sheet: 22px;
+  --shadow-sheet: 0 -8px 40px rgb(10 20 38 / 0.18);
+  --shadow-pop: 0 8px 28px rgb(10 20 38 / 0.16);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --tabbar-height: 60px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --page: #0a111f;
+  --surface: #111a2c;
+  --surface-2: #16213a;
+  --surface-3: #1c2945;
+  --ink: #e8edf5;
+  --ink-2: #9aa7bd;
+  --ink-3: #6c7a93;
+  --hairline: #22304a;
+  --hairline-strong: #30405f;
+
+  /* 深色下行动蓝提亮到白字对比 5.5:1；文字 / 链接用更浅的一档 */
+  --brand: #3568b8;
+  --brand-deep: #2b57a3;
+  --brand-bright: #7aa5e6;
+  --brand-tint: #17263f;
+  --navy: #7aa5e6;
+  --navy-tint: #17263f;
+  --gold: #d9b45a;
+  --gold-tint: #2e2716;
+  --gold-ink: #e2c06e;
+
+  --ok: #4cb37a;
+  --ok-tint: #12291d;
+  --ok-ink: #6fd39a;
+  --warn: #e0a445;
+  --warn-tint: #2e2412;
+  --warn-ink: #f0bd62;
+  --info: #93a3ba;
+  --info-tint: #1b2536;
+  --info-ink: #b3c0d3;
+  --danger: #ff6b7e;
+  --danger-tint: #351019;
+  --danger-ink: #ff8c9b;
+
+  --series-1: #e11331;
+  --series-2: #4f86d9;
+  --series-3: #1fae9c;
+  --series-other: #5b677a;
+  --chart-grid: #22304a;
+  --chart-axis: #3a4a68;
+
+  --shadow-sheet: 0 -8px 40px rgb(0 0 0 / 0.5);
+  --shadow-pop: 0 8px 28px rgb(0 0 0 / 0.45);
+}

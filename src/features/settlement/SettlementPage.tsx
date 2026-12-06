@@ -1,0 +1,789 @@
+import { useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowRight, Search } from 'lucide-react';
+import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
+import { fmtDateTime, fmtDecimal, shortId } from '@/lib/format';
+import { useDebouncedValue } from '@/lib/hooks';
+import { SETTLEMENT_RESULT, SETTLEMENT_VERSION_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { asText } from '@/lib/nullable';
+import { flattenPages } from '@/lib/query';
+import {
+  Button,
+  ButtonLink,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  HeroFigure,
+  Input,
+  KeyValue,
+  List,
+  ListRow,
+  LoadMore,
+  Section,
+  Segmented,
+  Select,
+  Sheet,
+  Skeleton,
+  SkeletonList,
+  StatusBadge,
+  Tag,
+  Textarea,
+  TopBar,
+  toast,
+} from '@/ui';
+import {
+  useCloseSettlement,
+  useGenerateSettlement,
+  useResubmitSettlement,
+  useSealEvidence,
+  useSettlementItems,
+  useSettlementVersion,
+  useSettlementWorkbench,
+  useSubmitSettlement,
+  useTimeLedger,
+  useTimeSettlementWorkbench,
+  useUpdateDraftItem,
+} from './api';
+import {
+  CLOSURE_CHECK,
+  EDITABLE_RESULT_CODES,
+  SETTLEMENT_GAP,
+  SETTLEMENT_GAP_NEXT,
+  SETTLEMENT_RUN_STATUS,
+} from './dict';
+
+type ItemFilter = 'all' | 'pending' | 'present' | 'absent' | 'other';
+type ConfirmKind = 'submit' | 'resubmit' | 'close';
+
+const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'draft_version_stale'];
+
+function statusSentence(status: string, hasDraft: boolean, returned: boolean): string {
+  switch (status) {
+    case 'not_started':
+      return '现场作业全部结束后先封场，再生成结算草稿。';
+    case 'drafting':
+      if (returned) return '送审版本被退回。重新整理草稿后再提交，原退回原因见下方版本详情。';
+      return hasDraft
+        ? '把待认定的人员结果认定完，就可以提交送审。'
+        : '已封场，生成草稿后会按现场服务段逐人给出结果。';
+    case 'pending_first_review':
+      return '已提交，等待初审。审核人通过后进入终审。';
+    case 'pending_final_review':
+      return '已通过初审，等待终审。终审通过后自动入账。';
+    case 'posting':
+      return '终审已通过，正在入账。';
+    case 'posted':
+      return '已入账。关账后队员端可以看到结算结果与时长证明。';
+    case 'closed':
+      return '已关账。之后的修改只能走时长更正。';
+    case 'correction_open':
+      return '有更正申请在处理中。先在「时长更正」处理完，再回到这里关账。';
+    default:
+      return '结算状态已变化，请刷新后查看。';
+  }
+}
+
+function matchesFilter(item: AppSettlementItemDto, filter: ItemFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'pending') return item.decisionCode === 'pending';
+  if (item.decisionCode !== 'determined') return false;
+  if (filter === 'present') return item.resultCode === 'present';
+  if (filter === 'absent') return item.resultCode === 'absent';
+  return item.resultCode !== 'present' && item.resultCode !== 'absent';
+}
+
+function ItemRow({
+  item,
+  editable,
+  onEdit,
+}: {
+  item: AppSettlementItemDto;
+  editable: boolean;
+  onEdit: () => void;
+}) {
+  const pending = item.decisionCode === 'pending';
+  const hours = item.recognizedServiceHours ?? null;
+  const points = item.recognizedContributionPoints ?? null;
+  const subtitle = pending
+    ? `${item.session.name} · 现场计算 ${fmtDecimal(item.calculatedServiceHours)} 小时，需要人工认定`
+    : `${item.session.name} · 认定 ${fmtDecimal(hours)} 小时 · 贡献分 ${fmtDecimal(points)}`;
+  return (
+    <ListRow
+      title={item.member.label}
+      subtitle={subtitle}
+      meta={
+        <div className="flex flex-col items-end gap-1">
+          <StatusBadge tone={pending ? 'warn' : toneOf(SETTLEMENT_RESULT, item.resultCode)}>
+            {pending ? '待认定' : labelOf(SETTLEMENT_RESULT, item.resultCode)}
+          </StatusBadge>
+          {(item.lateFlag || item.earlyLeaveFlag) && (
+            <div className="flex gap-1">
+              {item.lateFlag && <Tag>迟到</Tag>}
+              {item.earlyLeaveFlag && <Tag>早退</Tag>}
+            </div>
+          )}
+        </div>
+      }
+      onClick={editable ? onEdit : undefined}
+      className={editable ? '' : 'cursor-default'}
+    />
+  );
+}
+
+/** 认定 / 调整某一个人的结果。 */
+function EditItemSheet({
+  item,
+  draftVersion,
+  open,
+  onClose,
+  activityId,
+}: {
+  item: AppSettlementItemDto | null;
+  draftVersion: number;
+  open: boolean;
+  onClose: () => void;
+  activityId: string;
+}) {
+  const update = useUpdateDraftItem(activityId);
+  const [resultCode, setResultCode] = useState<string>('present');
+  const [hours, setHours] = useState('0');
+  const [points, setPoints] = useState('0');
+  const [reason, setReason] = useState('');
+  const [seeded, setSeeded] = useState<string | null>(null);
+
+  // 打开时用当前行预填一次；切换行或关掉再打开时重新预填。
+  if (!item && seeded !== null) setSeeded(null);
+  if (item && seeded !== item.identityId) {
+    setSeeded(item.identityId);
+    setResultCode(
+      item.resultCode && item.resultCode !== 'early_departure_zero' ? item.resultCode : 'present',
+    );
+    setHours(String(item.recognizedServiceHours ?? item.calculatedServiceHours ?? 0));
+    setPoints(String(item.recognizedContributionPoints ?? item.calculatedContributionPoints ?? 0));
+    setReason(item.adjustmentReason ?? '');
+  }
+
+  if (!item) return null;
+  const present = resultCode === 'present';
+  const hoursValue = present ? Number(hours) : 0;
+  const pointsValue = present ? Number(points) : 0;
+  const reasonError = reason.trim().length === 0 ? '请写明认定依据' : undefined;
+  const hoursError =
+    !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 24
+      ? '认定时长需在 0 到 24 小时之间'
+      : undefined;
+  const pointsError =
+    !Number.isFinite(pointsValue) || pointsValue < 0 || pointsValue > 999
+      ? '贡献分需在 0 到 999 之间'
+      : undefined;
+  const invalid = !!reasonError || !!hoursError || !!pointsError;
+
+  const fillCalculated = () => {
+    setResultCode('present');
+    setHours(String(item.calculatedServiceHours ?? 0));
+    setPoints(String(item.calculatedContributionPoints ?? 0));
+  };
+  const submit = () => {
+    if (invalid) return;
+    update.mutate(
+      {
+        identityId: item.identityId,
+        body: {
+          expectedDraftVersion: draftVersion,
+          resultCode: resultCode as (typeof EDITABLE_RESULT_CODES)[number],
+          recognizedServiceHours: Math.round(hoursValue * 100) / 100,
+          recognizedContributionPoints: Math.round(pointsValue * 100) / 100,
+          reason: reason.trim(),
+        },
+      },
+      { onSuccess: onClose },
+    );
+  };
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={item.member.label}
+      description={`${item.session.name} · 草稿 v${draftVersion}`}
+      footer={
+        <>
+          <Button variant="secondary" block onClick={onClose} disabled={update.isPending}>
+            取消
+          </Button>
+          <Button variant="primary" block onClick={submit} loading={update.isPending} disabled={invalid}>
+            保存认定
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Card className="bg-surface-2">
+          <KeyValue
+            items={[
+              { label: '现场计算服务时长', value: `${fmtDecimal(item.calculatedServiceHours)} 小时` },
+              { label: '现场计算贡献分', value: fmtDecimal(item.calculatedContributionPoints) },
+            ]}
+          />
+          <Button variant="ghost" size="sm" className="mt-2" onClick={fillCalculated}>
+            按现场计算值填入
+          </Button>
+        </Card>
+        <Field label="结算结果" htmlFor="item-result" required>
+          <Select id="item-result" value={resultCode} onChange={(event) => setResultCode(event.target.value)}>
+            {EDITABLE_RESULT_CODES.map((code) => (
+              <option key={code} value={code}>
+                {labelOf(SETTLEMENT_RESULT, code)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field
+          label="认定服务时长（小时）"
+          htmlFor="item-hours"
+          error={hoursError}
+          hint={present ? '可以按现场记录调整，最多两位小数' : '非到场结果的时长记 0'}
+        >
+          <Input
+            id="item-hours"
+            type="number"
+            inputMode="decimal"
+            step="0.01"
+            min="0"
+            max="24"
+            value={present ? hours : '0'}
+            disabled={!present}
+            invalid={!!hoursError}
+            onChange={(event) => setHours(event.target.value)}
+          />
+        </Field>
+        <Field
+          label="认定贡献分"
+          htmlFor="item-points"
+          error={pointsError}
+          hint={present ? undefined : '非到场结果的贡献分记 0'}
+        >
+          <Input
+            id="item-points"
+            type="number"
+            inputMode="decimal"
+            step="0.01"
+            min="0"
+            max="999"
+            value={present ? points : '0'}
+            disabled={!present}
+            invalid={!!pointsError}
+            onChange={(event) => setPoints(event.target.value)}
+          />
+        </Field>
+        <Field
+          label="认定依据"
+          htmlFor="item-reason"
+          required
+          error={reasonError}
+          hint="写清楚为什么这样认定，审核人会看到"
+        >
+          <Textarea
+            id="item-reason"
+            value={reason}
+            invalid={!!reasonError}
+            placeholder="例如：重复签到，按首次签到与末次签退认定"
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </Field>
+      </div>
+    </Sheet>
+  );
+}
+
+/** 关账闸门结果：八类检查逐条列出，没过的写明原因。 */
+function CloseGateSheet({
+  result,
+  onClose,
+}: {
+  result: AppSettlementCloseResponseDto | null;
+  onClose: () => void;
+}) {
+  if (!result) return null;
+  return (
+    <Sheet open onClose={onClose} title="关账检查" description="八类检查全部通过才会落关账记录">
+      <List>
+        {result.checks.map((check) => (
+          <ListRow
+            key={check.gapCode}
+            title={labelOf(CLOSURE_CHECK, check.gapCode)}
+            subtitle={
+              check.passed ? '通过' : result.gaps.find((gap) => gap.gapCode === check.gapCode)?.message
+            }
+            meta={
+              <StatusBadge tone={check.passed ? 'ok' : 'danger'}>
+                {check.passed ? '通过' : `${check.count} 项`}
+              </StatusBadge>
+            }
+            className="cursor-default"
+          />
+        ))}
+      </List>
+    </Sheet>
+  );
+}
+
+export default function SettlementPage() {
+  const { activityId = '' } = useParams<{ activityId: string }>();
+  const workbench = useSettlementWorkbench(activityId);
+  const [filter, setFilter] = useState<ItemFilter>('all');
+  const [keyword, setKeyword] = useState('');
+  const debounced = useDebouncedValue(keyword, 300);
+  const [editing, setEditing] = useState<AppSettlementItemDto | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
+  const [versionId, setVersionId] = useState<string | null>(null);
+  const [gate, setGate] = useState<AppSettlementCloseResponseDto | null>(null);
+
+  const data = workbench.data;
+  const run = data?.run;
+  const status = run?.statusCode ?? 'not_started';
+  const seal = data?.seal;
+  const draft = data?.draft;
+  const submitted = data?.submitted;
+  const posted = data?.posted;
+  const closure = data?.closure;
+  const returned = submitted?.statusCode === 'returned';
+  const editable = status === 'drafting' && !!draft;
+
+  const itemsQuery = useSettlementItems(activityId, { q: debounced || undefined });
+  const items = useMemo(() => flattenPages(itemsQuery.data?.pages), [itemsQuery.data]);
+  const total = itemsQuery.data?.pages[0]?.total ?? 0;
+  const version = useSettlementVersion(activityId, versionId ?? undefined, !!versionId);
+
+  // 关账要带账本批次号：已入账版本的分类时长账本报告里带着它。
+  const timeWorkbench = useTimeSettlementWorkbench(activityId);
+  const postedRevisionId =
+    posted && timeWorkbench.data?.latestRevision?.settlementVersionId === posted.id
+      ? timeWorkbench.data.latestRevision.timeRevisionId
+      : undefined;
+  const ledger = useTimeLedger(activityId, postedRevisionId);
+  const postingBatchId = ledger.data?.pages[0]?.report.postingBatchId;
+
+  const sealEvidence = useSealEvidence(activityId);
+  const generate = useGenerateSettlement(activityId);
+  const submit = useSubmitSettlement(activityId);
+  const resubmit = useResubmitSettlement(activityId);
+  const close = useCloseSettlement(activityId);
+
+  const gaps = data?.gaps ?? [];
+  const blocking = gaps.filter((gap) => BLOCKING_GAPS.includes(gap.gapCode));
+  const counts = useMemo(() => {
+    const pending = items.filter((item) => item.decisionCode === 'pending').length;
+    const determined = items.length - pending;
+    const hours = items.reduce((sum, item) => sum + (item.recognizedServiceHours ?? 0), 0);
+    const points = items.reduce((sum, item) => sum + (item.recognizedContributionPoints ?? 0), 0);
+    return { pending, determined, hours, points };
+  }, [items]);
+  const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
+  const canSubmit = editable && !!seal && blocking.length === 0;
+  const canClose = status === 'posted' && !!posted && !!postingBatchId;
+
+  const confirmSubmit = () => {
+    if (!draft || !seal) return;
+    const vars = { expectedDraftVersion: draft.version, evidenceSealId: seal.id };
+    const done = { onSuccess: () => setConfirm(null) };
+    if (returned && submitted) resubmit.mutate({ ...vars, versionId: submitted.id }, done);
+    else submit.mutate(vars, done);
+  };
+  const confirmClose = () => {
+    if (!posted || !postingBatchId) return;
+    close.mutate(
+      { expectedSettlementVersionId: posted.id, expectedPostingBatchId: postingBatchId },
+      {
+        onSuccess: (result) => {
+          setConfirm(null);
+          if (result.outcome === 'closed') toast.success('活动已关账');
+          else setGate(result);
+        },
+      },
+    );
+  };
+
+  if (workbench.isPending) {
+    return (
+      <div className="space-y-6">
+        <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
+        <Section>
+          <Card className="space-y-3">
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="h-12 w-44" />
+            <Skeleton className="h-3 w-2/3" />
+          </Card>
+        </Section>
+        <Section title="逐人结果">
+          <SkeletonList rows={5} />
+        </Section>
+      </div>
+    );
+  }
+  if (workbench.isError) {
+    return (
+      <div className="space-y-6">
+        <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
+        <Section>
+          <Card>
+            <ErrorState
+              title="结算工作台加载失败"
+              error={workbench.error}
+              onRetry={() => void workbench.refetch()}
+            />
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+
+  const pointers = [
+    { key: 'draft', label: '草稿', pointer: draft },
+    { key: 'submitted', label: '送审', pointer: submitted },
+    { key: 'posted', label: '已入账', pointer: posted },
+  ];
+
+  return (
+    <div className="space-y-6 pb-8">
+      <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
+
+      <Section title="当前状态">
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone={toneOf(SETTLEMENT_RUN_STATUS, status)} size="md">
+              {labelOf(SETTLEMENT_RUN_STATUS, status)}
+            </StatusBadge>
+            {seal && <Tag>封场第 {seal.sealRevision} 版</Tag>}
+            {closure && <Tag>关账第 {closure.revision} 版</Tag>}
+          </div>
+          <p className="text-sm text-ink-2">{statusSentence(status, !!draft, returned)}</p>
+
+          {draft && items.length > 0 && (
+            <HeroFigure
+              label="草稿认定服务时长"
+              value={fmtDecimal(counts.hours)}
+              unit="小时"
+              caption={`已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · 贡献分合计 ${fmtDecimal(counts.points)}`}
+            />
+          )}
+
+          {!seal && (
+            <Button
+              variant="primary"
+              block
+              onClick={() => sealEvidence.mutate()}
+              loading={sealEvidence.isPending}
+            >
+              封场
+            </Button>
+          )}
+          {seal && !draft && (status === 'not_started' || status === 'drafting') && (
+            <Button variant="primary" block onClick={() => generate.mutate()} loading={generate.isPending}>
+              生成结算草稿
+            </Button>
+          )}
+          {editable && (
+            <Button
+              variant="primary"
+              block
+              onClick={() => setConfirm(returned ? 'resubmit' : 'submit')}
+              disabled={!canSubmit}
+            >
+              {returned ? '重新提交送审' : '提交送审'}
+            </Button>
+          )}
+          {editable && !canSubmit && <p className="text-sm text-ink-2">还有缺口没处理完，处理完才能提交。</p>}
+          {status === 'posted' && (
+            <>
+              <Button
+                variant="primary"
+                block
+                onClick={() => setConfirm('close')}
+                disabled={!canClose}
+                loading={close.isPending}
+              >
+                关账
+              </Button>
+              {!postingBatchId && (
+                <p className="text-sm text-ink-2">
+                  {postedRevisionId && ledger.isPending
+                    ? '正在读取已入账版本的账本批次'
+                    : '读不到已入账版本的账本批次，暂时不能关账。'}
+                </p>
+              )}
+            </>
+          )}
+          {(status === 'pending_first_review' ||
+            status === 'pending_final_review' ||
+            status === 'posting') && (
+            <p className="text-sm text-ink-2">入账由审核人在终审通过时完成，这里只展示进度。</p>
+          )}
+          {status === 'correction_open' && (
+            <ButtonLink
+              variant="secondary"
+              block
+              to={`/manage/activities/${activityId}/time-corrections`}
+              iconRight={<ArrowRight size={16} />}
+            >
+              去处理更正申请
+            </ButtonLink>
+          )}
+          {status === 'closed' && (
+            <ButtonLink
+              variant="secondary"
+              block
+              to={`/manage/activities/${activityId}/time-corrections`}
+              iconRight={<ArrowRight size={16} />}
+            >
+              发起时长更正
+            </ButtonLink>
+          )}
+        </Card>
+      </Section>
+
+      {gaps.length > 0 && (status === 'not_started' || status === 'drafting') && (
+        <Section title="还差什么" hint="处理完这些才能提交送审">
+          <List>
+            {gaps.map((gap) => (
+              // 指引要能完整显示（ListRow 的副标题只占一行，会把「下一步怎么做」截掉）。
+              <div key={gap.gapCode} className="flex items-start justify-between gap-3 px-4 py-3.5">
+                <div className="min-w-0">
+                  <p className="text-base font-medium text-ink">{labelOf(SETTLEMENT_GAP, gap.gapCode)}</p>
+                  <p className="mt-0.5 text-sm text-ink-2">{SETTLEMENT_GAP_NEXT[gap.gapCode]}</p>
+                </div>
+                <span className="shrink-0">
+                  <StatusBadge tone={toneOf(SETTLEMENT_GAP, gap.gapCode)}>{gap.count} 项</StatusBadge>
+                </span>
+              </div>
+            ))}
+          </List>
+        </Section>
+      )}
+
+      <Section title="版本" hint="点开看这一版的封场凭证与差异">
+        <List>
+          {pointers.map(({ key, label, pointer }) =>
+            pointer ? (
+              <ListRow
+                key={key}
+                title={`${label} v${pointer.version}`}
+                subtitle={pointer.submittedAt ? `提交于 ${fmtDateTime(pointer.submittedAt)}` : '尚未提交'}
+                meta={
+                  <StatusBadge tone={toneOf(SETTLEMENT_VERSION_STATUS, pointer.statusCode)}>
+                    {labelOf(SETTLEMENT_VERSION_STATUS, pointer.statusCode)}
+                  </StatusBadge>
+                }
+                onClick={() => setVersionId(pointer.id)}
+              />
+            ) : (
+              <ListRow key={key} title={`${label} —`} subtitle="还没有这一版" className="cursor-default" />
+            ),
+          )}
+          {closure && (
+            <ListRow
+              title={`关账第 ${closure.revision} 版`}
+              subtitle={`${fmtDateTime(closure.closedAt)} · 批次 ${shortId(closure.postingBatchId)}`}
+              meta={<StatusBadge tone="ok">已生效</StatusBadge>}
+              className="cursor-default"
+            />
+          )}
+        </List>
+      </Section>
+
+      <Section
+        title="逐人结果"
+        hint={draft ? `草稿 v${draft.version}，共 ${total} 人次` : '生成草稿后在这里逐人认定'}
+        action={
+          editable ? (
+            <Link to={`/manage/activities/${activityId}/time-settlement`} className="font-medium text-navy">
+              分类时长结算
+            </Link>
+          ) : undefined
+        }
+      >
+        <div className="space-y-3">
+          <Segmented<ItemFilter>
+            ariaLabel="结果筛选"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'all', label: '全部', count: items.length },
+              { value: 'pending', label: '待认定', count: counts.pending },
+              { value: 'present', label: '到场' },
+              { value: 'absent', label: '缺席' },
+              { value: 'other', label: '其他' },
+            ]}
+          />
+          <div className="relative">
+            <Field label="搜索队员" htmlFor="settlement-q">
+              <Input
+                id="settlement-q"
+                value={keyword}
+                placeholder="姓名或队员编号"
+                onChange={(event) => setKeyword(event.target.value)}
+                className="pl-9"
+              />
+            </Field>
+            <Search
+              aria-hidden
+              size={16}
+              className="pointer-events-none absolute bottom-[14px] left-3 text-ink-3"
+            />
+          </div>
+
+          {itemsQuery.isPending ? (
+            <SkeletonList rows={5} />
+          ) : itemsQuery.isError ? (
+            <Card>
+              <ErrorState
+                title="逐人结果加载失败"
+                error={itemsQuery.error}
+                onRetry={() => void itemsQuery.refetch()}
+              />
+            </Card>
+          ) : items.length === 0 ? (
+            <Card>
+              <EmptyState
+                title={draft ? '没有匹配的人员结果' : '还没有结算草稿'}
+                description={
+                  draft ? '换个筛选条件或清空搜索词再试。' : '先封场并生成草稿，再逐人认定结算结果。'
+                }
+                className="py-8"
+              />
+            </Card>
+          ) : visible.length === 0 ? (
+            <Card>
+              <EmptyState title="这个筛选下没有人次" description="换一个筛选条件再试。" className="py-8" />
+            </Card>
+          ) : (
+            <>
+              <List>
+                {visible.map((item) => (
+                  <ItemRow
+                    key={item.identityId}
+                    item={item}
+                    editable={editable}
+                    onEdit={() => setEditing(item)}
+                  />
+                ))}
+              </List>
+              <LoadMore
+                loading={itemsQuery.isFetchingNextPage}
+                hasMore={itemsQuery.hasNextPage}
+                onClick={() => void itemsQuery.fetchNextPage()}
+                endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
+              />
+            </>
+          )}
+        </div>
+      </Section>
+
+      <EditItemSheet
+        item={editing}
+        draftVersion={draft?.version ?? 0}
+        open={!!editing}
+        onClose={() => setEditing(null)}
+        activityId={activityId}
+      />
+
+      <ConfirmDialog
+        open={confirm === 'submit' || confirm === 'resubmit'}
+        title={confirm === 'resubmit' ? '重新提交送审' : '提交送审'}
+        description={
+          <>
+            草稿 v{draft?.version}{' '}
+            会生成新的送审版本，由审核人初审与终审；终审通过后自动入账。入账前活动不能关账，
+            提交后草稿不能再改。
+          </>
+        }
+        confirmLabel={confirm === 'resubmit' ? '重新提交送审' : '提交送审'}
+        loading={submit.isPending || resubmit.isPending}
+        onConfirm={confirmSubmit}
+        onCancel={() => setConfirm(null)}
+      />
+
+      <ConfirmDialog
+        open={confirm === 'close'}
+        title="关账"
+        description="关账后活动进入闭环，队员端可以看到结算结果与时长证明。之后的修改只能走时长更正，更正生效后需要重新关账。"
+        confirmLabel="确认关账"
+        danger
+        loading={close.isPending}
+        onConfirm={confirmClose}
+        onCancel={() => setConfirm(null)}
+      />
+
+      <CloseGateSheet result={gate} onClose={() => setGate(null)} />
+
+      <Sheet
+        open={!!versionId}
+        onClose={() => setVersionId(null)}
+        title={version.data ? `结算版本 v${version.data.version.version}` : '版本详情'}
+        description={
+          version.data ? labelOf(SETTLEMENT_VERSION_STATUS, version.data.version.statusCode) : undefined
+        }
+      >
+        {version.isPending ? (
+          <SkeletonList rows={4} />
+        ) : version.isError ? (
+          <ErrorState title="版本详情加载失败" error={version.error} onRetry={() => void version.refetch()} />
+        ) : version.data ? (
+          <div className="space-y-4">
+            <Card className="bg-surface-2">
+              <KeyValue
+                items={[
+                  {
+                    label: '状态',
+                    value: labelOf(SETTLEMENT_VERSION_STATUS, version.data.version.statusCode),
+                  },
+                  { label: '提交时间', value: fmtDateTime(version.data.version.submittedAt) },
+                  {
+                    label: '人数 / 人次 / 服务段',
+                    value: `${version.data.version.personCount} / ${version.data.version.sessionParticipationCount} / ${version.data.version.serviceSegmentCount}`,
+                  },
+                  { label: '内容摘要', value: shortId(version.data.version.contentHash, 8, 6) },
+                  {
+                    label: '证据 / 人口 / 流程修订',
+                    value: `${version.data.version.evidenceRevision} / ${version.data.version.populationRevision} / ${version.data.version.workflowRevision}`,
+                  },
+                  ...(version.data.version.returnReason
+                    ? [{ label: '退回原因', value: asText(version.data.version.returnReason) ?? '—' }]
+                    : []),
+                  ...(version.data.diff.priorVersionId
+                    ? [
+                        {
+                          label: '与上一版差异',
+                          value: `新增 ${version.data.diff.addedItemCount} · 移除 ${version.data.diff.removedItemCount} · 变更 ${version.data.diff.changedItemCount}`,
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </Card>
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-ink-2">封场凭证</h3>
+              <List>
+                {version.data.sealRevisions.map((sealRevision) => (
+                  <ListRow
+                    key={sealRevision.id}
+                    title={`第 ${sealRevision.sealRevision} 版`}
+                    subtitle={`${fmtDateTime(sealRevision.sealedAt)} · 证据修订 ${sealRevision.evidenceRevision}`}
+                    meta={
+                      <StatusBadge tone={sealRevision.statusCode === 'current' ? 'ok' : 'neutral'}>
+                        {sealRevision.statusCode === 'current' ? '当前' : '已替代'}
+                      </StatusBadge>
+                    }
+                    className="cursor-default"
+                  />
+                ))}
+              </List>
+            </div>
+          </div>
+        ) : null}
+      </Sheet>
+    </div>
+  );
+}

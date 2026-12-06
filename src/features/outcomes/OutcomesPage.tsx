@@ -1,0 +1,767 @@
+import { useMemo, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { Award, FilePlus2, History, PencilLine, ShieldCheck } from 'lucide-react';
+import { api } from '@/api/client';
+import { isApiError } from '@/api/errors';
+import type {
+  AppActivityOutcomeValueDto,
+  AppActivityOutcomeValueInputDto,
+  AppOutcomeCorrectionValueDto,
+  AppOutcomeFinalizationSelectionDto,
+  AppRecordActivityOutcomeDto,
+} from '@/api/generated/app/types';
+import { fmtDateTime, fmtRelative } from '@/lib/format';
+import { METRIC_REQUIREMENT, OUTCOME_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { useOperationKey } from '@/lib/operation-key';
+import { flattenPages, useAppMutation } from '@/lib/query';
+import {
+  Button,
+  ButtonLink,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  Input,
+  KeyValue,
+  List,
+  ListRow,
+  LoadMore,
+  Section,
+  Select,
+  Sheet,
+  Skeleton,
+  StatusBadge,
+  Tag,
+  TopBar,
+} from '@/ui';
+import { useManagedActivity } from '@/features/manage/api';
+import {
+  outcomeKeys,
+  pointerOfSelection,
+  useConfirmedOutcome,
+  useMetricSelection,
+  useOutcomeDetail,
+  useOutcomeHistory,
+  useOutcomeReport,
+} from './api';
+
+type Definition = AppActivityOutcomeValueDto['definition'];
+
+const SOURCE_LABEL: Record<string, string> = {
+  manual: '人工填报',
+  system: '系统计算',
+  import: '导入',
+  ai_suggested_confirmed: 'AI 建议已确认',
+};
+
+const FINALIZABLE = new Set(['completed', 'terminated']);
+
+function unitOf(definition: Definition): string | null {
+  return 'unit' in definition.configuration ? definition.configuration.unit : null;
+}
+
+function formatValue(definition: Definition, value: number | string | boolean): string {
+  const config = definition.configuration;
+  if (config.kindCode === 'boolean') return value ? '是' : '否';
+  if (config.kindCode === 'single_choice')
+    return config.options.find((option) => option.code === value)?.label ?? String(value);
+  return String(value);
+}
+
+/** 表单文本 → 后端取值；不合法时返回错误说明。 */
+function parseInput(
+  definition: Definition,
+  raw: string,
+): { value: number | string | boolean } | { error: string } {
+  const text = raw.trim();
+  const config = definition.configuration;
+  if (config.kindCode === 'non_negative_integer') {
+    if (!/^\d+$/.test(text)) return { error: '请输入非负整数' };
+    const value = Number(text);
+    if (value < config.minimum || value > config.maximum)
+      return { error: `需在 ${config.minimum}–${config.maximum} 之间` };
+    return { value };
+  }
+  if (config.kindCode === 'non_negative_decimal') {
+    if (!/^\d+(\.\d+)?$/.test(text)) return { error: '请输入非负数' };
+    const [whole, fraction = ''] = text.split('.');
+    const digits = fraction.replace(/0+$/, '');
+    if (digits.length > config.scale) return { error: `最多 ${config.scale} 位小数` };
+    // 后端要求规范小数（不带尾零、不带前导零），这里替用户规整。
+    const canonical = digits ? `${whole.replace(/^0+(?=\d)/, '')}.${digits}` : whole.replace(/^0+(?=\d)/, '');
+    const numeric = Number(canonical);
+    if (numeric < Number(config.minimum) || numeric > Number(config.maximum))
+      return { error: `需在 ${config.minimum}–${config.maximum} 之间` };
+    return { value: canonical };
+  }
+  if (config.kindCode === 'boolean') {
+    if (text !== 'true' && text !== 'false') return { error: '请选择是或否' };
+    return { value: text === 'true' };
+  }
+  if (config.kindCode === 'single_choice') {
+    if (!config.options.some((option) => option.code === text)) return { error: '请选择一项' };
+    return { value: text };
+  }
+  return { error: '此指标不支持在 App 端录入' };
+}
+
+function toInput(definition: Definition, value: number | string | boolean): string {
+  return definition.configuration.kindCode === 'boolean' ? String(value) : String(value);
+}
+
+function MetricRows({ values }: { values: AppActivityOutcomeValueDto[] }) {
+  return (
+    <div className="divide-y divide-hairline">
+      {values.map((value) => (
+        <div key={value.valueRevisionId} className="flex items-baseline justify-between gap-4 py-2.5">
+          <div className="min-w-0">
+            <p className="text-sm text-ink">{value.definition.name}</p>
+            <p className="mt-0.5 text-xs text-ink-3">
+              {SOURCE_LABEL[value.sourceCode] ?? value.sourceCode}
+              {value.evidence.length > 0 ? ` · 证据 ${value.evidence.length} 份` : ' · 无证据'}
+            </p>
+          </div>
+          <p className="shrink-0 text-right text-base font-medium text-ink tabular">
+            {formatValue(value.definition, value.value)}
+            {unitOf(value.definition) && (
+              <span className="ml-1 text-sm font-normal text-ink-2">{unitOf(value.definition)}</span>
+            )}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface EditorProps {
+  title: string;
+  description: string;
+  submitLabel: string;
+  definitions: Definition[];
+  initial: Record<string, string>;
+  evidenceFor: (metricDefinitionId: string) => string[];
+  loading: boolean;
+  onSubmit: (values: AppActivityOutcomeValueInputDto[]) => void;
+  onClose: () => void;
+}
+
+/** 录入 / 更正表单：按指标定义生成输入控件，整份快照一起提交。 */
+function OutcomeEditor({
+  title,
+  description,
+  submitLabel,
+  definitions,
+  initial,
+  evidenceFor,
+  loading,
+  onSubmit,
+  onClose,
+}: EditorProps) {
+  const [values, setValues] = useState<Record<string, string>>(initial);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [attempted, setAttempted] = useState(false);
+
+  const change = (metricDefinitionId: string, text: string) => {
+    setValues((previous) => ({ ...previous, [metricDefinitionId]: text }));
+    setErrors((previous) => ({ ...previous, [metricDefinitionId]: '' }));
+  };
+
+  const submit = () => {
+    setAttempted(true);
+    const nextErrors: Record<string, string> = {};
+    const payload: AppActivityOutcomeValueInputDto[] = [];
+    for (const definition of definitions) {
+      const parsed = parseInput(definition, values[definition.code] ?? '');
+      if ('error' in parsed) {
+        nextErrors[definition.code] = parsed.error;
+        continue;
+      }
+      payload.push({
+        metricDefinitionId: definition.code,
+        value: parsed.value,
+        evidenceAttachmentIds: evidenceFor(definition.code),
+      });
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+    onSubmit(payload);
+  };
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={title}
+      description={description}
+      footer={
+        <div className="flex gap-2">
+          <Button variant="secondary" block onClick={onClose} disabled={loading}>
+            取消
+          </Button>
+          <Button variant="primary" block onClick={submit} loading={loading}>
+            {submitLabel}
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {definitions.map((definition) => {
+          const id = `metric-${definition.code}`;
+          const config = definition.configuration;
+          const value = values[definition.code] ?? '';
+          const error = attempted ? errors[definition.code] : undefined;
+          return (
+            <Field
+              key={definition.code}
+              label={unitOf(definition) ? `${definition.name}（${unitOf(definition)}）` : definition.name}
+              htmlFor={id}
+              error={error || undefined}
+              hint={
+                config.kindCode === 'non_negative_integer'
+                  ? `${config.minimum}–${config.maximum} 的整数`
+                  : config.kindCode === 'non_negative_decimal'
+                    ? `${config.minimum}–${config.maximum}，最多 ${config.scale} 位小数`
+                    : undefined
+              }
+            >
+              {config.kindCode === 'boolean' ? (
+                <Select
+                  id={id}
+                  value={value}
+                  invalid={!!error}
+                  onChange={(event) => change(definition.code, event.target.value)}
+                >
+                  <option value="">请选择</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </Select>
+              ) : config.kindCode === 'single_choice' ? (
+                <Select
+                  id={id}
+                  value={value}
+                  invalid={!!error}
+                  onChange={(event) => change(definition.code, event.target.value)}
+                >
+                  <option value="">请选择</option>
+                  {config.options.map((option) => (
+                    <option key={option.code} value={option.code}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <Input
+                  id={id}
+                  value={value}
+                  invalid={!!error}
+                  inputMode={config.kindCode === 'non_negative_integer' ? 'numeric' : 'decimal'}
+                  placeholder={config.kindCode === 'non_negative_integer' ? '非负整数' : '非负数'}
+                  onChange={(event) => change(definition.code, event.target.value)}
+                />
+              )}
+            </Field>
+          );
+        })}
+        <p className="text-xs text-ink-3">
+          证据附件沿用本活动已有成果版本里同一指标的附件；App 端暂时不能上传新的活动附件。
+        </p>
+      </div>
+    </Sheet>
+  );
+}
+
+export default function OutcomesPage() {
+  const { activityId = '' } = useParams();
+  const queryClient = useQueryClient();
+  const activity = useManagedActivity(activityId);
+  const report = useOutcomeReport(activityId);
+  const confirmed = useConfirmedOutcome(activityId);
+  const selection = useMetricSelection(activityId);
+  const history = useOutcomeHistory(activityId);
+  const revisions = flattenPages(history.data?.pages);
+  const latest = revisions[0];
+  const latestDetail = useOutcomeDetail(activityId, latest?.outcomeRevisionId ?? null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const detail = useOutcomeDetail(activityId, detailId);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const editorOp = useOperationKey();
+  const confirmOp = useOperationKey();
+  const cancelOp = useOperationKey();
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: outcomeKeys.all });
+
+  const record = useAppMutation({
+    mutationFn: (body: AppRecordActivityOutcomeDto) =>
+      api.app.AppManagedActivityOutcomesControllerRecord(activityId, body).then((response) => response.data),
+    successMessage: '草稿已保存',
+    onSuccess: () => {
+      void invalidate();
+      setEditorOpen(false);
+      editorOp.rotate();
+    },
+  });
+  const prepare = useAppMutation({
+    mutationFn: (
+      body: Parameters<typeof api.app.AppManagedActivityOutcomeFinalizationsControllerPrepare>[1],
+    ) =>
+      api.app
+        .AppManagedActivityOutcomeFinalizationsControllerPrepare(activityId, body)
+        .then((response) => response.data),
+    successMessage: '更正草稿已保存',
+    onSuccess: () => {
+      void invalidate();
+      setEditorOpen(false);
+      editorOp.rotate();
+    },
+  });
+  const confirmOutcome = useAppMutation({
+    mutationFn: (
+      body: Parameters<typeof api.app.AppManagedActivityOutcomeFinalizationsControllerConfirm>[1],
+    ) =>
+      api.app
+        .AppManagedActivityOutcomeFinalizationsControllerConfirm(activityId, body)
+        .then((response) => response.data),
+    successMessage: '成果已确认',
+    onSuccess: () => {
+      void invalidate();
+      setConfirmOpen(false);
+      confirmOp.rotate();
+    },
+  });
+  const cancelCorrection = useAppMutation({
+    mutationFn: (
+      body: Parameters<typeof api.app.AppManagedActivityOutcomeFinalizationsControllerCancel>[2],
+    ) =>
+      api.app
+        .AppManagedActivityOutcomeFinalizationsControllerCancel(
+          activityId,
+          latest?.outcomeRevisionId ?? '',
+          body,
+        )
+        .then((response) => response.data),
+    successMessage: '更正已取消',
+    onSuccess: () => {
+      void invalidate();
+      setCancelOpen(false);
+      cancelOp.rotate();
+    },
+  });
+
+  const formal = confirmed.data ?? null;
+  const draft = latest?.statusCode === 'draft' ? (latestDetail.data ?? null) : null;
+  const status = report.data?.activityStatusCode ?? '';
+  const requirement = report.data?.metricRequirementCode ?? 'unconfigured';
+  const isCorrection = !!formal;
+
+  // 指标定义随成果版本下发：取最新一版里的定义，作为录入 / 更正的表单结构。
+  const definitions = useMemo(() => {
+    const source = draft ?? latestDetail.data ?? formal;
+    const seen = new Map<string, Definition>();
+    for (const value of source?.values ?? []) seen.set(value.metricDefinitionId, value.definition);
+    return [...seen.values()];
+  }, [draft, latestDetail.data, formal]);
+
+  const evidencePool = useMemo(() => {
+    const pool = new Map<string, string[]>();
+    for (const value of [...(latestDetail.data?.values ?? []), ...(formal?.values ?? [])]) {
+      const ids = value.evidence.map((item) => item.attachmentId);
+      if (ids.length > 0 && !pool.has(value.metricDefinitionId)) pool.set(value.metricDefinitionId, ids);
+    }
+    return pool;
+  }, [latestDetail.data, formal]);
+
+  const editorInitial = useMemo(() => {
+    const source = draft ?? formal;
+    const initial: Record<string, string> = {};
+    for (const value of source?.values ?? [])
+      initial[value.metricDefinitionId] = toInput(value.definition, value.value);
+    return initial;
+  }, [draft, formal]);
+
+  // 确认时每项都要有证据：先用草稿自带的，没有再沿用正式成果里同一指标的。
+  const confirmPlan = useMemo(() => {
+    if (!draft) return { values: [] as AppOutcomeFinalizationSelectionDto[], missing: [] as string[] };
+    const values: AppOutcomeFinalizationSelectionDto[] = [];
+    const missing: string[] = [];
+    for (const value of draft.values) {
+      const own = value.evidence.map((item) => item.attachmentId);
+      const evidenceAttachmentIds = own.length > 0 ? own : (evidencePool.get(value.metricDefinitionId) ?? []);
+      if (evidenceAttachmentIds.length === 0) missing.push(value.definition.name);
+      values.push({
+        metricDefinitionId: value.metricDefinitionId,
+        sourceKind: 'manual',
+        sourceValueId: value.valueRevisionId,
+        evidenceAttachmentIds,
+      });
+    }
+    return { values, missing };
+  }, [draft, evidencePool]);
+
+  const blocked = useMemo(() => {
+    if (!draft) return null;
+    if (!FINALIZABLE.has(status)) return '活动完结或终止后才能确认成果。';
+    if (confirmPlan.missing.length > 0)
+      return `「${confirmPlan.missing.join('」「')}」还没有证据附件。App 端暂时不能上传活动附件，请在管理端补齐后再确认。`;
+    return null;
+  }, [draft, status, confirmPlan.missing]);
+
+  const submitEditor = (values: AppActivityOutcomeValueInputDto[]) => {
+    const source = latestDetail.data;
+    if (!source) return;
+    const base = {
+      operationKey: editorOp.key,
+      metricSetVersionId: source.metricSetVersionId,
+      metricSetDefinitionHash: source.metricSetDefinitionHash,
+    };
+    if (formal) {
+      const correctionValues: AppOutcomeCorrectionValueDto[] = values.map((value) => ({
+        metricDefinitionId: value.metricDefinitionId,
+        sourceKind: 'manual',
+        value: value.value,
+        evidenceAttachmentIds: value.evidenceAttachmentIds ?? [],
+      }));
+      prepare.mutate({
+        ...base,
+        expectedLatestRevision: latest?.revision ?? 0,
+        expectedConfirmedRevision: formal.revision,
+        values: correctionValues,
+      });
+      return;
+    }
+    record.mutate({ ...base, expectedRevision: latest?.revision ?? 0, values });
+  };
+
+  const submitConfirm = () => {
+    if (!draft || !latest) return;
+    confirmOutcome.mutate({
+      operationKey: confirmOp.key,
+      expectedLatestRevision: latest.revision,
+      expectedConfirmedRevision: formal?.revision ?? 0,
+      metricSetVersionId: draft.metricSetVersionId,
+      metricSetDefinitionHash: draft.metricSetDefinitionHash,
+      manualDraftId: draft.outcomeRevisionId,
+      values: confirmPlan.values,
+    });
+  };
+
+  const submitCancel = () => {
+    if (!latest) return;
+    cancelCorrection.mutate({
+      operationKey: cancelOp.key,
+      expectedLatestRevision: latest.revision,
+      expectedConfirmedRevision: formal?.revision ?? 0,
+    });
+  };
+
+  const header = (
+    <TopBar title="成果" subtitle={activity.data?.activity.title} back={`/manage/activities/${activityId}`} />
+  );
+
+  if (report.isPending || confirmed.isPending) {
+    return (
+      <div>
+        {header}
+        <div className="space-y-4 px-4 pt-4" aria-hidden>
+          <Skeleton className="h-32 rounded-card" />
+          <Skeleton className="h-40 rounded-card" />
+          <Skeleton className="h-28 rounded-card" />
+        </div>
+      </div>
+    );
+  }
+
+  if (report.isError || !report.data) {
+    const denied = isApiError(report.error) && report.error.isNotFound;
+    return (
+      <div>
+        {header}
+        {denied ? (
+          <EmptyState
+            icon={<ShieldCheck size={22} />}
+            title="看不到这个活动的成果"
+            description="只有活动的负责人可以查看和确认成果。"
+            action={
+              <ButtonLink to="/manage" variant="secondary">
+                回到管理
+              </ButtonLink>
+            }
+            className="pt-16"
+          />
+        ) : (
+          <ErrorState error={report.error} onRetry={() => void report.refetch()} className="pt-16" />
+        )}
+      </div>
+    );
+  }
+
+  const pointer = pointerOfSelection(selection.data);
+  const canEdit = requirement === 'required' && definitions.length > 0;
+
+  return (
+    <div>
+      {header}
+      <div className="space-y-6 pt-4 pb-8">
+        {/* 正式成果：一屏的主角数字 */}
+        <Section>
+          <Card>
+            {formal ? (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-ink-2">正式成果</div>
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span className="text-hero font-semibold tracking-tight text-ink">
+                        第 {formal.revision} 版
+                      </span>
+                    </div>
+                    <p className="mt-2 text-sm text-ink-2">确认于 {fmtDateTime(formal.confirmedAt)}</p>
+                  </div>
+                  <StatusBadge tone="ok" size="md">
+                    已确认
+                  </StatusBadge>
+                </div>
+                <MetricRows values={formal.values} />
+              </>
+            ) : (
+              <div className="py-2">
+                <div className="flex items-center gap-2 text-ink-2">
+                  <Award size={18} />
+                  <span className="text-sm font-medium">正式成果</span>
+                </div>
+                <p className="mt-2 text-md font-medium text-ink">还没有正式成果</p>
+                <p className="mt-1 text-sm text-ink-2">
+                  {requirement === 'required'
+                    ? FINALIZABLE.has(status)
+                      ? '录入草稿并确认后，这里会出现正式成果。'
+                      : '活动完结或终止后，才能把草稿确认为正式成果。'
+                    : '本活动不要求填报成果指标。'}
+                </p>
+              </div>
+            )}
+          </Card>
+        </Section>
+
+        {/* 待处理：草稿 / 更正 */}
+        {requirement === 'required' && (
+          <Section
+            title={isCorrection ? '更正' : '草稿'}
+            hint={
+              isCorrection
+                ? '确认更正前，正式成果保持不变。'
+                : '确认前可以反复录入，每次保存都是一份完整快照。'
+            }
+          >
+            {draft ? (
+              <Card>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-md font-semibold text-ink">
+                      {isCorrection ? '更正草稿' : '人工草稿'} · 第 {draft.revision} 版
+                    </p>
+                    <p className="mt-0.5 text-sm text-ink-2">保存于 {fmtDateTime(draft.createdAt)}</p>
+                  </div>
+                  <StatusBadge tone={toneOf(OUTCOME_STATUS, draft.statusCode)}>
+                    {labelOf(OUTCOME_STATUS, draft.statusCode)}
+                  </StatusBadge>
+                </div>
+                <MetricRows values={draft.values} />
+                {blocked && (
+                  <p className="mt-3 rounded-control bg-surface-2 px-3 py-2 text-sm text-ink-2">{blocked}</p>
+                )}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button variant="primary" onClick={() => setConfirmOpen(true)} disabled={!!blocked}>
+                    {isCorrection ? '确认更正' : '确认成果'}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    icon={<PencilLine size={16} />}
+                    onClick={() => setEditorOpen(true)}
+                    disabled={!canEdit}
+                  >
+                    {isCorrection ? '修改更正' : '重新录入'}
+                  </Button>
+                  {isCorrection && (
+                    <Button variant="danger" onClick={() => setCancelOpen(true)}>
+                      取消更正
+                    </Button>
+                  )}
+                </div>
+              </Card>
+            ) : (
+              <Card>
+                <p className="text-md font-medium text-ink">
+                  {isCorrection ? '没有待确认的更正' : '还没有草稿'}
+                </p>
+                <p className="mt-1 text-sm text-ink-2">
+                  {canEdit
+                    ? isCorrection
+                      ? '需要修正正式成果时，发起一份更正草稿。'
+                      : '把指标取值录入成草稿，确认后成为正式成果。'
+                    : '指标定义随成果版本下发；首次录入请在管理端完成。'}
+                </p>
+                {canEdit && (
+                  <div className="mt-4">
+                    <Button
+                      variant={formal ? 'secondary' : 'primary'}
+                      icon={<FilePlus2 size={16} />}
+                      onClick={() => setEditorOpen(true)}
+                    >
+                      {isCorrection ? '发起更正' : '录入草稿'}
+                    </Button>
+                  </div>
+                )}
+              </Card>
+            )}
+          </Section>
+        )}
+
+        {/* 指标要求 */}
+        <Section title="指标要求">
+          <Card>
+            <KeyValue
+              items={[
+                {
+                  label: '填报要求',
+                  value: (
+                    <StatusBadge tone={toneOf(METRIC_REQUIREMENT, requirement)}>
+                      {labelOf(METRIC_REQUIREMENT, requirement)}
+                    </StatusBadge>
+                  ),
+                },
+                { label: '指标集', value: selection.data?.metricSetName ?? (pointer ? pointer.code : '—') },
+                { label: '选择修订号', value: report.data.metricSelectionRevision },
+                {
+                  label: '可否继续录入',
+                  value: selection.data ? (selection.data.selectable ? '可以' : '暂不可用') : '—',
+                },
+              ]}
+            />
+            <p className="mt-2 text-xs text-ink-3">指标集在活动设置里选择，这里只读。</p>
+          </Card>
+        </Section>
+
+        {/* 历史修订 */}
+        <Section
+          title="历史修订"
+          hint={
+            revisions.length > 0 ? `共 ${history.data?.pages[0]?.total ?? revisions.length} 版` : undefined
+          }
+        >
+          {revisions.length === 0 ? (
+            <Card>
+              <p className="text-sm text-ink-2">还没有任何成果版本。</p>
+            </Card>
+          ) : (
+            <Card flush>
+              <List>
+                {revisions.map((revision) => (
+                  <ListRow
+                    key={revision.outcomeRevisionId}
+                    title={`第 ${revision.revision} 版`}
+                    subtitle={`${fmtRelative(revision.createdAt)} · ${fmtDateTime(revision.createdAt)}`}
+                    meta={
+                      <StatusBadge tone={toneOf(OUTCOME_STATUS, revision.statusCode)}>
+                        {labelOf(OUTCOME_STATUS, revision.statusCode)}
+                      </StatusBadge>
+                    }
+                    onClick={() => setDetailId(revision.outcomeRevisionId)}
+                  />
+                ))}
+              </List>
+              <LoadMore
+                loading={history.isFetchingNextPage}
+                hasMore={!!history.hasNextPage}
+                onClick={() => void history.fetchNextPage()}
+                endLabel={revisions.length > 3 ? '没有更多版本了' : ''}
+              />
+            </Card>
+          )}
+        </Section>
+      </div>
+
+      {editorOpen && canEdit && (
+        <OutcomeEditor
+          title={isCorrection ? '修改更正' : draft ? '重新录入' : '录入草稿'}
+          description={
+            isCorrection ? '保存后会替换当前的更正草稿，正式成果不变。' : '保存后会替换当前的草稿。'
+          }
+          submitLabel={isCorrection ? '保存更正草稿' : '保存草稿'}
+          definitions={definitions}
+          initial={editorInitial}
+          evidenceFor={(metricDefinitionId) => evidencePool.get(metricDefinitionId) ?? []}
+          loading={record.isPending || prepare.isPending}
+          onSubmit={submitEditor}
+          onClose={() => setEditorOpen(false)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmOpen}
+        title={isCorrection ? '确认更正' : '确认成果'}
+        description={
+          isCorrection
+            ? `确认后，第 ${latest?.revision ?? 0} 版成为正式成果，原来的第 ${formal?.revision ?? 0} 版转为历史。`
+            : `确认后，第 ${latest?.revision ?? 0} 版成为正式成果，草稿转为历史。`
+        }
+        confirmLabel={isCorrection ? '确认更正' : '确认成果'}
+        loading={confirmOutcome.isPending}
+        onConfirm={submitConfirm}
+        onCancel={() => setConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={cancelOpen}
+        title="取消更正"
+        description={`第 ${latest?.revision ?? 0} 版更正草稿会作废并留在历史里，正式成果保持不变。`}
+        confirmLabel="取消更正"
+        danger
+        loading={cancelCorrection.isPending}
+        onConfirm={submitCancel}
+        onCancel={() => setCancelOpen(false)}
+      />
+
+      <Sheet
+        open={!!detailId}
+        onClose={() => setDetailId(null)}
+        title={detail.data ? `第 ${detail.data.revision} 版` : '成果版本'}
+        description={detail.data ? `保存于 ${fmtDateTime(detail.data.createdAt)}` : undefined}
+      >
+        {detail.isPending ? (
+          <Skeleton className="h-40 rounded-card" />
+        ) : detail.isError || !detail.data ? (
+          <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
+        ) : (
+          <div className="space-y-4">
+            <KeyValue
+              items={[
+                {
+                  label: '状态',
+                  value: (
+                    <StatusBadge tone={toneOf(OUTCOME_STATUS, detail.data.statusCode)}>
+                      {labelOf(OUTCOME_STATUS, detail.data.statusCode)}
+                    </StatusBadge>
+                  ),
+                },
+                { label: '指标集', value: detail.data.metricSetVersionId },
+                { label: '上一版', value: detail.data.priorRevisionId ?? '—' },
+                { label: '修订号', value: detail.data.revision },
+              ]}
+            />
+            <div>
+              <h3 className="mb-1 flex items-center gap-1.5 text-sm font-medium text-ink-2">
+                <History size={15} />
+                指标取值
+              </h3>
+              <MetricRows values={detail.data.values} />
+            </div>
+            {detail.data.statusCode === 'superseded' && <Tag>已被后续版本替代</Tag>}
+          </div>
+        )}
+      </Sheet>
+    </div>
+  );
+}

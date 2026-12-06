@@ -1,0 +1,286 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Eye, EyeOff, Server } from 'lucide-react';
+import { api } from '@/api/client';
+import { errorMessage } from '@/api/errors';
+import { useSettings } from '@/api/settings';
+import { useSession } from '@/auth/session';
+import { DataSourceSettings } from '@/app/DataSourceSettings';
+import { DEMO_PASSWORD, DEMO_SMS_CODE } from '@/mock/demo';
+import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toast } from '@/ui';
+
+const DEMO_ACCOUNTS = [
+  { username: 'chenlan', name: '陈岚', role: '活动负责人 · 5 级队员', note: '管理活动、考勤与结算' },
+  { username: 'linhai', name: '林海', role: '3 级队员 · 协办', note: '报名、签到、账本' },
+  { username: 'zhoumo', name: '周沫', role: '志愿者', note: '只看得到受邀活动' },
+  { username: 'admin', name: 'admin', role: '系统管理员', note: '无队员身份，进不了队员端' },
+] as const;
+
+export default function LoginPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const status = useSession((state) => state.status);
+  const boot = useSession((state) => state.boot);
+  const loginWithPassword = useSession((state) => state.loginWithPassword);
+  const loginWithSms = useSession((state) => state.loginWithSms);
+  const source = useSettings((state) => state.source);
+  const sessionMode = useSettings((state) => state.sessionMode);
+
+  const [mode, setMode] = useState<'password' | 'sms'>('password');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sourceOpen, setSourceOpen] = useState(false);
+
+  const from = (location.state as { from?: string } | null)?.from ?? '/';
+  const smsAvailable = sessionMode === 'token';
+
+  useEffect(() => {
+    void boot();
+  }, [boot]);
+
+  useEffect(() => {
+    if (status === 'authenticated') navigate(from, { replace: true });
+  }, [status, from, navigate]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((value) => value - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitPassword = (event: FormEvent) => {
+    event.preventDefault();
+    void run(() => loginWithPassword(username.trim(), password));
+  };
+
+  const submitSms = (event: FormEvent) => {
+    event.preventDefault();
+    void run(() => loginWithSms(phone.trim(), code.trim()));
+  };
+
+  const sendCode = () => {
+    void run(async () => {
+      await api.auth.AuthControllerSendLoginSmsCode({ phone: phone.trim() });
+      setCooldown(60);
+      toast.success('验证码已发送', source === 'mock' ? `演示验证码：${DEMO_SMS_CODE}` : '请查收短信');
+    });
+  };
+
+  const loginWecom = () => {
+    void run(async () => {
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: from });
+      window.location.assign(data.authorizeUrl);
+    });
+  };
+
+  return (
+    <div className="flex min-h-dvh flex-col px-4 pt-[calc(2.5rem+var(--safe-top))] pb-[calc(1.5rem+var(--safe-bottom))]">
+      <div className="mb-7 flex items-center gap-3">
+        <img src="/logo.svg" alt="" width={45} height={56} className="h-14 w-auto shrink-0" />
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-ink">SRVF 队员端</h1>
+          <p className="text-sm text-ink-2">救援志愿服务 · 队员工作台</p>
+        </div>
+      </div>
+
+      {source === 'mock' && (
+        <Card className="mb-4">
+          <p className="text-sm font-medium text-ink">演示账号</p>
+          <p className="mt-0.5 text-sm text-ink-2">点一下直接登录；口令都是 {DEMO_PASSWORD}。</p>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {DEMO_ACCOUNTS.map((account) => (
+              <button
+                key={account.username}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setMode('password');
+                  setUsername(account.username);
+                  setPassword(DEMO_PASSWORD);
+                  void run(() => loginWithPassword(account.username, DEMO_PASSWORD));
+                }}
+                className="rounded-control border border-hairline bg-surface-2 px-3 py-2.5 text-left transition-colors active:bg-surface-3 disabled:opacity-50"
+              >
+                <span className="block text-base font-medium text-ink">{account.name}</span>
+                <span className="mt-0.5 block text-xs text-ink-2">{account.role}</span>
+                <span className="mt-1 block text-xs text-ink-3">{account.note}</span>
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      <Card>
+        <Segmented
+          options={[
+            { value: 'password', label: '密码登录' },
+            { value: 'sms', label: '短信登录', disabled: !smsAvailable },
+          ]}
+          value={mode}
+          onChange={(value) => {
+            setMode(value);
+            setError(null);
+          }}
+          ariaLabel="登录方式"
+        />
+
+        {mode === 'password' ? (
+          <form className="mt-4 space-y-4" onSubmit={submitPassword}>
+            <Field label="账号" htmlFor="login-username">
+              <Input
+                id="login-username"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                autoComplete="username"
+                autoCapitalize="off"
+                autoCorrect="off"
+                placeholder="用户名"
+              />
+            </Field>
+            <Field label="密码" htmlFor="login-password">
+              <div className="relative">
+                <Input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete="current-password"
+                  placeholder="密码"
+                  className="pr-11"
+                />
+                <IconButton
+                  label={showPassword ? '隐藏密码' : '显示密码'}
+                  size="sm"
+                  onClick={() => setShowPassword((value) => !value)}
+                  className="absolute top-1/2 right-1.5 -translate-y-1/2"
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </IconButton>
+              </div>
+            </Field>
+            {error && (
+              <p role="alert" className="text-sm text-danger-ink">
+                {error}
+              </p>
+            )}
+            <Button type="submit" block size="lg" loading={busy} disabled={!username.trim() || !password}>
+              登录
+            </Button>
+          </form>
+        ) : (
+          <form className="mt-4 space-y-4" onSubmit={submitSms}>
+            <Field label="手机号" htmlFor="login-phone">
+              <Input
+                id="login-phone"
+                type="tel"
+                inputMode="tel"
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                autoComplete="tel"
+                placeholder="11 位手机号"
+              />
+            </Field>
+            <Field
+              label="验证码"
+              htmlFor="login-code"
+              hint={source === 'mock' ? `演示验证码：${DEMO_SMS_CODE}` : undefined}
+            >
+              <div className="flex gap-2">
+                <Input
+                  id="login-code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  placeholder="6 位验证码"
+                />
+                <Button
+                  variant="secondary"
+                  className="shrink-0"
+                  disabled={busy || cooldown > 0 || phone.trim().length < 11}
+                  onClick={sendCode}
+                >
+                  {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+                </Button>
+              </div>
+            </Field>
+            {error && (
+              <p role="alert" className="text-sm text-danger-ink">
+                {error}
+              </p>
+            )}
+            <Button
+              type="submit"
+              block
+              size="lg"
+              loading={busy}
+              disabled={phone.trim().length < 11 || code.trim().length < 4}
+            >
+              登录
+            </Button>
+          </form>
+        )}
+
+        {!smsAvailable && (
+          <p className="mt-3 text-sm text-ink-2">
+            短信登录只在 Token 会话下可用；H5 Cookie 会话请用密码或企业微信。
+          </p>
+        )}
+
+        <div className="mt-4 flex items-center justify-between gap-3 border-t border-hairline pt-4">
+          <Button variant="secondary" block onClick={loginWecom} disabled={busy}>
+            企业微信登录
+          </Button>
+          <Link to="/forgot-password" className="shrink-0 text-sm font-medium text-navy">
+            忘记密码
+          </Link>
+        </div>
+      </Card>
+
+      <div className="mt-auto pt-6">
+        <button
+          type="button"
+          onClick={() => setSourceOpen(true)}
+          className="mx-auto flex items-center gap-2 rounded-full px-3 py-2 text-sm text-ink-2 active:bg-surface-3"
+        >
+          <Server size={15} />
+          数据源：{source === 'mock' ? '内置演示数据' : '真实 API'}
+          <span className="font-medium text-navy">切换</span>
+        </button>
+      </div>
+
+      {status === 'booting' && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-page/80">
+          <Spinner size={22} className="text-ink-3" />
+        </div>
+      )}
+
+      <Sheet
+        open={sourceOpen}
+        onClose={() => setSourceOpen(false)}
+        title="数据源与会话"
+        description="切换后会退出当前登录。"
+      >
+        <DataSourceSettings />
+      </Sheet>
+    </div>
+  );
+}

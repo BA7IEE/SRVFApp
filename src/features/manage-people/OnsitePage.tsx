@@ -1,0 +1,2112 @@
+import { useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { Copy, MapPin, ScanLine } from 'lucide-react';
+import type {
+  AppActivityPunchReceiptDto,
+  AppManagedActivityCheckInDto,
+  AppManagedActivitySessionDto,
+  AppManagedAttendanceQrCredentialDto,
+  AppManagedOfflinePackageDto,
+  AppManagedOfflineReviewItemDto,
+  AppManagedOnsiteBatchJobReceiptDto,
+} from '@/api/generated/app/types';
+import { isApiError } from '@/api/errors';
+import { useSettings } from '@/api/settings';
+import {
+  fmtDateTime,
+  fmtDateTimeShort,
+  fmtDistance,
+  fmtRange,
+  fmtTime,
+  fromDateTimeLocal,
+  shortId,
+  toDateTimeLocal,
+} from '@/lib/format';
+import { useCopyToClipboard, useGeolocation } from '@/lib/hooks';
+import {
+  BATCH_JOB_STATUS,
+  OFFLINE_ANOMALY,
+  PUNCH_EVENT_TYPE,
+  PUNCH_SOURCE,
+  labelOf,
+  toneOf,
+  type Dict,
+  type Tone,
+} from '@/lib/labels';
+import { asText } from '@/lib/nullable';
+import { flattenPages } from '@/lib/query';
+import {
+  Button,
+  ButtonLink,
+  Card,
+  CardHeader,
+  Checkbox,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  FilePicker,
+  HeroFigure,
+  Input,
+  KeyValue,
+  List,
+  ListRow,
+  LoadMore,
+  Meter,
+  PageState,
+  QrCode,
+  QrScanner,
+  Segmented,
+  Select,
+  Sheet,
+  Skeleton,
+  SkeletonList,
+  StatusBadge,
+  Tabs,
+  Tag,
+  Textarea,
+  TopBar,
+  toast,
+} from '@/ui';
+import type { SegmentOption } from '@/ui/Segmented';
+import {
+  buildDemoImportCsv,
+  buildDemoOfflineDraft,
+  useBulkJob,
+  useBulkPunchJob,
+  useCheckIns,
+  useCreateImportPreview,
+  useDemoLocation,
+  useDemoMemberCredential,
+  useDemoSnapshot,
+  useEarlyDepartureClose,
+  useExecuteImportPreview,
+  useImportPreview,
+  useIntentKey,
+  useIssueOfflinePackage,
+  useIssueQr,
+  useJobFailures,
+  useOfflineReviewItems,
+  useOnsiteActivity,
+  useOnsiteSessions,
+  useProxyPunch,
+  useQrCredentials,
+  useQrSvg,
+  useReplacePunchEvent,
+  useResolveOfflineReview,
+  useRevokeOfflinePackage,
+  useRevokeQr,
+  useStaffScan,
+  useUploadOfflineEvent,
+  useVoidPunchEvent,
+  type BulkPunchInput,
+  type DemoOfflineDraft,
+  type DemoSegmentEvents,
+} from './onsite-api';
+
+type PunchAction = 'check_in' | 'check_out';
+type TabKey = 'qr' | 'records' | 'proxy' | 'offline' | 'import';
+type DemoState = ReturnType<typeof useDemoSnapshot>;
+
+const IMPORT_PARSER_VERSION = 'attendance-import-csv/v1' as const;
+const EMPTY_SESSIONS: AppManagedActivitySessionDto[] = [];
+
+const TABS: readonly SegmentOption<TabKey>[] = [
+  { value: 'qr', label: '签到码' },
+  { value: 'records', label: '打卡记录' },
+  { value: 'proxy', label: '代签与批量' },
+  { value: 'offline', label: '离线' },
+  { value: 'import', label: '导入' },
+];
+
+const ACTION_OPTIONS: readonly SegmentOption<PunchAction>[] = [
+  { value: 'check_in', label: '签到' },
+  { value: 'check_out', label: '签退' },
+];
+
+const QR_STATUS: Dict = {
+  active: { label: '有效', tone: 'ok' },
+  revoked: { label: '已作废', tone: 'neutral' },
+  expired: { label: '已过期', tone: 'warn' },
+};
+
+const PARTICIPANT_STATE: Dict = {
+  not_checked_in: { label: '未签到', tone: 'neutral' },
+  present: { label: '在场', tone: 'ok' },
+  checked_out: { label: '已签退', tone: 'navy' },
+};
+
+const PACKAGE_STATUS: Dict = {
+  active: { label: '可用', tone: 'ok' },
+  review_required: { label: '待复核', tone: 'warn' },
+  revoked: { label: '已作废', tone: 'neutral' },
+  expired: { label: '已过期', tone: 'neutral' },
+};
+
+const REVIEW_STATUS: Dict = {
+  pending: { label: '待复核', tone: 'warn' },
+  approved: { label: '已批准', tone: 'ok' },
+  rejected: { label: '已拒绝', tone: 'neutral' },
+};
+
+const PREVIEW_STATUS: Dict = {
+  succeeded: { label: '可执行', tone: 'ok' },
+  partial_failed: { label: '有不合格行', tone: 'warn' },
+  failed: { label: '不可执行', tone: 'danger' },
+};
+
+const ROW_STATUS: Dict = {
+  succeeded: { label: '合格', tone: 'ok' },
+  failed: { label: '不合格', tone: 'danger' },
+};
+
+const REVIEW_FILTERS: readonly SegmentOption<'pending' | 'approved' | 'rejected'>[] = [
+  { value: 'pending', label: '待复核' },
+  { value: 'approved', label: '已批准' },
+  { value: 'rejected', label: '已拒绝' },
+];
+
+const ACTION_LABEL: Record<PunchAction, string> = { check_in: '签到', check_out: '签退' };
+
+interface TabProps {
+  activityId: string;
+  session: AppManagedActivitySessionDto;
+  demo: DemoState;
+}
+
+/** 现场定位：本场次要求定位时才有值；演示数据源用签到点附近的演示坐标。 */
+function useOnsiteLocation(session: AppManagedActivitySessionDto) {
+  const isMock = useSettings((settings) => settings.source) === 'mock';
+  const geo = useGeolocation();
+  const demo = useDemoLocation();
+  const position = session.locationRequired ? (isMock ? demo : geo.position) : null;
+
+  let note = '本场次不要求定位';
+  if (session.locationRequired) {
+    if (isMock) note = '演示数据源：使用签到点附近的演示坐标';
+    else if (geo.state === 'locating') note = '正在获取定位…';
+    else if (geo.position) note = `定位已获取，精度约 ${Math.round(geo.position.accuracy)} 米`;
+    else note = geo.error ?? '本场次要求定位，请先获取定位';
+  }
+
+  return {
+    position: position ?? undefined,
+    missing: session.locationRequired && !position,
+    note,
+    request: geo.request,
+  };
+}
+
+type OnsiteLocation = ReturnType<typeof useOnsiteLocation>;
+
+function LocationLine({ location }: { location: OnsiteLocation }) {
+  return (
+    <div className="mt-3 flex items-center gap-2 text-sm text-ink-2">
+      <MapPin size={16} className="shrink-0 text-ink-3" aria-hidden />
+      <span className="min-w-0 flex-1">{location.note}</span>
+      {location.missing && (
+        <Button size="sm" variant="secondary" onClick={location.request}>
+          获取定位
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function ReceiptLine({ receipt }: { receipt: AppActivityPunchReceiptDto }) {
+  return (
+    <p className="mt-3 text-sm text-ink-2">
+      最近一次：{labelOf(PUNCH_EVENT_TYPE, receipt.eventTypeCode)} {fmtDateTimeShort(receipt.occurredAt)}
+      {receipt.distanceMeters ? `，距签到点 ${fmtDistance(receipt.distanceMeters)}` : ''}
+    </p>
+  );
+}
+
+function SessionBrief({ session }: { session: AppManagedActivitySessionDto }) {
+  return (
+    <p className="mt-2 text-sm text-ink-2">
+      签到 {fmtTime(session.checkInOpenAt)}–{fmtTime(session.checkInCloseAt)} · 签退{' '}
+      {fmtTime(session.checkOutOpenAt)}–{fmtTime(session.checkOutCloseAt)} ·{' '}
+      {session.locationRequired ? `需定位（${session.radiusMeters ?? '—'} 米内）` : '不要求定位'}
+    </p>
+  );
+}
+
+// ───────────────────────── 签到码 ─────────────────────────
+
+function QrCard({
+  activityId,
+  action,
+  credential,
+  issuing,
+  onIssue,
+  onRevoke,
+}: {
+  activityId: string;
+  action: PunchAction;
+  credential: AppManagedAttendanceQrCredentialDto | null;
+  issuing: boolean;
+  onIssue: () => void;
+  onRevoke: () => void;
+}) {
+  const active = credential?.statusCode === 'active';
+  const svg = useQrSvg(activityId, credential?.credentialId, active);
+  const title = action === 'check_in' ? '签到码' : '签退码';
+
+  return (
+    <Card>
+      <CardHeader
+        title={title}
+        subtitle={
+          credential
+            ? `第 ${credential.credentialVersion} 版 · 有效 ${fmtRange(credential.validFrom, credential.validUntil)}`
+            : '还没有签发'
+        }
+        action={
+          credential ? (
+            <StatusBadge tone={toneOf(QR_STATUS, credential.statusCode)}>
+              {labelOf(QR_STATUS, credential.statusCode)}
+            </StatusBadge>
+          ) : undefined
+        }
+      />
+      {active ? (
+        <div className="mt-3 flex flex-col items-center">
+          {svg.isPending ? (
+            <Skeleton className="size-[220px] rounded-[12px]" />
+          ) : svg.isError ? (
+            <ErrorState
+              title="二维码读取失败"
+              error={svg.error}
+              onRetry={() => void svg.refetch()}
+              className="py-6"
+            />
+          ) : svg.data ? (
+            <QrCode svg={svg.data} size={220} />
+          ) : null}
+          <p className="mt-2 text-center text-sm text-ink-3">
+            只在本场次时间窗内有效；请让队员当面扫码，不要转发。
+          </p>
+        </div>
+      ) : (
+        <p className="mt-3 text-sm text-ink-2">
+          {credential ? '这份二维码已经不能用了，队员扫码会收到失效提示。' : '签发后队员才能扫码打卡。'}
+        </p>
+      )}
+      <div className="mt-3 flex gap-2">
+        <Button
+          className="flex-1"
+          variant={credential || action === 'check_out' ? 'secondary' : 'primary'}
+          loading={issuing}
+          onClick={onIssue}
+        >
+          {credential ? '重新签发' : `签发${title}`}
+        </Button>
+        {active && (
+          <Button variant="danger" onClick={onRevoke}>
+            作废
+          </Button>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function StaffScanCard({ activityId, session, demo }: TabProps) {
+  const scan = useStaffScan(activityId, session.sessionId);
+  const key = useIntentKey();
+  const location = useOnsiteLocation(session);
+  const credential = useDemoMemberCredential();
+  const [action, setAction] = useState<PunchAction>('check_in');
+  const [open, setOpen] = useState(false);
+
+  const submit = (memberCredential: string) => {
+    setOpen(false);
+    // 每次扫码都是一次新的意图：新凭证对应新防重键。
+    scan.mutate(
+      {
+        actionCode: action,
+        eventKey: key.next({ action, memberCredential }),
+        memberCredential,
+        location: location.position,
+      },
+      { onSuccess: () => key.reset() },
+    );
+  };
+
+  const pick = async (memberId: string) => {
+    try {
+      submit(await credential.issue(memberId));
+    } catch {
+      toast.error('演示凭证生成失败', '请重试。');
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader title="工作人员扫码" subtitle="队员出示成员凭证，由你代为完成签到或签退" />
+      <Segmented
+        className="mt-3"
+        ariaLabel="扫码动作"
+        options={ACTION_OPTIONS}
+        value={action}
+        onChange={setAction}
+      />
+      <LocationLine location={location} />
+      <Button
+        className="mt-3"
+        variant="secondary"
+        block
+        icon={<ScanLine size={18} />}
+        loading={scan.isPending}
+        disabled={location.missing}
+        onClick={() => setOpen(true)}
+      >
+        扫队员凭证
+      </Button>
+      {scan.data && <ReceiptLine receipt={scan.data} />}
+      <QrScanner
+        open={open}
+        onClose={() => setOpen(false)}
+        onResult={submit}
+        title={`扫描队员凭证（${ACTION_LABEL[action]}）`}
+        hint="只接受本活动队员的成员凭证"
+        demo={
+          demo.available ? (
+            <div className="space-y-2">
+              <p className="text-sm text-white/70">演示：模拟队员出示成员凭证</p>
+              <div className="flex flex-wrap gap-2">
+                {demo.snapshot.participants.map((item) => (
+                  <button
+                    key={item.participationIdentityId}
+                    type="button"
+                    disabled={credential.pending}
+                    onClick={() => void pick(item.memberId)}
+                    className="h-11 rounded-control bg-white/12 px-3 text-sm text-white active:bg-white/20 disabled:opacity-50"
+                  >
+                    {item.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : undefined
+        }
+      />
+    </Card>
+  );
+}
+
+function QrTab({ activityId, session, demo }: TabProps) {
+  const credentials = useQrCredentials(activityId, session.sessionId);
+  const issue = useIssueQr(activityId, session.sessionId);
+  const revoke = useRevokeQr(activityId);
+  const issueKey = useIntentKey();
+  const revokeKey = useIntentKey();
+  const [reissue, setReissue] = useState<'check-in' | 'check-out' | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<AppManagedAttendanceQrCredentialDto | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revokeConfirm, setRevokeConfirm] = useState(false);
+
+  if (credentials.isPending) return <SkeletonList rows={2} />;
+  if (credentials.isError) {
+    return <ErrorState error={credentials.error} onRetry={() => void credentials.refetch()} />;
+  }
+
+  const latest = (action: PunchAction) =>
+    [...credentials.data]
+      .filter((item) => item.actionCode === action)
+      .sort((a, b) => b.credentialVersion - a.credentialVersion)[0] ?? null;
+
+  const runIssue = (action: 'check-in' | 'check-out') => {
+    setReissue(null);
+    issue.mutate(
+      { action, operationKey: issueKey.next({ action, sessionId: session.sessionId }) },
+      { onSuccess: () => issueKey.reset() },
+    );
+  };
+
+  const submitRevoke = () => {
+    if (!revokeTarget) return;
+    const reason = revokeReason.trim();
+    revoke.mutate(
+      {
+        credentialId: revokeTarget.credentialId,
+        reason,
+        operationKey: revokeKey.next({ credentialId: revokeTarget.credentialId, reason }),
+      },
+      {
+        onSuccess: () => {
+          revokeKey.reset();
+          setRevokeConfirm(false);
+          setRevokeTarget(null);
+          setRevokeReason('');
+        },
+      },
+    );
+  };
+
+  return (
+    <>
+      {(['check_in', 'check_out'] as const).map((action) => {
+        const credential = latest(action);
+        const pathAction = action === 'check_in' ? 'check-in' : 'check-out';
+        return (
+          <QrCard
+            key={action}
+            activityId={activityId}
+            action={action}
+            credential={credential}
+            issuing={issue.isPending && issue.variables?.action === pathAction}
+            onIssue={() =>
+              credential?.statusCode === 'active' ? setReissue(pathAction) : runIssue(pathAction)
+            }
+            onRevoke={() => {
+              if (!credential) return;
+              setRevokeTarget(credential);
+              setRevokeReason('');
+            }}
+          />
+        );
+      })}
+      <StaffScanCard activityId={activityId} session={session} demo={demo} />
+
+      <ConfirmDialog
+        open={reissue !== null}
+        title="重新签发二维码"
+        description="当前二维码会立即作废，扫到旧码的队员无法打卡。"
+        confirmLabel="重新签发"
+        loading={issue.isPending}
+        onConfirm={() => reissue && runIssue(reissue)}
+        onCancel={() => setReissue(null)}
+      />
+
+      <Sheet
+        open={revokeTarget !== null}
+        onClose={() => setRevokeTarget(null)}
+        title="作废二维码"
+        description="作废后队员扫码会收到失效提示，需要重新签发才能继续打卡。"
+        footer={
+          <div className="flex gap-2">
+            <Button variant="ghost" block onClick={() => setRevokeTarget(null)}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              block
+              disabled={!revokeReason.trim()}
+              onClick={() => setRevokeConfirm(true)}
+            >
+              作废二维码
+            </Button>
+          </div>
+        }
+      >
+        <Field label="作废原因" htmlFor="qr-revoke-reason" required hint="会记入操作记录">
+          <Textarea
+            id="qr-revoke-reason"
+            rows={3}
+            value={revokeReason}
+            onChange={(event) => setRevokeReason(event.target.value)}
+            placeholder="例如：二维码被转发到了群聊"
+          />
+        </Field>
+      </Sheet>
+
+      <ConfirmDialog
+        open={revokeConfirm}
+        title="确认作废二维码"
+        description="作废不能撤销。现场还在排队的队员需要等新码签发后才能打卡。"
+        confirmLabel="确认作废"
+        danger
+        loading={revoke.isPending}
+        onConfirm={submitRevoke}
+        onCancel={() => setRevokeConfirm(false)}
+      />
+    </>
+  );
+}
+
+// ───────────────────────── 打卡记录 ─────────────────────────
+
+function flagsOf(row: AppManagedActivityCheckInDto, session: AppManagedActivitySessionDto | undefined) {
+  if (!session) return { late: false, earlyLeave: false };
+  const late = Date.parse(row.checkInAt) > Date.parse(session.startAt) + session.lateGraceMinutes * 60_000;
+  const earlyLeave =
+    !!row.checkOutAt &&
+    Date.parse(row.checkOutAt) < Date.parse(session.endAt) - session.earlyLeaveThresholdMinutes * 60_000;
+  return { late, earlyLeave };
+}
+
+function RecordRow({
+  row,
+  events,
+  session,
+  onCorrect,
+}: {
+  row: AppManagedActivityCheckInDto;
+  events: DemoSegmentEvents | undefined;
+  session: AppManagedActivitySessionDto | undefined;
+  onCorrect: () => void;
+}) {
+  const { late, earlyLeave } = flagsOf(row, session);
+  const corrected = !!events && (events.checkInCorrected || events.checkOutCorrected);
+
+  return (
+    <div className="px-4 py-3.5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate text-base font-medium text-ink">{row.member.realName}</p>
+          <p className="mt-0.5 truncate text-sm text-ink-2">{row.member.label}</p>
+        </div>
+        <StatusBadge tone={row.geoVerified ? 'ok' : row.outOfRange ? 'danger' : 'neutral'}>
+          {row.geoVerified ? '定位已核验' : row.outOfRange ? '超出范围' : '未核验定位'}
+        </StatusBadge>
+      </div>
+      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
+        <div>
+          <dt className="text-ink-3">签到</dt>
+          <dd className="text-ink tabular">{fmtDateTimeShort(row.checkInAt)}</dd>
+        </div>
+        <div>
+          <dt className="text-ink-3">签退</dt>
+          <dd className="text-ink tabular">{row.checkOutAt ? fmtDateTimeShort(row.checkOutAt) : '未签退'}</dd>
+        </div>
+        <div>
+          <dt className="text-ink-3">签到距离</dt>
+          <dd className="text-ink tabular">{fmtDistance(row.checkInDistance)}</dd>
+        </div>
+        <div>
+          <dt className="text-ink-3">签退距离</dt>
+          <dd className="text-ink tabular">{row.checkOutAt ? fmtDistance(row.checkOutDistance) : '—'}</dd>
+        </div>
+      </dl>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {events && <Tag>{labelOf(PUNCH_SOURCE, events.checkInSource)}</Tag>}
+        {late && <StatusBadge tone="warn">迟到</StatusBadge>}
+        {earlyLeave && <StatusBadge tone="warn">早退</StatusBadge>}
+        {corrected && <Tag>已更正</Tag>}
+        {events && (
+          <Button className="ml-auto" size="sm" variant="ghost" onClick={onCorrect}>
+            更正
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CorrectSheet({
+  activityId,
+  row,
+  events,
+  onClose,
+}: {
+  activityId: string;
+  row: AppManagedActivityCheckInDto;
+  events: DemoSegmentEvents;
+  onClose: () => void;
+}) {
+  const voidEvent = useVoidPunchEvent(activityId);
+  const replaceEvent = useReplacePunchEvent(activityId);
+  const key = useIntentKey();
+  const [target, setTarget] = useState<PunchAction>(events.checkOutEventId ? 'check_out' : 'check_in');
+  const [reason, setReason] = useState('');
+  const [confirmVoid, setConfirmVoid] = useState(false);
+
+  const eventId = target === 'check_in' ? events.checkInEventId : events.checkOutEventId;
+  const corrected = target === 'check_in' ? events.checkInCorrected : events.checkOutCorrected;
+  const canCorrect = !!eventId && !corrected;
+  const trimmed = reason.trim();
+  const label = ACTION_LABEL[target];
+
+  const options: SegmentOption<PunchAction>[] = [
+    { value: 'check_out', label: '签退事件', disabled: !events.checkOutEventId },
+    { value: 'check_in', label: '签到事件' },
+  ];
+
+  const run = (action: 'void' | 'replace') => {
+    if (!eventId) return;
+    const mutation = action === 'void' ? voidEvent : replaceEvent;
+    mutation.mutate(
+      { eventId, reason: trimmed, operationKey: key.next({ action, eventId, reason: trimmed }) },
+      {
+        onSuccess: () => {
+          key.reset();
+          setConfirmVoid(false);
+          setReason('');
+          onClose();
+        },
+      },
+    );
+  };
+
+  return (
+    <>
+      <Sheet
+        open
+        onClose={onClose}
+        title={`更正打卡 · ${row.member.realName}`}
+        description="更正只改现场事实；已经入账的时长要走时长更正流程。"
+        footer={
+          <div className="flex flex-col gap-2">
+            <Button
+              variant="secondary"
+              block
+              loading={replaceEvent.isPending}
+              disabled={!canCorrect || !trimmed}
+              onClick={() => run('replace')}
+            >
+              以当前时间替换{label}
+            </Button>
+            <Button
+              variant="danger"
+              block
+              loading={voidEvent.isPending}
+              disabled={!canCorrect || !trimmed}
+              onClick={() => setConfirmVoid(true)}
+            >
+              作废这条{label}
+            </Button>
+          </div>
+        }
+      >
+        <Segmented ariaLabel="要更正的事件" options={options} value={target} onChange={setTarget} />
+        <KeyValue
+          className="mt-3"
+          items={[
+            { label: '签到时间', value: fmtDateTime(row.checkInAt) },
+            { label: '签退时间', value: row.checkOutAt ? fmtDateTime(row.checkOutAt) : '未签退' },
+          ]}
+        />
+        <p className="mt-2 text-sm text-ink-2">
+          作废：这次{label}不再计入服务段。替换：追加一条替代事实，以当前时间作为这次{label}
+          的时间。原事件都会保留在记录里。
+        </p>
+        <Field className="mt-3" label="更正原因" htmlFor="correct-reason" required hint="会记入操作记录">
+          <Textarea
+            id="correct-reason"
+            rows={3}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="例如：队员签退时扫错了场次"
+          />
+        </Field>
+        {corrected && <p className="mt-2 text-sm text-warn">这条事件已经更正过，不能再次更正。</p>}
+        {!events.checkOutEventId && target === 'check_out' && (
+          <p className="mt-2 text-sm text-warn">这条记录还没有签退事件。</p>
+        )}
+      </Sheet>
+      <ConfirmDialog
+        open={confirmVoid}
+        title={`作废这条${label}`}
+        description="作废后这次打卡不再计入服务时长。操作会记入审计，不能撤销。"
+        confirmLabel="确认作废"
+        danger
+        loading={voidEvent.isPending}
+        onConfirm={() => run('void')}
+        onCancel={() => setConfirmVoid(false)}
+      />
+    </>
+  );
+}
+
+function RecordsTab({
+  activityId,
+  sessions,
+  demo,
+}: {
+  activityId: string;
+  sessions: AppManagedActivitySessionDto[];
+  demo: DemoState;
+}) {
+  const checkIns = useCheckIns(activityId);
+  const rows = flattenPages(checkIns.data?.pages);
+  const [target, setTarget] = useState<AppManagedActivityCheckInDto | null>(null);
+
+  return (
+    <>
+      <PageState
+        loading={checkIns.isPending}
+        error={checkIns.error}
+        empty={rows.length === 0}
+        onRetry={() => void checkIns.refetch()}
+        emptyState={
+          <EmptyState
+            title="还没有打卡记录"
+            description={
+              demo.available
+                ? '队员签到并签退后，记录会出现在这里。在场未签退的人见「代签与批量」的名单。'
+                : '队员签到并签退后，记录会出现在这里。'
+            }
+          />
+        }
+      >
+        <Card>
+          <HeroFigure
+            label="打卡记录"
+            value={checkIns.data?.pages[0]?.total ?? rows.length}
+            unit="条"
+            caption="只统计已闭合的服务段"
+          />
+        </Card>
+        <List>
+          {rows.map((row) => {
+            const events = demo.snapshot.segments[row.id];
+            return (
+              <RecordRow
+                key={row.id}
+                row={row}
+                events={events}
+                session={sessions.find((item) => item.sessionId === events?.sessionId)}
+                onCorrect={() => setTarget(row)}
+              />
+            );
+          })}
+        </List>
+        <LoadMore
+          loading={checkIns.isFetchingNextPage}
+          hasMore={!!checkIns.hasNextPage}
+          onClick={() => void checkIns.fetchNextPage()}
+        />
+      </PageState>
+      {target && demo.snapshot.segments[target.id] && (
+        <CorrectSheet
+          activityId={activityId}
+          row={target}
+          events={demo.snapshot.segments[target.id]}
+          onClose={() => setTarget(null)}
+        />
+      )}
+    </>
+  );
+}
+
+// ───────────────────────── 代签与批量 ─────────────────────────
+
+function JobFailureList({ jobId, failed }: { jobId: string; failed: number }) {
+  const failures = useJobFailures(failed > 0 ? jobId : null);
+  if (failed === 0) return null;
+  if (failures.isPending) return <Skeleton className="mt-3 h-12 w-full" />;
+  if (failures.isError) return <p className="mt-3 text-sm text-ink-2">失败明细暂时读不到，请稍后刷新。</p>;
+  if (failures.data.length === 0) {
+    return <p className="mt-3 text-sm text-ink-2">失败明细已归档，请到成果与批任务查看。</p>;
+  }
+  return (
+    <List className="mt-3">
+      {failures.data.map((item) => (
+        <ListRow key={item.itemId} title={asText(item.safeMessage) ?? '处理失败'} subtitle={item.itemKey} />
+      ))}
+    </List>
+  );
+}
+
+function ProxyBulkTab({ activityId, session, demo }: TabProps) {
+  const participants = demo.snapshot.participants;
+  const hasRoster = demo.available;
+  const present = participants.filter((item) => item.state === 'present');
+  const location = useOnsiteLocation(session);
+  const proxy = useProxyPunch(activityId, session.sessionId);
+  const early = useEarlyDepartureClose(activityId, session.sessionId);
+  const bulk = useBulkPunchJob(activityId, session.sessionId);
+  const proxyKey = useIntentKey();
+  const earlyKey = useIntentKey();
+  const bulkKey = useIntentKey();
+  const [proxyId, setProxyId] = useState('');
+  const [proxyAction, setProxyAction] = useState<PunchAction>('check_in');
+  const [proxyReason, setProxyReason] = useState('');
+  const [earlyId, setEarlyId] = useState('');
+  const [earlyReason, setEarlyReason] = useState('');
+  const [bulkAction, setBulkAction] = useState<PunchAction>('check_in');
+  const [bulkReason, setBulkReason] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const job = useBulkJob(activityId, jobId);
+  // 名单重读后，已不在名单里的勾选自然失效。
+  const selected = picked.filter((id) => participants.some((item) => item.participationIdentityId === id));
+
+  const proxyValue = proxyId || participants[0]?.participationIdentityId || '';
+  const earlyValue = earlyId || present[0]?.participationIdentityId || '';
+  const bulkReady = hasRoster ? selected.length > 0 : true;
+
+  const submitProxy = () => {
+    const reason = proxyReason.trim();
+    proxy.mutate(
+      {
+        actionCode: proxyAction,
+        eventKey: proxyKey.next({ action: proxyAction, identity: proxyValue, reason }),
+        participationIdentityId: proxyValue,
+        reason,
+        location: location.position,
+      },
+      {
+        onSuccess: () => {
+          proxyKey.reset();
+          setProxyReason('');
+        },
+      },
+    );
+  };
+
+  const submitEarly = () => {
+    const reason = earlyReason.trim();
+    early.mutate(
+      {
+        participationIdentityId: earlyValue,
+        reason,
+        eventKey: earlyKey.next({ identity: earlyValue, reason }),
+      },
+      {
+        onSuccess: () => {
+          earlyKey.reset();
+          setEarlyReason('');
+        },
+      },
+    );
+  };
+
+  const submitBulk = () => {
+    const reason = bulkReason.trim();
+    const ids = hasRoster ? selected : [];
+    const body: BulkPunchInput = {
+      operationKey: bulkKey.next({ action: bulkAction, reason, ids: hasRoster ? ids : 'session-all' }),
+      actionCode: bulkAction,
+      reason,
+      ...(hasRoster ? { participationIdentityIds: ids } : { selection: { mode: 'session-all' } }),
+      location: location.position,
+    };
+    bulk.mutate(body, {
+      onSuccess: (receipt) => {
+        setJobId(receipt.jobId);
+        bulkKey.reset();
+      },
+    });
+  };
+
+  const toggle = (id: string, checked: boolean) =>
+    setPicked((current) => (checked ? [...current, id] : current.filter((item) => item !== id)));
+
+  const jobData = job.data;
+  const jobDone = jobData ? jobData.succeeded + jobData.failed + jobData.skipped : 0;
+  const jobTone: Tone = !jobData
+    ? 'neutral'
+    : jobData.statusCode === 'succeeded'
+      ? 'ok'
+      : jobData.statusCode === 'partial_failed'
+        ? 'warn'
+        : jobData.statusCode === 'failed'
+          ? 'danger'
+          : 'navy';
+
+  return (
+    <>
+      {hasRoster ? (
+        <Card flush>
+          <div className="p-4">
+            <CardHeader
+              title="本场次名单"
+              subtitle={`${participants.length} 人在册，${present.length} 人在场未签退`}
+            />
+          </div>
+          {demo.loading ? (
+            <SkeletonList rows={4} className="rounded-none border-0 border-t border-hairline" />
+          ) : (
+            <List className="rounded-none border-0 border-t border-hairline">
+              {participants.map((item) => (
+                <ListRow
+                  key={item.participationIdentityId}
+                  title={item.name}
+                  subtitle={[item.organization, item.positionName].filter(Boolean).join(' · ')}
+                  meta={
+                    <StatusBadge tone={toneOf(PARTICIPANT_STATE, item.state)}>
+                      {labelOf(PARTICIPANT_STATE, item.state)}
+                    </StatusBadge>
+                  }
+                />
+              ))}
+            </List>
+          )}
+        </Card>
+      ) : (
+        <Card>
+          <CardHeader title="本场次名单" subtitle="当前后端没有提供场次参与身份名单" />
+          <p className="mt-2 text-sm text-ink-2">
+            代签、提前离场闭合和按成员批量需要参与身份标识，这里暂时无法使用；仍可对整场次发起批量打卡。
+          </p>
+        </Card>
+      )}
+
+      {hasRoster && (
+        <Card>
+          <CardHeader title="代签" subtitle="队员不方便扫码时由你代为记录，会记入操作记录" />
+          <Field className="mt-3" label="队员" htmlFor="proxy-member" required>
+            <Select
+              id="proxy-member"
+              value={proxyValue}
+              onChange={(event) => {
+                const id = event.target.value;
+                setProxyId(id);
+                const picked = participants.find((item) => item.participationIdentityId === id);
+                if (picked) setProxyAction(picked.nextAction);
+              }}
+            >
+              {participants.map((item) => (
+                <option key={item.participationIdentityId} value={item.participationIdentityId}>
+                  {item.name}（{labelOf(PARTICIPANT_STATE, item.state)}）
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Segmented
+            className="mt-3"
+            ariaLabel="代签动作"
+            options={ACTION_OPTIONS}
+            value={proxyAction}
+            onChange={setProxyAction}
+          />
+          <Field className="mt-3" label="代签原因" htmlFor="proxy-reason" required>
+            <Textarea
+              id="proxy-reason"
+              rows={2}
+              value={proxyReason}
+              onChange={(event) => setProxyReason(event.target.value)}
+              placeholder="例如：队员手机没电，现场核对身份后代签"
+            />
+          </Field>
+          <LocationLine location={location} />
+          <Button
+            className="mt-3"
+            block
+            loading={proxy.isPending}
+            disabled={!proxyValue || !proxyReason.trim() || location.missing}
+            onClick={submitProxy}
+          >
+            提交代签
+          </Button>
+          {proxy.data && <ReceiptLine receipt={proxy.data} />}
+        </Card>
+      )}
+
+      {hasRoster && (
+        <Card>
+          <CardHeader
+            title="提前离场闭合"
+            subtitle="在场队员需要在签退时间前离开时使用，按当前时间闭合服务段"
+          />
+          {present.length === 0 ? (
+            <p className="mt-3 text-sm text-ink-2">现在没有在场未签退的队员。</p>
+          ) : (
+            <>
+              <Field className="mt-3" label="队员" htmlFor="early-member" required>
+                <Select
+                  id="early-member"
+                  value={earlyValue}
+                  onChange={(event) => setEarlyId(event.target.value)}
+                >
+                  {present.map((item) => (
+                    <option key={item.participationIdentityId} value={item.participationIdentityId}>
+                      {item.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field className="mt-3" label="提前离场原因" htmlFor="early-reason" required>
+                <Textarea
+                  id="early-reason"
+                  rows={2}
+                  value={earlyReason}
+                  onChange={(event) => setEarlyReason(event.target.value)}
+                  placeholder="例如：队员身体不适，先行离开"
+                />
+              </Field>
+              <Button
+                className="mt-3"
+                variant="secondary"
+                block
+                loading={early.isPending}
+                disabled={!earlyValue || !earlyReason.trim()}
+                onClick={submitEarly}
+              >
+                按提前离场闭合
+              </Button>
+              {early.data && <ReceiptLine receipt={early.data} />}
+            </>
+          )}
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader
+          title="批量打卡"
+          subtitle={
+            hasRoster ? '勾选队员后发起，后台逐条处理并回报结果' : '对整场次发起，后台逐条处理并回报结果'
+          }
+          action={
+            hasRoster ? <span className="text-sm text-ink-2">已选 {selected.length} 人</span> : undefined
+          }
+        />
+        {hasRoster && (
+          <>
+            <div className="mt-3 flex gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setPicked(participants.map((item) => item.participationIdentityId))}
+              >
+                全选
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={selected.length === 0}
+                onClick={() => setPicked([])}
+              >
+                清空
+              </Button>
+            </div>
+            <div className="mt-2 divide-y divide-hairline rounded-control border border-hairline">
+              {participants.map((item) => (
+                <Checkbox
+                  key={item.participationIdentityId}
+                  className="px-3 py-2.5"
+                  checked={selected.includes(item.participationIdentityId)}
+                  onChange={(checked) => toggle(item.participationIdentityId, checked)}
+                  label={item.name}
+                  description={`${labelOf(PARTICIPANT_STATE, item.state)} · ${item.organization}`}
+                />
+              ))}
+            </div>
+          </>
+        )}
+        <Segmented
+          className="mt-3"
+          ariaLabel="批量动作"
+          options={ACTION_OPTIONS}
+          value={bulkAction}
+          onChange={setBulkAction}
+        />
+        <Field className="mt-3" label="批量原因" htmlFor="bulk-reason" required>
+          <Textarea
+            id="bulk-reason"
+            rows={2}
+            value={bulkReason}
+            onChange={(event) => setBulkReason(event.target.value)}
+            placeholder="例如：现场网络中断，统一补记签到"
+          />
+        </Field>
+        <LocationLine location={location} />
+        <Button
+          className="mt-3"
+          variant={hasRoster ? 'secondary' : 'primary'}
+          block
+          loading={bulk.isPending}
+          disabled={!bulkReady || !bulkReason.trim() || location.missing}
+          onClick={submitBulk}
+        >
+          {hasRoster
+            ? `为所选 ${selected.length} 人批量${ACTION_LABEL[bulkAction]}`
+            : `为整场次批量${ACTION_LABEL[bulkAction]}`}
+        </Button>
+      </Card>
+
+      {jobId && (
+        <Card>
+          <CardHeader
+            title="批量任务"
+            subtitle={`任务 ${shortId(jobId)}`}
+            action={
+              jobData ? (
+                <StatusBadge tone={toneOf(BATCH_JOB_STATUS, jobData.statusCode)}>
+                  {labelOf(BATCH_JOB_STATUS, jobData.statusCode)}
+                </StatusBadge>
+              ) : undefined
+            }
+          />
+          {job.isError ? (
+            <ErrorState
+              title="任务进度读取失败"
+              error={job.error}
+              onRetry={() => void job.refetch()}
+              className="py-6"
+            />
+          ) : !jobData ? (
+            <Skeleton className="mt-3 h-16 w-full" />
+          ) : (
+            <>
+              <HeroFigure className="mt-3" label="已处理" value={jobDone} unit={`/ ${jobData.total} 人`} />
+              <Meter
+                className="mt-3"
+                value={jobDone}
+                max={Math.max(jobData.total, 1)}
+                tone={jobTone === 'neutral' ? 'navy' : jobTone}
+                label="处理进度"
+                valueLabel={`${jobDone}/${jobData.total}`}
+              />
+              <KeyValue
+                className="mt-2"
+                items={[
+                  { label: '成功', value: jobData.succeeded },
+                  { label: '失败', value: jobData.failed },
+                  { label: '跳过', value: jobData.skipped },
+                ]}
+              />
+              {jobData.replayed && <p className="mt-2 text-sm text-ink-2">这次请求是重放，任务早已创建。</p>}
+              <JobFailureList jobId={jobId} failed={jobData.failed} />
+            </>
+          )}
+        </Card>
+      )}
+    </>
+  );
+}
+
+// ───────────────────────── 离线 ─────────────────────────
+
+interface PackageRow {
+  id: string;
+  deviceId: string;
+  packageVersion: number;
+  statusCode: string;
+  uploadUntil: string;
+  nextExpectedSequence: number;
+  token: string | null;
+}
+
+function OfflineTab({ activityId, session, demo }: TabProps) {
+  const location = useOnsiteLocation(session);
+  const issue = useIssueOfflinePackage(activityId, session.sessionId);
+  const revoke = useRevokeOfflinePackage(activityId);
+  const issueKey = useIntentKey();
+  const revokeKey = useIntentKey();
+  const [deviceId, setDeviceId] = useState('');
+  const [issued, setIssued] = useState<{ packageId: string; token: string } | null>(null);
+  const [localPackages, setLocalPackages] = useState<AppManagedOfflinePackageDto[]>([]);
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [revokeTarget, setRevokeTarget] = useState<PackageRow | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revokeConfirm, setRevokeConfirm] = useState(false);
+  const { copied, copy } = useCopyToClipboard();
+
+  const [uploadPackageId, setUploadPackageId] = useState('');
+  const [uploadAction, setUploadAction] = useState<PunchAction>('check_in');
+  const [sequence, setSequence] = useState<string | null>(null);
+  const [priorHash, setPriorHash] = useState('');
+  const [eventKey, setEventKey] = useState('');
+  const [deviceTime, setDeviceTime] = useState('');
+  const [memberCredential, setMemberCredential] = useState('');
+  const [signature, setSignature] = useState('');
+  const [draft, setDraft] = useState<DemoOfflineDraft | null>(null);
+  const [draftMember, setDraftMember] = useState('');
+  const [filling, setFilling] = useState(false);
+
+  const [reviewStatus, setReviewStatus] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [reviewReason, setReviewReason] = useState('');
+  const [rejectTarget, setRejectTarget] = useState<AppManagedOfflineReviewItemDto | null>(null);
+  const upload = useUploadOfflineEvent(activityId, (error) => {
+    // 异常事件不会直接入账，而是转入离线复核。
+    if (isApiError(error) && (error.code === 22099 || error.code === 22098)) setReviewStatus('pending');
+  });
+  const resolve = useResolveOfflineReview(activityId);
+  const resolveKey = useIntentKey();
+  const review = useOfflineReviewItems(activityId, session.sessionId, reviewStatus);
+  const reviewRows = flattenPages(review.data?.pages);
+
+  const packages: PackageRow[] = demo.available
+    ? demo.snapshot.packages
+        .filter((item) => item.sessionId === session.sessionId)
+        .map((item) => ({
+          id: item.id,
+          deviceId: item.deviceId,
+          packageVersion: item.packageVersion,
+          statusCode: item.statusCode,
+          uploadUntil: item.uploadUntil,
+          nextExpectedSequence: item.nextExpectedSequence,
+          token: item.packageToken,
+        }))
+    : localPackages.map((item) => ({
+        id: item.id,
+        deviceId: item.deviceId,
+        packageVersion: item.packageVersion,
+        statusCode: item.statusCode,
+        uploadUntil: item.uploadUntil,
+        nextExpectedSequence: item.nextExpectedSequence,
+        token: tokens[item.id] ?? null,
+      }));
+
+  const uploadable = packages.filter(
+    (item) => item.token && (item.statusCode === 'active' || item.statusCode === 'review_required'),
+  );
+  const uploadPackage = uploadable.find((item) => item.id === uploadPackageId) ?? uploadable[0] ?? null;
+  const participants = demo.snapshot.participants;
+  const draftMemberValue =
+    draftMember ||
+    participants.find((item) => item.state === 'not_checked_in')?.memberId ||
+    participants[0]?.memberId ||
+    '';
+
+  const submitIssue = () => {
+    const device = deviceId.trim();
+    issue.mutate(
+      { deviceId: device, operationKey: issueKey.next({ deviceId: device, sessionId: session.sessionId }) },
+      {
+        onSuccess: (receipt) => {
+          issueKey.reset();
+          setIssued({ packageId: receipt.package.id, token: receipt.packageToken });
+          setTokens((current) => ({ ...current, [receipt.package.id]: receipt.packageToken }));
+          setLocalPackages((current) => [
+            receipt.package,
+            ...current.filter((item) => item.id !== receipt.package.id),
+          ]);
+        },
+      },
+    );
+  };
+
+  const submitRevoke = () => {
+    if (!revokeTarget) return;
+    const reason = revokeReason.trim();
+    revoke.mutate(
+      {
+        packageId: revokeTarget.id,
+        reason,
+        operationKey: revokeKey.next({ packageId: revokeTarget.id, reason }),
+      },
+      {
+        onSuccess: (result) => {
+          revokeKey.reset();
+          setRevokeConfirm(false);
+          setRevokeTarget(null);
+          setRevokeReason('');
+          setLocalPackages((current) => current.map((item) => (item.id === result.id ? result : item)));
+        },
+      },
+    );
+  };
+
+  const fillDraft = async () => {
+    if (!uploadPackage?.token || !draftMemberValue) return;
+    setFilling(true);
+    try {
+      const next = await buildDemoOfflineDraft(
+        {
+          id: uploadPackage.id,
+          nextExpectedSequence: uploadPackage.nextExpectedSequence,
+          packageToken: uploadPackage.token,
+        },
+        draftMemberValue,
+        uploadAction,
+      );
+      setSequence(String(next.sequence));
+      setPriorHash(next.priorHash);
+      setEventKey(next.eventKey);
+      setDeviceTime(toDateTimeLocal(next.deviceTime));
+      setMemberCredential(next.memberCredential);
+      setSignature(next.signature);
+      setDraft(next);
+    } catch {
+      toast.error('演示数据生成失败', '请重试，或手动填写上传内容。');
+    } finally {
+      setFilling(false);
+    }
+  };
+
+  // 没手改过时，序号跟着离线包的「下一序号」走。
+  const sequenceValue = sequence ?? (uploadPackage ? String(uploadPackage.nextExpectedSequence) : '');
+  const sequenceNumber = Number(sequenceValue);
+  // 演示签名绑定了全部字段（设备时间精确到毫秒）；任何一栏被改动后签名不再匹配。
+  const draftIntact =
+    draft !== null &&
+    sequenceValue === String(draft.sequence) &&
+    priorHash.trim() === draft.priorHash &&
+    eventKey.trim() === draft.eventKey &&
+    deviceTime === toDateTimeLocal(draft.deviceTime) &&
+    memberCredential.trim() === draft.memberCredential &&
+    signature.trim() === draft.signature;
+  const uploadReady =
+    !!uploadPackage?.token &&
+    Number.isSafeInteger(sequenceNumber) &&
+    sequenceNumber >= 1 &&
+    priorHash.trim() !== '' &&
+    eventKey.trim() !== '' &&
+    deviceTime !== '' &&
+    memberCredential.trim() !== '' &&
+    signature.trim() !== '' &&
+    (draft === null || draftIntact);
+
+  const submitUpload = () => {
+    if (!uploadPackage?.token) return;
+    upload.mutate(
+      {
+        packageId: uploadPackage.id,
+        packageToken: uploadPackage.token,
+        sequence: sequenceNumber,
+        priorHash: priorHash.trim(),
+        eventKey: eventKey.trim(),
+        actionCode: uploadAction,
+        deviceTime: draftIntact ? draft.deviceTime : fromDateTimeLocal(deviceTime),
+        memberCredential: memberCredential.trim(),
+        signature: signature.trim(),
+        location: draftIntact ? draft.location : location.position,
+      },
+      {
+        onSuccess: () => {
+          setSequence('');
+          setPriorHash('');
+          setEventKey('');
+          setMemberCredential('');
+          setSignature('');
+          setDraft(null);
+        },
+      },
+    );
+  };
+
+  const runResolve = (item: AppManagedOfflineReviewItemDto, action: 'approve' | 'reject') => {
+    const reason = reviewReason.trim();
+    resolve.mutate(
+      {
+        reviewItemId: item.id,
+        action,
+        reason,
+        operationKey: resolveKey.next({ id: item.id, action, reason }),
+      },
+      {
+        onSuccess: () => {
+          resolveKey.reset();
+          setReviewReason('');
+          setRejectTarget(null);
+        },
+      },
+    );
+  };
+
+  const reviewerName = (item: AppManagedOfflineReviewItemDto) =>
+    participants.find((entry) => entry.participationIdentityId === item.participationIdentityId)?.name ??
+    (item.participationIdentityId ? `参与身份 ${shortId(item.participationIdentityId)}` : '无法识别参与人');
+
+  return (
+    <>
+      <Card>
+        <CardHeader title="签发离线包" subtitle="给现场没网的设备签发一份带名单与规则的离线包" />
+        <Field
+          className="mt-3"
+          label="设备标识"
+          htmlFor="offline-device"
+          required
+          hint="同一台设备同时只能有一个可用离线包"
+        >
+          <Input
+            id="offline-device"
+            value={deviceId}
+            autoComplete="off"
+            onChange={(event) => setDeviceId(event.target.value)}
+            placeholder="例如：DEV-FRONT-01"
+          />
+        </Field>
+        <Button
+          className="mt-3"
+          variant={packages.length === 0 ? 'primary' : 'secondary'}
+          block
+          loading={issue.isPending}
+          disabled={!deviceId.trim()}
+          onClick={submitIssue}
+        >
+          签发离线包
+        </Button>
+        {issued && (
+          <div className="mt-3 rounded-control border border-hairline bg-surface-2 p-3">
+            <p className="text-sm font-medium text-ink">离线包令牌</p>
+            <p className="mt-1 text-sm text-ink-2">交给离线设备导入使用；页面关闭后无法再取回。</p>
+            <code className="mt-2 block break-all text-xs text-ink-2 select-all">{issued.token}</code>
+            <Button
+              className="mt-2"
+              size="sm"
+              variant="secondary"
+              icon={<Copy size={16} />}
+              onClick={() => void copy(issued.token)}
+            >
+              {copied ? '已复制' : '复制令牌'}
+            </Button>
+          </div>
+        )}
+      </Card>
+
+      <Card flush>
+        <div className="p-4">
+          <CardHeader title="本场次离线包" subtitle={`${packages.length} 个`} />
+        </div>
+        {packages.length === 0 ? (
+          <p className="border-t border-hairline px-4 py-4 text-sm text-ink-2">还没有离线包。</p>
+        ) : (
+          <List className="rounded-none border-0 border-t border-hairline">
+            {packages.map((item) => (
+              <div key={item.id} className="px-4 py-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-base font-medium text-ink">{item.deviceId}</p>
+                    <p className="mt-0.5 text-sm text-ink-2">
+                      第 {item.packageVersion} 版 · 下一序号 {item.nextExpectedSequence} · 上传截止{' '}
+                      {fmtDateTimeShort(item.uploadUntil)}
+                    </p>
+                  </div>
+                  <StatusBadge tone={toneOf(PACKAGE_STATUS, item.statusCode)}>
+                    {labelOf(PACKAGE_STATUS, item.statusCode)}
+                  </StatusBadge>
+                </div>
+                {(item.statusCode === 'active' || item.statusCode === 'review_required') && (
+                  <Button
+                    className="mt-2"
+                    size="sm"
+                    variant="danger"
+                    onClick={() => {
+                      setRevokeTarget(item);
+                      setRevokeReason('');
+                    }}
+                  >
+                    作废
+                  </Button>
+                )}
+              </div>
+            ))}
+          </List>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader title="上传离线事件" subtitle="离线设备恢复联网后，把攒下的打卡事件按顺序传回来" />
+        {uploadable.length === 0 ? (
+          <p className="mt-3 text-sm text-ink-2">
+            没有可上传的离线包：先签发一个，或等待复核的离线包处理完。
+          </p>
+        ) : (
+          <>
+            <Field className="mt-3" label="离线包" htmlFor="upload-package" required>
+              <Select
+                id="upload-package"
+                value={uploadPackage?.id ?? ''}
+                onChange={(event) => setUploadPackageId(event.target.value)}
+              >
+                {uploadable.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.deviceId}（第 {item.packageVersion} 版）
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Segmented
+              className="mt-3"
+              ariaLabel="离线事件动作"
+              options={ACTION_OPTIONS}
+              value={uploadAction}
+              onChange={setUploadAction}
+            />
+            {demo.available && (
+              <div className="mt-3 flex flex-wrap items-end gap-2">
+                <Field className="min-w-[160px] flex-1" label="演示队员" htmlFor="draft-member">
+                  <Select
+                    id="draft-member"
+                    value={draftMemberValue}
+                    onChange={(event) => setDraftMember(event.target.value)}
+                  >
+                    {participants.map((item) => (
+                      <option key={item.participationIdentityId} value={item.memberId}>
+                        {item.name}（{labelOf(PARTICIPANT_STATE, item.state)}）
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Button variant="secondary" loading={filling} onClick={() => void fillDraft()}>
+                  填入演示数据
+                </Button>
+              </div>
+            )}
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <Field label="序号" htmlFor="upload-sequence" required>
+                <Input
+                  id="upload-sequence"
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  value={sequenceValue}
+                  onChange={(event) => setSequence(event.target.value)}
+                />
+              </Field>
+              <Field label="设备时间" htmlFor="upload-device-time" required>
+                <Input
+                  id="upload-device-time"
+                  type="datetime-local"
+                  step={1}
+                  value={deviceTime}
+                  onChange={(event) => setDeviceTime(event.target.value)}
+                />
+              </Field>
+            </div>
+            <Field className="mt-3" label="事件键" htmlFor="upload-event-key" required>
+              <Input
+                id="upload-event-key"
+                value={eventKey}
+                autoComplete="off"
+                onChange={(event) => setEventKey(event.target.value)}
+              />
+            </Field>
+            <Field className="mt-3" label="前序哈希" htmlFor="upload-prior-hash" required>
+              <Input
+                id="upload-prior-hash"
+                value={priorHash}
+                autoComplete="off"
+                onChange={(event) => setPriorHash(event.target.value)}
+              />
+            </Field>
+            <Field className="mt-3" label="队员成员凭证" htmlFor="upload-member-credential" required>
+              <Textarea
+                id="upload-member-credential"
+                rows={2}
+                value={memberCredential}
+                onChange={(event) => setMemberCredential(event.target.value)}
+              />
+            </Field>
+            <Field className="mt-3" label="签名" htmlFor="upload-signature" required>
+              <Input
+                id="upload-signature"
+                value={signature}
+                autoComplete="off"
+                onChange={(event) => setSignature(event.target.value)}
+              />
+            </Field>
+            <Button
+              className="mt-3"
+              variant="secondary"
+              block
+              loading={upload.isPending}
+              disabled={!uploadReady}
+              onClick={submitUpload}
+            >
+              上传离线事件
+            </Button>
+            {draft && !draftIntact && (
+              <p className="mt-2 text-sm text-warn">上传内容已改动，演示签名不再匹配。请重新填入演示数据。</p>
+            )}
+            {draft && draftIntact && (
+              <p className="mt-2 text-sm text-ink-3">
+                演示数据：设备时间按签名原文 {draft.deviceTime} 提交。
+              </p>
+            )}
+            {upload.data && <ReceiptLine receipt={upload.data} />}
+            <p className="mt-2 text-sm text-ink-3">有异常的事件不会直接入账，会转入下面的离线复核。</p>
+          </>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader title="离线复核" subtitle="批准后按上传时的设备时间与定位补记打卡" />
+        <HeroFigure
+          className="mt-3"
+          label={labelOf(REVIEW_STATUS, reviewStatus)}
+          value={review.data?.pages[0]?.total ?? 0}
+          unit="条"
+        />
+        <Segmented
+          className="mt-3"
+          ariaLabel="复核状态"
+          options={REVIEW_FILTERS}
+          value={reviewStatus}
+          onChange={setReviewStatus}
+        />
+        <Field
+          className="mt-3"
+          label="复核意见"
+          htmlFor="review-reason"
+          required
+          hint="批准或拒绝时都会记入操作记录"
+        >
+          <Textarea
+            id="review-reason"
+            rows={2}
+            value={reviewReason}
+            onChange={(event) => setReviewReason(event.target.value)}
+            placeholder="例如：现场确认队员在场，设备时间偏差已知"
+          />
+        </Field>
+        <div className="mt-3">
+          <PageState
+            loading={review.isPending}
+            error={review.error}
+            empty={reviewRows.length === 0}
+            onRetry={() => void review.refetch()}
+            skeleton={<SkeletonList rows={2} />}
+            emptyState={
+              <EmptyState title="没有需要处理的复核项" description="离线事件上传正常时不会产生复核项。" />
+            }
+          >
+            <List>
+              {reviewRows.map((item) => (
+                <div key={item.id} className="px-4 py-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-base font-medium text-ink">
+                        {reviewerName(item)}
+                        {item.actionCode ? ` · ${labelOf(PUNCH_EVENT_TYPE, item.actionCode)}` : ''}
+                      </p>
+                      <p className="mt-0.5 text-sm text-ink-2">
+                        {labelOf(OFFLINE_ANOMALY, item.anomalyCode)} · 序号 {item.sequence} · 设备时间{' '}
+                        {fmtDateTimeShort(item.deviceTime)}
+                      </p>
+                    </div>
+                    <StatusBadge tone={toneOf(REVIEW_STATUS, item.statusCode)}>
+                      {labelOf(REVIEW_STATUS, item.statusCode)}
+                    </StatusBadge>
+                  </div>
+                  {item.statusCode === 'pending' && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {item.approvalPolicyCode === 'approvable' ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={resolve.isPending}
+                          disabled={!reviewReason.trim()}
+                          onClick={() => runResolve(item, 'approve')}
+                        >
+                          批准并补记
+                        </Button>
+                      ) : (
+                        <span className="text-sm text-ink-3">这类异常只能拒绝</span>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        loading={resolve.isPending}
+                        disabled={!reviewReason.trim()}
+                        onClick={() => setRejectTarget(item)}
+                      >
+                        拒绝
+                      </Button>
+                    </div>
+                  )}
+                  {item.reviewReason && (
+                    <p className="mt-2 text-sm text-ink-2">复核意见：{item.reviewReason}</p>
+                  )}
+                </div>
+              ))}
+            </List>
+            <LoadMore
+              loading={review.isFetchingNextPage}
+              hasMore={!!review.hasNextPage}
+              onClick={() => void review.fetchNextPage()}
+            />
+          </PageState>
+        </div>
+      </Card>
+
+      <Sheet
+        open={revokeTarget !== null}
+        onClose={() => setRevokeTarget(null)}
+        title="作废离线包"
+        description="作废后这个离线包上传的事件不再入账，已经入账的打卡不受影响。"
+        footer={
+          <div className="flex gap-2">
+            <Button variant="ghost" block onClick={() => setRevokeTarget(null)}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              block
+              disabled={!revokeReason.trim()}
+              onClick={() => setRevokeConfirm(true)}
+            >
+              作废离线包
+            </Button>
+          </div>
+        }
+      >
+        <Field label="作废原因" htmlFor="package-revoke-reason" required hint="会记入操作记录">
+          <Textarea
+            id="package-revoke-reason"
+            rows={3}
+            value={revokeReason}
+            onChange={(event) => setRevokeReason(event.target.value)}
+            placeholder="例如：设备遗失"
+          />
+        </Field>
+      </Sheet>
+
+      <ConfirmDialog
+        open={revokeConfirm}
+        title="确认作废离线包"
+        description={`设备 ${revokeTarget?.deviceId ?? ''} 的离线包将不能再上传事件。`}
+        confirmLabel="确认作废"
+        danger
+        loading={revoke.isPending}
+        onConfirm={submitRevoke}
+        onCancel={() => setRevokeConfirm(false)}
+      />
+
+      <ConfirmDialog
+        open={rejectTarget !== null}
+        title="拒绝这条离线事件"
+        description="拒绝后这条事件不会入账。离线包还在待复核状态时会被一并作废。"
+        confirmLabel="确认拒绝"
+        danger
+        loading={resolve.isPending}
+        onConfirm={() => rejectTarget && runResolve(rejectTarget, 'reject')}
+        onCancel={() => setRejectTarget(null)}
+      />
+    </>
+  );
+}
+
+// ───────────────────────── 导入 ─────────────────────────
+
+function ImportTab({
+  activityId,
+  session,
+  sessions,
+  demo,
+}: TabProps & { sessions: AppManagedActivitySessionDto[] }) {
+  const create = useCreateImportPreview(activityId, session.sessionId);
+  const execute = useExecuteImportPreview(activityId);
+  const createKey = useIntentKey();
+  const executeKey = useIntentKey();
+  const [file, setFile] = useState<File | null>(null);
+  const [reason, setReason] = useState('');
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [executed, setExecuted] = useState<string[]>([]);
+  const [receipt, setReceipt] = useState<AppManagedOnsiteBatchJobReceiptDto | null>(null);
+  const preview = useImportPreview(activityId, previewId);
+  const data = preview.data;
+  const participants = demo.snapshot.participants;
+
+  const submitPreview = () => {
+    if (!file) return;
+    const trimmed = reason.trim();
+    create.mutate(
+      {
+        reason: trimmed,
+        file,
+        operationKey: createKey.next({
+          name: file.name,
+          size: file.size,
+          reason: trimmed,
+          sessionId: session.sessionId,
+        }),
+      },
+      {
+        onSuccess: (result) => {
+          createKey.reset();
+          setPreviewId(result.jobId);
+          setReceipt(null);
+        },
+      },
+    );
+  };
+
+  const fillSample = () => {
+    const csv = buildDemoImportCsv(participants);
+    if (csv.split('\n').length < 2) {
+      toast.info('本场次没有未签到的队员', '示例文件里只有表头，换一个场次或先让队员签退。');
+      return;
+    }
+    setFile(new File([csv], 'attendance-import-demo.csv', { type: 'text/csv' }));
+  };
+
+  const isExecuted =
+    !!data &&
+    (executed.includes(data.jobId) ||
+      (demo.snapshot.previews.find((item) => item.jobId === data.jobId)?.executed ?? false));
+  const canExecute =
+    !!data && data.statusCode === 'succeeded' && data.parserVersion === IMPORT_PARSER_VERSION && !isExecuted;
+
+  const submitExecute = () => {
+    if (!data || !canExecute) return;
+    execute.mutate(
+      {
+        previewId: data.jobId,
+        fileDigest: data.fileDigest,
+        parserVersion: IMPORT_PARSER_VERSION,
+        previewHash: data.previewHash,
+        operationKey: executeKey.next({ previewId: data.jobId }),
+      },
+      {
+        onSuccess: (result) => {
+          executeKey.reset();
+          setExecuted((current) => [...current, data.jobId]);
+          setReceipt(result);
+        },
+      },
+    );
+  };
+
+  const sessionLabel = (sessionId: string) => {
+    const found = sessions.find((item) => item.sessionId === sessionId);
+    return found ? `${found.code} · ${found.name}` : '未知场次';
+  };
+
+  return (
+    <>
+      <Card>
+        <CardHeader title="导入打卡" subtitle="先上传 CSV 生成预览，核对无误后再执行" />
+        <div className="mt-3">
+          <FilePicker
+            accept=".csv,text/csv"
+            onPick={setFile}
+            label={file ? file.name : '选择 CSV 文件'}
+            hint="表头：participationIdentityId,actionCode,occurredAt,longitude,latitude,accuracy"
+          />
+        </div>
+        {demo.available && (
+          <Button className="mt-2" size="sm" variant="ghost" onClick={fillSample}>
+            填入示例 CSV（本场次未签到的队员）
+          </Button>
+        )}
+        <Field className="mt-3" label="导入原因" htmlFor="import-reason" required>
+          <Textarea
+            id="import-reason"
+            rows={2}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="例如：补录纸质签到表"
+          />
+        </Field>
+        <Button
+          className="mt-3"
+          variant={canExecute ? 'secondary' : 'primary'}
+          block
+          loading={create.isPending}
+          disabled={!file || !reason.trim()}
+          onClick={submitPreview}
+        >
+          生成预览
+        </Button>
+      </Card>
+
+      {previewId && (
+        <Card>
+          <CardHeader title="导入预览" subtitle={`预览 ${shortId(previewId)}`} />
+          {preview.isError ? (
+            <ErrorState
+              title="预览读取失败"
+              error={preview.error}
+              onRetry={() => void preview.refetch()}
+              className="py-6"
+            />
+          ) : !data ? (
+            <Skeleton className="mt-3 h-24 w-full" />
+          ) : (
+            <>
+              <HeroFigure
+                className="mt-3"
+                label="预览行数"
+                value={data.total}
+                unit="行"
+                caption={`合格 ${data.succeeded} 行，不合格 ${data.failed} 行`}
+                action={
+                  <StatusBadge tone={toneOf(PREVIEW_STATUS, data.statusCode)}>
+                    {labelOf(PREVIEW_STATUS, data.statusCode)}
+                  </StatusBadge>
+                }
+              />
+              <Meter
+                className="mt-3"
+                value={data.succeeded}
+                max={Math.max(data.total, 1)}
+                tone={data.failed > 0 ? 'warn' : 'ok'}
+                label="合格行"
+                valueLabel={`${data.succeeded}/${data.total}`}
+              />
+              <List className="mt-3">
+                {data.items.items.map((item) => (
+                  <ListRow
+                    key={item.line}
+                    title={`第 ${item.line} 行`}
+                    subtitle={
+                      asText(item.safeMessage) ??
+                      (item.statusCode === 'succeeded' ? '符合导入条件' : '不符合导入条件')
+                    }
+                    meta={
+                      <StatusBadge tone={toneOf(ROW_STATUS, item.statusCode)}>
+                        {labelOf(ROW_STATUS, item.statusCode)}
+                      </StatusBadge>
+                    }
+                  />
+                ))}
+              </List>
+              {data.items.total > data.items.items.length && (
+                <p className="mt-2 text-sm text-ink-3">
+                  只显示前 {data.items.items.length} 行，共 {data.items.total} 行。
+                </p>
+              )}
+              {isExecuted ? (
+                <p className="mt-3 text-sm text-ink-2">这份预览已经执行过，不能重复执行。</p>
+              ) : canExecute ? (
+                <Button className="mt-3" block loading={execute.isPending} onClick={submitExecute}>
+                  执行导入
+                </Button>
+              ) : (
+                <p className="mt-3 text-sm text-ink-2">
+                  有不合格的行，预览不能执行。请修正文件后重新生成预览。
+                </p>
+              )}
+            </>
+          )}
+        </Card>
+      )}
+
+      {receipt && (
+        <Card>
+          <CardHeader
+            title="导入结果"
+            subtitle={`任务 ${shortId(receipt.jobId)}`}
+            action={
+              <StatusBadge tone={toneOf(BATCH_JOB_STATUS, receipt.statusCode)}>
+                {labelOf(BATCH_JOB_STATUS, receipt.statusCode)}
+              </StatusBadge>
+            }
+          />
+          <KeyValue
+            className="mt-2"
+            items={[
+              { label: '成功', value: receipt.succeeded },
+              { label: '失败', value: receipt.failed },
+              { label: '跳过', value: receipt.skipped },
+            ]}
+          />
+          <JobFailureList jobId={receipt.jobId} failed={receipt.failed} />
+        </Card>
+      )}
+
+      {demo.available && demo.snapshot.previews.length > 0 && (
+        <Card flush>
+          <div className="p-4">
+            <CardHeader title="已有预览" subtitle="演示库里已生成的导入预览" />
+          </div>
+          <List className="rounded-none border-0 border-t border-hairline">
+            {demo.snapshot.previews.map((item) => (
+              <ListRow
+                key={item.jobId}
+                onClick={() => {
+                  setPreviewId(item.jobId);
+                  setReceipt(null);
+                }}
+                title={`预览 ${shortId(item.jobId)}`}
+                subtitle={`${sessionLabel(item.sessionId)} · ${item.total} 行，${item.failed} 行不合格${item.executed ? ' · 已执行' : ''}`}
+                meta={
+                  <StatusBadge tone={toneOf(PREVIEW_STATUS, item.statusCode)}>
+                    {labelOf(PREVIEW_STATUS, item.statusCode)}
+                  </StatusBadge>
+                }
+              />
+            ))}
+          </List>
+        </Card>
+      )}
+    </>
+  );
+}
+
+// ───────────────────────── 页面 ─────────────────────────
+
+export default function OnsitePage() {
+  const { activityId = '' } = useParams();
+  const activity = useOnsiteActivity(activityId);
+  const sessionsQuery = useOnsiteSessions(activityId);
+  const sessions = sessionsQuery.data ?? EMPTY_SESSIONS;
+  const [pickedSessionId, setPickedSessionId] = useState('');
+  const [tab, setTab] = useState<TabKey>('qr');
+  // 分区第一次打开后保持挂载：切走再回来，表单与预览、任务进度都还在。
+  const [visited, setVisited] = useState<Partial<Record<TabKey, boolean>>>({ qr: true });
+  // 没选或选中的场次已不存在时，落在第一个场次上。
+  const session = sessions.find((item) => item.sessionId === pickedSessionId) ?? sessions[0];
+  const sessionId = session?.sessionId ?? '';
+  const demo = useDemoSnapshot(activityId, sessionId);
+
+  return (
+    <div className="space-y-4 pb-8">
+      <TopBar
+        title="现场作业"
+        subtitle={activity.data?.activity.title}
+        back={`/manage/activities/${activityId}`}
+      />
+
+      <div className="animate-rise space-y-4">
+        <div className="px-4">
+          {sessionsQuery.isPending ? (
+            <Skeleton className="h-11 w-full" />
+          ) : sessionsQuery.isError ? (
+            <ErrorState
+              title="场次读取失败"
+              error={sessionsQuery.error}
+              onRetry={() => void sessionsQuery.refetch()}
+              className="py-8"
+            />
+          ) : sessions.length === 0 ? (
+            <EmptyState
+              title="这个活动还没有场次"
+              description="先在活动设置里添加场次，再回来做现场作业。"
+              action={
+                <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
+                  去活动设置
+                </ButtonLink>
+              }
+            />
+          ) : (
+            <>
+              <Field label="场次" htmlFor="onsite-session">
+                <Select
+                  id="onsite-session"
+                  value={sessionId}
+                  onChange={(event) => setPickedSessionId(event.target.value)}
+                >
+                  {sessions.map((item) => (
+                    <option key={item.sessionId} value={item.sessionId}>
+                      {item.code} · {item.name}（{fmtRange(item.startAt, item.endAt)}）
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {session && <SessionBrief session={session} />}
+            </>
+          )}
+        </div>
+
+        {session && (
+          <>
+            <Tabs
+              options={TABS}
+              value={tab}
+              onChange={(next) => {
+                setTab(next);
+                setVisited((current) => (current[next] ? current : { ...current, [next]: true }));
+              }}
+              ariaLabel="现场作业分区"
+            />
+            <div className="space-y-4 px-4">
+              {visited.qr && (
+                <div key={`qr-${session.sessionId}`} className="space-y-4" hidden={tab !== 'qr'}>
+                  <QrTab activityId={activityId} session={session} demo={demo} />
+                </div>
+              )}
+              {visited.records && (
+                <div key={`records-${session.sessionId}`} className="space-y-4" hidden={tab !== 'records'}>
+                  <RecordsTab activityId={activityId} sessions={sessions} demo={demo} />
+                </div>
+              )}
+              {visited.proxy && (
+                <div key={`proxy-${session.sessionId}`} className="space-y-4" hidden={tab !== 'proxy'}>
+                  <ProxyBulkTab activityId={activityId} session={session} demo={demo} />
+                </div>
+              )}
+              {visited.offline && (
+                <div key={`offline-${session.sessionId}`} className="space-y-4" hidden={tab !== 'offline'}>
+                  <OfflineTab activityId={activityId} session={session} demo={demo} />
+                </div>
+              )}
+              {visited.import && (
+                <div key={`import-${session.sessionId}`} className="space-y-4" hidden={tab !== 'import'}>
+                  <ImportTab activityId={activityId} session={session} sessions={sessions} demo={demo} />
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,225 @@
+import type { ApiEnvelope, FetchRequest } from './generated/shared/types';
+import { ApiError } from './errors';
+import { authBridge } from './auth-bridge';
+import { getSettings } from './settings';
+import type { mockForm, mockJson, mockSvg } from '@/mock/engine';
+
+/**
+ * 传输层：UI 与生成客户端只看这一层。
+ * - json：走生成客户端的 Fetcher 约定，返回 `{ code, message, data }`，失败抛 ApiError。
+ * - form：multipart 上传（头像、报名附件、CSV 导入），返回同样信封。
+ * - svg ：受保护二维码的 SVG 文本（成员凭证、场次签到/签退码）。
+ * 数据源在每次调用时读取设置，所以 Mock ↔ 真实可以即时切换。
+ */
+export interface Transport {
+  json<T>(request: FetchRequest): Promise<ApiEnvelope<T>>;
+  form<T>(path: string, form: FormData): Promise<ApiEnvelope<T>>;
+  svg(path: string): Promise<string>;
+}
+
+function buildUrl(baseUrl: string, path: string, query?: Record<string, unknown>): string {
+  const url = new URL(`${baseUrl}${path}`, window.location.origin);
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (value === undefined || value === null || value === '') continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item !== undefined && item !== null) url.searchParams.append(key, String(item));
+      }
+    } else {
+      url.searchParams.append(key, String(value));
+    }
+  }
+  return url.toString();
+}
+
+interface SendInit {
+  accept: string;
+  body?: BodyInit;
+  contentType?: string;
+}
+
+// 这些端点的 401 是凭证本身的问题，刷新只会死循环。
+const NO_REFRESH =
+  /^\/api\/auth\/v1\/(login|login-sms|login-sms\/send-code|login-wechat|login-wecom|login-wecom\/authorize|password-reset|password-reset\/send-code|wechat-bind|wechat-bind\/send-code|wecom-bind|wecom-bind\/send-code|refresh|h5\/)/;
+
+// 取消信号通过同步上下文传给传输层：生成客户端会同步调用 fetcher，
+// 所以 fetcher 必须在第一个 await 之前读走信号。
+let pendingSignal: AbortSignal | null = null;
+
+/** 给一次请求绑定取消信号（TanStack Query 的 queryFn signal）。 */
+export function withSignal<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  if (!signal) return run();
+  const previous = pendingSignal;
+  pendingSignal = signal;
+  try {
+    return run();
+  } finally {
+    pendingSignal = previous;
+  }
+}
+
+async function send(request: FetchRequest, init: SendInit, signal?: AbortSignal): Promise<Response> {
+  const { baseUrl, sessionMode } = getSettings();
+  const headers = new Headers({ Accept: init.accept });
+  const token = authBridge.getAccess();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (init.contentType) headers.set('Content-Type', init.contentType);
+  // 只有 H5 会话三个动作带 Cookie；业务请求一律只带 Bearer。
+  const cookieAction = sessionMode === 'h5' && /^\/api\/auth\/v1\/h5\//.test(request.path);
+  try {
+    return await fetch(buildUrl(baseUrl, request.path, request.query), {
+      method: request.method,
+      headers,
+      body: init.body,
+      credentials: cookieAction ? 'same-origin' : 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    throw new ApiError({
+      code: -1,
+      status: 0,
+      message: '网络连接失败',
+      method: request.method,
+      path: request.path,
+    });
+  }
+}
+
+interface ReadBody {
+  status: number;
+  ok: boolean;
+  body: { code?: number; message?: string; data?: unknown } | null;
+}
+
+async function readBody(response: Response): Promise<ReadBody> {
+  const text = await response.text();
+  let body: ReadBody['body'];
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  return { status: response.status, ok: response.ok, body };
+}
+
+function toEnvelope<T>(read: ReadBody, request: FetchRequest): ApiEnvelope<T> {
+  const base = { method: request.method, path: request.path, data: read.body };
+  if (!read.ok) {
+    throw new ApiError({
+      ...base,
+      code: read.body?.code ?? read.status * 100,
+      status: read.status,
+      message: read.body?.message ?? `请求失败（HTTP ${read.status}）`,
+    });
+  }
+  if (!read.body || typeof read.body.code !== 'number') {
+    throw new ApiError({ ...base, code: -2, status: read.status, message: '服务返回的数据格式不符合约定' });
+  }
+  if (read.body.code !== 0) {
+    throw new ApiError({
+      ...base,
+      code: read.body.code,
+      status: read.status,
+      message: read.body.message ?? '操作失败',
+    });
+  }
+  return read.body as ApiEnvelope<T>;
+}
+
+async function sendJson<T>(
+  request: FetchRequest,
+  init: SendInit,
+  signal?: AbortSignal,
+): Promise<ApiEnvelope<T>> {
+  let read = await readBody(await send(request, init, signal));
+  if (read.status === 401 && read.body?.code === 40100 && !NO_REFRESH.test(request.path)) {
+    // access 失效：刷新一次后重放；刷新失败由会话层清理并回到登录页。
+    if (await authBridge.refresh()) {
+      read = await readBody(await send(request, init, signal));
+    } else {
+      authBridge.notifyUnauthorized();
+    }
+  }
+  return toEnvelope<T>(read, request);
+}
+
+const realTransport: Transport = {
+  json<T>(request: FetchRequest): Promise<ApiEnvelope<T>> {
+    const signal = pendingSignal ?? undefined;
+    const hasBody = request.body !== undefined;
+    return sendJson<T>(
+      request,
+      {
+        accept: 'application/json',
+        body: hasBody ? JSON.stringify(request.body) : undefined,
+        contentType: hasBody ? 'application/json' : undefined,
+      },
+      signal,
+    );
+  },
+
+  form<T>(path: string, form: FormData): Promise<ApiEnvelope<T>> {
+    const signal = pendingSignal ?? undefined;
+    return sendJson<T>({ method: 'POST', path }, { accept: 'application/json', body: form }, signal);
+  },
+
+  async svg(path: string): Promise<string> {
+    const request: FetchRequest = { method: 'POST', path };
+    const init: SendInit = { accept: 'image/svg+xml' };
+    let response = await send(request, init, pendingSignal ?? undefined);
+    if (response.status === 401) {
+      const first = await readBody(response);
+      if (first.body?.code === 40100 && (await authBridge.refresh())) {
+        response = await send(request, init, pendingSignal ?? undefined);
+      } else {
+        authBridge.notifyUnauthorized();
+      }
+    }
+    if (!response.ok) {
+      const read = await readBody(response);
+      throw new ApiError({
+        code: read.body?.code ?? read.status * 100,
+        status: read.status,
+        message: read.body?.message ?? `二维码获取失败（HTTP ${read.status}）`,
+        method: request.method,
+        path,
+      });
+    }
+    const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase();
+    if (!contentType.startsWith('image/svg+xml')) {
+      throw new ApiError({
+        code: -2,
+        status: response.status,
+        message: '二维码图像响应无效',
+        method: 'POST',
+        path,
+      });
+    }
+    return response.text();
+  },
+};
+
+/**
+ * Mock 引擎按需加载：真实后端模式下不会下载演示数据（构建时单独成 chunk）。
+ */
+type MockEngine = {
+  mockJson: typeof mockJson;
+  mockForm: typeof mockForm;
+  mockSvg: typeof mockSvg;
+};
+let mockEngine: Promise<MockEngine> | null = null;
+const loadMock = (): Promise<MockEngine> => (mockEngine ??= import('@/mock/engine'));
+
+const mockTransport: Transport = {
+  json: async <T>(request: FetchRequest) => (await loadMock()).mockJson(request) as Promise<ApiEnvelope<T>>,
+  form: async <T>(path: string, form: FormData) =>
+    (await loadMock()).mockForm(path, form) as Promise<ApiEnvelope<T>>,
+  svg: async (path: string) => (await loadMock()).mockSvg(path),
+};
+
+export function transport(): Transport {
+  return getSettings().source === 'mock' ? mockTransport : realTransport;
+}

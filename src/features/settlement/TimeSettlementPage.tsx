@@ -1,0 +1,1107 @@
+import { useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowRight, Plus, Trash2 } from 'lucide-react';
+import type { AppTimeSettlementDraftDto, AppTimeSettlementSourceDto } from '@/api/generated/app/types';
+import {
+  fmtDateTime,
+  fmtDecimal,
+  fmtDuration,
+  fmtHoursFromSeconds,
+  fmtRange,
+  fromDateTimeLocal,
+  shortId,
+  toDateTimeLocal,
+} from '@/lib/format';
+import { TIME_CATEGORY, TIME_CATEGORY_COLOR, TIME_CATEGORY_ORDER, labelOf, toneOf } from '@/lib/labels';
+import { flattenPages } from '@/lib/query';
+import {
+  Button,
+  ButtonLink,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  HeroFigure,
+  IconButton,
+  Input,
+  KeyValue,
+  List,
+  ListRow,
+  LoadMore,
+  Section,
+  Segmented,
+  SegmentedBar,
+  Select,
+  Sheet,
+  Skeleton,
+  SkeletonList,
+  StatusBadge,
+  Tabs,
+  Tag,
+  Textarea,
+  TopBar,
+  type BarSegment,
+} from '@/ui';
+import {
+  useAllocateAllTime,
+  useAllocateTime,
+  useCorrectionLedger,
+  usePrepareTimeSettlement,
+  useSettlementItems,
+  useSubmitTimeSettlement,
+  useTimeBucketSources,
+  useTimeBuckets,
+  useTimeLedger,
+  useTimeSettlementWorkbench,
+  useTimeShadow,
+  useTimeSources,
+} from './api';
+import {
+  CORRECTION_ENTRY_TYPE,
+  SETTLEMENT_RUN_STATUS,
+  SHADOW_REASON,
+  SHADOW_STATUS,
+  TIME_BLOCKER,
+  TIME_BLOCKER_NEXT,
+  TIME_REVISION_KIND,
+  TIME_SOURCE_BLOCKER,
+  TIME_SOURCE_RESULT,
+} from './dict';
+
+type TimeCategory = (typeof TIME_CATEGORY_ORDER)[number];
+type SourceFilter = 'all' | 'todo' | 'done' | 'blocked';
+type DetailTab = 'buckets' | 'sources' | 'ledger' | 'shadow' | 'corrections';
+
+interface SliceDraft {
+  categoryCode: TimeCategory;
+  start: string;
+  end: string;
+}
+
+interface IdentityInfo {
+  label: string;
+  session: string;
+}
+
+function categorySegments(seconds: Record<string, number>): BarSegment[] {
+  return TIME_CATEGORY_ORDER.map((key) => ({
+    key,
+    label: labelOf(TIME_CATEGORY, key),
+    value: seconds[key] ?? 0,
+    color: TIME_CATEGORY_COLOR[key],
+  }));
+}
+
+/** 单条服务段的时长认定：按政策自动认定，或手工切段调整。 */
+function AllocationSheet({
+  source,
+  draft,
+  open,
+  onClose,
+  activityId,
+  onSaved,
+}: {
+  source: AppTimeSettlementSourceDto | null;
+  draft: AppTimeSettlementDraftDto;
+  open: boolean;
+  onClose: () => void;
+  activityId: string;
+  onSaved: () => void;
+}) {
+  const allocate = useAllocateTime(activityId);
+  const [slices, setSlices] = useState<SliceDraft[]>([]);
+  const [reason, setReason] = useState('');
+  const [seeded, setSeeded] = useState<string | null>(null);
+
+  if (!source && seeded !== null) setSeeded(null);
+  if (source && seeded !== source.sourceSegmentId) {
+    setSeeded(source.sourceSegmentId);
+    setSlices([
+      {
+        categoryCode: 'volunteer_service',
+        start: toDateTimeLocal(source.checkInAt),
+        end: toDateTimeLocal(source.checkOutAt),
+      },
+    ]);
+    setReason('');
+  }
+  if (!source) return null;
+
+  const base = {
+    expectedDraftVersion: draft.version,
+    expectedEvidenceSealId: draft.evidenceSealId ?? '',
+    sourceSegmentId: source.sourceSegmentId,
+    expectedRevision: source.allocationRevision,
+    expectedEvidenceRevision: draft.evidenceRevision ?? 0,
+    expectedPopulationRevision: draft.populationRevision ?? 0,
+    expectedWorkflowRevision: draft.workflowRevision ?? 0,
+  };
+  const sourceStart = toDateTimeLocal(source.checkInAt);
+  const sourceEnd = toDateTimeLocal(source.checkOutAt);
+  const sliceError = slices.find(
+    (slice) =>
+      !slice.start ||
+      !slice.end ||
+      slice.start >= slice.end ||
+      slice.start < sourceStart ||
+      slice.end > sourceEnd,
+  );
+  const reasonError = reason.trim().length === 0 ? '请写明手工调整的原因' : undefined;
+  const done = {
+    onSuccess: () => {
+      onSaved();
+      onClose();
+    },
+  };
+
+  const updateSlice = (index: number, patch: Partial<SliceDraft>) =>
+    setSlices((value) =>
+      value.map((slice, position) => (position === index ? { ...slice, ...patch } : slice)),
+    );
+  const addSlice = () =>
+    setSlices((value) => {
+      const last = value[value.length - 1];
+      return [
+        ...value,
+        { categoryCode: 'volunteer_service', start: last?.end ?? sourceStart, end: sourceEnd },
+      ];
+    });
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="时长认定"
+      description={`${fmtRange(source.checkInAt, source.checkOutAt)} · 现场时长 ${fmtDuration(
+        Math.max(
+          0,
+          (Date.parse(source.checkOutAt ?? source.checkInAt) - Date.parse(source.checkInAt)) / 1000,
+        ),
+      )}`}
+      footer={
+        <>
+          <Button variant="secondary" block onClick={onClose} disabled={allocate.isPending}>
+            取消
+          </Button>
+          <Button
+            variant="primary"
+            block
+            loading={allocate.isPending}
+            onClick={() =>
+              allocate.mutate({ ...base, recognitionModeCode: 'automatic', evidenceAttachmentIds: [] }, done)
+            }
+          >
+            按政策自动认定
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Card className="bg-surface-2">
+          <KeyValue
+            items={[
+              {
+                label: '当前认定',
+                value: source.allocationRevisionId ? `第 ${source.allocationRevision} 版` : '尚未认定',
+              },
+              { label: '服务段状态', value: labelOf(TIME_SOURCE_RESULT, source.resultCode) },
+            ]}
+          />
+        </Card>
+
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-md font-semibold text-ink">手工调整</h3>
+            <Button variant="ghost" size="sm" icon={<Plus size={16} />} onClick={addSlice}>
+              添加一段
+            </Button>
+          </div>
+          <p className="text-sm text-ink-2">
+            把这条服务段按时间段拆开，每段归到一个分类；时间要在服务段范围内且首尾相接。
+          </p>
+          {slices.map((slice, index) => (
+            <Card key={index} className="space-y-3 bg-surface-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium text-ink-2">第 {index + 1} 段</span>
+                {slices.length > 1 && (
+                  <IconButton
+                    label={`删除第 ${index + 1} 段`}
+                    size="sm"
+                    onClick={() => setSlices((value) => value.filter((_, position) => position !== index))}
+                  >
+                    <Trash2 size={16} />
+                  </IconButton>
+                )}
+              </div>
+              <Field label="分类" htmlFor={`slice-category-${index}`}>
+                <Select
+                  id={`slice-category-${index}`}
+                  value={slice.categoryCode}
+                  onChange={(event) =>
+                    updateSlice(index, { categoryCode: event.target.value as TimeCategory })
+                  }
+                >
+                  {TIME_CATEGORY_ORDER.map((code) => (
+                    <option key={code} value={code}>
+                      {labelOf(TIME_CATEGORY, code)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="开始" htmlFor={`slice-start-${index}`}>
+                  <Input
+                    id={`slice-start-${index}`}
+                    type="datetime-local"
+                    value={slice.start}
+                    onChange={(event) => updateSlice(index, { start: event.target.value })}
+                  />
+                </Field>
+                <Field label="结束" htmlFor={`slice-end-${index}`}>
+                  <Input
+                    id={`slice-end-${index}`}
+                    type="datetime-local"
+                    value={slice.end}
+                    onChange={(event) => updateSlice(index, { end: event.target.value })}
+                  />
+                </Field>
+              </div>
+            </Card>
+          ))}
+          {sliceError && (
+            <p className="text-sm text-danger-ink">每一段的开始要早于结束，并且落在服务段的时间范围内。</p>
+          )}
+          <Field label="调整原因" htmlFor="slice-reason" required error={reasonError}>
+            <Textarea
+              id="slice-reason"
+              value={reason}
+              invalid={!!reasonError}
+              placeholder="例如：末段在岗记录缺失，按现场签退时间认定"
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </Field>
+          <Button
+            variant="secondary"
+            block
+            loading={allocate.isPending}
+            disabled={!!sliceError || !!reasonError}
+            onClick={() =>
+              allocate.mutate(
+                {
+                  ...base,
+                  recognitionModeCode: 'manual',
+                  evidenceAttachmentIds: [],
+                  manualReason: reason.trim(),
+                  slices: slices.map((slice) => ({
+                    categoryCode: slice.categoryCode,
+                    startAt: fromDateTimeLocal(slice.start),
+                    endAt: fromDateTimeLocal(slice.end),
+                  })),
+                },
+                done,
+              )
+            }
+          >
+            保存手工认定
+          </Button>
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+/** 修订详情：桶、桶来源、时长账本、影子核对、更正账本。 */
+function RevisionDetail({
+  activityId,
+  timeRevisionId,
+  settlementVersionId,
+  identityInfo,
+}: {
+  activityId: string;
+  timeRevisionId: string;
+  settlementVersionId: string;
+  identityInfo: Map<string, IdentityInfo>;
+}) {
+  const [tab, setTab] = useState<DetailTab>('buckets');
+  const buckets = useTimeBuckets(activityId, timeRevisionId, tab === 'buckets');
+  const sources = useTimeBucketSources(activityId, timeRevisionId, tab === 'sources');
+  const ledger = useTimeLedger(activityId, timeRevisionId, tab === 'ledger');
+  const shadow = useTimeShadow(activityId, timeRevisionId, tab === 'shadow');
+  const corrections = useCorrectionLedger(activityId, settlementVersionId, tab === 'corrections');
+
+  const labelOfIdentity = (identityId: string) =>
+    identityInfo.get(identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`;
+  const bucketRows = flattenPages(buckets.data?.pages);
+  const sourceRows = flattenPages(sources.data?.pages);
+  const ledgerRows = flattenPages(ledger.data?.pages);
+  const shadowRows = flattenPages(shadow.data?.pages);
+  const correctionRows = flattenPages(corrections.data?.pages);
+  const ledgerReport = ledger.data?.pages[0]?.report;
+  const shadowReport = shadow.data?.pages[0]?.report;
+  const correctionReport = corrections.data?.pages[0]?.report;
+
+  return (
+    <div className="space-y-3">
+      <Tabs<DetailTab>
+        ariaLabel="修订明细"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: 'buckets', label: '桶' },
+          { value: 'sources', label: '来源' },
+          { value: 'ledger', label: '账本' },
+          { value: 'shadow', label: '影子核对' },
+          { value: 'corrections', label: '更正账本' },
+        ]}
+      />
+
+      {tab === 'buckets' &&
+        (buckets.isPending ? (
+          <SkeletonList rows={4} />
+        ) : buckets.isError ? (
+          <Card>
+            <ErrorState title="桶加载失败" error={buckets.error} onRetry={() => void buckets.refetch()} />
+          </Card>
+        ) : bucketRows.length === 0 ? (
+          <Card>
+            <EmptyState
+              title="这一版没有桶"
+              description="准备分类时长后会按人按分类生成桶。"
+              className="py-8"
+            />
+          </Card>
+        ) : (
+          <>
+            <List>
+              {bucketRows.map((bucket) => (
+                <ListRow
+                  key={bucket.bucketId}
+                  title={`${labelOfIdentity(bucket.participationIdentityId)} · ${labelOf(TIME_CATEGORY, bucket.categoryCode)}`}
+                  subtitle={
+                    bucket.emptyReasonCode
+                      ? '没有有效服务段'
+                      : `计算 ${fmtHoursFromSeconds(bucket.calculatedSeconds)} 小时 · 认定 ${fmtHoursFromSeconds(bucket.recognizedSeconds)} 小时`
+                  }
+                  meta={
+                    <div className="flex flex-col items-end gap-1">
+                      <span className="text-sm text-ink tabular">
+                        {fmtHoursFromSeconds(bucket.recognizedSeconds)} 小时
+                      </span>
+                      {bucket.hasAdjustment && <Tag>已调整</Tag>}
+                    </div>
+                  }
+                  className="cursor-default"
+                />
+              ))}
+            </List>
+            <LoadMore
+              loading={buckets.isFetchingNextPage}
+              hasMore={buckets.hasNextPage}
+              onClick={() => void buckets.fetchNextPage()}
+              endLabel={`共 ${buckets.data?.pages[0]?.total ?? bucketRows.length} 个桶`}
+            />
+          </>
+        ))}
+
+      {tab === 'sources' &&
+        (sources.isPending ? (
+          <SkeletonList rows={4} />
+        ) : sources.isError ? (
+          <Card>
+            <ErrorState title="桶来源加载失败" error={sources.error} onRetry={() => void sources.refetch()} />
+          </Card>
+        ) : sourceRows.length === 0 ? (
+          <Card>
+            <EmptyState
+              title="这一版没有来源"
+              description="认定服务段后，桶会记下每条来源的原始时长。"
+              className="py-8"
+            />
+          </Card>
+        ) : (
+          <>
+            <List>
+              {sourceRows.map((row) => (
+                <ListRow
+                  key={row.sourceId}
+                  title={`服务段 ${shortId(row.sourceSegmentId, 8, 4)}`}
+                  subtitle={`认定 ${shortId(row.allocationRevisionId, 8, 4)} · 第 ${row.sourceSegmentRevision} 版`}
+                  meta={
+                    <span className="text-sm text-ink tabular">
+                      {fmtDecimal(Number(row.rawRecognizedMilliseconds) / 3_600_000)} 小时
+                    </span>
+                  }
+                  className="cursor-default"
+                />
+              ))}
+            </List>
+            <LoadMore
+              loading={sources.isFetchingNextPage}
+              hasMore={sources.hasNextPage}
+              onClick={() => void sources.fetchNextPage()}
+              endLabel={`共 ${sources.data?.pages[0]?.total ?? sourceRows.length} 条来源`}
+            />
+          </>
+        ))}
+
+      {tab === 'ledger' &&
+        (ledger.isPending ? (
+          <SkeletonList rows={4} />
+        ) : ledger.isError ? (
+          <Card>
+            <ErrorState title="时长账本加载失败" error={ledger.error} onRetry={() => void ledger.refetch()} />
+          </Card>
+        ) : !ledgerReport ? (
+          <Card>
+            <EmptyState
+              title="这一版还没有时长账本"
+              description="入账后才会生成时长账本。"
+              className="py-8"
+            />
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            <Card className="bg-surface-2">
+              <KeyValue
+                items={[
+                  { label: '入账批次', value: shortId(ledgerReport.postingBatchId) },
+                  { label: '清单', value: shortId(ledgerReport.manifestId) },
+                  { label: '内容摘要', value: shortId(ledgerReport.contentHash, 8, 6) },
+                  { label: '分录数', value: ledgerReport.entryCount },
+                  {
+                    label: '认定合计',
+                    value: `${fmtDecimal(Number(ledgerReport.recognizedSecondsTotal) / 3600)} 小时`,
+                  },
+                ]}
+              />
+            </Card>
+            <List>
+              {ledgerRows.map((entry) => (
+                <ListRow
+                  key={entry.id}
+                  title={`${labelOfIdentity(entry.participationIdentityId)} · ${labelOf(TIME_CATEGORY, entry.categoryCode)}`}
+                  subtitle={`分录 ${shortId(entry.id, 10, 4)}`}
+                  meta={
+                    <span className="text-sm text-ink tabular">
+                      {fmtHoursFromSeconds(entry.recognizedSeconds)} 小时
+                    </span>
+                  }
+                  className="cursor-default"
+                />
+              ))}
+            </List>
+            <LoadMore
+              loading={ledger.isFetchingNextPage}
+              hasMore={ledger.hasNextPage}
+              onClick={() => void ledger.fetchNextPage()}
+              endLabel={`共 ${ledgerReport.entryCount} 条分录`}
+            />
+          </div>
+        ))}
+
+      {tab === 'shadow' &&
+        (shadow.isPending ? (
+          <SkeletonList rows={4} />
+        ) : shadow.isError ? (
+          <Card>
+            <ErrorState title="影子核对加载失败" error={shadow.error} onRetry={() => void shadow.refetch()} />
+          </Card>
+        ) : !shadowReport ? (
+          <Card>
+            <EmptyState
+              title="没有影子核对报告"
+              description="提交后才会生成新旧链的逐人对照。"
+              className="py-8"
+            />
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            <Card className="bg-surface-2">
+              <KeyValue
+                items={[
+                  { label: '一致', value: shadowReport.summary.matched },
+                  { label: '有差异', value: shadowReport.summary.different },
+                  { label: '不可比', value: shadowReport.summary.notComparable },
+                  { label: '旧链摘要', value: shortId(shadowReport.legacyContentHash, 8, 6) },
+                  { label: '新链摘要', value: shortId(shadowReport.draftContentHash, 8, 6) },
+                ]}
+              />
+            </Card>
+            <List>
+              {shadowRows.map((item) => (
+                <ListRow
+                  key={item.participationIdentityId}
+                  title={labelOfIdentity(item.participationIdentityId)}
+                  subtitle={
+                    item.reasons.length > 0
+                      ? item.reasons.map((reason) => labelOf(SHADOW_REASON, reason)).join(' · ')
+                      : `旧链 ${fmtHoursFromSeconds(item.legacyRecognizedSeconds)} 小时 · 新链 ${fmtHoursFromSeconds(
+                          item.categories.reduce((sum, row) => sum + row.recognizedSeconds, 0),
+                        )} 小时`
+                  }
+                  meta={
+                    <StatusBadge tone={toneOf(SHADOW_STATUS, item.status)}>
+                      {labelOf(SHADOW_STATUS, item.status)}
+                    </StatusBadge>
+                  }
+                  className="cursor-default"
+                />
+              ))}
+            </List>
+            <LoadMore
+              loading={shadow.isFetchingNextPage}
+              hasMore={shadow.hasNextPage}
+              onClick={() => void shadow.fetchNextPage()}
+              endLabel={`共 ${shadowReport.summary.total} 人`}
+            />
+          </div>
+        ))}
+
+      {tab === 'corrections' &&
+        (corrections.isPending ? (
+          <SkeletonList rows={3} />
+        ) : corrections.isError ? (
+          <Card>
+            <ErrorState
+              title="更正账本加载失败"
+              description="这一版还没有更正账本，或者它不是已入账版本。"
+              error={corrections.error}
+              onRetry={() => void corrections.refetch()}
+            />
+          </Card>
+        ) : !correctionReport ? (
+          <Card>
+            <EmptyState
+              title="这一版没有更正账本"
+              description="只有更正生效过的已入账版本才有更正账本。"
+              className="py-8"
+            />
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            <Card className="bg-surface-2">
+              <KeyValue
+                items={[
+                  { label: '更正清单', value: shortId(correctionReport.manifestId) },
+                  {
+                    label: '冲销合计',
+                    value: `${fmtDecimal(Number(correctionReport.reversalSecondsTotal) / 3600)} 小时`,
+                  },
+                  {
+                    label: '补记合计',
+                    value: `${fmtDecimal(Number(correctionReport.replacementSecondsTotal) / 3600)} 小时`,
+                  },
+                  {
+                    label: '净变化',
+                    value: `${fmtDecimal(Number(correctionReport.netSecondsDelta) / 3600)} 小时`,
+                  },
+                ]}
+              />
+            </Card>
+            <List>
+              {correctionRows.map((entry) => (
+                <ListRow
+                  key={entry.id}
+                  title={`${labelOfIdentity(entry.participationIdentityId)} · ${labelOf(TIME_CATEGORY, entry.categoryCode)}`}
+                  subtitle={`${labelOf(CORRECTION_ENTRY_TYPE, entry.entryTypeCode)} · 根分录 ${shortId(entry.rootEntryId, 10, 4)}`}
+                  meta={
+                    <span
+                      className={
+                        entry.secondsDelta < 0
+                          ? 'text-sm text-danger-ink tabular'
+                          : 'text-sm text-ink tabular'
+                      }
+                    >
+                      {entry.secondsDelta < 0 ? '−' : '+'}
+                      {fmtDecimal(Math.abs(entry.secondsDelta) / 3600)} 小时
+                    </span>
+                  }
+                  className="cursor-default"
+                />
+              ))}
+            </List>
+            <LoadMore
+              loading={corrections.isFetchingNextPage}
+              hasMore={corrections.hasNextPage}
+              onClick={() => void corrections.fetchNextPage()}
+              endLabel={`共 ${corrections.data?.pages[0]?.total ?? correctionRows.length} 条分录`}
+            />
+          </div>
+        ))}
+    </div>
+  );
+}
+
+export default function TimeSettlementPage() {
+  const { activityId = '' } = useParams<{ activityId: string }>();
+  const workbench = useTimeSettlementWorkbench(activityId);
+  const [filter, setFilter] = useState<SourceFilter>('all');
+  const [editing, setEditing] = useState<AppTimeSettlementSourceDto | null>(null);
+  const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const data = workbench.data;
+  const run = data?.run;
+  const draft = data?.draft ?? null;
+  const latest = data?.latestRevision ?? null;
+  const status = run?.statusCode ?? 'not_started';
+  const blockers = data?.blockers ?? [];
+  const allocationRequired = blockers.find((blocker) => blocker.code === 'allocation_required')?.count ?? 0;
+
+  const sourcesEnabled = status === 'drafting' && !!draft && draft.sealCurrent;
+  const allocateReady =
+    sourcesEnabled &&
+    draft !== null &&
+    draft.evidenceSealId !== null &&
+    draft.evidenceRevision !== null &&
+    draft.populationRevision !== null &&
+    draft.workflowRevision !== null;
+
+  const itemsQuery = useSettlementItems(activityId, {});
+  const identityInfo = useMemo(() => {
+    const map = new Map<string, IdentityInfo>();
+    for (const item of flattenPages(itemsQuery.data?.pages)) {
+      map.set(item.identityId, { label: item.member.label, session: item.session.name });
+    }
+    return map;
+  }, [itemsQuery.data]);
+
+  const sourcesQuery = useTimeSources(activityId, sourcesEnabled);
+  const sources = useMemo(() => flattenPages(sourcesQuery.data?.pages), [sourcesQuery.data]);
+  const bucketsQuery = useTimeBuckets(activityId, latest?.timeRevisionId);
+  const buckets = useMemo(() => flattenPages(bucketsQuery.data?.pages), [bucketsQuery.data]);
+
+  const allocateAll = useAllocateAllTime(activityId, (done, total) => setProgress({ done, total }));
+  const prepare = usePrepareTimeSettlement(activityId);
+  const submit = useSubmitTimeSettlement(activityId);
+
+  const draftRevision =
+    latest && latest.kindCode === 'draft' && latest.settlementVersionId === draft?.settlementVersionId
+      ? latest
+      : null;
+  const canPrepare = allocateReady && draft !== null && blockers.length === 0;
+  const canSubmit = allocateReady && !!draftRevision && !dirty && blockers.length === 0;
+  const showPrepare = canPrepare && (!draftRevision || dirty);
+
+  const visible = useMemo(
+    () =>
+      sources.filter((source) => {
+        if (filter === 'all') return true;
+        if (filter === 'todo') return source.blockerCode === 'allocation_required';
+        if (filter === 'done')
+          return source.resultCode === 'valid' && !!source.allocationRevisionId && !source.blockerCode;
+        return source.resultCode !== 'valid' || source.blockerCode === 'open_segment';
+      }),
+    [sources, filter],
+  );
+  const todoSources = useMemo(
+    () => sources.filter((source) => source.blockerCode === 'allocation_required'),
+    [sources],
+  );
+
+  const byCategory = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const bucket of buckets)
+      totals[bucket.categoryCode] = (totals[bucket.categoryCode] ?? 0) + bucket.recognizedSeconds;
+    return totals;
+  }, [buckets]);
+  const byIdentity = useMemo(() => {
+    const map = new Map<string, Record<string, number>>();
+    for (const bucket of buckets) {
+      const row = map.get(bucket.participationIdentityId) ?? {};
+      row[bucket.categoryCode] = (row[bucket.categoryCode] ?? 0) + bucket.recognizedSeconds;
+      map.set(bucket.participationIdentityId, row);
+    }
+    return [...map.entries()].sort((left, right) => {
+      const sum = (row: Record<string, number>) =>
+        Object.values(row).reduce((total, value) => total + value, 0);
+      return sum(right[1]) - sum(left[1]);
+    });
+  }, [buckets]);
+  const recognizedTotal = Object.values(byCategory).reduce((sum, value) => sum + value, 0);
+
+  const runAllocateAll = () => {
+    if (!draft || !allocateReady || todoSources.length === 0) return;
+    setProgress({ done: 0, total: todoSources.length });
+    allocateAll.mutate(
+      todoSources.map((source) => ({
+        expectedDraftVersion: draft.version,
+        expectedEvidenceSealId: draft.evidenceSealId ?? '',
+        sourceSegmentId: source.sourceSegmentId,
+        expectedRevision: source.allocationRevision,
+        expectedEvidenceRevision: draft.evidenceRevision ?? 0,
+        expectedPopulationRevision: draft.populationRevision ?? 0,
+        expectedWorkflowRevision: draft.workflowRevision ?? 0,
+        recognitionModeCode: 'automatic' as const,
+        evidenceAttachmentIds: [],
+      })),
+      {
+        onSuccess: () => {
+          setDirty(true);
+          setProgress(null);
+        },
+        onError: () => {
+          setDirty(true);
+          setProgress(null);
+        },
+      },
+    );
+  };
+
+  if (workbench.isPending) {
+    return (
+      <div className="space-y-6">
+        <TopBar title="分类时长结算" back={`/manage/activities/${activityId}`} />
+        <Section>
+          <Card className="space-y-3">
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="h-12 w-44" />
+            <Skeleton className="h-3 w-2/3" />
+          </Card>
+        </Section>
+        <Section title="服务段与认定">
+          <SkeletonList rows={5} />
+        </Section>
+      </div>
+    );
+  }
+  if (workbench.isError) {
+    return (
+      <div className="space-y-6">
+        <TopBar title="分类时长结算" back={`/manage/activities/${activityId}`} />
+        <Section>
+          <Card>
+            <ErrorState
+              title="分类时长工作台加载失败"
+              error={workbench.error}
+              onRetry={() => void workbench.refetch()}
+            />
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6 pb-8">
+      <TopBar title="分类时长结算" back={`/manage/activities/${activityId}`} />
+
+      <Section title="当前状态">
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone={toneOf(SETTLEMENT_RUN_STATUS, status)} size="md">
+              {labelOf(SETTLEMENT_RUN_STATUS, status)}
+            </StatusBadge>
+            {draft && <Tag>结算草稿 v{draft.version}</Tag>}
+            {draft && !draft.sealCurrent && <Tag>封场凭证已过期</Tag>}
+            {latest && <Tag>{`${labelOf(TIME_REVISION_KIND, latest.kindCode)} r${latest.revision}`}</Tag>}
+          </div>
+          <p className="text-sm text-ink-2">
+            {status !== 'drafting'
+              ? '现在只能查看。等结算回到「整理草稿」后，才能继续认定分类时长。'
+              : allocationRequired > 0
+                ? `还有 ${allocationRequired} 条服务段没做时长认定。`
+                : draftRevision && !dirty
+                  ? '认定已整理成草稿修订，可以随结算一起送审。'
+                  : '认定已齐，准备后生成一份草稿修订。'}
+          </p>
+
+          {latest && buckets.length > 0 && (
+            <HeroFigure
+              label="已认定分类时长"
+              value={fmtDecimal(recognizedTotal / 3600)}
+              unit="小时"
+              caption={`修订 r${latest.revision} · ${latest.bucketCount} 个桶 · ${latest.sourceCount} 条来源`}
+            />
+          )}
+
+          {blockers.length > 0 && (
+            <List>
+              {blockers.map((blocker) => (
+                // 指引要能完整显示（ListRow 的副标题只占一行，会把「下一步怎么做」截掉）。
+                <div key={blocker.code} className="flex items-start justify-between gap-3 px-4 py-3.5">
+                  <div className="min-w-0">
+                    <p className="text-base font-medium text-ink">{labelOf(TIME_BLOCKER, blocker.code)}</p>
+                    <p className="mt-0.5 text-sm text-ink-2">{TIME_BLOCKER_NEXT[blocker.code]}</p>
+                  </div>
+                  <span className="shrink-0">
+                    <StatusBadge tone={toneOf(TIME_BLOCKER, blocker.code)}>{blocker.count} 项</StatusBadge>
+                  </span>
+                </div>
+              ))}
+            </List>
+          )}
+
+          {allocateReady && allocationRequired > 0 && (
+            <Button
+              variant="primary"
+              block
+              onClick={runAllocateAll}
+              loading={allocateAll.isPending}
+              disabled={todoSources.length === 0}
+            >
+              {progress
+                ? `自动认定中 ${progress.done} / ${progress.total}`
+                : `一键自动认定 ${allocationRequired} 条服务段`}
+            </Button>
+          )}
+          {showPrepare && draft && (
+            <Button
+              variant="primary"
+              block
+              loading={prepare.isPending}
+              onClick={() =>
+                prepare.mutate(
+                  {
+                    expectedDraftVersion: draft.version,
+                    expectedEvidenceSealId: draft.evidenceSealId ?? '',
+                    expectedTimeRevision: latest?.revision ?? 0,
+                  },
+                  { onSuccess: () => setDirty(false) },
+                )
+              }
+            >
+              准备分类时长
+            </Button>
+          )}
+          {canSubmit && draft && draftRevision && (
+            <Button variant="primary" block onClick={() => setConfirmSubmit(true)}>
+              随结算送审
+            </Button>
+          )}
+          {!sourcesEnabled && status === 'drafting' && (
+            <ButtonLink
+              variant="secondary"
+              block
+              to={`/manage/activities/${activityId}/settlement`}
+              iconRight={<ArrowRight size={16} />}
+            >
+              去活动结算生成草稿
+            </ButtonLink>
+          )}
+          {status !== 'drafting' && (
+            <ButtonLink
+              variant="secondary"
+              block
+              to={`/manage/activities/${activityId}/settlement`}
+              iconRight={<ArrowRight size={16} />}
+            >
+              回到活动结算
+            </ButtonLink>
+          )}
+        </Card>
+      </Section>
+
+      <Section
+        title="服务段与认定"
+        hint={
+          sourcesEnabled
+            ? `共 ${sourcesQuery.data?.pages[0]?.total ?? sources.length} 条服务段`
+            : '需要结算草稿与有效封场凭证'
+        }
+      >
+        {!sourcesEnabled ? (
+          <Card>
+            <EmptyState
+              title="现在不能认定分类时长"
+              description="先在「活动结算」生成草稿，并保持封场凭证有效。"
+              className="py-8"
+            />
+          </Card>
+        ) : sourcesQuery.isPending ? (
+          <SkeletonList rows={5} />
+        ) : sourcesQuery.isError ? (
+          <Card>
+            <ErrorState
+              title="服务段加载失败"
+              error={sourcesQuery.error}
+              onRetry={() => void sourcesQuery.refetch()}
+            />
+          </Card>
+        ) : sources.length === 0 ? (
+          <Card>
+            <EmptyState title="没有服务段" description="现场还没有形成有效服务段。" className="py-8" />
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            <Segmented<SourceFilter>
+              ariaLabel="服务段筛选"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'all', label: '全部', count: sources.length },
+                { value: 'todo', label: '待认定', count: todoSources.length },
+                { value: 'done', label: '已认定' },
+                { value: 'blocked', label: '不可用' },
+              ]}
+            />
+            {visible.length === 0 ? (
+              <Card>
+                <EmptyState
+                  title="这个筛选下没有服务段"
+                  description="换一个筛选条件再试。"
+                  className="py-8"
+                />
+              </Card>
+            ) : (
+              <>
+                <List>
+                  {visible.map((source) => {
+                    const info = identityInfo.get(source.participationIdentityId);
+                    const editable =
+                      allocateReady && source.resultCode === 'valid' && source.blockerCode !== 'open_segment';
+                    return (
+                      <ListRow
+                        key={source.sourceSegmentId}
+                        title={info?.label ?? `身份 ${shortId(source.participationIdentityId, 6, 4)}`}
+                        subtitle={`${info?.session ?? ''} · ${fmtRange(source.checkInAt, source.checkOutAt)}`}
+                        meta={
+                          <div className="flex flex-col items-end gap-1">
+                            {source.blockerCode ? (
+                              <StatusBadge tone={toneOf(TIME_SOURCE_BLOCKER, source.blockerCode)}>
+                                {labelOf(TIME_SOURCE_BLOCKER, source.blockerCode)}
+                              </StatusBadge>
+                            ) : source.resultCode !== 'valid' ? (
+                              <StatusBadge tone={toneOf(TIME_SOURCE_RESULT, source.resultCode)}>
+                                {labelOf(TIME_SOURCE_RESULT, source.resultCode)}
+                              </StatusBadge>
+                            ) : (
+                              <StatusBadge tone="ok">{`已认定 r${source.allocationRevision}`}</StatusBadge>
+                            )}
+                          </div>
+                        }
+                        onClick={editable ? () => setEditing(source) : undefined}
+                        className={editable ? '' : 'cursor-default'}
+                      />
+                    );
+                  })}
+                </List>
+                <LoadMore
+                  loading={sourcesQuery.isFetchingNextPage}
+                  hasMore={sourcesQuery.hasNextPage}
+                  onClick={() => void sourcesQuery.fetchNextPage()}
+                  endLabel={`已加载 ${sources.length} / 共 ${sourcesQuery.data?.pages[0]?.total ?? sources.length} 条`}
+                />
+              </>
+            )}
+          </div>
+        )}
+      </Section>
+
+      <Section title="分类汇总" hint={latest ? `修订 r${latest.revision} 的认定结果` : '准备后才有分类汇总'}>
+        {!latest ? (
+          <Card>
+            <EmptyState
+              title="还没有分类时长修订"
+              description="把服务段认定完并准备一次，这里会按人按分类汇总。"
+              className="py-8"
+            />
+          </Card>
+        ) : bucketsQuery.isPending ? (
+          <SkeletonList rows={4} />
+        ) : bucketsQuery.isError ? (
+          <Card>
+            <ErrorState
+              title="分类汇总加载失败"
+              error={bucketsQuery.error}
+              onRetry={() => void bucketsQuery.refetch()}
+            />
+          </Card>
+        ) : buckets.length === 0 ? (
+          <Card>
+            <EmptyState title="这一版没有桶" description="重新准备一次再试。" className="py-8" />
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            <Card>
+              <SegmentedBar
+                segments={categorySegments(byCategory)}
+                variant="tall"
+                formatValue={(value) => `${fmtDecimal(value)} 小时`}
+                ariaLabel="分类时长构成"
+              />
+            </Card>
+            <List>
+              {byIdentity.map(([identityId, row]) => (
+                <div key={identityId} className="px-4 py-3.5">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-base font-medium text-ink">
+                      {identityInfo.get(identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`}
+                    </span>
+                    <span className="shrink-0 text-sm text-ink tabular">
+                      {fmtDecimal(Object.values(row).reduce((sum, value) => sum + value, 0) / 3600)} 小时
+                    </span>
+                  </div>
+                  <SegmentedBar
+                    className="mt-2"
+                    segments={categorySegments(row)}
+                    formatValue={(value) => `${fmtDecimal(value)} 小时`}
+                    ariaLabel={`${identityInfo.get(identityId)?.label ?? identityId} 的分类时长`}
+                  />
+                </div>
+              ))}
+            </List>
+          </div>
+        )}
+      </Section>
+
+      {latest && (
+        <Section title="修订明细" hint={`修订 r${latest.revision} · ${fmtDateTime(latest.createdAt)}`}>
+          <RevisionDetail
+            activityId={activityId}
+            timeRevisionId={latest.timeRevisionId}
+            settlementVersionId={latest.settlementVersionId}
+            identityInfo={identityInfo}
+          />
+        </Section>
+      )}
+
+      {draft && (
+        <AllocationSheet
+          source={editing}
+          draft={draft}
+          open={!!editing}
+          onClose={() => setEditing(null)}
+          activityId={activityId}
+          onSaved={() => setDirty(true)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmSubmit}
+        title="随结算送审"
+        description={
+          <>
+            分类时长修订 r{draftRevision?.revision} 会随结算草稿 v{draft?.version}{' '}
+            一起送审，由审核人初审与终审；终审通过后按分类时长入账。 提交后认定不能再改。
+          </>
+        }
+        confirmLabel="提交送审"
+        loading={submit.isPending}
+        onConfirm={() => {
+          if (!draft || !draftRevision) return;
+          submit.mutate(
+            {
+              expectedDraftVersion: draft.version,
+              expectedEvidenceSealId: draft.evidenceSealId ?? '',
+              timeRevisionId: draftRevision.timeRevisionId,
+              expectedBucketContentHash: draftRevision.bucketContentHash,
+            },
+            { onSuccess: () => setConfirmSubmit(false) },
+          );
+        }}
+        onCancel={() => setConfirmSubmit(false)}
+      />
+
+      <p className="px-4 text-xs text-ink-3">
+        分类时长决定队员端时长证明里的志愿服务、培训、组织与不计分四类时长；入账后只能通过
+        <Link to={`/manage/activities/${activityId}/time-corrections`} className="mx-1 text-navy">
+          时长更正
+        </Link>
+        修改。
+      </p>
+    </div>
+  );
+}

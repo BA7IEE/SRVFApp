@@ -1,0 +1,133 @@
+import { useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { api } from '@/api/client';
+import { qk } from '@/api/query';
+import { useSession } from '@/auth/session';
+import { useAppMutation } from '@/lib/query';
+import { asText } from '@/lib/nullable';
+import { MEMBER_STATUS, labelOf, toneOf } from '@/lib/labels';
+import {
+  Button,
+  Card,
+  ErrorState,
+  Field,
+  Input,
+  KeyValue,
+  Section,
+  Skeleton,
+  StatusBadge,
+  TopBar,
+} from '@/ui';
+import { useMyProfile } from './api';
+
+const NICKNAME_MAX = 50;
+
+/** 昵称表单：initial 变化时由父组件用 key 重新挂载，避免用 effect 同步 props。 */
+function NicknameForm({ initial }: { initial: string }) {
+  const queryClient = useQueryClient();
+  const reloadIdentity = useSession((state) => state.reloadIdentity);
+  const [nickname, setNickname] = useState(initial);
+
+  const save = useAppMutation({
+    mutationFn: async (value: string) =>
+      (await api.app.AppMeControllerUpdateMyProfile({ nickname: value })).data,
+    successMessage: '昵称已保存',
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: qk.profile });
+      await queryClient.invalidateQueries({ queryKey: qk.me });
+      // 身份卡上的昵称来自会话里的 /me，一起刷新。
+      await reloadIdentity().catch(() => undefined);
+    },
+  });
+
+  const trimmed = nickname.trim();
+  const unchanged = trimmed === initial;
+  const tooLong = trimmed.length > NICKNAME_MAX;
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (unchanged || tooLong) return;
+    save.mutate(trimmed);
+  };
+
+  return (
+    <Card>
+      <form className="space-y-4" onSubmit={submit}>
+        <Field
+          label="昵称"
+          htmlFor="profile-nickname"
+          hint={`活动名单里显示的称呼；留空则清除昵称，最多 ${NICKNAME_MAX} 个字符。`}
+          error={tooLong ? `昵称不能超过 ${NICKNAME_MAX} 个字符` : undefined}
+        >
+          <Input
+            id="profile-nickname"
+            value={nickname}
+            onChange={(event) => setNickname(event.target.value)}
+            maxLength={NICKNAME_MAX}
+            autoComplete="nickname"
+            placeholder="例如：海哥"
+            invalid={tooLong}
+          />
+        </Field>
+        <Button type="submit" block loading={save.isPending} disabled={unchanged || tooLong}>
+          保存昵称
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+export default function ProfilePage() {
+  const profile = useMyProfile();
+
+  return (
+    <div>
+      <TopBar title="个人资料" back="/me" />
+
+      {profile.isPending ? (
+        <div className="space-y-3 px-4 pt-4" aria-hidden>
+          <Skeleton className="h-40 rounded-card" />
+          <Skeleton className="h-32 rounded-card" />
+        </div>
+      ) : profile.isError ? (
+        <ErrorState title="读不到个人资料" error={profile.error} onRetry={() => void profile.refetch()} />
+      ) : (
+        <div className="space-y-6 pt-4">
+          <Section title="队员信息">
+            <Card>
+              <KeyValue
+                items={[
+                  { label: '姓名', value: profile.data.realName },
+                  { label: '队员编号', value: <span className="tabular">{profile.data.memberNo}</span> },
+                  { label: '身份标签', value: profile.data.memberLabel },
+                  {
+                    label: '队员状态',
+                    value: (
+                      <StatusBadge tone={toneOf(MEMBER_STATUS, profile.data.memberStatus)}>
+                        {labelOf(MEMBER_STATUS, profile.data.memberStatus)}
+                      </StatusBadge>
+                    ),
+                  },
+                  { label: '登录账号', value: profile.data.username },
+                  { label: '队员档案', value: profile.data.hasMemberProfile ? '已建立' : '尚未建立' },
+                ]}
+              />
+              <p className="mt-3 border-t border-hairline pt-3 text-sm text-ink-2">
+                {profile.data.hasMemberProfile
+                  ? '姓名、编号与部门由管理员维护，需要修改请联系管理员。'
+                  : '还没有建立队员档案，姓名、编号与部门由管理员维护。'}
+              </p>
+            </Card>
+          </Section>
+
+          <Section title="可修改">
+            <NicknameForm
+              key={asText(profile.data.nickname) ?? ''}
+              initial={asText(profile.data.nickname) ?? ''}
+            />
+          </Section>
+        </div>
+      )}
+    </div>
+  );
+}

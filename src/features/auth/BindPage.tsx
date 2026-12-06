@@ -1,0 +1,254 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { CheckCircle2 } from 'lucide-react';
+import { api } from '@/api/client';
+import { errorMessage } from '@/api/errors';
+import { useSettings } from '@/api/settings';
+import { useSession } from '@/auth/session';
+import { DEMO_SMS_CODE } from '@/mock/demo';
+import { WECOM_INTENT_BIND, WECOM_INTENT_KEY } from '@/features/me/api';
+import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
+
+type BindMode = 'wecom' | 'wechat';
+
+const PHONE_SHAPE = /^1\d{10}$/;
+/** 演示账号的手机号（虚构数据），只在演示数据源下作为填写提示。 */
+const DEMO_PHONE_HINT = '演示环境可填 13800000001';
+
+interface BindState {
+  mode?: BindMode;
+  bindingTicket?: string | null;
+  returnPath?: string;
+}
+
+/** 只接受站内相对路径。 */
+function safePath(value: string | undefined): string {
+  return value && value.startsWith('/') && !value.startsWith('//') ? value : '/';
+}
+
+export default function BindPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const source = useSettings((state) => state.source);
+  const adoptSession = useSession((state) => state.adoptSession);
+  const routeState = (location.state as BindState | null) ?? null;
+  const [mode, setMode] = useState<BindMode>(routeState?.mode === 'wechat' ? 'wechat' : 'wecom');
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
+  const [wechatCode, setWechatCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const ticket = routeState?.bindingTicket ?? '';
+  const needsTicket = mode === 'wecom' && !ticket;
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((value) => value - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const authorize = () => {
+    void run(async () => {
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: '/auth/bind' });
+      try {
+        sessionStorage.setItem(WECOM_INTENT_KEY, WECOM_INTENT_BIND);
+      } catch {
+        /* 存储不可用：回调页会按登录处理 */
+      }
+      window.location.assign(data.authorizeUrl);
+    });
+  };
+
+  const sendCode = () => {
+    void run(async () => {
+      if (mode === 'wecom')
+        await api.auth.AuthControllerSendWecomBindCode({ bindingTicket: ticket, phone: phone.trim() });
+      else await api.auth.AuthControllerSendWechatBindCode({ phone: phone.trim() });
+      setCooldown(60);
+      toast.success('验证码已发送', source === 'mock' ? `演示验证码：${DEMO_SMS_CODE}` : '请查收短信');
+    });
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      const { data } =
+        mode === 'wecom'
+          ? await api.auth.AuthControllerBindWecom({
+              bindingTicket: ticket,
+              phone: phone.trim(),
+              smsCode: code.trim(),
+            })
+          : await api.auth.AuthControllerBindWechat({
+              code: wechatCode.trim(),
+              phone: phone.trim(),
+              smsCode: code.trim(),
+            });
+      // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
+      try {
+        await adoptSession(data);
+        navigate(safePath(routeState?.returnPath), { replace: true });
+      } catch {
+        setDone(true);
+      }
+    });
+  };
+
+  const phoneValid = PHONE_SHAPE.test(phone.trim());
+  const ready = phoneValid && code.trim().length === 6 && (mode === 'wecom' || wechatCode.trim().length > 0);
+
+  return (
+    <div>
+      <TopBar title="绑定账号" back="/login" />
+
+      <div className="space-y-4 px-4 pt-4">
+        {done ? (
+          <Card>
+            <div className="flex items-start gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-ok-tint text-ok">
+                <CheckCircle2 size={18} />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-md font-semibold text-ink">绑定成功</h2>
+                <p className="mt-0.5 text-sm text-ink-2">
+                  {mode === 'wecom' ? '企业微信身份已绑定到这个账号。' : '微信已绑定到这个账号。'}
+                  现在可以用手机号或绑定的身份登录。
+                </p>
+              </div>
+            </div>
+            <Button block className="mt-4" onClick={() => navigate('/login')}>
+              去登录
+            </Button>
+          </Card>
+        ) : (
+          <>
+            <Segmented
+              options={[
+                { value: 'wecom', label: '企业微信绑定' },
+                { value: 'wechat', label: '微信绑定' },
+              ]}
+              value={mode}
+              onChange={(value) => {
+                setMode(value);
+                setError(null);
+              }}
+              ariaLabel="绑定方式"
+            />
+
+            {needsTicket ? (
+              <Card>
+                <h2 className="text-md font-semibold text-ink">需要先完成企业微信授权</h2>
+                <p className="mt-1 text-sm text-ink-2">
+                  企业微信登录后发现这个身份还没有绑定账号。重新授权一次，就能用手机号把它绑定到现有账号。
+                </p>
+                <Button block className="mt-4" loading={busy} onClick={authorize}>
+                  发起企业微信授权
+                </Button>
+                {error && (
+                  <p role="alert" className="mt-3 text-sm text-danger-ink">
+                    {error}
+                  </p>
+                )}
+              </Card>
+            ) : (
+              <Card>
+                <form className="space-y-4" onSubmit={submit}>
+                  <p className="text-sm text-ink-2">用账号绑定的手机号验证，验证通过后完成绑定。</p>
+                  {mode === 'wechat' && (
+                    <Field
+                      label="微信授权码"
+                      htmlFor="bind-wechat-code"
+                      hint={
+                        source === 'mock'
+                          ? '演示环境任意填写即可。'
+                          : '由微信端授权后回传的一次性 code；H5 端无法自行发起微信授权。'
+                      }
+                    >
+                      <Input
+                        id="bind-wechat-code"
+                        value={wechatCode}
+                        onChange={(event) => setWechatCode(event.target.value)}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        placeholder="微信授权 code"
+                      />
+                    </Field>
+                  )}
+                  <Field
+                    label="手机号"
+                    htmlFor="bind-phone"
+                    hint={source === 'mock' ? DEMO_PHONE_HINT : '账号绑定的 11 位手机号。'}
+                  >
+                    <Input
+                      id="bind-phone"
+                      type="tel"
+                      inputMode="tel"
+                      value={phone}
+                      onChange={(event) => setPhone(event.target.value)}
+                      autoComplete="tel"
+                      placeholder="11 位手机号"
+                    />
+                  </Field>
+                  <Field
+                    label="验证码"
+                    htmlFor="bind-sms-code"
+                    hint={source === 'mock' ? `演示验证码：${DEMO_SMS_CODE}` : undefined}
+                  >
+                    <div className="flex gap-2">
+                      <Input
+                        id="bind-sms-code"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        value={code}
+                        onChange={(event) => setCode(event.target.value)}
+                        placeholder="6 位验证码"
+                      />
+                      <Button
+                        variant="secondary"
+                        className="shrink-0"
+                        disabled={busy || cooldown > 0 || !phoneValid}
+                        onClick={sendCode}
+                      >
+                        {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+                      </Button>
+                    </div>
+                  </Field>
+                  {error && (
+                    <p role="alert" className="text-sm text-danger-ink">
+                      {error}
+                    </p>
+                  )}
+                  <Button type="submit" block size="lg" loading={busy} disabled={!ready}>
+                    {mode === 'wecom' ? '绑定企业微信' : '绑定微信'}
+                  </Button>
+                </form>
+              </Card>
+            )}
+          </>
+        )}
+
+        <p className="text-center text-sm text-ink-2">
+          不想绑定？
+          <ButtonLink to="/login" variant="ghost" size="sm" className="ml-1">
+            返回登录
+          </ButtonLink>
+        </p>
+      </div>
+    </div>
+  );
+}
