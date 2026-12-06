@@ -22,7 +22,10 @@ const testState = vi.hoisted(() => {
     isPending: false,
     error: null,
     data: {
-      attendanceStatus: undefined as 'not_checked_in' | 'present' | 'checked_out' | undefined,
+      lastCheckInAt: null as string | null,
+      lastCheckOutAt: null as string | null,
+      lastEndedAt: null as string | null,
+      attendanceStatus: undefined as 'not_checked_in' | 'present' | 'checked_out' | 'early_departed' | undefined,
       locationRequired: undefined as boolean | undefined,
       isPresent: false,
       nextAllowedAction: 'check_in',
@@ -105,6 +108,9 @@ beforeEach(() => {
   });
   testState.activity.phase = 'ongoing';
   Object.assign(testState.probe.data, {
+    lastCheckInAt: null,
+    lastCheckOutAt: null,
+    lastEndedAt: null,
     attendanceStatus: undefined,
     locationRequired: undefined,
     isPresent: false,
@@ -119,6 +125,32 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it('正常签退显示服务端提供的签到和签退时间', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in', lastCheckInAt: '2026-12-06T11:12:21.835Z', lastCheckOutAt: '2026-12-06T11:56:11.860Z' });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByText('已签退')).length).toBeGreaterThan(0);
+    expect(screen.getByText('2026-12-06 19:12:21')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-06 19:56:11')).toBeInTheDocument();
+    expect(screen.getByText('签退时间：')).toBeInTheDocument();
+    expect(screen.queryByText('结束时间：')).not.toBeInTheDocument();
+  });
+  it('提前离场显示结束时间，按服务端动作允许重新签到，不误称签退', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'early_departed', isPresent: false, nextAllowedAction: 'check_in', lastCheckInAt: '2026-12-06T11:12:21.835Z', lastCheckOutAt: null, lastEndedAt: '2026-12-06T11:20:11.860Z' });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByText('提前离场')).length).toBeGreaterThan(0);
+    expect(screen.getByText('2026-12-06 19:20:11')).toBeInTheDocument();
+    expect(screen.getByText('结束时间：')).toBeInTheDocument();
+    expect(screen.queryByText('签退时间：')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '扫码签退' })).not.toBeInTheDocument();
+  });
+  it('服务端无有效时间时不虚构时间', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in', lastCheckInAt: null, lastCheckOutAt: null });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByText('已签退')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('签到时间：')).not.toBeInTheDocument();
+    expect(screen.queryByText('签退时间：')).not.toBeInTheDocument();
+  });
   it.each([
     ['not_checked_in', false, 'check_in', '未签到', '签到', '签退'],
     ['present', true, 'check_out', '已签到', '签退', '签到'],
@@ -135,6 +167,7 @@ describe('场次签到定位', () => {
   });
   it.each([
     ['checked_out', true, 'check_out'],
+    ['early_departed', true, 'check_out'],
     ['present', false, 'check_in'],
     [undefined, false, 'check_out'],
     [undefined, true, 'check_in'],

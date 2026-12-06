@@ -10,7 +10,7 @@ import type {
 } from '@/api/generated/app/types';
 import { isApiError } from '@/api/errors';
 import { useSettings } from '@/api/settings';
-import { fmtDateTime, fmtRange, fmtTime } from '@/lib/format';
+import { bj, fmtDateTime, fmtRange, fmtTime } from '@/lib/format';
 import { useGeolocation, type GeoPosition } from '@/lib/hooks';
 import { createOperationKey } from '@/lib/operation-key';
 import { cn } from '@/lib/cn';
@@ -44,6 +44,7 @@ function punchStatusLabel(state?: AppActivityPunchStateDto): string {
   const status: unknown = state.attendanceStatus;
   if (status === 'present' && state.isPresent) return '已签到';
   if (status === 'checked_out' && !state.isPresent) return '已签退';
+  if (status === 'early_departed' && !state.isPresent) return '提前离场';
   if (status === 'not_checked_in' && !state.isPresent) return '未签到';
   if (status === undefined || status === null) return state.isPresent ? '已签到' : '当前未在场';
   return '状态待确认';
@@ -54,8 +55,12 @@ function punchStateConflicts(state: AppActivityPunchStateDto): boolean {
   if (state.nextAllowedAction !== (state.isPresent ? 'check_out' : 'check_in')) return true;
   if (status === undefined || status === null) return false; // 兼容旧 API。
   if (status === 'present') return !state.isPresent;
-  if (status === 'checked_out' || status === 'not_checked_in') return state.isPresent;
+  if (status === 'checked_out' || status === 'early_departed' || status === 'not_checked_in') return state.isPresent;
   return true;
+}
+
+function availablePunchTime(value: unknown): string | null {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? bj(value).format('YYYY-MM-DD HH:mm:ss') : null;
 }
 
 // 不保存二维码或账号信息。请求一旦发出，在收到明确回执前保留标记，
@@ -344,6 +349,12 @@ function PunchPanel({
               : '如需签到，请扫描负责人展示的签到二维码。'
           }
         />
+        {(punchStatusLabel(state) === '已签退' || punchStatusLabel(state) === '提前离场') && (availablePunchTime(state.lastCheckInAt) || availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt)) && (
+          <dl className="mt-3 space-y-1.5 text-sm text-ink-2">
+            <div><dt className="inline">签到时间：</dt><dd className="inline tabular">{availablePunchTime(state.lastCheckInAt) ?? '暂无'}</dd></div>
+            <div><dt className="inline">{state.attendanceStatus === 'early_departed' ? '结束时间：' : '签退时间：'}</dt><dd className="inline tabular">{availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt) ?? '暂无'}</dd></div>
+          </dl>
+        )}
       </Card>
 
       {receipt && <PunchReceiptCard receipt={receipt} />}
