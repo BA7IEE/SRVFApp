@@ -24,7 +24,7 @@ vi.mock('@/features/me/api', () => ({
   }),
 }));
 
-function openPage() {
+function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
@@ -33,6 +33,10 @@ function openPage() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function openPage() {
+  renderPage();
   fireEvent.click(screen.getByRole('button', { name: /企业微信/ }));
   return within(screen.getByRole('dialog'));
 }
@@ -64,6 +68,18 @@ afterEach(() => {
 });
 
 describe('企业微信绑定状态', () => {
+  it.each([
+    ['bound', '可用企业微信登录'],
+    ['unbound', '绑定后可用企业微信登录'],
+    ['error', '企业微信登录'],
+    ['loading', '企业微信登录'],
+  ] as const)('状态 %s 显示对应说明', (binding, expected) => {
+    state.binding = binding;
+    renderPage();
+    const row = within(screen.getByRole('button', { name: /企业微信/ }));
+    expect(row.getByText(expected)).toBeInTheDocument();
+  });
+
   it('已绑定时先展示状态，更换需额外选择并提示影响', () => {
     const authorize = vi.spyOn(api.auth, 'AuthControllerAuthorizeWecomBindSelf');
     const panel = openPage();

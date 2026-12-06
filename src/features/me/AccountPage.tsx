@@ -693,7 +693,13 @@ export default function AccountPage() {
               />
               <ListRow
                 title="企业微信"
-                subtitle="绑定后可用企业微信登录"
+                subtitle={
+                  wecom.isPending || wecom.isError
+                    ? '企业微信登录'
+                    : wecom.data.bound
+                      ? '可用企业微信登录'
+                      : '绑定后可用企业微信登录'
+                }
                 leading={<Building2 size={18} className="text-ink-2" />}
                 meta={wecomMeta}
                 onClick={() => {
