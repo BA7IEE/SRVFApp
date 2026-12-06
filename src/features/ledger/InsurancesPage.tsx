@@ -208,7 +208,7 @@ function InsuranceCard({
   );
 }
 
-export default function InsurancesPage() {
+export default function InsurancesPage({ onClose }: { onClose?: () => void }) {
   const location = useLocation();
   const insurances = useInsurances();
   const remove = useDeleteInsurance();
@@ -226,7 +226,7 @@ export default function InsurancesPage() {
     <div className="space-y-5">
       <TopBar
         title="我的保险"
-        back={insuranceReturnPath(location.state)}
+        back={onClose ?? insuranceReturnPath(location.state)}
         actions={
           <Button variant="primary" size="sm" icon={<Plus size={16} />} onClick={openCreate}>
             新增保险

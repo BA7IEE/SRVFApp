@@ -41,8 +41,7 @@ function openPage() {
   return within(screen.getByRole('dialog'));
 }
 
-function openPendingPage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+function openPendingPage(client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[{ pathname: '/me/account', state: { wecomBind: { code: 'once', state: 'once' } } }]}>
@@ -167,6 +166,23 @@ describe('企业微信绑定状态', () => {
     fireEvent.click(panel.getByRole('button', { name: '重新读取绑定状态' }));
     expect(bind).toHaveBeenCalledOnce();
     expect(state.retry).toHaveBeenCalledOnce();
+  });
+
+  it('绑定请求结束后清理 mutation 缓存中的一次性授权参数', async () => {
+    vi.spyOn(api.auth, 'AuthControllerStepUpWithPassword').mockResolvedValue({
+      code: 0, message: 'ok', data: { stepUpToken: 'step-token', expiresAt: '2027-01-01T00:00:00Z' },
+    });
+    vi.spyOn(api.app, 'AppMeControllerBindMyWecom').mockRejectedValue(new Error('响应丢失'));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const panel = openPendingPage(client);
+    fireEvent.click(await verifyPassword(panel));
+    expect(await panel.findByRole('alert')).toHaveTextContent('本次绑定结果尚未确认');
+    await vi.waitFor(() => {
+      expect(client.getMutationCache().getAll().some((mutation) => {
+        const variables = mutation.state.variables;
+        return !!variables && typeof variables === 'object' && 'stepUpToken' in variables;
+      })).toBe(false);
+    });
   });
 
   it('回调经身份验证后按同一授权提交并读回绑定状态', async () => {

@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { createPortal } from 'react-dom';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type {
   AppActivityDetailDto,
@@ -11,6 +12,7 @@ import { useNow } from '@/lib/hooks';
 import { asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
 import { toast } from '@/ui/Toast';
+import InsurancesPage from '@/features/ledger/InsurancesPage';
 import { Button, ButtonLink, Card, ErrorState, Section, Skeleton, TopBar } from '@/ui';
 import {
   useAcceptInvitation,
@@ -59,13 +61,14 @@ function RegisterForm({
   activity,
   activityId,
   invitation,
+  onOpenInsurance,
 }: {
   activity: AppActivityDetailDto;
   activityId: string;
   invitation: AppActivityDetailInvitationDto | undefined;
+  onOpenInsurance: () => void;
 }) {
   const navigate = useNavigate();
-  const location = useLocation();
   const positions = useActivityPositions(activityId);
   const insurance = useRegistrationInsurance(activityId, activity.requiresInsurance);
   const submit = useSubmitRegistration(activityId);
@@ -240,9 +243,9 @@ function RegisterForm({
               {!insurance.data.eligible && (
                 <>
                   <p className="mt-1">没有找到覆盖活动日期的已审核保险，补充后才能报名。</p>
-                  <ButtonLink to="/my/insurances" state={{ returnTo: location.pathname + location.search }} variant="ghost" size="sm" className="mt-1 -ml-3">
+                  <Button type="button" onClick={onOpenInsurance} variant="ghost" size="sm" className="mt-1 -ml-3">
                     去我的保险
-                  </ButtonLink>
+                  </Button>
                 </>
               )}
             </div>
@@ -265,6 +268,13 @@ function RegisterForm({
 
 export default function RegisterPage() {
   const { activityId = '' } = useParams();
+  const [insuranceOpen, setInsuranceOpen] = useState(false);
+  useEffect(() => {
+    if (!insuranceOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = previous; };
+  }, [insuranceOpen]);
   const [params] = useSearchParams();
   const now = useNow();
   const invitationId = params.get('invitation');
@@ -337,7 +347,16 @@ export default function RegisterPage() {
         activity={activity}
         activityId={activityId}
         invitation={invitation}
+        onOpenInsurance={() => setInsuranceOpen(true)}
       />
+      {insuranceOpen && createPortal(
+        <div role="dialog" aria-modal="true" aria-label="我的保险" className="fixed inset-0 z-40 overflow-y-auto bg-surface">
+          <div className="mx-auto max-w-[560px] pb-8">
+            <InsurancesPage onClose={() => setInsuranceOpen(false)} />
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
