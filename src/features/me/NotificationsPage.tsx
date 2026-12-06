@@ -161,7 +161,11 @@ export default function NotificationsPage() {
 
   return (
     <div className="space-y-5">
-      <TopBar title="通知" subtitle={unread > 0 ? `${unread} 条未读` : '全部已读'} back="/me" />
+      <TopBar
+        title="通知"
+        subtitle={unread === 0 ? '全部已读' : unread !== undefined && `${unread} 条未读`}
+        back="/me"
+      />
 
       <div className="px-4">
         <SubscriptionCard />

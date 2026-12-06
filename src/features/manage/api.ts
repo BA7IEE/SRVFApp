@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type {
   AppActivityContributionPolicyOptionDto,
@@ -66,15 +66,18 @@ export function useArchivedManagedActivities(enabled = true) {
   );
 }
 
-export function useManagedActivity(activityId: string | undefined) {
-  return useQuery({
-    queryKey: manageKeys.detail(activityId ?? ''),
+export function managedActivityQuery(activityId: string) {
+  return queryOptions({
+    queryKey: manageKeys.detail(activityId),
     queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
+      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId)).then(
         (response) => response.data,
       ),
-    enabled: !!activityId,
   });
+}
+
+export function useManagedActivity(activityId: string | undefined) {
+  return useQuery({ ...managedActivityQuery(activityId ?? ''), enabled: !!activityId });
 }
 
 /** 新建控制面状态：mode / creationAvailability。 */

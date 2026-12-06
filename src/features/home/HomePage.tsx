@@ -72,12 +72,14 @@ export default function HomePage() {
         }
         actions={
           <IconButton
-            label={unread > 0 ? `通知，${unread} 条未读` : '通知'}
+            label={unread !== undefined && unread > 0 ? `通知，${unread} 条未读` : '通知'}
             onClick={() => navigate('/notifications')}
             className="relative"
           >
             <Bell size={21} />
-            {unread > 0 && <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-brand" />}
+            {unread !== undefined && unread > 0 && (
+              <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-brand" />
+            )}
           </IconButton>
         }
       />
