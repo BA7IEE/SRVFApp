@@ -19,6 +19,8 @@ const testState = vi.hoisted(() => {
     error: null as string | null,
   };
   const mutate = vi.fn();
+  const read = vi.fn();
+  const queryClient = { invalidateQueries: vi.fn(), setQueryData: vi.fn() };
   const punch = { mutateAsync: mutate, isPending: false };
   const probe = {
     isPending: false,
@@ -55,12 +57,13 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, punch, probe, sessions, activity, geo, terminated: false, now: '2026-12-06T08:00:00Z' };
+  return { requestGeo, mutate, read, queryClient, punch, probe, sessions, activity, geo, terminated: false, now: '2026-12-06T08:00:00Z' };
 });
 
 vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => testState.queryClient,
 }));
+vi.mock('@/api/client', () => ({ api: { app: { AppActivityPunchesControllerState: testState.read } } }));
 vi.mock('@/api/settings', () => ({
   useSettings: (select: (value: { source: string }) => string) => select({ source: 'real' }),
 }));
@@ -107,6 +110,8 @@ beforeEach(() => {
   sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
+  testState.read.mockReset();
+  testState.read.mockRejectedValue(new Error('离线'));
   testState.mutate.mockImplementation(() => new Promise(() => {}));
   Object.assign(testState.geo, {
     state: 'ready',
@@ -206,7 +211,36 @@ describe('场次签到定位', () => {
     fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
     expect(await screen.findByText('这条考勤记录已被调整')).toBeInTheDocument();
-    expect(screen.getByText('请联系现场负责人核对记录后再处理。')).toBeInTheDocument();
+    expect(await screen.findByText('暂时无法核对当前状态，请联系现场负责人。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+  it('22096 读回本人状态一致后解锁，只能重新扫码生成新意图', async () => {
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22096, status: 409, message: '记录已调整', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-in', data: { code: 22096 } }));
+    testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_in', occurredAt: '2026-12-06T08:00:00Z' });
+    testState.read.mockResolvedValueOnce({ data: { isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    const retry = await screen.findByRole('button', { name: '重新扫码' });
+    expect(retry).toBeEnabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
+    expect(testState.mutate.mock.calls[0][0].eventKey).not.toBe(testState.mutate.mock.calls[1][0].eventKey);
+  });
+  it('22096 读回过程中身份改变时保留锁并禁止重发', async () => {
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22096, status: 409, message: '记录已调整', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-in', data: { code: 22096 } }));
+    let finish!: (value: unknown) => void;
+    testState.read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.read).toHaveBeenCalledOnce());
+    authBridge.invalidateIdentity();
+    finish({ data: { isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
+    expect(await screen.findByText('暂时无法核对当前状态，请联系现场负责人。')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
     expect(testState.mutate).toHaveBeenCalledOnce();
   });

@@ -98,10 +98,7 @@ export default function BindPage() {
       }
       // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
       try {
-        const adoption = adoptSession(data);
-        const adoptedVersion = authBridge.getIdentityVersion();
-        await adoption;
-        if (authBridge.getIdentityVersion() !== adoptedVersion) { clearWecomScanReturn(); throw new Error('登录状态已变化'); }
+        await adoptSession(data, version);
         const resumePath = liveWecomReturn(returnPath);
         clearWecomScanReturn();
         navigate(resumePath, { replace: true });

@@ -52,7 +52,7 @@ interface SessionState {
     state: string,
   ) => Promise<{ returnPath: string; bindingRequired: boolean; bindingTicket: string | null }>;
   /** 绑定成功后的会话：后端直接返回 Token 会话，前端接管并完成登录。 */
-  adoptSession: (session: LoginResponseDto) => Promise<void>;
+  adoptSession: (session: LoginResponseDto, expectedIdentityVersion?: number) => Promise<void>;
   /** 退出当前设备。返回服务端是否确认退出（网络失败时本地已退出）。 */
   logout: () => Promise<boolean>;
   /** 退出全部设备（仅 Token 会话；H5 会话退化为退出当前续登 family）。 */
@@ -508,14 +508,22 @@ useSession.setState({
     };
   },
 
-  adoptSession: async (session) => {
+  adoptSession: async (session, expectedIdentityVersion) => {
+    if (expectedIdentityVersion !== undefined && authBridge.getIdentityVersion() !== expectedIdentityVersion) throw new IdentityChangedError();
+    const sharedAtStart = usesSharedGeneration();
+    const generationAtStart = sharedAtStart ? await readGeneration() : undefined;
+    if (expectedIdentityVersion !== undefined && authBridge.getIdentityVersion() !== expectedIdentityVersion) throw new IdentityChangedError();
     authBridge.invalidateIdentity();
+    const adoptionVersion = authBridge.getIdentityVersion();
     // 绑定接口返回的就是一次完整的 Token 登录：换掉此前的「待绑定」会话。
     await withLock(async () => {
+      if (sharedAtStart && await readGeneration() !== generationAtStart) throw new IdentityChangedError();
+      if (authBridge.getIdentityVersion() !== adoptionVersion) throw new IdentityChangedError();
       sessionKind = 'token';
       writeStoredRefresh({ refreshToken: session.refreshToken, refreshExpiresAt: session.refreshExpiresAt });
       adoptAccess(session.accessToken, session.expiresIn);
     });
+    if (authBridge.getIdentityVersion() !== adoptionVersion) throw new IdentityChangedError();
     await completeLogin();
   },
 

@@ -9,6 +9,7 @@ import type {
   AppActivityPunchStateDto,
 } from '@/api/generated/app/types';
 import { isApiError } from '@/api/errors';
+import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
 import { useSettings } from '@/api/settings';
 import { bj, fmtDateTime, fmtRange, fmtTime } from '@/lib/format';
@@ -124,6 +125,15 @@ function isDefiniteRejection(error: unknown, path: string) {
     'code' in error.data &&
     error.data.code === error.code
   );
+}
+function isCorrectedEvent(error: unknown, path: string): boolean {
+  return isApiError(error) && error.method === 'POST' && error.path === path && error.status === 409 && error.code === 22096 &&
+    typeof error.data === 'object' && error.data !== null && 'code' in error.data && error.data.code === 22096;
+}
+function isVerifiedState(value: AppActivityPunchStateDto): boolean {
+  return typeof value.isPresent === 'boolean' &&
+    ['not_checked_in', 'present', 'checked_out', 'early_departed'].includes(value.attendanceStatus) &&
+    !punchStateConflicts(value);
 }
 
 /** 逐场次读取本人的打卡状态；没有参与身份的场次后端返回 22076。 */
@@ -322,6 +332,24 @@ function PunchPanel({
       (error: unknown) => {
         const info = describePunchError(error);
         const endpoint = `/api/app/v1/activities/${activityId}/sessions/${session.id}/punches/${intent.action === 'check_in' ? 'check-in' : 'check-out'}`;
+        if (isCorrectedEvent(error, endpoint)) {
+          if (mounted.current) {
+            setResultUnknown(true);
+            setFailure({ message: '这条考勤记录已被调整', next: '正在核对当前考勤状态。' });
+          }
+          void api.app.AppActivityPunchesControllerState(activityId, session.id).then(({ data }) => {
+            if (intent.identityVersion !== authBridge.getIdentityVersion() || !isVerifiedState(data)) throw new Error('状态无法确认');
+            queryClient.setQueryData(activityKeys.punchState(activityId, session.id), data);
+            clearPending(pendingId, intent.key);
+            if (!mounted.current) return;
+            setResultUnknown(hasPending(pendingId));
+            setIntent(null);
+            setFailure({ message: '这条考勤记录已被调整', next: '请联系现场负责人核对并获取新二维码，再重新扫码。', rescan: true });
+          }).catch(() => {
+            if (mounted.current) setFailure({ message: '这条考勤记录已被调整', next: '暂时无法核对当前状态，请联系现场负责人。' });
+          });
+          return;
+        }
         const unknown = !isDefiniteRejection(error, endpoint);
         if (!unknown) clearPending(pendingId, intent.key);
         if (!mounted.current) return;
@@ -351,6 +379,7 @@ function PunchPanel({
     mutation,
     pendingId,
     position,
+    queryClient,
     refreshState,
     resultUnknown,
     stateConflict,
