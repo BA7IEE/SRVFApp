@@ -305,17 +305,13 @@ function WecomBindSheet({
   const submitted = useRef(false);
 
   const bind = useAppMutation({
-    mutationFn: async () => {
-      if (!pending || !token || submitted.current) throw new Error('请重新发起授权。');
+    gcTime: 0,
+    mutationFn: async (credentials: { code: string; state: string; stepUpToken: string }) => {
+      if (!credentials.code || !credentials.state || !credentials.stepUpToken || submitted.current)
+        throw new Error('请重新发起授权。');
       submitted.current = true;
       try {
-        const result = (
-          await api.app.AppMeControllerBindMyWecom({
-            code: pending.code,
-            state: pending.state,
-            stepUpToken: token,
-          })
-        ).data;
+        const result = (await api.app.AppMeControllerBindMyWecom(credentials)).data;
         const status = await api.app.AppMeControllerGetMyWecom();
         if (!status.data.bound) throw new Error('绑定结果暂无法确认，请在账号与安全中重新查看。');
         return result;
@@ -374,7 +370,18 @@ function WecomBindSheet({
         token ? (
           <div className="space-y-4">
             <p className="text-sm text-ink-2">企业微信授权已确认，提交后完成绑定。</p>
-            <Button block loading={bind.isPending} onClick={() => bind.mutate()}>
+            <Button
+              block
+              loading={bind.isPending}
+              onClick={() => {
+                if (pending && token) {
+                  bind.mutate(
+                    { code: pending.code, state: pending.state, stepUpToken: token },
+                    { onSettled: () => bind.reset() },
+                  );
+                }
+              }}
+            >
               确认绑定企业微信
             </Button>
           </div>
