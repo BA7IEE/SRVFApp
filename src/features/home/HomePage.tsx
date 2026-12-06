@@ -151,7 +151,7 @@ export default function HomePage() {
             <div className="mt-3.5 flex gap-2">
               {nextOngoing && (
                 <ButtonLink to={`/activities/${next.activityId}/scan`} variant="primary" block icon={<QrCode size={18} />}>
-                  扫码签到
+                  扫码考勤
                 </ButtonLink>
               )}
               <ButtonLink to={`/activities/${next.activityId}`} variant={nextOngoing ? 'secondary' : 'primary'} block>

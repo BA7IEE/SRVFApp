@@ -331,7 +331,7 @@ export default function ActivityDetailPage() {
                 className="mt-3"
                 icon={<QrCode size={18} />}
               >
-                扫码签到
+                扫码考勤
               </ButtonLink>
             )}
             {canRegister && (

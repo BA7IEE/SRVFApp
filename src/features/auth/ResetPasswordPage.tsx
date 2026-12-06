@@ -49,6 +49,7 @@ export default function ResetPasswordPage() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (!ready || busy) return;
     void run(async () => {
       await api.auth.AuthControllerResetPasswordBySms({
         phone: phone.trim(),
@@ -64,7 +65,7 @@ export default function ResetPasswordPage() {
     newPassword.length > 0 && (newPassword.length < 8 || !PASSWORD_SHAPE.test(newPassword));
   const mismatch = confirm.length > 0 && confirm !== newPassword;
   const ready =
-    phoneValid && code.trim().length === 6 && newPassword.length > 0 && !passwordInvalid && !mismatch;
+    phoneValid && code.trim().length === 6 && newPassword.length > 0 && !passwordInvalid && confirm === newPassword;
 
   return (
     <div>

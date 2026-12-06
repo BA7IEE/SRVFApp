@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Circle, CircleSlash } from 'lucide-react';
 import { api } from '@/api/client';
 import { isApiError } from '@/api/errors';
+import { getSettings, useSettings } from '@/api/settings';
 import type { AppGateStatusDto, AppTeamJoinApplicationDto } from '@/api/generated/app/types';
 import { useAppMutation } from '@/lib/query';
 import { asBoolean, asText } from '@/lib/nullable';
@@ -98,6 +99,7 @@ function GateRow({ gate }: { gate: AppGateStatusDto }) {
  */
 function TargetSection({ record }: { record: AppTeamJoinApplicationDto | null }) {
   const queryClient = useQueryClient();
+  const source = useSettings((settings) => settings.source);
   const [selected, setSelected] = useState<string[]>(record?.targetOrganizationIds ?? []);
   const maxTargetOrgs = record?.maxTargetOrgs ?? 2;
   const canUpdate = record?.statusCode === 'joining';
@@ -117,25 +119,33 @@ function TargetSection({ record }: { record: AppTeamJoinApplicationDto | null })
   const ready = selected.length > 0 && !overLimit;
 
   const submit = useAppMutation({
-    mutationFn: async () =>
-      (await api.app.TeamJoinApplicationsAppControllerSubmit({ targetOrganizationIds: selected })).data,
+    mutationFn: async () => {
+      if (getSettings().source === 'real') throw new Error('入队申请暂未开放。');
+      return (await api.app.TeamJoinApplicationsAppControllerSubmit({ targetOrganizationIds: selected })).data;
+    },
     successMessage: '入队申请已提交',
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: meKeys.teamJoin });
     },
   });
   const update = useAppMutation({
-    mutationFn: async () =>
-      (
+    mutationFn: async () => {
+      if (getSettings().source === 'real') throw new Error('入队申请暂未开放。');
+      return (
         await api.app.TeamJoinApplicationsAppControllerUpdateTargets(record?.id ?? '', {
           targetOrganizationIds: selected,
         })
-      ).data,
+      ).data;
+    },
     successMessage: '候选部门已更新',
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: meKeys.teamJoin });
     },
   });
+
+  if (source === 'real') {
+    return <Section><Card><p className="text-sm text-ink-2">入队申请暂未开放，已有申请可在此查看进度。</p></Card></Section>;
+  }
 
   if (!canSubmit && !canUpdate) {
     return (
@@ -184,6 +194,7 @@ function TargetSection({ record }: { record: AppTeamJoinApplicationDto | null })
 }
 
 export default function TeamJoinPage() {
+  const source = useSettings((settings) => settings.source);
   const application = useTeamJoinApplication();
   const record = application.data ?? null;
   const notFound =
@@ -194,6 +205,8 @@ export default function TeamJoinPage() {
   const points = record ? Number(record.contributionPoints) || 0 : 0;
   const satisfiedCount = generalGates.filter((gate) => gate.satisfied).length;
   const selectedOrganizationId = asText(record?.selectedOrganizationId);
+  // This endpoint supplies organization IDs only; the demo directory is not a real-name source.
+  const displayOrganization = (id: string) => source === 'real' ? '部门名称暂不可用' : organizationName(id);
   const eliminationStage = asText(record?.eliminationStage);
   const evaluationNote = asText(record?.evaluationNote);
 
@@ -220,7 +233,7 @@ export default function TeamJoinPage() {
               <Card>
                 <EmptyState
                   title="还没有入队申请"
-                  description="选择想加入的部门并提交申请，之后可以在这里查看门槛与贡献分进度。"
+                  description={source === 'real' ? '入队申请暂未开放。' : '选择想加入的部门并提交申请，之后可以在这里查看门槛与贡献分进度。'}
                   className="py-6"
                 />
               </Card>
@@ -248,10 +261,10 @@ export default function TeamJoinPage() {
                       },
                       {
                         label: '候选部门',
-                        value: record.targetOrganizationIds.map(organizationName).join('、') || '—',
+                        value: record.targetOrganizationIds.map(displayOrganization).join('、') || '—',
                       },
                       ...(selectedOrganizationId
-                        ? [{ label: '入队部门', value: organizationName(selectedOrganizationId) }]
+                        ? [{ label: '入队部门', value: displayOrganization(selectedOrganizationId) }]
                         : []),
                       ...(eliminationStage
                         ? [

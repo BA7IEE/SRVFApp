@@ -532,7 +532,8 @@ useSession.setState({
 
   logoutAll: async () => {
     if (sessionKind !== 'token') {
-      await useSession.getState().logout();
+      const confirmed = await useSession.getState().logout();
+      if (!confirmed) throw new Error('已退出本机，但服务端没有确认退出。');
       return 0;
     }
     const { data } = await api.auth.AuthControllerLogoutAll();

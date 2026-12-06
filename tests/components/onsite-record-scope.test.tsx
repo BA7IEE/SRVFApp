@@ -1,0 +1,56 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as onsiteApi from '@/features/manage-people/onsite-api';
+import OnsitePage from '@/features/manage-people/OnsitePage';
+
+const state = vi.hoisted(() => ({ empty: false }));
+vi.mock('@/features/manage-people/onsite-api', async (original) => ({
+  ...await original<typeof onsiteApi>(),
+  useOnsiteActivity: () => ({ data: { activity: { title: '测试活动' } } }),
+  useOnsiteSessions: () => ({ isPending: false, isError: false, data: ['a', 'b'].map((id) => ({
+    sessionId: id, code: id, name: `场次 ${id}`, startAt: '2026-12-06T01:00:00Z', endAt: '2026-12-06T02:00:00Z',
+    locationRequired: false,
+  })) }),
+  useDemoSnapshot: () => ({ available: false, loading: false, snapshot: { segments: {} } }),
+  useQrCredentials: () => ({ isPending: true }),
+  useIssueQr: () => ({}),
+  useRevokeQr: () => ({}),
+  useIntentKey: () => ({ next: vi.fn(), reset: vi.fn() }),
+  useCheckIns: () => ({
+    isPending: false, error: null,
+    data: { pages: [{ total: state.empty ? 0 : 1, page: 1, pageSize: 50, items: state.empty ? [] : [{
+      id: 'open-segment', member: { realName: '队员甲', label: '编号 001' },
+      checkInAt: '2026-12-06T01:00:00Z', checkOutAt: null,
+      checkInDistance: null, checkOutDistance: null, geoVerified: false, outOfRange: false,
+    }] }] },
+    hasNextPage: false, isFetchingNextPage: false, refetch: vi.fn(), fetchNextPage: vi.fn(),
+  }),
+}));
+
+function mount() {
+  render(<MemoryRouter initialEntries={['/manage/activities/a/onsite']}><Routes>
+    <Route path="/manage/activities/:activityId/onsite" element={<OnsitePage />} />
+  </Routes></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: '打卡记录' }));
+}
+afterEach(() => { cleanup(); state.empty = false; });
+
+describe('现场签到记录范围', () => {
+  it('明确显示活动级范围，开放段显示未签退，切换场次不会冒充筛选', () => {
+    mount();
+    expect(screen.getByText('这里显示本活动所有场次的签到记录，包括未签退的记录，暂不能按场次筛选。')).toBeInTheDocument();
+    expect(screen.getByText('包括已签到、未签退的记录')).toBeInTheDocument();
+    expect(screen.getByText('未签退')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('场次'), { target: { value: 'b' } });
+    expect(screen.getByText('队员甲')).toBeInTheDocument();
+    expect(screen.getByText('这里显示本活动所有场次的签到记录，包括未签退的记录，暂不能按场次筛选。')).toBeInTheDocument();
+  });
+
+  it('空列表说明签到后即可显示，不要求先签退', () => {
+    state.empty = true;
+    mount();
+    expect(screen.getByText('队员签到后，记录会出现在这里。')).toBeInTheDocument();
+    expect(screen.queryByText(/签到并签退后/)).not.toBeInTheDocument();
+  });
+});

@@ -125,18 +125,20 @@ export default function SettingsPage() {
             >
               退出登录
             </Button>
-            <Button
-              variant="danger"
-              block
-              icon={<LogOut size={17} />}
-              onClick={() => setConfirm('logout-all')}
-            >
-              退出全部设备
-            </Button>
+            {sessionMode === 'token' && (
+              <Button
+                variant="danger"
+                block
+                icon={<LogOut size={17} />}
+                onClick={() => setConfirm('logout-all')}
+              >
+                退出全部设备
+              </Button>
+            )}
             <p className="text-sm text-ink-2">
               {sessionMode === 'token'
                 ? '退出全部设备会撤销所有设备上的登录凭证，需要重新登录。'
-                : 'H5 Cookie 会话下只能退出本机。'}
+                : '退出登录只影响当前设备。'}
             </p>
           </Card>
         </Section>

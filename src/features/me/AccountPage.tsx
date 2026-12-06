@@ -427,7 +427,7 @@ function PasswordSheet({ onClose }: { onClose: () => void }) {
 
   const mismatch = confirm.length > 0 && confirm !== newPassword;
   const invalid = newPassword.length > 0 && (newPassword.length < 8 || !PASSWORD_SHAPE.test(newPassword));
-  const ready = oldPassword.length > 0 && newPassword.length > 0 && !mismatch && !invalid;
+  const ready = oldPassword.length > 0 && newPassword.length > 0 && confirm === newPassword && !invalid;
 
   return (
     <Sheet

@@ -725,18 +725,21 @@ function RecordsTab({
 
   return (
     <>
+      <p className="rounded-control bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
+        这里显示本活动所有场次的签到记录，包括未签退的记录，暂不能按场次筛选。
+      </p>
       <PageState
         loading={checkIns.isPending}
-        error={checkIns.error}
-        empty={rows.length === 0}
+        error={checkIns.data ? undefined : checkIns.error}
+        empty={rows.length === 0 && !checkIns.error}
         onRetry={() => void checkIns.refetch()}
         emptyState={
           <EmptyState
             title="还没有打卡记录"
             description={
               demo.available
-                ? '队员签到并签退后，记录会出现在这里。在场未签退的人见「代签与批量」的名单。'
-                : '队员签到并签退后，记录会出现在这里。'
+                ? '队员签到后，记录会出现在这里。在场未签退的人也可在「代签与批量」查看。'
+                : '队员签到后，记录会出现在这里。'
             }
           />
         }
@@ -746,7 +749,7 @@ function RecordsTab({
             label="打卡记录"
             value={checkIns.data?.pages[0]?.total ?? rows.length}
             unit="条"
-            caption="只统计已闭合的服务段"
+            caption="包括已签到、未签退的记录"
           />
         </Card>
         <List>
@@ -763,11 +766,19 @@ function RecordsTab({
             );
           })}
         </List>
-        <LoadMore
-          loading={checkIns.isFetchingNextPage}
-          hasMore={!!checkIns.hasNextPage}
-          onClick={() => void checkIns.fetchNextPage()}
-        />
+        {checkIns.error ? (
+          <ErrorState
+            title={checkIns.isFetchNextPageError ? '更多打卡记录加载失败' : '打卡记录更新失败'}
+            description="已加载的记录仍可查看，请重新加载。"
+            onRetry={() => void (checkIns.isFetchNextPageError ? checkIns.fetchNextPage() : checkIns.refetch())}
+          />
+        ) : (
+          <LoadMore
+            loading={checkIns.isFetchingNextPage}
+            hasMore={!!checkIns.hasNextPage}
+            onClick={() => void checkIns.fetchNextPage()}
+          />
+        )}
       </PageState>
       {target && demo.snapshot.segments[target.id] && (
         <CorrectSheet

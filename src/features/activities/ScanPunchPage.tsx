@@ -349,7 +349,7 @@ export default function ScanPunchPage() {
   if (detail.isPending) {
     return (
       <div>
-        <TopBar title="扫码签到" back={returnToActivity} />
+        <TopBar title="扫码考勤" back={returnToActivity} />
         <div className="space-y-4 px-4 pt-4" aria-hidden>
           <Skeleton className="h-24 rounded-card" />
           <Skeleton className="h-48 rounded-card" />
@@ -363,7 +363,7 @@ export default function ScanPunchPage() {
     const gone = isApiError(detail.error) && detail.error.isNotFound;
     return (
       <div>
-        <TopBar title="扫码签到" back={returnToActivity} />
+        <TopBar title="扫码考勤" back={returnToActivity} />
         <ErrorState
           title={gone ? '活动当前不可打卡' : '加载失败'}
           description={gone ? '活动可能已结束、已取消，或还没有发布。' : undefined}
@@ -377,7 +377,7 @@ export default function ScanPunchPage() {
 
   return (
     <div>
-      <TopBar title="扫码签到" back={returnToActivity} />
+      <TopBar title="扫码考勤" back={returnToActivity} />
       {sessions.map((session) => (
         <SessionProbe key={session.id} activityId={activityId} session={session} onResult={report} />
       ))}

@@ -14,6 +14,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useMe } from '@/auth/session';
+import { useSettings } from '@/api/settings';
 import { useUnreadCount } from '@/app/AppLayout';
 import { asText } from '@/lib/nullable';
 import { MEMBER_GRADE, MEMBER_STATUS, labelOf, toneOf } from '@/lib/labels';
@@ -94,6 +95,7 @@ function IdentityCard() {
 
 export default function MePage() {
   const unread = useUnreadCount();
+  const source = useSettings((settings) => settings.source);
 
   return (
     <div className="space-y-6">
@@ -152,7 +154,7 @@ export default function MePage() {
               key={entry.to}
               to={entry.to}
               title={entry.label}
-              subtitle={entry.hint}
+              subtitle={entry.to === '/me/team-join' && source === 'real' ? '申请暂未开放，可查看已有进度' : entry.hint}
               leading={
                 <span className="flex size-9 items-center justify-center rounded-[10px] bg-surface-2 text-ink">
                   <entry.icon size={18} />
