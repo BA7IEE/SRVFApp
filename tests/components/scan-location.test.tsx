@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
 import type * as Ui from '@/ui';
+import { ApiError } from '@/api/errors';
 
 const testState = vi.hoisted(() => {
   const requestGeo = vi.fn();
@@ -38,7 +39,7 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, punch, probe, sessions, activity };
+  return { requestGeo, mutate, punch, probe, sessions, activity, terminated: false };
 });
 
 vi.mock('@tanstack/react-query', () => ({
@@ -49,15 +50,27 @@ vi.mock('@/api/settings', () => ({
 }));
 vi.mock('@/features/activities/api', () => ({
   activityKeys: { punchState: () => [] },
-  useActivityDetail: () => ({
+  useActivityDetail: () => testState.terminated ? ({
+    isPending: false,
+    isError: true,
+    error: new ApiError({ status: 404, code: 404, message: 'not found' }),
+  }) : ({
     isPending: false,
     isError: false,
     data: testState.activity,
   }),
   usePunchState: () => testState.probe,
+  useTerminatedCheckout: () => testState.terminated ? ({
+    isSuccess: true,
+    isPending: false,
+    isFetching: false,
+    isError: false,
+    data: { title: '已终止活动', sessions: [{ ...testState.sessions[0], checkOutOpenAt: '2026-12-06T07:00:00Z', checkOutCloseAt: '2026-12-06T09:00:00Z' }] },
+  }) : ({ isSuccess: false, isFetching: false, isError: false }),
   usePunch: () => ({ checkIn: testState.punch, checkOut: testState.punch }),
 }));
 vi.mock('@/lib/hooks', () => ({
+  useNow: () => new Date('2026-12-06T08:00:00Z'),
   useGeolocation: () => ({
     state: 'ready',
     position: { longitude: 114.123456789, latitude: 22.567891234, accuracy: 5.6789 },
@@ -74,6 +87,7 @@ vi.mock('@/ui', async (importOriginal) => ({
 beforeEach(() => {
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
+  testState.terminated = false;
   testState.activity.phase = 'ongoing';
   Object.assign(testState.probe.data, {
     isPresent: false,
@@ -124,6 +138,39 @@ describe('场次签到定位', () => {
 });
 
 describe('场次考勤时间', () => {
+  it('终止活动只让本人在时间满足后签退，签退后仍显示结果', async () => {
+    testState.terminated = true;
+    Object.assign(testState.probe.data, {
+      isPresent: true,
+      attendanceStatus: 'present',
+      nextAllowedAction: 'check_out',
+      checkInAt: '2026-12-06T07:45:00Z',
+      checkOutAllowedAt: '2026-12-06T08:15:00Z',
+    });
+    const view = render(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('status')).toHaveTextContent('最早可于');
+    expect(screen.getByRole('button', { name: '扫码签退' })).toBeDisabled();
+    Object.assign(testState.probe.data, {
+      isPresent: false,
+      attendanceStatus: 'checked_out',
+      lastCheckInAt: '2026-12-06T07:00:00Z',
+      lastCheckOutAt: '2026-12-06T07:30:00Z',
+      nextAllowedAction: 'check_in',
+    });
+    testState.probe.data = { ...testState.probe.data };
+    view.rerender(
+      <MemoryRouter initialEntries={['/activities/test/scan']}>
+        <Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('已签退')).toBeInTheDocument();
+    expect(screen.getByText(/签退时间/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签退' })).toBeDisabled();
+  });
   it.each([
     ['upcoming', 'check_in', false, '签到'],
     ['ended', 'check_out', true, '签退'],
