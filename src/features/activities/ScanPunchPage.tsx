@@ -206,6 +206,7 @@ function PunchPanel({
   const [scannerAttempt, setScannerAttempt] = useState<{ identityVersion: number } | null>(null);
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
+  const refreshedBoundary = useRef<string | null>(null);
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
   const now = useNow(1000).getTime();
   // 旧 API 未返回此字段时按场次配置，服务端拒绝时仍可启用岗位定位兜底。
@@ -269,13 +270,19 @@ function PunchPanel({
 
   useEffect(() => {
     if (!refreshBoundary || typeof stateUpdatedAt !== 'number') return;
+    const refreshKey = JSON.stringify([session.id, state.serverTime, stateUpdatedAt, refreshBoundary]);
+    if (refreshedBoundary.current === refreshKey) return;
     const boundary = Date.parse(refreshBoundary);
     const serverAt = Date.parse(state.serverTime);
     const remaining = boundary - serverAt - (now - stateUpdatedAt);
     if (!Number.isFinite(remaining)) return;
-    const timer = window.setTimeout(refreshState, Math.max(0, Math.min(remaining + 250, 2_147_000_000)));
+    const timer = window.setTimeout(() => {
+      if (refreshedBoundary.current === refreshKey) return;
+      refreshedBoundary.current = refreshKey;
+      refreshState();
+    }, Math.max(0, Math.min(remaining + 250, 2_147_000_000)));
     return () => window.clearTimeout(timer);
-  }, [refreshBoundary, state.serverTime, stateUpdatedAt, refreshState, now]);
+  }, [session.id, refreshBoundary, state.serverTime, stateUpdatedAt, refreshState, now]);
 
   useEffect(() => {
     if (!directScan || directScan.sessionId !== session.id || !consumeDirectScan(directScan)) return;
