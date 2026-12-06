@@ -268,10 +268,19 @@ describe('场次签到定位', () => {
     expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
     expect(testState.mutate).toHaveBeenCalledOnce();
   });
+  it('未签到时提示扫描签到码', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'not_checked_in', isPresent: false, nextAllowedAction: 'check_in' });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('如需签到，请扫描负责人展示的签到二维码。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled();
+  });
   it('正常签退显示服务端提供的签到和签退时间', async () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in', lastCheckInAt: '2026-12-06T11:12:21.835Z', lastCheckOutAt: '2026-12-06T11:56:11.860Z' });
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
     expect((await screen.findAllByText('已签退')).length).toBeGreaterThan(0);
+    expect(screen.getByText('本次考勤已完成。')).toBeInTheDocument();
+    expect(screen.queryByText('如需签到，请扫描负责人展示的签到二维码。')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled();
     expect(screen.getByText('2026-12-06 19:12:21')).toBeInTheDocument();
     expect(screen.getByText('2026-12-06 19:56:11')).toBeInTheDocument();
     expect(screen.getByText('签退时间：')).toBeInTheDocument();
@@ -281,6 +290,8 @@ describe('场次签到定位', () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'early_departed', isPresent: false, nextAllowedAction: 'check_in', lastCheckInAt: '2026-12-06T11:12:21.835Z', lastCheckOutAt: null, lastEndedAt: '2026-12-06T11:20:11.860Z' });
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
     expect((await screen.findAllByText('提前离场')).length).toBeGreaterThan(0);
+    expect(screen.getByText('已记录提前离场。')).toBeInTheDocument();
+    expect(screen.queryByText('如需签到，请扫描负责人展示的签到二维码。')).not.toBeInTheDocument();
     expect(screen.getByText('2026-12-06 19:20:11')).toBeInTheDocument();
     expect(screen.getByText('结束时间：')).toBeInTheDocument();
     expect(screen.queryByText('签退时间：')).not.toBeInTheDocument();

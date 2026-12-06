@@ -416,7 +416,11 @@ function PunchPanel({
           caption={
             state.isPresent
               ? `签到时间 ${fmtDateTime(state.checkInAt)}。${state.checkOutAllowedAt ? `最早可于 ${fmtTime(state.checkOutAllowedAt)} 签退，具体以场次考勤时间为准。` : '离开前请签退。'}`
-              : '如需签到，请扫描负责人展示的签到二维码。'
+              : state.attendanceStatus === 'checked_out'
+                ? '本次考勤已完成。'
+                : state.attendanceStatus === 'early_departed'
+                  ? '已记录提前离场。'
+                  : '如需签到，请扫描负责人展示的签到二维码。'
           }
         />
         {(punchStatusLabel(state) === '已签退' || punchStatusLabel(state) === '提前离场') && (availablePunchTime(state.lastCheckInAt) || availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt)) && (
