@@ -11,10 +11,11 @@ import type {
   AppManagedOnsiteBatchJobReceiptDto,
 } from '@/api/generated/app/types';
 import { isApiError, isResultUnknown } from '@/api/errors';
+import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
 import { authBridge } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
-import { ONSITE_WRITE_CHANGED, hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
+import { ONSITE_WRITE_CHANGED, hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
 import {
   fmtDateTime,
   fmtDateTimeShort,
@@ -834,6 +835,11 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
     return () => { contextRef.current = ''; };
   }, [context]);
   const reserving = useRef(false);
+  const lookingUp = useRef(false);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupMessage, setLookupMessage] = useState('');
+  const [proxyReceipt, setProxyReceipt] = useState<{ eventId: string; occurredAt: string; actionCode: PunchAction } | null>(null);
+  const [receiptContext, setReceiptContext] = useState(context);
   const [guard, setGuard] = useState<{ context: string; scope: string; state: 'checking' | 'ready' | 'blocked' | 'unavailable' }>({
     context: '', scope: '', state: 'checking',
   });
@@ -893,7 +899,8 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
   const [bulkMode, setBulkMode] = useState<'selected' | 'session-all'>('selected');
   const [bulkReason, setBulkReason] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobReference, setJobReference] = useState<{ context: string; id: string } | null>(null);
+  const jobId = jobReference?.context === context ? jobReference.id : null;
   const job = useBulkJob(activityId, jobId);
   const proxyTargets = participants.filter((item) => item.allowedAction !== null);
   const proxyTarget = proxyTargets.find((item) => item.participationIdentityId === proxyId);
@@ -974,6 +981,49 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
     });
   };
 
+  const lookupPendingReceipt = async () => {
+    if (lookingUp.current || source !== 'real' || guard.context !== context || guard.state !== 'blocked' || !guard.scope || proxy.isPending || bulk.isPending) return;
+    const scope = guard.scope;
+    const version = authBridge.getIdentityVersion();
+    const stillCurrent = () => contextRef.current === context && useSession.getState().me?.userId === accountId && authBridge.getIdentityVersion() === version;
+    lookingUp.current = true;
+    setLookupBusy(true);
+    setReceiptContext(context);
+    setLookupMessage('');
+    setProxyReceipt(null);
+    try {
+      const pending = readOnsitePendingWrite(scope);
+      if (!pending) throw new Error('待确认记录已变化');
+      if (pending.kind === 'proxy') {
+        const { data } = await api.app.AppManagedActivityOnsiteOperationsControllerLookupProxyPunch(activityId, session.sessionId, { eventKey: pending.operationKey });
+        if (!stillCurrent()) return;
+        if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
+        if (data.status !== 'committed' || typeof data.eventId !== 'string' || !data.eventId || typeof data.participationIdentityId !== 'string' || !data.participationIdentityId || typeof data.occurredAt !== 'string' || !data.occurredAt || Number.isNaN(Date.parse(data.occurredAt)) || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('回执不完整');
+        const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, stillCurrent });
+        if (!released) return;
+        if (!stillCurrent()) return;
+        setProxyReceipt({ eventId: data.eventId, occurredAt: data.occurredAt, actionCode: data.actionCode });
+        refresh();
+      } else {
+        const { data } = await api.app.AppManagedActivityOnsiteOperationsControllerLookupBulkPunch(activityId, session.sessionId, { operationKey: pending.operationKey });
+        if (!stillCurrent()) return;
+        if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
+        if (data.status !== 'committed' || typeof data.jobId !== 'string' || !data.jobId || typeof data.jobStatus !== 'string' || !data.jobStatus || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('回执不完整');
+        const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, stillCurrent });
+        if (!released) return;
+        if (!stillCurrent()) return;
+        setJobReference({ context, id: data.jobId });
+        setLookupMessage('已确认批量任务创建，具体结果请查看任务进度和明细。');
+        refresh();
+      }
+    } catch {
+      if (stillCurrent()) setLookupMessage('暂时无法核对结果，请稍后重试；请勿重复提交。');
+    } finally {
+      lookingUp.current = false;
+      setLookupBusy(false);
+    }
+  };
+
   const submitProxy = async () => {
     if (!canProxy || !proxyAction || busy || reserving.current || confirm?.fingerprint !== proxyFingerprint) return;
     const reason = proxyReason.trim();
@@ -1036,7 +1086,7 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
     try {
       const receipt = await bulk.mutateAsync(body);
       settle(scope, body.operationKey, 'bulk');
-      setJobId(receipt.jobId);
+      setJobReference({ context, id: receipt.jobId });
       bulkKey.reset();
       setPicked([]);
     } catch (error) {
@@ -1064,8 +1114,15 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
       {(unknownOutcome || (guard.context === context && guard.state === 'blocked')) && (
         <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
           没有收到操作结果，可能已经生效。请先到打卡记录或批任务核对；当前页面暂停再次提交。
+          {source === 'real' && guard.state === 'blocked' && (
+            <Button className="mt-2" size="sm" variant="secondary" loading={lookupBusy} disabled={lookupBusy || proxy.isPending || bulk.isPending} onClick={() => void lookupPendingReceipt()}>
+              核查操作结果
+            </Button>
+          )}
         </div>
       )}
+      {receiptContext === context && lookupMessage && <p role="status" className="mt-2 text-sm text-ink-2">{lookupMessage}</p>}
+      {receiptContext === context && proxyReceipt && <p role="status" className="mt-2 text-sm text-ink-2">已确认代{ACTION_LABEL[proxyReceipt.actionCode]}：{fmtDateTime(proxyReceipt.occurredAt)} · 记录 {shortId(proxyReceipt.eventId)}</p>}
       {guard.context === context && guard.state === 'unavailable' && (
         <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
           无法安全核对操作状态。请先查看打卡记录或批任务，再检查浏览器存储。

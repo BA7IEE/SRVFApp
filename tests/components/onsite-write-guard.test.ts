@@ -1,7 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
-import { hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, releaseOnsiteWrite, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
+import { hasOnsitePendingWrite, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
@@ -19,6 +19,17 @@ beforeEach(() => {
 afterEach(() => { localStorage.clear(); Reflect.deleteProperty(navigator, 'locks'); vi.unstubAllGlobals(); });
 
 describe('现场写入未确认保护', () => {
+  it('回执解锁必须核对原记录类型和摘要，持锁时账号或页面变化则保留', async () => {
+    const scope = await onsiteWriteScope('real', 'operator', 'activity', 'session');
+    await reserveOnsiteWrite(scope, 'bulk', 'same-key', {});
+    const record = readOnsitePendingWrite(scope)!;
+    await expect(releaseOnsiteWrite(scope, 'same-key', { kind: 'proxy', payloadDigest: record.payloadDigest, stillCurrent: () => true })).rejects.toThrow();
+    await expect(releaseOnsiteWrite(scope, 'same-key', { kind: 'bulk', payloadDigest: '0'.repeat(64), stillCurrent: () => true })).rejects.toThrow();
+    expect(await releaseOnsiteWrite(scope, 'same-key', { kind: 'bulk', payloadDigest: record.payloadDigest, stillCurrent: () => false })).toBe(false);
+    expect(hasOnsitePendingWrite(scope)).toBe(true);
+    expect(await releaseOnsiteWrite(scope, 'same-key', { kind: 'bulk', payloadDigest: record.payloadDigest, stillCurrent: () => true })).toBe(true);
+    expect(hasOnsitePendingWrite(scope)).toBe(false);
+  });
   it('仅明确可证明未提交的对应接口业务拒绝可释放，其他结果保持待查', () => {
     const path = '/api/app/v1/my/managed-activities/activity/onsite/sessions/session/proxy-punch';
     const error = (code: number, status: number, extra: object = {}) => new ApiError({ code, status, message: 'test', method: 'POST', path, data: { code }, ...extra });
