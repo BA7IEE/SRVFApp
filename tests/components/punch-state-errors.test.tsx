@@ -16,6 +16,7 @@ vi.mock('@/api/settings', () => ({
   useSettings: (select: (settings: { source: string }) => string) => select({ source: 'real' }),
 }));
 vi.mock('@/features/activities/api', () => ({
+  useTerminatedCheckout: () => ({ isSuccess: false, isFetching: false, isError: false }),
   activityKeys: { punchState: (activity: string, session: string) => ['activities', 'punch-state', activity, session] },
   useActivityDetail: () => ({
     isPending: false, isError: false,
@@ -31,6 +32,7 @@ vi.mock('@/features/activities/api', () => ({
   usePunch: () => ({ checkIn: { mutate: vi.fn() }, checkOut: { mutate: vi.fn() } }),
 }));
 vi.mock('@/lib/hooks', () => ({
+  useNow: () => new Date('2026-12-06T08:00:00Z'),
   useGeolocation: () => ({ state: 'idle', position: null, error: null, request: vi.fn() }),
 }));
 

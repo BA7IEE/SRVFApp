@@ -49,6 +49,7 @@ vi.mock('@/api/settings', () => ({
 vi.mock('@/features/activities/api', () => ({
   activityKeys: { punchState: () => [] },
   useActivityDetail: () => ({ isPending: false, isError: false, data: state.activity }),
+  useTerminatedCheckout: () => ({ isSuccess: false, isFetching: false, isError: false }),
   useMyActivity: () => ({ data: { myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1' } }),
   useActivityPositions: () => ({ data: [] }),
   useRegistrationInsurance: () => ({ data: null }),
