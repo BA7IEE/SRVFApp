@@ -159,9 +159,11 @@ function PunchPanel({
   const [demoBusy, setDemoBusy] = useState(false);
   const [receipt, setReceipt] = useState<AppActivityPunchReceiptDto | null>(null);
   const [failure, setFailure] = useState<PunchErrorInfo | null>(null);
-  // 队员端详情不返回岗位级定位策略，服务端可能要求比场次更严格的定位。
+  // 旧 API 未返回此字段时按场次配置，服务端拒绝时仍可启用岗位定位兜底。
   const [positionLocationRequired, setPositionLocationRequired] = useState(false);
-  const locationRequired = session.locationRequired || positionLocationRequired;
+  const projectedLocation: unknown = state.locationRequired;
+  const locationRequired = positionLocationRequired ||
+    (typeof projectedLocation === 'boolean' ? projectedLocation : session.locationRequired);
 
   useEffect(() => {
     if (locationRequired) requestGeo();

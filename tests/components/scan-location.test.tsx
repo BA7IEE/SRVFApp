@@ -22,6 +22,7 @@ const testState = vi.hoisted(() => {
     isPending: false,
     error: null,
     data: {
+      locationRequired: undefined as boolean | undefined,
       isPresent: false,
       nextAllowedAction: 'check_in',
       checkInAt: null,
@@ -103,6 +104,7 @@ beforeEach(() => {
   });
   testState.activity.phase = 'ongoing';
   Object.assign(testState.probe.data, {
+    locationRequired: undefined,
     isPresent: false,
     nextAllowedAction: 'check_in',
     checkInAt: null,
@@ -115,6 +117,33 @@ afterEach(() => {
 });
 
 describe('场次签到定位', () => {
+  it('新接口显示岗位要求定位时，首次扫码前定位并只提交一次', async () => {
+    testState.probe.data.locationRequired = true;
+    testState.geo.state = 'locating';
+    testState.geo.position = null;
+    const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    expect(testState.requestGeo).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(testState.mutate).not.toHaveBeenCalled();
+    testState.geo.state = 'ready';
+    testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+    view.rerender(page());
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    expect(testState.mutate.mock.calls[0]?.[0]).toMatchObject({ longitude: 114, latitude: 22 });
+  });
+
+  it('新接口显示岗位无需定位时，以当前有效策略为准', async () => {
+    testState.probe.data.locationRequired = false;
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /需要定位场/ }));
+    expect(testState.requestGeo).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    expect(testState.mutate.mock.calls[0]?.[0]).not.toHaveProperty('latitude');
+  });
   it('场次未要求但岗位要求定位时，按服务端要求获取定位并重新扫码提交', async () => {
     testState.mutate.mockRejectedValueOnce(
       new ApiError({

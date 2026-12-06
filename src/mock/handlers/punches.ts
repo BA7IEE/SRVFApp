@@ -124,6 +124,8 @@ export const punchRoutes: RouteDef[] = [
       .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt))
       .at(-1);
     return {
+      // 演示写入只实现了场次级定位策略，投影与演示写入保持一致。
+      locationRequired: session.locationRequired,
       isPresent: !!open,
       checkInAt: open?.checkInAt ?? last?.checkInAt ?? null,
       checkOutAllowedAt: open ? checkOutAllowedAt(open.checkInAt) : null,
