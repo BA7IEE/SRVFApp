@@ -254,7 +254,7 @@ async function doRefresh(version: number): Promise<boolean> {
     }
     return true;
   } catch (error) {
-    if (authBridge.getIdentityVersion() !== version || error instanceof IdentityChangedError) return false;
+    if (authBridge.getIdentityVersion() !== version || error instanceof IdentityChangedError) throw new IdentityChangedError();
     // The backend throttle rejects before the refresh handler; it cannot have rotated the cookie.
     // Only trust the explicit business response, not an arbitrary gateway 429 body.
     if (isKnownRefreshThrottle(error)) throw error;
@@ -287,7 +287,7 @@ async function doRefresh(version: number): Promise<boolean> {
           broadcast({ type: 'logout' });
         }
       }
-      if (superseded) return false;
+      if (superseded) throw new IdentityChangedError();
     }
     if (isApiError(error) && error.status === 401) {
       // 10007：续登凭证失效，服务端已清 Cookie / 撤销 family。

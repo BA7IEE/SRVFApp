@@ -111,3 +111,24 @@ it('logout all response for an older account cannot clear a newer account', asyn
   expect(authBridge.getAccess()).toBe('new-account-access');
   useSession.getState().reset();
 });
+it('new identity sharing an old in-flight refresh is not logged out', async () => {
+  const { api, authBridge, useSession } = await setup();
+  localStorage.setItem('srvf.auth.token', JSON.stringify({ refreshToken: 'old-refresh', refreshExpiresAt: '' }));
+  let finish!: (value: unknown) => void;
+  const oldResponse = new Promise((resolve) => { finish = resolve; });
+  const refresh = vi.spyOn(api.auth, 'AuthControllerRefresh').mockReturnValueOnce(oldResponse as never);
+  const oldPending = authBridge.refresh();
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  authBridge.invalidateIdentity(); authBridge.setAccess('new-account-access');
+  const unauthorized = vi.spyOn(authBridge, 'notifyUnauthorized');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 40100, message: 'expired' }), { status: 401 })));
+  const { transport } = await import('@/api/transport');
+  const newRequest = transport().json({ method: 'GET', path: '/api/app/v1/me' });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  finish({ data: oldToken });
+  await oldPending.catch(() => undefined);
+  await expect(newRequest).rejects.toThrow('登录状态已变化');
+  expect(unauthorized).not.toHaveBeenCalled();
+  expect(authBridge.getAccess()).toBe('new-account-access');
+  useSession.getState().reset();
+});
