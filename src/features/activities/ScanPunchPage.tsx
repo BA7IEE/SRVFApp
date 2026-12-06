@@ -17,7 +17,6 @@ import { cn } from '@/lib/cn';
 import { toast } from '@/ui/Toast';
 import {
   Button,
-  ButtonLink,
   Card,
   EmptyState,
   ErrorState,
@@ -402,9 +401,9 @@ export default function ScanPunchPage() {
             title="你没有这个活动的参与身份"
             description="报名通过后，才能在这里签到。"
             action={
-              <ButtonLink to={`/activities/${activityId}`} variant="secondary">
+              <Button onClick={returnToActivity} variant="secondary">
                 返回活动详情
-              </ButtonLink>
+              </Button>
             }
           />
         ) : (

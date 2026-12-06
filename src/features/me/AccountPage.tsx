@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Building2, KeyRound, MessageCircle, Smartphone, Trash2 } from 'lucide-react';
@@ -301,19 +301,29 @@ function WecomBindSheet({
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
+  const [needsReview, setNeedsReview] = useState(false);
+  const submitted = useRef(false);
 
   const bind = useAppMutation({
     mutationFn: async () => {
-      const result = (
-        await api.app.AppMeControllerBindMyWecom({
-          code: pending?.code ?? '',
-          state: pending?.state ?? '',
-          stepUpToken: token ?? '',
-        })
-      ).data;
-      const status = await api.app.AppMeControllerGetMyWecom();
-      if (!status.data.bound) throw new Error('绑定结果暂无法确认，请在账号与安全中重新查看。');
-      return result;
+      if (!pending || !token || submitted.current) throw new Error('请重新发起授权。');
+      submitted.current = true;
+      try {
+        const result = (
+          await api.app.AppMeControllerBindMyWecom({
+            code: pending.code,
+            state: pending.state,
+            stepUpToken: token,
+          })
+        ).data;
+        const status = await api.app.AppMeControllerGetMyWecom();
+        if (!status.data.bound) throw new Error('绑定结果暂无法确认，请在账号与安全中重新查看。');
+        return result;
+      } catch (error) {
+        // One-time OAuth values may already have been consumed, even if the response was lost.
+        setNeedsReview(true);
+        throw error;
+      }
     },
     successMessage: '企业微信已绑定',
     onSuccess: async () => {
@@ -348,6 +358,17 @@ function WecomBindSheet({
           <Button variant="secondary" block onClick={onRetry}>
             重新读取
           </Button>
+        </div>
+      ) : needsReview ? (
+        <div className="space-y-4">
+          <p role="alert" className="text-sm text-ink-2">
+            本次绑定结果尚未确认，请重新读取绑定状态。为避免重复操作，本次授权不能再次提交。
+          </p>
+          <p className="text-sm text-ink-2">
+            最近读取：{binding === 'bound' ? '已绑定企业微信' : '未绑定企业微信'}。如需确认是否为预期账号，请用企业微信登录核对。
+          </p>
+          <Button variant="secondary" block onClick={onRetry}>重新读取绑定状态</Button>
+          <Button variant="ghost" block onClick={onClose}>关闭</Button>
         </div>
       ) : pending ? (
         token ? (

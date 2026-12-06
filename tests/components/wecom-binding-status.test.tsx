@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AccountPage from '@/features/me/AccountPage';
 import { api } from '@/api/client';
+import { useSettings } from '@/api/settings';
 
 const state = vi.hoisted(() => ({
   binding: 'bound' as 'bound' | 'unbound' | 'error' | 'loading',
@@ -36,11 +37,30 @@ function openPage() {
   return within(screen.getByRole('dialog'));
 }
 
+function openPendingPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[{ pathname: '/me/account', state: { wecomBind: { code: 'once', state: 'once' } } }]}>
+        <AccountPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return within(screen.getByRole('dialog'));
+}
+
+async function verifyPassword(panel: ReturnType<typeof within>) {
+  fireEvent.change(panel.getByLabelText('当前密码'), { target: { value: 'secret123' } });
+  fireEvent.click(panel.getByRole('button', { name: '验证身份' }));
+  return panel.findByRole('button', { name: '确认绑定企业微信' });
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   state.retry.mockReset();
   state.binding = 'bound';
+  useSettings.setState({ sessionMode: 'h5' });
 });
 
 describe('企业微信绑定状态', () => {
@@ -98,5 +118,56 @@ describe('企业微信绑定状态', () => {
     const panel = within(screen.getByRole('dialog'));
     expect(panel.getByText(/先确认是本人/)).toBeInTheDocument();
     expect(panel.getByRole('button', { name: '验证身份' })).toBeInTheDocument();
+  });
+
+  it('绑定成功但读回失败时只能重新读取，不能重放一次性授权', async () => {
+    vi.spyOn(api.auth, 'AuthControllerStepUpWithPassword').mockResolvedValue({
+      code: 0, message: 'ok', data: { stepUpToken: 'step-token', expiresAt: '2027-01-01T00:00:00Z' },
+    });
+    const bind = vi.spyOn(api.app, 'AppMeControllerBindMyWecom').mockResolvedValue({
+      code: 0, message: 'ok', data: { bound: true },
+    });
+    vi.spyOn(api.app, 'AppMeControllerGetMyWecom').mockRejectedValue(new Error('读取失败'));
+    const panel = openPendingPage();
+    fireEvent.click(await verifyPassword(panel));
+    expect(await panel.findByRole('alert')).toHaveTextContent('本次绑定结果尚未确认');
+    expect(bind).toHaveBeenCalledOnce();
+    expect(bind).toHaveBeenCalledWith({ code: 'once', state: 'once', stepUpToken: 'step-token' });
+    expect(panel.queryByRole('button', { name: '确认绑定企业微信' })).not.toBeInTheDocument();
+    fireEvent.click(panel.getByRole('button', { name: '重新读取绑定状态' }));
+    expect(state.retry).toHaveBeenCalledOnce();
+    expect(bind).toHaveBeenCalledOnce();
+  });
+
+  it('提交响应丢失后禁止再次提交原授权', async () => {
+    vi.spyOn(api.auth, 'AuthControllerStepUpWithPassword').mockResolvedValue({
+      code: 0, message: 'ok', data: { stepUpToken: 'step-token', expiresAt: '2027-01-01T00:00:00Z' },
+    });
+    const bind = vi.spyOn(api.app, 'AppMeControllerBindMyWecom').mockRejectedValue(new Error('响应丢失'));
+    const panel = openPendingPage();
+    fireEvent.click(await verifyPassword(panel));
+    expect(await panel.findByRole('alert')).toHaveTextContent('本次绑定结果尚未确认');
+    expect(panel.queryByRole('button', { name: '确认绑定企业微信' })).not.toBeInTheDocument();
+    fireEvent.click(panel.getByRole('button', { name: '重新读取绑定状态' }));
+    expect(bind).toHaveBeenCalledOnce();
+    expect(state.retry).toHaveBeenCalledOnce();
+  });
+
+  it('回调经身份验证后按同一授权提交并读回绑定状态', async () => {
+    useSettings.setState({ sessionMode: 'token' });
+    const step = vi.spyOn(api.auth, 'AuthControllerStepUpWithPassword').mockResolvedValue({
+      code: 0, message: 'ok', data: { stepUpToken: 'step-token', expiresAt: '2027-01-01T00:00:00Z' },
+    });
+    const bind = vi.spyOn(api.app, 'AppMeControllerBindMyWecom').mockResolvedValue({
+      code: 0, message: 'ok', data: { bound: true },
+    });
+    const read = vi.spyOn(api.app, 'AppMeControllerGetMyWecom').mockResolvedValue({
+      code: 0, message: 'ok', data: { bound: true },
+    });
+    const panel = openPendingPage();
+    fireEvent.click(await verifyPassword(panel));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    expect(step).toHaveBeenCalledWith({ action: 'WECOM_BIND', password: 'secret123' });
+    expect(bind).toHaveBeenCalledWith({ code: 'once', state: 'once', stepUpToken: 'step-token' });
   });
 });
