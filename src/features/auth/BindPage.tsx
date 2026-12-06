@@ -2,11 +2,12 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
 import { api } from '@/api/client';
+import { authBridge } from '@/api/auth-bridge';
 import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { clearWecomScanReturn, openWecom, readWecomScanReturn, safeWecomPath } from './wecom-flow';
+import { clearWecomScanReturn, liveWecomReturn, openWecom, safeWecomPath } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
 
 type BindMode = 'wecom' | 'wechat';
@@ -38,7 +39,6 @@ export default function BindPage() {
 
   const ticket = routeState?.bindingTicket ?? '';
   const returnPath = safeWecomPath(routeState?.returnPath);
-  const resumePath = returnPath === '/attendance/scan' ? readWecomScanReturn() ?? returnPath : returnPath;
   const needsTicket = mode === 'wecom' && !ticket;
 
   useEffect(() => {
@@ -62,7 +62,7 @@ export default function BindPage() {
   const authorize = () => {
     void run(async () => {
       const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: '/auth/bind' });
-      openWecom(data.authorizeUrl, 'bind', resumePath);
+      openWecom(data.authorizeUrl, 'bind', liveWecomReturn(returnPath));
     });
   };
 
@@ -79,6 +79,7 @@ export default function BindPage() {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     void run(async () => {
+      const version = authBridge.getIdentityVersion();
       const { data } =
         mode === 'wecom'
           ? await api.auth.AuthControllerBindWecom({
@@ -91,9 +92,17 @@ export default function BindPage() {
               phone: phone.trim(),
               smsCode: code.trim(),
             });
+      if (authBridge.getIdentityVersion() !== version) {
+        clearWecomScanReturn();
+        throw new Error('登录状态已变化，请重新开始绑定。');
+      }
       // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
       try {
-        await adoptSession(data);
+        const adoption = adoptSession(data);
+        const adoptedVersion = authBridge.getIdentityVersion();
+        await adoption;
+        if (authBridge.getIdentityVersion() !== adoptedVersion) { clearWecomScanReturn(); throw new Error('登录状态已变化'); }
+        const resumePath = liveWecomReturn(returnPath);
         clearWecomScanReturn();
         navigate(resumePath, { replace: true });
       } catch {

@@ -5,7 +5,7 @@ import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession, useSessionStatus } from '@/auth/session';
 import { asText } from '@/lib/nullable';
-import { clearWecomScanReturn, openWecom, readWecomScanReturn, safeWecomPath, takeWecomReturn, wecomServerReturnPath } from './wecom-flow';
+import { clearWecomScanReturn, liveWecomReturn, openWecom, readWecomScanReturn, safeWecomPath, takeWecomReturn, wecomServerReturnPath } from './wecom-flow';
 import { Button, Card, Spinner, toast } from '@/ui';
 
 export default function WecomCallbackPage() {
@@ -76,8 +76,9 @@ export default function WecomCallbackPage() {
           });
           return;
         }
+        const target = liveWecomReturn(returnTo || returnPath);
         clearWecomScanReturn();
-        navigate(safeWecomPath(returnTo || returnPath), { replace: true });
+        navigate(target, { replace: true });
       },
       (error: unknown) => fail(errorMessage(error)),
     );
@@ -92,7 +93,7 @@ export default function WecomCallbackPage() {
     void authorize.then(
       ({ data }) => {
         try {
-          openWecom(data.authorizeUrl, intent, returnRef.current);
+          openWecom(data.authorizeUrl, intent, liveWecomReturn(returnRef.current));
         } catch (error) {
           setReason(errorMessage(error));
         }

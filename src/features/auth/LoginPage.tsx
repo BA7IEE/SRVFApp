@@ -5,7 +5,7 @@ import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
 import { lockRuntimeSettings, useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
-import { claimWecomAutoLogin, openWecom, readWecomScanReturn, safeWecomPath, wecomServerReturnPath } from './wecom-flow';
+import { claimWecomAutoLogin, liveWecomReturn, openWecom, safeWecomPath, wecomServerReturnPath } from './wecom-flow';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
 import { DEMO_PASSWORD, DEMO_SMS_CODE } from '@/mock/demo';
 import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toast } from '@/ui';
@@ -42,15 +42,14 @@ export default function LoginPage() {
   const [openingWecom, setOpeningWecom] = useState(false);
 
   const from = safeWecomPath((location.state as { from?: string } | null)?.from);
-  const resumePath = from === '/attendance/scan' ? readWecomScanReturn() ?? from : from;
 
   useEffect(() => {
     void boot();
   }, [boot]);
 
   useEffect(() => {
-    if (status === 'authenticated') navigate(resumePath, { replace: true });
-  }, [status, resumePath, navigate]);
+    if (status === 'authenticated') navigate(liveWecomReturn(from), { replace: true });
+  }, [status, from, navigate]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -93,14 +92,14 @@ export default function LoginPage() {
     setOpeningWecom(true);
     setError(null);
     try {
-      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: wecomServerReturnPath(resumePath) });
-      if (useSession.getState().status === 'anonymous') openWecom(data.authorizeUrl, 'login', resumePath);
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: wecomServerReturnPath(from) });
+      if (useSession.getState().status === 'anonymous') openWecom(data.authorizeUrl, 'login', liveWecomReturn(from));
     } catch (reason) {
       setError(errorMessage(reason));
       setOpeningWecom(false);
       setBusy(false);
     }
-  }, [resumePath]);
+  }, [from]);
 
   useEffect(() => {
     if (status === 'anonymous' && !bootError && claimWecomAutoLogin()) {

@@ -54,6 +54,14 @@ export function clearWecomScanReturn(): void {
   try { sessionStorage.removeItem(scanReturnKey); } catch { /* storage unavailable */ }
 }
 
+/** 临用时重新核对短码有效期，不复用页面渲染时的结果。 */
+export function liveWecomReturn(value: unknown): string {
+  const path = safeWecomPath(value);
+  return wecomServerReturnPath(path) === '/attendance/scan'
+    ? readWecomScanReturn() ?? '/attendance/scan'
+    : path;
+}
+
 /** 退出时丢弃尚未完成的扫码回跳和企微授权上下文。 */
 export function clearWecomAuthAttempt(): void {
   pending = undefined;

@@ -5,6 +5,7 @@ import WecomCallbackPage from '@/features/auth/WecomCallbackPage';
 import LoginPage from '@/features/auth/LoginPage';
 import ResetPasswordPage from '@/features/auth/ResetPasswordPage';
 import BindPage from '@/features/auth/BindPage';
+import { authBridge } from '@/api/auth-bridge';
 import { RequireAuth } from '@/app/AppLayout';
 import { clearWecomScanReturn, readWecomScanReturn, rememberWecomScanReturn, wecomServerReturnPath } from '@/features/auth/wecom-flow';
 import type * as WecomFlow from '@/features/auth/wecom-flow';
@@ -106,7 +107,8 @@ describe('扫码后的企微登录回跳', () => {
 
   it('发送授权请求时不把扫码片段交给服务端', async () => {
     const target = scanPath();
-    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: target } }]}><LoginPage /></MemoryRouter>);
+    rememberWecomScanReturn(target);
+    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '/attendance/scan' } }]}><LoginPage /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
     await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/attendance/scan' }));
     expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', target);
@@ -114,8 +116,9 @@ describe('扫码后的企微登录回跳', () => {
 
   it('断网后重新发起授权仍保留目标，不把片段发给服务端', async () => {
     const target = scanPath();
+    rememberWecomScanReturn(target);
     state.authorize.mockRejectedValueOnce(new Error('网络暂不可用'));
-    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: target } }]}><LoginPage /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '/attendance/scan' } }]}><LoginPage /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
@@ -191,5 +194,40 @@ describe('扫码后的企微登录回跳', () => {
     if (expired) expect(screen.getByTestId('scan-destination')).not.toHaveTextContent('#v2.');
     expect(readWecomScanReturn()).toBeUndefined();
     vi.restoreAllMocks();
+  });
+  it('binding response after QR expires must not navigate with the expired fragment', async () => {
+    const start = Date.now();
+    rememberWecomScanReturn(scanPath());
+    let finish!: (value: { data: object }) => void;
+    state.bind.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    state.adopt.mockResolvedValueOnce(undefined);
+    render(<MemoryRouter initialEntries={[{ pathname: '/auth/bind', state: { mode: 'wecom', bindingTicket: 'synthetic', returnPath: '/attendance/scan' } }]}><Routes>
+      <Route path="/auth/bind" element={<BindPage />} /><Route path="/attendance/scan" element={<ScanDestination />} />
+    </Routes></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13800000001' } });
+    fireEvent.change(screen.getByLabelText('验证码'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: '绑定企业微信' }));
+    expect(state.bind).toHaveBeenCalledOnce();
+    vi.spyOn(Date, 'now').mockReturnValue(start + 301_000);
+    finish({ data: {} });
+    try { expect(await screen.findByTestId('scan-destination')).not.toHaveTextContent('#v2.'); }
+    finally { vi.restoreAllMocks(); }
+  });
+  it('绑定请求期间切换账号不得接管旧绑定结果', async () => {
+    rememberWecomScanReturn(scanPath());
+    let finish!: (value: { data: object }) => void;
+    state.bind.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    state.adopt.mockClear();
+    render(<MemoryRouter initialEntries={[{ pathname: '/auth/bind', state: { mode: 'wecom', bindingTicket: 'synthetic', returnPath: '/attendance/scan' } }]}><Routes>
+      <Route path="/auth/bind" element={<BindPage />} /><Route path="/attendance/scan" element={<ScanDestination />} />
+    </Routes></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13800000001' } });
+    fireEvent.change(screen.getByLabelText('验证码'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: '绑定企业微信' }));
+    authBridge.invalidateIdentity();
+    finish({ data: {} });
+    expect(await screen.findByRole('alert')).toHaveTextContent('登录状态已变化');
+    expect(state.adopt).not.toHaveBeenCalled();
+    expect(readWecomScanReturn()).toBeUndefined();
   });
 });
