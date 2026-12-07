@@ -60,7 +60,9 @@ export function withSignal<T>(signal: AbortSignal | undefined, run: () => Promis
 
 async function send(request: FetchRequest, init: SendInit, signal?: AbortSignal): Promise<Response> {
   const { baseUrl, sessionMode } = getSettings();
+  const identityVersion = authBridge.getIdentityVersion();
   await authBridge.validateIdentity();
+  if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
   const headers = new Headers({ Accept: init.accept });
   const token = authBridge.getAccess();
   if (token) headers.set('Authorization', `Bearer ${token}`);
