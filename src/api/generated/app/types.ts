@@ -1405,6 +1405,21 @@ export interface AppManagedBulkPunchSelectionDto {
   "positionId"?: string;
 }
 
+export interface AppManagedCorrectionReceiptDto {
+  "status": "committed" | "unknown";
+  "eventId"?: string;
+  "targetEventId"?: string;
+  "participationIdentityId"?: string;
+  "actionCode"?: "void" | "replace";
+  "occurredAt"?: string;
+}
+
+export interface AppManagedCorrectionReceiptQueryDto {
+  "operationKey": string;
+  "targetEventId": string;
+  "actionCode": "void" | "replace";
+}
+
 export interface AppManagedImportExecuteDto {
   "operationKey": string;
   "fileDigest": string;
@@ -1559,6 +1574,16 @@ export interface AppManagedPublishReviewSummaryDto {
   "status"?: "pending" | "approved" | "returned" | "withdrawn" | "cancelled" | null;
   "reviewNote"?: string | null;
   "canDirectPublish": boolean;
+}
+
+export interface AppManagedPunchEventDto {
+  "eventId": string;
+  "participationIdentityId": string;
+  "memberLabel": string;
+  "eventType": "check_in" | "check_out" | "early_departure_close";
+  "occurredAt": string;
+  "state": "active" | "voided" | "replaced";
+  "canCorrect": boolean;
 }
 
 export interface AppManagedRegistrationBulkFailureDto {

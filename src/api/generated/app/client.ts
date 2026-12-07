@@ -171,6 +171,8 @@ import type {
   AppManagedBulkPunchLookupDto,
   AppManagedBulkPunchReceiptQueryDto,
   AppManagedBulkPunchSelectionDto,
+  AppManagedCorrectionReceiptDto,
+  AppManagedCorrectionReceiptQueryDto,
   AppManagedImportExecuteDto,
   AppManagedImportPreviewDto,
   AppManagedImportPreviewItemDto,
@@ -189,6 +191,7 @@ import type {
   AppManagedProxyPunchLookupDto,
   AppManagedProxyPunchReceiptQueryDto,
   AppManagedPublishReviewSummaryDto,
+  AppManagedPunchEventDto,
   AppManagedRegistrationBulkFailureDto,
   AppManagedRegistrationBulkResponseDto,
   AppManagedRegistrationDto,
@@ -821,6 +824,10 @@ export function createAppClient(fetcher: Fetcher) {
     AppManagedActivityOnsiteOperationsControllerLookupBulkPunch(activityId: string, sessionId: string, body: AppManagedBulkPunchReceiptQueryDto): Promise<ApiEnvelope<AppManagedBulkPunchLookupDto>> {
       return fetcher<AppManagedBulkPunchLookupDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/bulk-punch-receipt`, body });
     },
+    /** 按原操作键查询本人的考勤更正回执，unknown 不表示未提交 [auth] */
+    AppManagedPunchReviewControllerReceipt(activityId: string, sessionId: string, body: AppManagedCorrectionReceiptQueryDto): Promise<ApiEnvelope<AppManagedCorrectionReceiptDto>> {
+      return fetcher<AppManagedCorrectionReceiptDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/correction-receipt`, body });
+    },
     /** 考勤责任人特殊提前离场闭合；固定零时长零分 [auth] */
     AppManagedActivityOnsitePunchesControllerEarlyClose(activityId: string, sessionId: string, body: EarlyDepartureCloseAppManagedOnsitePunchDto): Promise<ApiEnvelope<AppActivityPunchReceiptDto>> {
       return fetcher<AppActivityPunchReceiptDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/early-departure-close`, body });
@@ -844,6 +851,10 @@ export function createAppClient(fetcher: Fetcher) {
     /** 按防重键只读查询本人的已提交代签回执；unknown 不代表未提交 [auth] */
     AppManagedActivityOnsiteOperationsControllerLookupProxyPunch(activityId: string, sessionId: string, body: AppManagedProxyPunchReceiptQueryDto): Promise<ApiEnvelope<AppManagedProxyPunchLookupDto>> {
       return fetcher<AppManagedProxyPunchLookupDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/proxy-punch-receipt`, body });
+    },
+    /** 考勤责任人分页查看本场次可更正事件 [auth] */
+    AppManagedPunchReviewControllerList(activityId: string, sessionId: string, query?: { "page"?: number; "pageSize"?: number }): Promise<ApiEnvelope<PageResultDto & { "items": AppManagedPunchEventDto[] }>> {
+      return fetcher<PageResultDto & { "items": AppManagedPunchEventDto[] }>({ method: "GET", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/punch-events`, query });
     },
     /** 考勤责任人以受控人工确认追加工作人员现场签到/签退事实 [auth] */
     AppManagedActivityOnsiteOperationsControllerStaffScan(activityId: string, sessionId: string, body: AppManagedStaffScanDto): Promise<ApiEnvelope<AppActivityPunchReceiptDto>> {
