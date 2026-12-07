@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import type {
@@ -23,6 +23,8 @@ import type {
   AppManagedRegistrationFormFieldDto,
   AppManagedRegistrationFormDto,
   ManagedRegistrationFormFieldInputDto,
+  ChangeReviewSessionCreateDto,
+  ChangeReviewSessionPositionCreateDto,
 } from '@/api/generated/app/types';
 import { cn } from '@/lib/cn';
 import { fmtDateTime, fmtRange, fromDateTimeLocal, shortId, toDateTimeLocal } from '@/lib/format';
@@ -290,7 +292,7 @@ function defaultSessionForm(activity: AppManagedActivityProjectionDto): SessionF
   };
 }
 
-function sessionFormOf(session: Session): SessionFormState {
+function sessionFormOf(session: ChangeReviewSessionCreateDto): SessionFormState {
   return {
     code: session.code,
     name: session.name,
@@ -309,8 +311,8 @@ function sessionFormOf(session: Session): SessionFormState {
     locationRequired: session.locationRequired,
     radiusMeters:
       session.radiusMeters === null || session.radiusMeters === undefined ? '' : String(session.radiusMeters),
-    lateGraceMinutes: String(session.lateGraceMinutes),
-    earlyLeaveThresholdMinutes: String(session.earlyLeaveThresholdMinutes),
+    lateGraceMinutes: String(session.lateGraceMinutes ?? 15),
+    earlyLeaveThresholdMinutes: String(session.earlyLeaveThresholdMinutes ?? 15),
   };
 }
 
@@ -353,16 +355,40 @@ function validateSessionForm(
   return null;
 }
 
-function SessionSheet({
+type PositionInput = Omit<ChangeReviewSessionPositionCreateDto, 'sessionId' | 'clientRef'>;
+type SessionWindow = Pick<
+  Session,
+  'sessionId' | 'name' | 'startAt' | 'endAt' | 'locationRequired' | 'radiusMeters'
+>;
+
+function StructureEditorFrame({
+  inline,
+  children,
+  ...props
+}: Parameters<typeof Sheet>[0] & { inline: boolean }) {
+  if (!inline) return <Sheet {...props}>{children}</Sheet>;
+  return (
+    <div className="space-y-4">
+      <h3 className="font-semibold">{props.title}</h3>
+      <p className="text-sm text-ink-2">{props.description}</p>
+      {children}
+      {props.footer}
+    </div>
+  );
+}
+
+export function SessionSheet({
   activityId,
   activity,
   session,
   onClose,
+  onStage,
 }: {
   activityId: string;
   activity: AppManagedActivityProjectionDto;
-  session: Session | null;
+  session: (ChangeReviewSessionCreateDto & { sessionId: string }) | null;
   onClose: () => void;
+  onStage?: (input: ChangeReviewSessionCreateDto) => void;
 }) {
   const id = useId();
   const invalidate = useInvalidateSetup();
@@ -373,27 +399,28 @@ function SessionSheet({
   const set = <K extends keyof SessionFormState>(key: K, value: SessionFormState[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
 
+  const base = {
+    name: form.name.trim(),
+    startAt: form.startAt ?? '',
+    endAt: form.endAt ?? '',
+    locationText: form.locationText.trim(),
+    meetingPoint: textOrNull(form.meetingPoint),
+    executionPoint: textOrNull(form.executionPoint),
+    evacuationPoint: textOrNull(form.evacuationPoint),
+    capacity: num(form.capacity),
+    checkInOpenAt: form.checkInOpenAt ?? '',
+    checkInCloseAt: form.checkInCloseAt ?? '',
+    checkOutOpenAt: form.checkOutOpenAt ?? '',
+    checkOutCloseAt: form.checkOutCloseAt ?? '',
+    preparationStartAt: form.preparationStartAt,
+    locationRequired: form.locationRequired,
+    radiusMeters: form.locationRequired ? num(form.radiusMeters) : null,
+    lateGraceMinutes: num(form.lateGraceMinutes) ?? 15,
+    earlyLeaveThresholdMinutes: num(form.earlyLeaveThresholdMinutes) ?? 15,
+  };
+
   const mutation = useAppMutation({
     mutationFn: async () => {
-      const base = {
-        name: form.name.trim(),
-        startAt: form.startAt ?? '',
-        endAt: form.endAt ?? '',
-        locationText: form.locationText.trim(),
-        meetingPoint: textOrNull(form.meetingPoint),
-        executionPoint: textOrNull(form.executionPoint),
-        evacuationPoint: textOrNull(form.evacuationPoint),
-        capacity: num(form.capacity),
-        checkInOpenAt: form.checkInOpenAt ?? '',
-        checkInCloseAt: form.checkInCloseAt ?? '',
-        checkOutOpenAt: form.checkOutOpenAt ?? '',
-        checkOutCloseAt: form.checkOutCloseAt ?? '',
-        preparationStartAt: form.preparationStartAt,
-        locationRequired: form.locationRequired,
-        radiusMeters: form.locationRequired ? num(form.radiusMeters) : null,
-        lateGraceMinutes: num(form.lateGraceMinutes) ?? 15,
-        earlyLeaveThresholdMinutes: num(form.earlyLeaveThresholdMinutes) ?? 15,
-      };
       if (session)
         return (
           await api.app.AppManagedActivitiesControllerUpdateSession(activityId, session.sessionId, base)
@@ -415,11 +442,18 @@ function SessionSheet({
   const submit = () => {
     const message = validateSessionForm(form, activity);
     setError(message);
-    if (!message) mutation.mutate();
+    if (message) return;
+    if (onStage) {
+      onStage({ ...base, code: form.code.trim() });
+      onClose();
+    } else {
+      mutation.mutate();
+    }
   };
 
   return (
-    <Sheet
+    <StructureEditorFrame
+      inline={!!onStage}
       open
       onClose={onClose}
       title={session ? '编辑场次' : '新增场次'}
@@ -428,7 +462,7 @@ function SessionSheet({
         <SheetFooter
           onClose={onClose}
           onSubmit={submit}
-          submitLabel={session ? '保存场次修改' : '新增场次'}
+          submitLabel={onStage ? '保存到变更申请' : session ? '保存场次修改' : '新增场次'}
           loading={mutation.isPending}
         />
       }
@@ -584,7 +618,7 @@ function SessionSheet({
           </Field>
         )}
       </div>
-    </Sheet>
+    </StructureEditorFrame>
   );
 }
 
@@ -615,11 +649,11 @@ const ATTENDANCE_ROLE_OPTIONS = [
 const GENDER_OPTIONS = ['', 'male', 'female'];
 
 function positionFormOf(
-  position: SessionPosition | ActivityPosition | null,
-  session: Session | null,
+  position: PositionInput | ActivityPosition | null,
+  session: SessionWindow | null,
 ): PositionFormState {
   const sessionLevel = session !== null;
-  const level = sessionLevel ? (position as SessionPosition | null) : null;
+  const level = sessionLevel ? (position as PositionInput | null) : null;
   return {
     code: level?.code ?? '',
     name: position?.name ?? '',
@@ -645,7 +679,7 @@ function positionFormOf(
 
 function validatePositionForm(
   form: PositionFormState,
-  session: Session | null,
+  session: SessionWindow | null,
   window: { startAt: string; endAt: string },
 ): string | null {
   if (!form.name.trim()) return '请填写岗位名称';
@@ -669,18 +703,20 @@ function validatePositionForm(
   return null;
 }
 
-function PositionSheet({
+export function PositionSheet({
   activityId,
   activity,
   session,
   position,
   onClose,
+  onStage,
 }: {
   activityId: string;
   activity: AppManagedActivityProjectionDto;
-  session: Session | null;
-  position: SessionPosition | ActivityPosition | null;
+  session: SessionWindow | null;
+  position: (PositionInput & { positionId: string }) | ActivityPosition | null;
   onClose: () => void;
+  onStage?: (input: PositionInput) => void;
 }) {
   const id = useId();
   const invalidate = useInvalidateSetup();
@@ -696,18 +732,26 @@ function PositionSheet({
   const currentLeaderMissing =
     form.leaderMemberId !== '' && !leaderOptions.some((option) => option.id === form.leaderMemberId);
 
+  const base = {
+    name: form.name.trim(),
+    attendanceRoleCode: form.attendanceRoleCode,
+    capacity: num(form.capacity),
+    startAt: form.startAt,
+    endAt: form.endAt,
+    genderRequirementCode: textOrNull(form.genderRequirementCode),
+    description: textOrNull(form.description),
+    sortOrder: position?.sortOrder ?? 0,
+  };
+  const sessionLevel = {
+    ...base,
+    locationRequired: form.locationMode === 'inherit' ? null : form.locationMode === 'required',
+    radiusMeters: form.locationMode === 'required' ? num(form.radiusMeters) : null,
+    leaderMemberId: textOrNull(form.leaderMemberId),
+    equipmentNotes: textOrNull(form.equipmentNotes),
+  };
+
   const mutation = useAppMutation({
     mutationFn: async () => {
-      const base = {
-        name: form.name.trim(),
-        attendanceRoleCode: form.attendanceRoleCode,
-        capacity: num(form.capacity),
-        startAt: form.startAt,
-        endAt: form.endAt,
-        genderRequirementCode: textOrNull(form.genderRequirementCode),
-        description: textOrNull(form.description),
-        sortOrder: position?.sortOrder ?? 0,
-      };
       if (!session) {
         if (position)
           return (
@@ -719,13 +763,6 @@ function PositionSheet({
           ).data;
         return (await api.app.AppManagedActivityPositionsControllerCreate(activityId, base)).data;
       }
-      const sessionLevel = {
-        ...base,
-        locationRequired: form.locationMode === 'inherit' ? null : form.locationMode === 'required',
-        radiusMeters: form.locationMode === 'required' ? num(form.radiusMeters) : null,
-        leaderMemberId: textOrNull(form.leaderMemberId),
-        equipmentNotes: textOrNull(form.equipmentNotes),
-      };
       if (position)
         return (
           await api.app.AppManagedActivitiesControllerUpdateSessionPosition(
@@ -752,11 +789,18 @@ function PositionSheet({
   const submit = () => {
     const message = validatePositionForm(form, session, window);
     setError(message);
-    if (!message) mutation.mutate();
+    if (message) return;
+    if (onStage) {
+      onStage({ ...sessionLevel, code: form.code.trim() });
+      onClose();
+    } else {
+      mutation.mutate();
+    }
   };
 
   return (
-    <Sheet
+    <StructureEditorFrame
+      inline={!!onStage}
       open
       onClose={onClose}
       title={position ? '编辑岗位' : '新增岗位'}
@@ -765,7 +809,7 @@ function PositionSheet({
         <SheetFooter
           onClose={onClose}
           onSubmit={submit}
-          submitLabel={position ? '保存岗位修改' : '新增岗位'}
+          submitLabel={onStage ? '保存到变更申请' : position ? '保存岗位修改' : '新增岗位'}
           loading={mutation.isPending}
         />
       }
@@ -914,7 +958,7 @@ function PositionSheet({
           />
         </Field>
       </div>
-    </Sheet>
+    </StructureEditorFrame>
   );
 }
 
@@ -3596,7 +3640,16 @@ export default function ActivitySetupPage() {
             </div>
             {!canEdit && (
               <Notice tone="warn">
-                活动当前不是草稿，结构与策略只读。已发布活动修改结构需先提交变更审核。
+                活动当前不是草稿，结构与策略只读。
+                {activity.statusCode === 'published' &&
+                  detail.data?.myResponsibility?.responsibilityType === 'owner' && (
+                    <>
+                      {' '}
+                      <Link className="underline" to={`/manage/activities/${activityId}${pendingReview ? '' : '?changeReview=1'}`}>
+                        {pendingReview ? '查看审核状态' : '提交变更审核'}
+                      </Link>
+                    </>
+                  )}
               </Notice>
             )}
             {canEdit && pendingReview && (
