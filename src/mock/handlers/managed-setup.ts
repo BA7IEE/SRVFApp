@@ -1483,6 +1483,28 @@ function toContributionItem(db: MockDb, item: StoredItem): AppActivityContributi
   };
 }
 
+function getTimePolicyReadiness(ctx: RouteContext) {
+  const activity = loadManaged(ctx);
+  const state = storedState(ctx.db, activity.id, 'time');
+  const targets = resolutionTargets(ctx.db, activity.id, 'time');
+  const issues = new Set<string>();
+  if (!state.items.length) issues.add('TIME_POLICY_UNREPRESENTABLE');
+  else {
+    const scopeKeys = new Set(targets.map(scopeKey));
+    for (const item of state.items) {
+      if (!scopeKeys.has(scopeKey(item.scope))) issues.add('TIME_POLICY_TARGET_INVALID');
+      const pointer = item.selection.pointer;
+      if (pointer && !ctx.db.catalog.timePolicies.some((entry) =>
+        entry.policyId === pointer.policyId && entry.versionId === pointer.versionId &&
+        entry.definitionHash === pointer.definitionHash,
+      )) issues.add('TIME_POLICY_REFERENCE_UNAVAILABLE');
+    }
+    if (resolveTargets('time', state.items, targets).some((entry) => !entry.pointer))
+      issues.add('TIME_POLICY_COVERAGE_INCOMPLETE');
+  }
+  return { revision: state.revision, checkedAt: ctx.now.toISOString(), issueCodes: [...issues] };
+}
+
 function getSelection(
   ctx: RouteContext,
   kind: PolicyKind,
@@ -2141,6 +2163,7 @@ export const managedSetupRoutes: RouteDef[] = [
   }),
 
   // ── 时长 / 贡献政策选择 ──
+  route('GET', `${BASE}/time-policy-readiness`, getTimePolicyReadiness),
   route('GET', `${BASE}/time-policy-selection`, (ctx) => getSelection(ctx, 'time')),
   route('PATCH', `${BASE}/time-policy-selection`, (ctx) => patchSelection(ctx, 'time')),
   route('GET', `${BASE}/contribution-policy-selection`, (ctx) => getSelection(ctx, 'contribution')),
