@@ -21,6 +21,7 @@ import {
   pageOf,
   qStr,
   requireMember,
+  memberSummary,
   route,
   withOperationKey,
   type RawRouteDef,
@@ -804,6 +805,20 @@ function compareText(left: string, right: string): number {
 // ───────────────────────── 路由 ─────────────────────────
 
 export const managedPeopleRoutes: RouteDef[] = [
+  route('GET', `${PREFIX}/registration-member-options`, (ctx) => {
+    const { activity } = managedActivity(ctx);
+    const participants = new Set(
+      ctx.db.registrations.filter((row) => row.activityId === activity.id && row.statusCode === 'pass')
+        .map((row) => row.memberId),
+    );
+    const rows = ctx.db.members
+      .filter((member) => member.status === 'ACTIVE' && (
+        participants.has(member.id) || member.organizationIds.includes(activity.organizationId)
+      ))
+      .map((member) => ({ id: member.id, label: memberSummary(ctx.db, member.id)?.label ?? member.realName }));
+    return pageOf(rows, ctx.query);
+  }),
+
   // ── 报名与审核 ──
   route('GET', `${PREFIX}/registrations`, (ctx) => {
     const { activity } = managedActivity(ctx);
