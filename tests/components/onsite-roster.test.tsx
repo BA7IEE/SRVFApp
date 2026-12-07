@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,7 @@ import type { AppManagedSessionRosterItemDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import * as hooks from '@/lib/hooks';
+import { useOnsiteSessions } from '@/features/manage-people/onsite-api';
 import OnsitePage from '@/features/manage-people/OnsitePage';
 import { onsiteWriteScope, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
 
@@ -66,7 +67,87 @@ async function mount() {
     </QueryClientProvider>,
   );
   fireEvent.click(await screen.findByText('代签与批量'));
+  return client;
 }
+
+it('名单第二页拒绝立即清除旧名单和草稿，恢复权限从第一页加载', async () => {
+  let restored = false;
+  const roster = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockImplementation(async (_activity, _session, query) => {
+      if (query?.page === 2) throw new ApiError({ code: 30100, status: 403, message: '无权操作' });
+      const items = restored ? [{ ...eligible, memberLabel: '测试成员丙' }] : [eligible];
+      return response({ items, page: 1, pageSize: 50, total: 51 });
+    });
+  const client = await mount();
+  fireEvent.change(await screen.findByLabelText(/^代签原因/), { target: { value: '旧草稿' } });
+  const rosterKey = ['manage', 'onsite', 'activity-one', 'roster'];
+  const currentKey = [...rosterKey, 'session-one', 'operator-one'];
+  const previousKey = [...rosterKey, 'session-two', 'operator-one'];
+  client.setQueryData(previousKey, client.getQueryData(currentKey));
+  fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+  await screen.findByText('没有权限执行此操作');
+  expect(screen.queryAllByText('测试成员甲', { exact: false })).toHaveLength(0);
+  expect(screen.queryByLabelText(/^批量原因/)).not.toBeInTheDocument();
+  expect(screen.queryByLabelText(/^代签原因/)).not.toBeInTheDocument();
+  expect(client.getQueryData(currentKey)).toBeUndefined();
+  expect(client.getQueryData(previousKey)).toBeUndefined();
+  restored = true;
+  fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+  expect(await screen.findByLabelText(/^代签原因/)).toHaveValue('');
+  expect(screen.getAllByText('测试成员丙', { exact: false }).length).toBeGreaterThan(0);
+  expect(roster.mock.calls.map((call) => call[2]?.page)).toEqual([1, 2, 1]);
+});
+
+it.each(['离页', '切换账号'])('%s 后场次分页取消且忽略迟到响应', async (action) => {
+  useSettings.setState({ source: 'real' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'operator-one' } as never });
+  let finish!: () => void;
+  const signals: Array<AbortSignal | null | undefined> = [];
+  const fetchPage = vi.fn(async (url: string, init: RequestInit) => {
+    const page = Number(new URL(url).searchParams.get('page'));
+    signals.push(init.signal);
+    if (page === 2) await new Promise<void>((resolve) => { finish = resolve; });
+    const total = useSession.getState().me?.userId === 'operator-two' && page === 1 ? 1 : 300;
+    return Response.json(response({ items: [sessions[0]], page, pageSize: 100, total }));
+  });
+  vi.stubGlobal('fetch', fetchPage);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = renderHook(() => useOnsiteSessions('activity-one'), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+  if (action === '离页') view.unmount();
+  else {
+    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    await waitFor(() => expect(view.result.current.isSuccess).toBe(true));
+  }
+  await act(async () => finish());
+  expect(signals[0]).toBeDefined();
+  expect(signals[1]).toBe(signals[0]);
+  expect(signals[0]?.aborted).toBe(true);
+  expect(fetchPage.mock.calls.map(([url]) => new URL(url).searchParams.get('page')))
+    .toEqual(action === '离页' ? ['1', '2'] : ['1', '2', '1']);
+});
+
+it('切换账号后隔离名单，旧账号的迟到分页不更新缓存', async () => {
+  let finish!: () => void;
+  const roster = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockImplementation(async (_activity, _session, query) => {
+      const page = query?.page ?? 1;
+      const items = useSession.getState().me?.userId === 'operator-two' ? [ineligible] : [eligible];
+      if (page === 2) await new Promise<void>((resolve) => { finish = resolve; });
+      return response({ items, page, pageSize: 50, total: 51 });
+    });
+  const client = await mount();
+  fireEvent.click(await screen.findByRole('button', { name: '加载更多' }));
+  await waitFor(() => expect(roster).toHaveBeenCalledTimes(2));
+  act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+  await screen.findAllByText('测试成员乙');
+  await act(async () => finish());
+  expect(screen.queryAllByText('测试成员甲', { exact: false })).toHaveLength(0);
+  expect(client.getQueryData(['manage', 'onsite', 'activity-one', 'roster', 'session-one', 'operator-one']))
+    .toMatchObject({ pageParams: [1] });
+});
 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
@@ -108,7 +189,7 @@ describe('真实模式提前离场', () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockRejectedValue(new ApiError({ code: 30100, status: 403, message: '无权操作' }));
     const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose');
     await mount();
-    expect(await screen.findByText('请先加载本场次名单。')).toBeInTheDocument();
+    expect(await screen.findByText('没有权限执行此操作')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '按提前离场闭合' })).not.toBeInTheDocument();
     expect(close).not.toHaveBeenCalled();
   });
@@ -532,14 +613,15 @@ describe('真实数据源现场作业', () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockImplementation(
       async (_activityId, _sessionId, query) => {
         const page = query?.page ?? 1;
-        if (page === 2 && failed) throw new Error('合成网络失败');
+        if (page === 2 && failed) throw new ApiError({ code: -1, status: 0, message: "网络中断" });
         return response({ items: [page === 1 ? eligible : ineligible], total: 51, page, pageSize: 50 });
       },
     );
     const bulk = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerCreateBulkPunchJob');
     await mount();
     fireEvent.click(await screen.findByRole('button', { name: '加载更多' }));
-    await screen.findByText('更多队员加载失败');
+    await screen.findByText("更多队员加载失败");
+    expect(screen.getAllByText("测试成员甲", { exact: false }).length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: /为所选.*批量签到/ })).toBeDisabled();
     expect(bulk).not.toHaveBeenCalled();
     failed = false;
