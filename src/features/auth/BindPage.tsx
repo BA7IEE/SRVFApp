@@ -6,6 +6,7 @@ import { authBridge } from '@/api/auth-bridge';
 import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
+import { assertScanGeneration, readScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { DEMO_SMS_CODE } from '@/mock/demo';
 import { clearWecomScanReturn, resumeWecomScan, openWecom, safeWecomPath, wecomAuthorizeBody } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
@@ -20,6 +21,7 @@ interface BindState {
   mode?: BindMode;
   bindingTicket?: string | null;
   returnPath?: string;
+  scanGeneration?: string;
 }
 
 export default function BindPage() {
@@ -39,6 +41,7 @@ export default function BindPage() {
 
   const ticket = routeState?.bindingTicket ?? '';
   const returnPath = safeWecomPath(routeState?.returnPath);
+  const scanGeneration = routeState?.scanGeneration;
   const wechatUnavailable = mode === 'wechat' && source !== 'mock';
   const needsTicket = mode === 'wecom' && !ticket;
 
@@ -54,6 +57,7 @@ export default function BindPage() {
     try {
       await action();
     } catch (reason) {
+      if (reason instanceof ScanIdentityChangedError) clearWecomScanReturn();
       setError(errorMessage(reason));
     } finally {
       setBusy(false);
@@ -62,14 +66,22 @@ export default function BindPage() {
 
   const authorize = () => {
     void run(async () => {
-      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin(wecomAuthorizeBody(returnPath === '/attendance/scan' ? returnPath : '/auth/bind'));
-      openWecom(data.authorizeUrl, 'bind', returnPath);
+      const version = authBridge.getIdentityVersion();
+      const generation = returnPath === '/attendance/scan' ? scanGeneration ?? await readScanGeneration() : undefined;
+      await assertScanGeneration(generation);
+      const body = wecomAuthorizeBody(returnPath === '/attendance/scan' ? returnPath : '/auth/bind');
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin(body);
+      await assertScanGeneration(generation);
+      if (version !== authBridge.getIdentityVersion()) throw new ScanIdentityChangedError();
+      if (generation === undefined) openWecom(data.authorizeUrl, 'bind', returnPath);
+      else openWecom(data.authorizeUrl, 'bind', returnPath, generation);
     });
   };
 
   const sendCode = () => {
     if (wechatUnavailable) return;
     void run(async () => {
+      if (scanGeneration !== undefined) await assertScanGeneration(scanGeneration);
       if (mode === 'wecom')
         await api.auth.AuthControllerSendWecomBindCode({ bindingTicket: ticket, phone: phone.trim() });
       else await api.auth.AuthControllerSendWechatBindCode({ phone: phone.trim() });
@@ -83,6 +95,8 @@ export default function BindPage() {
     if (wechatUnavailable) return;
     void run(async () => {
       const version = authBridge.getIdentityVersion();
+      if (scanGeneration !== undefined) await assertScanGeneration(scanGeneration);
+      if (authBridge.getIdentityVersion() !== version) throw new ScanIdentityChangedError();
       const { data } =
         mode === 'wecom'
           ? await api.auth.AuthControllerBindWecom({
@@ -95,16 +109,19 @@ export default function BindPage() {
               phone: phone.trim(),
               smsCode: code.trim(),
             });
+      if (scanGeneration !== undefined) await assertScanGeneration(scanGeneration);
       if (authBridge.getIdentityVersion() !== version) {
         clearWecomScanReturn();
         throw new Error('登录状态已变化，请重新开始绑定。');
       }
       // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
       try {
-        await adoptSession(data, version);
+        if (scanGeneration === undefined) await adoptSession(data, version);
+        else await adoptSession(data, version, scanGeneration);
         navigate(resumeWecomScan(returnPath), { replace: true });
-      } catch {
+      } catch (reason) {
         clearWecomScanReturn();
+        if (reason instanceof ScanIdentityChangedError) throw reason;
         setDone(true);
       }
     });
@@ -145,6 +162,7 @@ export default function BindPage() {
               ]}
               value={mode}
               onChange={(value) => {
+                if (value !== mode) clearWecomScanReturn();
                 setMode(value);
                 setError(null);
               }}

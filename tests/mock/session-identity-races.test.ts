@@ -1,5 +1,58 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
+it.each([
+  ['login', false],
+  ['login', true],
+  ['bind', false],
+  ['bind', true],
+] as const)('real token scan %s callback across documents (account changed=%s)', async (intent, changed) => {
+  const { api, useSession } = await setup();
+  // Tab A leaves the origin. Tab B may commit a different account while A receives no messages.
+  const { readScanGeneration } = await import('@/auth/scan-generation');
+  const tokenMarkerAtDeparture = await readScanGeneration();
+  if (changed) {
+    vi.spyOn(api.auth, 'AuthControllerLogin').mockResolvedValueOnce({ data: oldToken } as never);
+    await useSession.getState().loginWithPassword('other-tab', 'synthetic');
+  }
+  vi.resetModules();
+  const fresh = await setup();
+  const scanFragment = '#v2.synthetic';
+  const bindingOnly = intent === 'bind';
+  const exchange = vi.spyOn(fresh.api.auth, 'AuthControllerLoginByWecom').mockResolvedValueOnce({
+    data: { bindingRequired: bindingOnly, session: bindingOnly ? null : oldToken, returnPath: '/attendance/scan', scanFragment },
+  } as never);
+  const result = fresh.useSession.getState().loginWithWecom('synthetic', 'synthetic', tokenMarkerAtDeparture, bindingOnly);
+  try {
+    if (changed) {
+      await expect(result).rejects.toThrow('登录状态已变化');
+      expect(exchange).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({ scanFragment });
+      expect(exchange).toHaveBeenCalledOnce();
+    }
+  } finally {
+    fresh.useSession.getState().reset();
+  }
+});
+
+it('token rotation during ordinary refresh preserves the scan generation', async () => {
+  const { api, useSession, authBridge } = await setup();
+  const { readScanGeneration } = await import('@/auth/scan-generation');
+  vi.spyOn(api.auth, 'AuthControllerLogin').mockResolvedValueOnce({ data: oldToken } as never);
+  const refresh = vi.spyOn(api.auth, 'AuthControllerRefresh').mockResolvedValueOnce({
+    data: { ...oldToken, refreshToken: 'rotated-refresh' },
+  } as never);
+  await useSession.getState().loginWithPassword('same-user', 'synthetic');
+  const departure = await readScanGeneration();
+  try {
+    await expect(authBridge.refresh()).resolves.toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+    await expect(readScanGeneration()).resolves.toBe(departure);
+  } finally {
+    useSession.getState().reset();
+  }
+});
+
 vi.mock('@/auth/generation', () => ({ readGeneration: vi.fn(async () => 'active:original'), writeGeneration: vi.fn(async () => undefined), onGenerationChanged: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); vi.resetModules(); });
 

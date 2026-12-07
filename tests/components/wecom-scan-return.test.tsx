@@ -13,8 +13,8 @@ import type * as WecomFlow from '@/features/auth/wecom-flow';
 const state = vi.hoisted(() => ({
   mode: 'token',
   status: 'anonymous',
-  result: undefined as undefined | { intent: 'login' | 'bind'; code: string; state: string; returnTo: string },
-  login: vi.fn(), authorize: vi.fn(), loginRaw: vi.fn(), open: vi.fn(),
+  result: undefined as undefined | { intent: 'login' | 'bind'; code: string; state: string; returnTo: string; scanGeneration?: string },
+  login: vi.fn(), authorize: vi.fn(), open: vi.fn(),
   boot: vi.fn(), password: vi.fn(), sms: vi.fn(),
   adopt: vi.fn(), bind: vi.fn(),
 }));
@@ -36,7 +36,6 @@ vi.mock('@/auth/session', () => ({
 vi.mock('@/api/client', () => ({ api: { auth: {
   AuthControllerAuthorizeWecomLogin: state.authorize,
   AuthControllerAuthorizeWecomBindSelf: state.authorize,
-  AuthControllerLoginByWecom: state.loginRaw,
   AuthControllerBindWecom: state.bind,
 } } }));
 vi.mock('@/features/auth/wecom-flow', async (importOriginal) => ({
@@ -66,6 +65,7 @@ const pendingFragment = () => wecomAuthorizeBody('/attendance/scan').scanFragmen
 
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.removeItem('srvf.auth.token-generation');
   state.mode = 'token';
   state.status = 'anonymous';
   clearWecomScanReturn();
@@ -86,7 +86,7 @@ describe('扫码后的企微登录回跳', () => {
   it('token 会话首次绑定使用本标签原目标', async () => {
     state.mode = 'token';
     const target = scanPath();
-    state.result = { intent: 'login', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan' };
+    state.result = { intent: 'login', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan', scanGeneration: 'token:' };
     state.login.mockResolvedValue({ bindingRequired: true, bindingTicket: 'synthetic-ticket', returnPath: '/attendance/scan', scanFragment: fragmentOf(target) });
     render(<MemoryRouter initialEntries={['/callback']}><Routes><Route path="/callback" element={<WecomCallbackPage />} /><Route path="/auth/bind" element={<BindDestination />} /></Routes></MemoryRouter>);
     expect(await screen.findByTestId('destination')).toHaveTextContent('/attendance/scan');
@@ -95,8 +95,9 @@ describe('扫码后的企微登录回跳', () => {
 
   it('H5 Cookie 会话未绑定时引导账号登录并保留扫码目标', async () => {
     const target = scanPath();
-    state.result = { intent: 'login', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan' };
+    state.result = { intent: 'login', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan', scanGeneration: 'token:' };
     state.mode = 'h5';
+    state.result.scanGeneration = 'closed:cookie';
     state.login.mockResolvedValueOnce({ bindingRequired: true, scanFragment: fragmentOf(target) });
     render(<MemoryRouter initialEntries={['/callback']}><Routes><Route path="/callback" element={<WecomCallbackPage />} /><Route path="/login" element={<LoginDestination />} /></Routes></MemoryRouter>);
     expect(await screen.findByRole('alert')).toHaveTextContent('尚未绑定');
@@ -107,10 +108,47 @@ describe('扫码后的企微登录回跳', () => {
   it('token 模式二次绑定也使用本标签原目标', async () => {
     state.mode = 'token';
     const target = scanPath();
-    state.result = { intent: 'bind', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan' };
-    state.loginRaw.mockResolvedValue({ data: { bindingRequired: true, bindingTicket: 'synthetic-ticket', scanFragment: fragmentOf(target) } });
+    state.result = { intent: 'bind', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan', scanGeneration: 'token:' };
+    state.login.mockResolvedValueOnce({ bindingRequired: true, bindingTicket: 'synthetic-ticket', scanFragment: fragmentOf(target) });
     render(<MemoryRouter initialEntries={['/callback']}><Routes><Route path="/callback" element={<WecomCallbackPage />} /><Route path="/auth/bind" element={<BindDestination />} /></Routes></MemoryRouter>);
     expect(await screen.findByTestId('destination')).toHaveTextContent('/attendance/scan');
+    expect(state.login).toHaveBeenCalledWith('synthetic-code', 'synthetic-state', 'token:', true);
+  });
+
+  it('旧版未记录身份代次的扫码回跳不交换 code', async () => {
+    state.result = { intent: 'bind', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan' };
+    render(<MemoryRouter><WecomCallbackPage /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('扫码授权已失效');
+    expect(state.login).not.toHaveBeenCalled();
+  });
+
+  it('另一标签切号后重试不再发起旧扫码授权', async () => {
+    state.result = { intent: 'bind', code: 'synthetic-code', state: 'synthetic-state', returnTo: '/attendance/scan', scanGeneration: 'token:' };
+    state.login.mockRejectedValueOnce(new Error('网络断开'));
+    render(<MemoryRouter><WecomCallbackPage /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('网络断开');
+    localStorage.setItem('srvf.auth.token-generation', 'other-tab');
+    fireEvent.click(screen.getByRole('button', { name: '重新发起授权' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('登录状态已变化'));
+    expect(state.authorize).not.toHaveBeenCalled();
+    expect(state.open).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重新发起授权' }));
+    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/' }));
+  });
+
+  it('绑定页停留期间另一标签切号，不提交绑定或接管会话', async () => {
+    rememberWecomScanReturn(scanPath());
+    render(<MemoryRouter initialEntries={[{ pathname: '/auth/bind', state: {
+      mode: 'wecom', bindingTicket: 'synthetic', returnPath: '/attendance/scan', scanGeneration: 'token:',
+    } }]}><BindPage /></MemoryRouter>);
+    localStorage.setItem('srvf.auth.token-generation', 'other-tab');
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13800000001' } });
+    fireEvent.change(screen.getByLabelText('验证码'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: '绑定企业微信' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('登录状态已变化');
+    expect(state.bind).not.toHaveBeenCalled();
+    expect(state.adopt).not.toHaveBeenCalled();
+    expect(pendingFragment()).toBeUndefined();
   });
 
   it('第一方授权请求携带扫码片段，回跳地址不携带', async () => {
@@ -119,7 +157,7 @@ describe('扫码后的企微登录回跳', () => {
     render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '/attendance/scan' } }]}><LoginPage /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
     await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/attendance/scan', scanFragment: fragmentOf(target) }));
-    expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', '/attendance/scan', undefined);
+    expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', '/attendance/scan', 'token:');
   });
 
   it('断网后重新发起授权仍使用内存片段', async () => {
@@ -130,7 +168,7 @@ describe('扫码后的企微登录回跳', () => {
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
-    await waitFor(() => expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', '/attendance/scan', undefined));
+    await waitFor(() => expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', '/attendance/scan', 'token:'));
     expect(state.authorize).toHaveBeenCalledTimes(2);
     expect(state.authorize).toHaveBeenNthCalledWith(1, { returnPath: '/attendance/scan', scanFragment: fragmentOf(target) });
     expect(state.authorize).toHaveBeenNthCalledWith(2, { returnPath: '/attendance/scan', scanFragment: fragmentOf(target) });
@@ -203,7 +241,7 @@ describe('扫码后的企微登录回跳', () => {
     const target = scanPath();
     const flow = await vi.importActual<typeof WecomFlow>('@/features/auth/wecom-flow');
     const key = 'srvf.app.wecom.intent';
-    sessionStorage.setItem(key, JSON.stringify({ intent: 'login', state: 'oauth-state', returnTo: '/attendance/scan' }));
+    sessionStorage.setItem(key, JSON.stringify({ intent: 'login', state: 'oauth-state', returnTo: '/attendance/scan', scanGeneration: 'token:' }));
     history.replaceState(null, '', '/auth/wecom/callback?code=oauth-code&state=oauth-state');
     captureWecomReturn();
     state.result = flow.takeWecomReturn() as typeof state.result;

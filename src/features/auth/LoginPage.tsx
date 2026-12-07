@@ -4,7 +4,7 @@ import { Eye, EyeOff, Server } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
 import { lockRuntimeSettings, useSettings } from '@/api/settings';
-import { readGeneration } from '@/auth/generation';
+import { assertScanGeneration, readScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { authBridge } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
 import { claimWecomAutoLogin, clearWecomScanReturn, openWecom, resumeWecomScan, safeWecomPath, wecomAuthorizeBody } from './wecom-flow';
@@ -30,7 +30,6 @@ export default function LoginPage() {
   const loginWithPassword = useSession((state) => state.loginWithPassword);
   const loginWithSms = useSession((state) => state.loginWithSms);
   const source = useSettings((state) => state.source);
-  const sessionMode = useSettings((state) => state.sessionMode);
 
   const [mode, setMode] = useState<'password' | 'sms'>('password');
   const [username, setUsername] = useState('');
@@ -122,10 +121,11 @@ export default function LoginPage() {
     try {
       const version = authBridge.getIdentityVersion();
       const body = wecomAuthorizeBody(from);
-      const scanGeneration = body.scanFragment && source === 'real' && sessionMode === 'h5'
-        ? await readGeneration()
+      const scanGeneration = body.returnPath === '/attendance/scan'
+        ? await readScanGeneration()
         : undefined;
       const { data } = await api.auth.AuthControllerAuthorizeWecomLogin(body);
+      await assertScanGeneration(scanGeneration);
       if (mounted.current && useSession.getState().status === 'anonymous' && version === authBridge.getIdentityVersion()) {
         openWecom(data.authorizeUrl, 'login', body.returnPath, scanGeneration);
       } else {
@@ -133,11 +133,12 @@ export default function LoginPage() {
         setBusy(false);
       }
     } catch (reason) {
+      if (reason instanceof ScanIdentityChangedError) clearWecomScanReturn();
       setError(errorMessage(reason));
       setOpeningWecom(false);
       setBusy(false);
     }
-  }, [from, sessionMode, source]);
+  }, [from]);
 
   useEffect(() => {
     if (status === 'anonymous' && !bootError && claimWecomAutoLogin()) {
