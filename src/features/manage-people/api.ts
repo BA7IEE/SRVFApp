@@ -81,17 +81,31 @@ export function useManagedActivity(activityId: string | undefined) {
   });
 }
 
-/** 场次列表（一次取满 100 条）。 */
+/** 选择器需要完整列表；每页继续使用同一个取消信号。 */
+async function loadLookupPages<T>(
+  fetchPage: (page: number) => Promise<{ data: { items: T[]; total: number; pageSize: number } }>,
+): Promise<T[]> {
+  const items: T[] = [];
+  for (let page = 1; ; page += 1) {
+    const { data } = await fetchPage(page);
+    items.push(...data.items);
+    if (data.items.length === 0 || page * data.pageSize >= data.total) return items;
+  }
+}
+
+/** 可选择的场次列表。 */
 export function useManagedSessions(activityId: string | undefined, enabled = true) {
   return useQuery({
     queryKey: managePeopleKeys.sessions(activityId ?? ''),
     queryFn: async ({ signal }) =>
-      withSignal(signal, () =>
-        api.app.AppManagedActivitiesControllerListSessions(activityId ?? '', {
-          page: 1,
-          pageSize: LOOKUP_PAGE_SIZE,
-        }),
-      ).then((r) => r.data.items as AppManagedActivitySessionDto[]),
+      loadLookupPages<AppManagedActivitySessionDto>((page) =>
+        withSignal(signal, () =>
+          api.app.AppManagedActivitiesControllerListSessions(activityId ?? '', {
+            page,
+            pageSize: LOOKUP_PAGE_SIZE,
+          }),
+        ),
+      ),
     enabled: enabled && !!activityId,
   });
 }
@@ -105,12 +119,14 @@ export function useManagedSessionPositions(
   return useQuery({
     queryKey: managePeopleKeys.sessionPositions(activityId ?? '', sessionId ?? ''),
     queryFn: async ({ signal }) =>
-      withSignal(signal, () =>
-        api.app.AppManagedActivitiesControllerListSessionPositions(activityId ?? '', sessionId ?? '', {
-          page: 1,
-          pageSize: LOOKUP_PAGE_SIZE,
-        }),
-      ).then((r) => r.data.items as AppManagedActivitySessionPositionDto[]),
+      loadLookupPages<AppManagedActivitySessionPositionDto>((page) =>
+        withSignal(signal, () =>
+          api.app.AppManagedActivitiesControllerListSessionPositions(activityId ?? '', sessionId ?? '', {
+            page,
+            pageSize: LOOKUP_PAGE_SIZE,
+          }),
+        ),
+      ),
     enabled: enabled && !!activityId && !!sessionId,
   });
 }

@@ -37,7 +37,6 @@ export const manageKeys = {
   endingWorkbench: (activityId: string) => ['manage', 'ending-workbench', activityId] as const,
   registrationCount: (activityId: string, statusCode: string) =>
     ['manage', 'registration-count', activityId, statusCode] as const,
-  sessionCount: (activityId: string) => ['manage', 'session-count', activityId] as const,
 };
 
 const PAGE_SIZE = 20;
@@ -220,18 +219,6 @@ export function useRegistrationCount(activityId: string | undefined, statusCode?
           statusCode,
         })
       ).data.total,
-    enabled: !!activityId && enabled,
-    retry: false,
-  });
-}
-
-/** 场次数（只取分页总数）。 */
-export function useSessionCount(activityId: string | undefined, enabled = true) {
-  return useQuery({
-    queryKey: manageKeys.sessionCount(activityId ?? ''),
-    queryFn: async () =>
-      (await api.app.AppManagedActivitiesControllerListSessions(activityId ?? '', { page: 1, pageSize: 1 }))
-        .data.total,
     enabled: !!activityId && enabled,
     retry: false,
   });
