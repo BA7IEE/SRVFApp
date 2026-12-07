@@ -96,6 +96,7 @@ import {
   useOnsiteSessions,
   useOnsiteRefresh,
   useSessionRoster,
+  isRosterAccessDenied,
   useProxyPunch,
   useQrCredentials,
   useQrSvg,
@@ -823,9 +824,33 @@ function JobFailureList({ jobId, failed }: { jobId: string; failed: number }) {
   );
 }
 
-function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: TabProps & {
+type ProxyBulkProps = TabProps & {
   unknownOutcome: boolean;
   onUnknown: () => void;
+};
+
+function ProxyBulkTab(props: ProxyBulkProps) {
+  const { activityId, session, demo } = props;
+  const roster = useSessionRoster(activityId, session.sessionId, !demo.available);
+  if (!demo.available && (!roster.data || isRosterAccessDenied(roster.error))) {
+    return (
+      <Card>
+        <CardHeader title="本场次名单" />
+        <PageState
+          loading={roster.isPending}
+          error={roster.error}
+          onRetry={() => void roster.refetch()}
+        >
+          {null}
+        </PageState>
+      </Card>
+    );
+  }
+  return <ProxyBulkForms {...props} roster={roster} />;
+}
+
+function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, roster }: ProxyBulkProps & {
+  roster: ReturnType<typeof useSessionRoster>;
 }) {
   const source = useSettings((state) => state.source);
   const accountId = useSession((state) => state.me?.userId ?? '');
@@ -869,7 +894,6 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
     });
     return () => { active = false; window.removeEventListener('storage', onStorage); window.removeEventListener(ONSITE_WRITE_CHANGED, refreshGuard); };
   }, [source, accountId, activityId, session.sessionId, context]);
-  const roster = useSessionRoster(activityId, session.sessionId, !demo.available);
   const refresh = useOnsiteRefresh(activityId);
   const participants = demo.available
     ? demo.snapshot.participants.map((item) => ({
@@ -2387,7 +2411,7 @@ export default function OnsitePage() {
               {visited.proxy && (
                 <div key={`proxy-${session.sessionId}`} className="space-y-4" hidden={tab !== 'proxy'}>
                   <ProxyBulkTab
-                    key={`${activityId}:${session.sessionId}`}
+                    key={JSON.stringify([source, accountId, authBridge.getIdentityVersion(), activityId, sessionId])}
                     activityId={activityId}
                     session={session}
                     demo={demo}
