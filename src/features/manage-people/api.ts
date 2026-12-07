@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type {
   AppActivityAllocationBatchDto,
-  AppCollaboratorOptionDto,
+  AppRegistrationMemberOptionDto,
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
   AppManagedRegistrationDto,
@@ -132,18 +132,16 @@ export function useManagedSessionPositions(
 }
 
 /** 可选队员（到场者或活动组织有效成员）；q 模糊匹配姓名 / 编号。 */
-export function useMemberOptions(activityId: string | undefined, q = '', enabled = true) {
+export function useMemberOptions(activityId: string | undefined) {
   return useQuery({
-    queryKey: managePeopleKeys.memberOptions(activityId ?? '', q),
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () =>
-        api.app.AppManagedActivityResponsibilitiesControllerCollaboratorOptions(activityId ?? '', {
-          q: q || undefined,
-          page: 1,
-          pageSize: LOOKUP_PAGE_SIZE,
-        }),
-      ).then((r) => r.data.items as AppCollaboratorOptionDto[]),
-    enabled: enabled && !!activityId,
+    queryKey: managePeopleKeys.memberOptions(activityId ?? '', ''),
+    queryFn: ({ signal }) => loadLookupPages<AppRegistrationMemberOptionDto>((page) =>
+      withSignal(signal, () => api.app.AppManagedActivityGuestsControllerListRegistrationMemberOptions(
+        activityId ?? '', {page, pageSize: LOOKUP_PAGE_SIZE},
+      )),
+    ),
+    enabled: !!activityId,
+    gcTime: 0,
   });
 }
 

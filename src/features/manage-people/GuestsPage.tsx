@@ -1,9 +1,10 @@
+import { isApiError } from '@/api/errors';
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { MailPlus, UserPlus } from 'lucide-react';
 import type {
   AppActivityInvitationDto,
-  AppCollaboratorOptionDto,
+  AppRegistrationMemberOptionDto,
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
 } from '@/api/generated/app/types';
@@ -74,14 +75,14 @@ function positionName(positions: AppManagedActivitySessionPositionDto[], positio
 }
 
 /** 在协办人候选里找姓名；找不到返回 null（负责人已有职责，不会出现在候选名单里）。 */
-function memberLabel(members: AppCollaboratorOptionDto[], memberId: unknown): string | null {
+function memberLabel(members: AppRegistrationMemberOptionDto[], memberId: unknown): string | null {
   const id = typeof memberId === 'string' ? memberId : '';
   return members.find((member) => member.id === id)?.label ?? null;
 }
 
 /** 邀请人姓名：候选里有就用姓名；是自己就写「你」；都不是就写「未知」，不把内部 ID 露给用户。 */
 function inviterLabel(
-  members: AppCollaboratorOptionDto[],
+  members: AppRegistrationMemberOptionDto[],
   memberId: unknown,
   myMemberId: string | null,
   pending: boolean,
@@ -96,7 +97,7 @@ interface VisitorSheetProps {
   activityId: string;
   sessions: AppManagedActivitySessionDto[];
   sessionsError: boolean;
-  members: AppCollaboratorOptionDto[];
+  members: AppRegistrationMemberOptionDto[];
 }
 
 /** 登记外部访客：姓名、单位、场次、邀请人、备注。 */
@@ -218,7 +219,7 @@ interface InvitationSheetProps {
   activityId: string;
   sessions: AppManagedActivitySessionDto[];
   sessionsError: boolean;
-  members: AppCollaboratorOptionDto[];
+  members: AppRegistrationMemberOptionDto[];
 }
 
 /** 发出定向邀请：成员、场次、岗位、有效期。 */
@@ -377,7 +378,7 @@ interface InvitationRowProps {
   invitation: AppActivityInvitationDto;
   activityId: string;
   sessionList: AppManagedActivitySessionDto[];
-  memberList: AppCollaboratorOptionDto[];
+  memberList: AppRegistrationMemberOptionDto[];
   onRevoke: () => void;
 }
 
@@ -442,6 +443,17 @@ export default function GuestsPage() {
       '未知队员')
     : '';
 
+  const membersDenied = isApiError(members.error) && members.error.isForbidden;
+  const activeList = tab === 'visitors' ? visitors : invitations;
+  const listDenied = isApiError(activeList.error) && activeList.error.isForbidden;
+  if (listDenied || membersDenied) {
+    return (
+      <div>
+        <TopBar title="访客与邀请" back={`/manage/activities/${activityId}`} />
+        <p role="status" className="p-4 text-ink-2">当前账号没有本活动的报名管理权限。请联系活动负责人。</p>
+      </div>
+    );
+  }
   const closeRevoke = () => {
     setRevoking(null);
     setRevokeReason('');
