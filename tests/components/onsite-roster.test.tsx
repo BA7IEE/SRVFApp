@@ -51,8 +51,8 @@ async function mount() {
   vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(
     response({ activity: { title: '合成活动' } }) as never,
   );
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerListSessions').mockResolvedValue(
-    response({ items: sessions }) as never,
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListOnsiteSessions').mockResolvedValue(
+    response({ items: sessions, page: 1, pageSize: 100, total: sessions.length }) as never,
   );
   vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerList').mockResolvedValue(response([]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

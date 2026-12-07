@@ -232,8 +232,8 @@ function PhoneBindSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** 绑定 / 换绑微信：需要微信端给出的一次性授权 code。 */
-function WechatBindSheet({ onClose }: { onClose: () => void }) {
+/** 仅供演示数据源模拟绑定，不向真实用户索取小程序授权码。 */
+function DemoWechatBindSheet({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(null);
   const [code, setCode] = useState('');
@@ -260,7 +260,7 @@ function WechatBindSheet({ onClose }: { onClose: () => void }) {
           <Field
             label="微信授权码"
             htmlFor="bind-wechat-code"
-            hint="由微信端授权后回传的一次性 code，5 分钟内有效。H5 端无法自行发起微信授权。"
+            hint="演示环境任意填写即可。"
           >
             <Input
               id="bind-wechat-code"
@@ -579,6 +579,7 @@ function AvatarCard() {
 export default function AccountPage() {
   const location = useLocation();
   const navigate = useNavigate();
+  const demo = useSettings((state) => state.source) === 'mock';
   const account = useMyAccount();
   const wechat = useMyWechat();
   const wecom = useMyWecom();
@@ -676,7 +677,7 @@ export default function AccountPage() {
             <AvatarCard />
           </Section>
 
-          <Section title="登录与绑定" hint="绑定与换绑需要先验证身份。">
+          <Section title="登录与绑定">
             <List>
               <ListRow
                 title="登录密码"
@@ -693,10 +694,18 @@ export default function AccountPage() {
               />
               <ListRow
                 title="微信"
-                subtitle="绑定后可用微信登录"
+                subtitle={
+                  demo ? (
+                    '绑定后可用微信登录'
+                  ) : (
+                    <span className="block whitespace-normal">
+                      网页版暂不支持绑定或换绑，可使用手机号或企业微信登录。
+                    </span>
+                  )
+                }
                 leading={<MessageCircle size={18} className="text-ink-2" />}
                 meta={wechatMeta}
-                onClick={() => setSheet('wechat')}
+                onClick={demo ? () => setSheet('wechat') : undefined}
               />
               <ListRow
                 title="企业微信"
@@ -721,7 +730,7 @@ export default function AccountPage() {
 
       {sheet === 'password' && <PasswordSheet onClose={() => setSheet(null)} />}
       {sheet === 'phone' && <PhoneBindSheet onClose={() => setSheet(null)} />}
-      {sheet === 'wechat' && <WechatBindSheet onClose={() => setSheet(null)} />}
+      {sheet === 'wechat' && demo && <DemoWechatBindSheet onClose={() => setSheet(null)} />}
       {sheet === 'wecom' && (
         <WecomBindSheet
           pending={wecomPending}

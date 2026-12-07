@@ -6,7 +6,7 @@ import { isResultUnknown } from '@/api/errors';
 import type {
   AppActivityPunchReceiptDto,
   AppManagedActivityCheckInDto,
-  AppManagedActivitySessionDto,
+  AppManagedOnsiteSessionDto,
   AppManagedActivitySessionPositionDto,
   AppManagedAttendanceQrCredentialDto,
   AppManagedImportExecuteDto,
@@ -71,13 +71,19 @@ export function useOnsiteActivity(activityId: string | undefined) {
 export function useOnsiteSessions(activityId: string | undefined) {
   return useQuery({
     queryKey: onsiteKeys.sessions(activityId ?? ''),
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () =>
-        api.app.AppManagedActivitiesControllerListSessions(activityId ?? '', {
-          page: 1,
+    queryFn: ({ signal }) => withSignal(signal, async () => {
+      const items: AppManagedOnsiteSessionDto[] = [];
+      for (let page = 1; ; page++) {
+        const { data } = await api.app.AppManagedActivityAttendancesControllerListOnsiteSessions(activityId ?? '', {
+          page,
           pageSize: LOOKUP_PAGE_SIZE,
-        }),
-      ).then((r) => r.data.items as AppManagedActivitySessionDto[]),
+        });
+        items.push(...data.items);
+        if (page * data.pageSize >= data.total || data.items.length === 0) return items;
+      }
+    }),
+    gcTime: 0,
+    staleTime: 0,
     enabled: !!activityId,
   });
 }
