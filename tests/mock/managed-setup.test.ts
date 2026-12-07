@@ -56,13 +56,27 @@ beforeEach(() => {
 });
 
 describe('权限与状态', () => {
-  it('未登录 40100；不是管理者 30100', async () => {
+  it('未登录 40100；无权场次读取与活动不存在均为 20001', async () => {
     await expectCode(call('GET', `${BASE}/act-07/sessions`), 40100);
     await login('linhai');
-    await expectCode(call('GET', `${BASE}/act-07/sessions`), 30100);
+    await expectCode(call('GET', `${BASE}/act-07/sessions`), 20001);
     await expectCode(call('GET', `${BASE}/act-07/registration-form`), 30100);
     await expectCode(call('GET', `${BASE}/act-07/time-policy-selection`), 30100);
     await expectCode(call('GET', `${BASE}/act-07/template-resolution`), 30100);
+  });
+
+  it('仅考勤协办可见概览计数，不能读取报名场次；撤权后概览也不可见', async () => {
+    await login('linhai');
+    const collaborator = getDb().collaborators.find(
+      (assignment) => assignment.activityId === 'act-02' && assignment.responsibilityType === 'collaborator',
+    )!;
+    collaborator.canManageRegistrations = false;
+    collaborator.canManageAttendance = true;
+    expect((await call('GET', `${BASE}/act-02`)).data).toMatchObject({ counts: { sessions: 2 } });
+    await expectCode(call('GET', `${BASE}/act-02/sessions`), 20001);
+    collaborator.status = 'ended';
+    await expectCode(call('GET', `${BASE}/act-02`), 30100);
+    await expectCode(call('GET', `${BASE}/act-02/sessions`), 20001);
   });
 
   it('协办人可读；写操作只对草稿开放', async () => {

@@ -34,6 +34,7 @@ import {
   pageOf,
   qNum,
   requireMember,
+  canManageRegistrations,
   route,
   type RouteContext,
   type RouteDef,
@@ -77,6 +78,15 @@ function loadManaged(ctx: RouteContext): MockActivity {
   const member = requireMember(ctx);
   const activity = findActivity(ctx.db, ctx.params.activityId);
   if (!isManager(ctx.db, activity, member.id)) throw fail.forbidden();
+  return activity;
+}
+
+function loadStructureForRead(ctx: RouteContext): MockActivity {
+  const member = requireMember(ctx);
+  const activity = findActivity(ctx.db, ctx.params.activityId);
+  if (activity.initiatorMemberId !== member.id && !canManageRegistrations(ctx.db, activity, member.id)) {
+    throw fail.notFound('活动不存在', 20001);
+  }
   return activity;
 }
 
@@ -1793,7 +1803,7 @@ function templateResolution(db: MockDb, activity: MockActivity): ActivityTemplat
 export const managedSetupRoutes: RouteDef[] = [
   // ── 场次 ──
   route('GET', `${BASE}/sessions`, (ctx) => {
-    const activity = loadManaged(ctx);
+    const activity = loadStructureForRead(ctx);
     const items = byOrder(
       ctx.db.sessions.filter((session) => session.activityId === activity.id && !session.deletedAt),
     ).map(toSessionDto);
@@ -2003,7 +2013,7 @@ export const managedSetupRoutes: RouteDef[] = [
 
   // ── 场次岗位 ──
   route('GET', `${BASE}/sessions/:sessionId/positions`, (ctx) => {
-    const activity = loadManaged(ctx);
+    const activity = loadStructureForRead(ctx);
     const session = findSessionOrThrow(ctx.db, activity.id, ctx.params.sessionId);
     const items = byOrder(
       ctx.db.positions.filter(

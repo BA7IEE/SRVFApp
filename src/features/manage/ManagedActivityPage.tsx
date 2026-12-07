@@ -64,7 +64,6 @@ import {
   useOrganizationOptions,
   useRegistrationCount,
   useResponsibilities,
-  useSessionCount,
 } from './api';
 import { useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
@@ -178,12 +177,10 @@ function OverviewCard({
   detail,
   registrations,
   passed,
-  sessions,
 }: {
   detail: Detail;
   registrations: CountQuery;
   passed: CountQuery;
-  sessions: CountQuery;
 }) {
   const { activity, closure, counts } = detail;
   return (
@@ -210,7 +207,7 @@ function OverviewCard({
         <Stat label="报名数" value={<CountValue query={registrations} />} unit="人" />
         <Stat label="待审报名" value={counts.pendingRegistrations} unit="人" />
         <Stat label="候补" value={counts.waitlistedRegistrations} unit="人" />
-        <Stat label="场次" value={<CountValue query={sessions} />} unit="个" />
+        <Stat label="场次" value={counts.sessions ?? '—'} unit="个" />
       </div>
     </Card>
   );
@@ -1282,7 +1279,6 @@ export default function ManagedActivityPage() {
   const organizations = useOrganizationOptions();
   const registrations = useRegistrationCount(activityId);
   const passed = useRegistrationCount(activityId, 'pass');
-  const sessions = useSessionCount(activityId);
   const timePolicy = useTimePolicyReadiness(dialog.kind === 'submit-review' ? activityId : undefined);
 
   const command = useAppMutation({
@@ -1538,7 +1534,7 @@ export default function ManagedActivityPage() {
     <div className="pb-8">
       <TopBar title={activity.title} back="/manage" />
       <div className="space-y-4 px-4 pt-4">
-        <OverviewCard detail={data} registrations={registrations} passed={passed} sessions={sessions} />
+        <OverviewCard detail={data} registrations={registrations} passed={passed} />
 
         <LifecycleCard
           detail={data}

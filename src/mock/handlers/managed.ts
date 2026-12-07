@@ -493,6 +493,8 @@ function toDetail(db: MockDb, activity: MockActivity, member: MockMember): AppMa
       canDirectPublish: false,
     },
     counts: {
+      sessions: db.sessions.filter((session) => session.activityId === activity.id && !session.deletedAt)
+        .length,
       pendingRegistrations: registrations.filter((registration) => registration.statusCode === 'pending')
         .length,
       waitlistedRegistrations: registrations.filter(
