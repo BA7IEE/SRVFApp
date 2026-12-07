@@ -161,11 +161,11 @@ function FileField({
 
   const pick = async (candidate: File) => {
     if (!ACCEPTED_MIME.includes(candidate.type)) {
-      setFailure('仅支持 JPEG / PNG / WebP / PDF');
+      setFailure('请选择 JPEG / PNG / WebP / PDF 文件');
       return;
     }
     if (candidate.size > MAX_BYTES) {
-      setFailure('文件不能超过 10 MB');
+      setFailure('请选择不超过 10 MB 的文件');
       return;
     }
     setBusy(true);
@@ -210,7 +210,7 @@ function FileField({
       label={field.label}
       required={field.required}
       hint={field.helpText ?? undefined}
-      error={error ?? failure}
+      error={busy ? undefined : (failure ?? error)}
     >
       {file ? (
         <div className="flex items-center gap-2.5 rounded-control border border-hairline-strong bg-surface px-3 py-2.5">

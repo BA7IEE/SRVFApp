@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import RegisterPage from '@/features/activities/RegisterPage';
+import { ApiError } from '@/api/errors';
 import { act } from 'react';
 
 const state = vi.hoisted(() => {
@@ -105,6 +106,66 @@ function mount(path = '/activities/activity-1/register') {
   render(<RouterProvider router={router} />);
   return router;
 }
+
+it('必填校验后显示最近的选文件错误，并支持重试、移除和重新上传', async () => {
+  state.upload.mockRejectedValueOnce(new ApiError({ code: 0, status: 0, message: '' }));
+  state.upload.mockResolvedValueOnce({ originalName: '附件.pdf', size: 3 });
+  state.upload.mockResolvedValueOnce({ originalName: '替换.pdf', size: 3 });
+  state.create.mockResolvedValueOnce({ id: 'first-attempt', token: 'test-token' });
+  state.create.mockResolvedValueOnce({ id: 'first-upload', token: 'test-token' });
+  state.create.mockResolvedValueOnce({ id: 'replacement', token: 'test-token' });
+  const router = mount();
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: '提交报名' }));
+  const pick = (file: File) =>
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [file] } });
+  const missing = '请上传「报名附件」';
+  const formatError = /JPEG \/ PNG \/ WebP \/ PDF(?: 文件)?$/;
+  const sizeError = '请选择不超过 10 MB 的文件';
+  const pdf = new File(['abc'], '附件.pdf', { type: 'application/pdf' });
+  fireEvent.change(screen.getByLabelText(/报名备注/), { target: { value: '测试备注' } });
+  fireEvent.click(screen.getByLabelText(/上午场次/));
+  fireEvent.click(screen.getByLabelText(/现场岗位/));
+  const formSection = screen.getByLabelText(/报名备注/).closest('.scroll-mt-16')!;
+  Object.defineProperty(formSection, 'scrollIntoView', { value: vi.fn() });
+
+  submit();
+  expect(screen.getByText(missing)).toBeInTheDocument();
+  pick(new File(['abc'], '附件.txt', { type: 'text/plain' }));
+  expect(screen.getByText(formatError)).toBeInTheDocument();
+  expect(screen.queryByText(missing)).not.toBeInTheDocument();
+  pick(new File([new Uint8Array(10 * 1024 * 1024 + 1)], '大附件.pdf', { type: 'application/pdf' }));
+  expect(screen.queryByText(formatError)).not.toBeInTheDocument();
+  submit();
+  expect(screen.getByText(sizeError)).toBeInTheDocument();
+  expect(state.create).not.toHaveBeenCalled();
+  expect(state.upload).not.toHaveBeenCalled();
+  expect(state.submit).not.toHaveBeenCalled();
+
+  pick(pdf);
+  const networkError = '网络连接失败，请检查网络后重试';
+  expect(await screen.findByText(networkError)).toBeInTheDocument();
+  expect(screen.queryByText(missing)).not.toBeInTheDocument();
+  expect(screen.queryByText(sizeError)).not.toBeInTheDocument();
+  expect(state.upload).toHaveBeenCalledOnce();
+  pick(pdf);
+  await screen.findByText('附件.pdf');
+  expect(screen.queryByText(networkError)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '移除「报名附件」的附件' }));
+  submit();
+  expect(screen.getByText(missing)).toBeInTheDocument();
+  expect(state.submit).not.toHaveBeenCalled();
+
+  pick(new File(['abc'], '替换.pdf', { type: 'application/pdf' }));
+  await screen.findByText('替换.pdf');
+  submit();
+  expect(state.submit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      answers: expect.arrayContaining([{ fieldCode: 'proof', uploadSessionId: 'replacement' }]),
+    }),
+    expect.anything(),
+  );
+  router.dispose();
+});
 
 describe('报名期间查看保险', () => {
   it('QA: 活动变更后不保留另一活动的报名备注', async () => {
