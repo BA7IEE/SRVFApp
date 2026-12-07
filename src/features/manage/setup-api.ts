@@ -140,6 +140,18 @@ export function useQualificationRules(activityId: string | undefined) {
   });
 }
 
+export function useTimePolicyReadiness(activityId: string | undefined) {
+  return useQuery({
+    queryKey: [...setupKeys.all, activityId, 'time-policy-readiness'],
+    queryFn: ({ signal }) => withSignal(signal, async () =>
+      (await api.app.AppManagedActivityTimePolicySelectionControllerReadinessOf(activityId ?? '')).data,
+    ),
+    enabled: !!activityId,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+}
+
 export function useTimePolicySelection(activityId: string | undefined) {
   return useQuery({
     queryKey: setupKeys.timePolicy(activityId ?? ''),

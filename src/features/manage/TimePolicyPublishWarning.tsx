@@ -7,13 +7,14 @@ export function TimePolicySummary({ policyName }: { policyName?: string }) {
 }
 
 export function TimePolicyPublishDialog({
-  open, busy, checking, error, revision, setupPath, onClose, onConfirm,
+  open, busy, checking, error, revision, issueCodes, setupPath, onClose, onConfirm,
 }: {
   open: boolean;
   busy: boolean;
   checking: boolean;
   error: boolean;
   revision: number | undefined;
+  issueCodes?: string[];
   setupPath: string;
   onClose: () => void;
   onConfirm: () => void;
@@ -26,7 +27,7 @@ export function TimePolicyPublishDialog({
       description={
         <span className="space-y-2">
           <span className="block">提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。</span>
-          <TimePolicyPublishWarning checking={checking} error={error} revision={revision} setupPath={setupPath} onClose={onClose} />
+          <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath={setupPath} onClose={onClose} />
         </span>
       }
       footer={
@@ -39,30 +40,46 @@ export function TimePolicyPublishDialog({
   );
 }
 
+const issueMessages = new Map<string, string>([
+  ['TIME_POLICY_UNREPRESENTABLE', '当前时长规则无法用于分类结算，请重新选择政策。'],
+  ['TIME_POLICY_TARGET_INVALID', '政策关联的场次或岗位已变化，请重新设置。'],
+  ['TIME_POLICY_REFERENCE_UNAVAILABLE', '所选政策版本已不可用，请改选有效版本。'],
+  ['TIME_POLICY_COVERAGE_INCOMPLETE', '部分场次或岗位缺少时长政策，请补齐后再核对。'],
+]);
+
 /** Selection revision zero is an explicit unconfigured state, not a default policy. */
 export function TimePolicyPublishWarning({
   checking,
   error,
   revision,
+  issueCodes,
   setupPath,
   onClose,
 }: {
   checking: boolean;
   error: boolean;
   revision: number | undefined;
+  issueCodes?: string[];
   setupPath: string;
   onClose: () => void;
 }) {
-  const message = checking
-    ? '正在核对时长政策…'
-    : error || revision === undefined
-      ? '暂时无法核对时长政策。请到活动设置查看；缺少政策可能导致分类时长无法结算。'
-      : revision === 0
-        ? '尚未选择时长政策，活动结束后可能无法完成分类时长结算。请先到活动设置查看。'
-        : '请确认时长政策覆盖所有场次和岗位；缺少有效政策可能导致分类时长无法结算。';
+  const current = !checking && !error && typeof revision === 'number' && Number.isInteger(revision) && revision >= 0 && Array.isArray(issueCodes);
+  const messages = new Set<string>();
+  if (checking) messages.add('正在核对时长政策…');
+  else if (!current) messages.add('暂时无法核对时长政策。请到活动设置查看，缺少政策可能导致分类时长无法结算。');
+  else {
+    if (revision === 0) messages.add('尚未选择时长政策，活动结束后可能无法完成分类时长结算。');
+    for (const code of issueCodes) {
+      if (revision === 0 && code === 'TIME_POLICY_UNREPRESENTABLE') continue;
+      messages.add(issueMessages.get(code) ?? '有一项时长设置需要核对，请到活动设置查看。');
+    }
+    if (!messages.size) messages.add('已核对当前活动的时长政策。');
+  }
   return (
     <span className="block">
-      <span className="block text-warn-ink">{message}</span>
+      {[...messages].map((message) =>
+        <span key={message} className="block">{message}</span>,
+      )}
       <Link className="block underline" to={setupPath} onClick={onClose}>打开活动设置，选择「政策」</Link>
     </span>
   );
