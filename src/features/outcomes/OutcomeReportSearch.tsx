@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { isApiError } from '@/api/errors';
 import type { AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { withSignal } from '@/api/transport';
 import { Button, ButtonLink, Card, ErrorState, Skeleton } from '@/ui';
@@ -24,6 +25,7 @@ export function OutcomeReportSearch({ activities }: { activities: AppManagedActi
         api.app.AppManagedActivitiesControllerQueryOutcomeReports({ activityIds: requested }),
       ).then(({ data }) => data.items),
   });
+  const unavailable = isApiError(reports.error) && reports.error.code === 20188;
 
   return (
     <Card className="mx-4">
@@ -38,7 +40,9 @@ export function OutcomeReportSearch({ activities }: { activities: AppManagedActi
             else setRequested([...selected].sort());
           }}
         >
-          <p className="text-sm text-ink-2">从已加载的活动中选至多 20 场。结果按活动展示，不合计。</p>
+          <p className="text-sm text-ink-2">
+            从已加载的活动中选至多 20 场。每场均需有所在组织的成果读取权限。结果按活动展示，不合计。
+          </p>
           <div className="max-h-60 overflow-y-auto">
             {activities.map(({ activityId, title }) => (
               <label key={activityId} className="flex min-h-11 items-center gap-2 text-sm">
@@ -62,7 +66,11 @@ export function OutcomeReportSearch({ activities }: { activities: AppManagedActi
             查询成果（{selected.length}）
           </Button>
         </form>
-        {!requested.length ? null : reports.isError ? (
+        {!requested.length ? null : unavailable ? (
+          <p role="alert" className="mt-3 text-sm text-ink-2">
+            至少一场所选活动不存在或不可访问，本次未返回结果。请调整所选活动，或请组织管理员核对你的成果读取权限。
+          </p>
+        ) : reports.isError ? (
           <ErrorState error={reports.error} onRetry={() => void reports.refetch()} />
         ) : reports.isFetching ? (
           <Skeleton className="mt-3 h-16 rounded-card" />
