@@ -3,6 +3,7 @@ import { ApiError } from '@/api/errors';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
+import DirectScanPage from '@/features/activities/DirectScanPage';
 import type * as Ui from '@/ui';
 import { setDirectScan, clearDirectScan } from '@/features/activities/direct-scan';
 import { authBridge } from '@/api/auth-bridge';
@@ -21,7 +22,8 @@ const testState = vi.hoisted(() => {
   const mutate = vi.fn();
   let scanCallback: ((value: string) => void) | undefined;
   const read = vi.fn();
-  const queryClient = { invalidateQueries: vi.fn(), setQueryData: vi.fn() };
+  const resolveReference = vi.fn();
+  const queryClient = { invalidateQueries: vi.fn(), setQueryData: vi.fn(), removeQueries: vi.fn() };
   const punch = { mutateAsync: mutate, isPending: false };
   let suppliedAvailability: Record<string, unknown> | 'legacy' | undefined;
   const probe = {
@@ -61,13 +63,19 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, read, queryClient, punch, probe, sessions, activity, geo, setAvailability: (value: Record<string, unknown> | 'legacy' | undefined) => { suppliedAvailability = value; }, setScanCallback: (callback: (value: string) => void) => { scanCallback = callback; }, getScanCallback: () => scanCallback, terminated: false, now: '2026-12-06T08:00:00Z' };
+  return { requestGeo, mutate, read, resolveReference, queryClient, punch, probe, sessions, activity, geo, setAvailability: (value: Record<string, unknown> | 'legacy' | undefined) => { suppliedAvailability = value; }, setScanCallback: (callback: (value: string) => void) => { scanCallback = callback; }, getScanCallback: () => scanCallback, terminated: false, now: '2026-12-06T08:00:00Z' };
 });
 
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => testState.queryClient,
 }));
-vi.mock('@/api/client', () => ({ api: { app: { AppActivityPunchesControllerState: testState.read } } }));
+vi.mock('@/api/client', () => ({ api: { app: {
+  AppActivityPunchesControllerState: testState.read,
+  AppAttendanceQrReferenceControllerResolve: testState.resolveReference,
+} } }));
+vi.mock('@/auth/session', () => ({
+  useSession: { getState: () => ({ me: { userId: 'test-user' } }) },
+}));
 vi.mock('@/api/settings', () => ({
   useSettings: (select: (value: { source: string }) => string) => select({ source: 'real' }),
 }));
@@ -112,6 +120,19 @@ vi.mock('@/ui', async (importOriginal) => ({
 
 const availabilityDescriptor = Object.getOwnPropertyDescriptor(testState.probe.data, 'actionAvailability')!;
 
+const externalScanHash = '#v2.cmx1234567890123456789012.abcdef.' + 'A'.repeat(22);
+
+function externalScanPage() {
+  return (
+    <MemoryRouter initialEntries={[`/attendance/scan${externalScanHash}`]}>
+      <Routes>
+        <Route path="/attendance/scan" element={<DirectScanPage />} />
+        <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
+      </Routes>
+    </MemoryRouter>
+  );
+}
+
 beforeEach(() => {
   Object.defineProperty(testState.probe.data, 'actionAvailability', availabilityDescriptor);
   testState.terminated = false;
@@ -121,6 +142,7 @@ beforeEach(() => {
   sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
+  testState.resolveReference.mockReset();
   testState.read.mockReset();
   testState.read.mockRejectedValue(new Error('离线'));
   testState.mutate.mockImplementation(() => new Promise(() => {}));
@@ -279,10 +301,24 @@ describe('场次签到定位', () => {
     expect(testState.mutate).not.toHaveBeenCalled();
   });
   it('外部扫码解析后只提交一次至指定场次', async () => {
-    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_in', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
-    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    testState.resolveReference.mockResolvedValue({
+      data: { activityId: 'test', sessionId: 'required', actionCode: 'check_in' },
+    });
+    const view = render(externalScanPage());
     await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
-    expect(testState.mutate.mock.calls[0][0]).toMatchObject({ qrToken: 'synthetic-reference' });
+    expect(screen.getByRole('heading', { name: '需要定位场' })).toBeInTheDocument();
+    expect(testState.mutate.mock.calls[0][0]).toMatchObject({
+      qrToken: expect.stringContaining(externalScanHash),
+    });
+    view.rerender(externalScanPage());
+    expect(testState.resolveReference).toHaveBeenCalledOnce();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+  it('外部场次码解析失败时不提交考勤', async () => {
+    testState.resolveReference.mockRejectedValue(new ApiError({ status: 404, code: 22084, message: '拒绝详情' }));
+    render(externalScanPage());
+    expect(await screen.findByRole('alert')).toHaveTextContent('请核对报名账号');
+    expect(testState.mutate).not.toHaveBeenCalled();
   });
   it('扫码动作与现场状态不一致时不发起提交', async () => {
     setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_out', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });

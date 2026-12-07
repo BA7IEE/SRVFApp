@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { useSession } from '@/auth/session';
-import { isResultUnknown } from '@/api/errors';
+import { authBridge } from '@/api/auth-bridge';
+import { isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityPunchReceiptDto,
   AppManagedActivityCheckInDto,
@@ -38,8 +39,9 @@ export const onsiteKeys = {
   qr: (activityId: string, sessionId: string) => ['manage', 'onsite', activityId, 'qr', sessionId] as const,
   qrSvg: (activityId: string, credentialId: string) =>
     ['manage', 'onsite', activityId, 'qr-svg', credentialId] as const,
+  rosters: (activityId: string) => ['manage', 'onsite', activityId, 'roster'] as const,
   roster: (activityId: string, sessionId: string) =>
-    ['manage', 'onsite', activityId, 'roster', sessionId] as const,
+    [...onsiteKeys.rosters(activityId), sessionId] as const,
   checkIns: (activityId: string) => ['manage', 'onsite', activityId, 'check-ins'] as const,
   job: (activityId: string, jobId: string) => ['manage', 'onsite', activityId, 'job', jobId] as const,
   reviewItems: (activityId: string, sessionId: string, statusCode: string) =>
@@ -69,19 +71,31 @@ export function useOnsiteActivity(activityId: string | undefined) {
 }
 
 export function useOnsiteSessions(activityId: string | undefined) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
-    queryKey: onsiteKeys.sessions(activityId ?? ''),
-    queryFn: ({ signal }) => withSignal(signal, async () => {
+    queryKey: [...onsiteKeys.sessions(activityId ?? ''), accountId],
+    queryFn: async ({ signal }) => {
+      const identityVersion = authBridge.getIdentityVersion();
       const items: AppManagedOnsiteSessionDto[] = [];
       for (let page = 1; ; page++) {
-        const { data } = await api.app.AppManagedActivityAttendancesControllerListOnsiteSessions(activityId ?? '', {
-          page,
-          pageSize: LOOKUP_PAGE_SIZE,
-        });
+        signal.throwIfAborted();
+        const { data } = await withSignal(signal, () =>
+          api.app.AppManagedActivityAttendancesControllerListOnsiteSessions(activityId ?? '', {
+            page,
+            pageSize: LOOKUP_PAGE_SIZE,
+          }),
+        );
+        signal.throwIfAborted();
+        if (
+          identityVersion !== authBridge.getIdentityVersion() ||
+          accountId !== (useSession.getState().me?.userId ?? '')
+        ) {
+          throw new DOMException('登录身份已变化', 'AbortError');
+        }
         items.push(...data.items);
         if (page * data.pageSize >= data.total || data.items.length === 0) return items;
       }
-    }),
+    },
     gcTime: 0,
     staleTime: 0,
     enabled: !!activityId,
@@ -132,14 +146,35 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
 /** 考勤责任人查看本场次可操作名单；返回按服务端权限裁剪。 */
 export function useSessionRoster(activityId: string, sessionId: string, enabled: boolean) {
   const accountId = useSession((state) => state.me?.userId ?? '');
+  const client = useQueryClient();
+  const queryKey = [...onsiteKeys.roster(activityId, sessionId), accountId];
   return useInfiniteList<AppManagedSessionRosterItemDto>(
-    [...onsiteKeys.roster(activityId, sessionId), accountId],
-    (page) => api.app.AppManagedActivityAttendancesControllerListSessionRoster(activityId, sessionId, {
-      page,
-      pageSize: LIST_PAGE_SIZE,
-    }).then((response) => response.data),
+    queryKey,
+    async (page, signal) => {
+      try {
+        const { data } = await api.app.AppManagedActivityAttendancesControllerListSessionRoster(
+          activityId, sessionId, { page, pageSize: LIST_PAGE_SIZE },
+        );
+        return data;
+      } catch (error) {
+        if (!signal?.aborted && accountId === useSession.getState().me?.userId && isRosterAccessDenied(error)) {
+          const cache = client.getQueryCache();
+          // 保留当前请求的错误通知，但不让重试继续沿用之前成功的分页。
+          cache.find({ queryKey, exact: true })?.setState({ data: undefined, dataUpdatedAt: 0 });
+          client.removeQueries({
+            queryKey: onsiteKeys.rosters(activityId),
+            predicate: ({ queryKey: key }) => key[4] !== sessionId && key[5] === accountId,
+          });
+        }
+        throw error;
+      }
+    },
     enabled && !!accountId,
   );
+}
+
+export function isRosterAccessDenied(error: unknown): boolean {
+  return isApiError(error) && (error.isForbidden || error.code === 30100 || error.code === 40300);
 }
 
 /** 打卡证据（含未签退的开放服务段），活动级分页。 */
