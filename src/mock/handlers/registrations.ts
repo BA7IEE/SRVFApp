@@ -1,6 +1,7 @@
 import type {
   AppActivityInvitationDto,
   AppActivityRegistrationCommandReceiptDto,
+  AppMyRegistrationDetailDto,
   AppRegistrationUploadAttachmentDto,
   AppRegistrationUploadSessionCreatedDto,
 } from '@/api/generated/app/types';
@@ -381,7 +382,23 @@ export const registrationRoutes: RouteDef[] = [
       (candidate) => candidate.id === ctx.params.id && candidate.memberId === member.id && !candidate.deletedAt,
     );
     if (!registration) throw fail.notFound('报名不存在');
-    return toMyRegistration(registration);
+    const { activityId } = registration;
+    const activity = ctx.db.activities.find((candidate) => candidate.id === activityId);
+    const participations = new Map(ctx.db.participations
+      .filter((p) => p.activityId === activityId && p.registrationId === registration.id
+        && p.memberId === member.id && p.statusCode === 'active')
+      .map((p) => [p.sessionId, p]));
+    const sessionResults = ctx.db.sessions
+      .filter((session) => session.activityId === activityId && !session.deletedAt)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
+      .flatMap((session) => {
+        const participation = participations.get(session.id);
+        if (!participation) return [];
+        const position = ctx.db.positions.find((p) => p.id === participation.positionId
+          && p.activityId === activityId && p.sessionId === session.id && !p.deletedAt);
+        return [{ sessionId: session.id, sessionName: session.name, statusCode: 'allocated' as const, positionName: position?.name ?? null }];
+      });
+    return { ...toMyRegistration(registration), activityTitle: activity?.title ?? '', sessionResults } satisfies AppMyRegistrationDetailDto;
   }),
 
   route('PATCH', '/api/app/v1/my/registrations/:id/cancel', (ctx) => {
