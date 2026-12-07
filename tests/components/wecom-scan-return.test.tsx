@@ -229,7 +229,7 @@ describe('扫码后的企微登录回跳', () => {
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'not-a-secret' } });
     fireEvent.click(screen.getByRole('button', { name: '登录' }));
     expect(await screen.findByTestId('scan-destination')).toHaveTextContent(/^\/attendance\/scan$/);
-    expect(takeWecomScanFragment()).toBe(fragmentOf(target));
+    expect(takeWecomScanFragment()?.fragment).toBe(fragmentOf(target));
     expect(takeWecomScanFragment()).toBeUndefined();
     rememberWecomScanReturn(target);
     resumeWecomScan('/attendance/scan');
@@ -256,7 +256,7 @@ describe('扫码后的企微登录回跳', () => {
     </Routes></MemoryRouter>);
     expect(await screen.findByTestId('scan-destination')).toHaveTextContent(/^\/attendance\/scan$/);
     expect(JSON.stringify(sessionStorage)).not.toContain(fragmentOf(target));
-    expect(takeWecomScanFragment()).toBe(fragmentOf(target));
+    expect(takeWecomScanFragment()?.fragment).toBe(fragmentOf(target));
     expect(takeWecomScanFragment()).toBeUndefined();
   });
 
@@ -290,7 +290,7 @@ describe('扫码后的企微登录回跳', () => {
     fireEvent.change(screen.getByLabelText('验证码'), { target: { value: '123456' } });
     fireEvent.click(screen.getByRole('button', { name: '绑定企业微信' }));
     expect(await screen.findByTestId('scan-destination')).toHaveTextContent(/^\/attendance\/scan$/);
-    expect(takeWecomScanFragment()).toBe(expired ? undefined : fragmentOf(target));
+    expect(takeWecomScanFragment()?.fragment).toBe(expired ? undefined : fragmentOf(target));
     expect(takeWecomScanFragment()).toBeUndefined();
     if (expired) expect(screen.getByTestId('scan-destination')).not.toHaveTextContent('#v2.');
     expect(pendingFragment()).toBeUndefined();

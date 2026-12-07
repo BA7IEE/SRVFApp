@@ -8,11 +8,29 @@ export class ScanIdentityChangedError extends Error {
 }
 
 // A non-secret identity epoch, not a refresh token (normal refresh must preserve it).
-export function advanceTokenScanGeneration(): void {
+export function advanceTokenScanGeneration(): string {
   try {
-    localStorage.setItem(tokenGenerationKey, crypto.randomUUID());
+    const marker = crypto.randomUUID();
+    localStorage.setItem(tokenGenerationKey, marker);
+    return 'token:' + marker;
   } catch {
     // Ordinary token login still works when storage is unavailable.
+    return 'token:unavailable';
+  }
+}
+
+export function readTokenScanGeneration(): string | undefined {
+  const { source, sessionMode } = getSettings();
+  if (source !== 'real' || sessionMode !== 'token') return undefined;
+  return 'token:' + (localStorage.getItem(tokenGenerationKey) ?? '');
+}
+
+export function matchesTokenScanGeneration(expected: string | undefined): boolean {
+  if (expected === undefined) return true;
+  try {
+    return expected === readTokenScanGeneration();
+  } catch {
+    return false;
   }
 }
 
@@ -21,7 +39,7 @@ export async function readScanGeneration(): Promise<string | undefined> {
   if (source !== 'real') return undefined;
   return sessionMode === 'h5'
     ? readGeneration()
-    : 'token:' + (localStorage.getItem(tokenGenerationKey) ?? '');
+    : readTokenScanGeneration();
 }
 
 export async function assertScanGeneration(expected: string | undefined): Promise<void> {

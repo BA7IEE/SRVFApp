@@ -116,9 +116,10 @@ export default function BindPage() {
       }
       // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
       try {
-        if (scanGeneration === undefined) await adoptSession(data, version);
-        else await adoptSession(data, version, scanGeneration);
-        navigate(resumeWecomScan(returnPath), { replace: true });
+        const generation = scanGeneration === undefined
+          ? await adoptSession(data, version)
+          : await adoptSession(data, version, scanGeneration);
+        navigate(resumeWecomScan(returnPath, generation || undefined), { replace: true });
       } catch (reason) {
         clearWecomScanReturn();
         if (reason instanceof ScanIdentityChangedError) throw reason;

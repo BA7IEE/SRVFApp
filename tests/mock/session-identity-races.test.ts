@@ -35,6 +35,29 @@ it.each([
   }
 });
 
+it('guarded scan requests recheck the account after an async transport guard', async () => {
+  const { api, authBridge, useSession } = await setup();
+  const { withRequestIdentity } = await import('@/api/transport');
+  const { advanceTokenScanGeneration, matchesTokenScanGeneration, ScanIdentityChangedError } = await import('@/auth/scan-generation');
+  const original = advanceTokenScanGeneration();
+  const fetchRequest = vi.fn();
+  vi.stubGlobal('fetch', fetchRequest);
+  let release!: () => void;
+  authBridge.setIdentityGuard(() => new Promise<void>((resolve) => { release = resolve; }));
+  const pending = withRequestIdentity(() => matchesTokenScanGeneration(original), () =>
+    api.app.AppActivityPunchesControllerCheckIn('activity', 'session', {
+      qrToken: 'synthetic', eventKey: 'synthetic',
+    }));
+  advanceTokenScanGeneration();
+  release();
+  try {
+    await expect(pending).rejects.toBeInstanceOf(ScanIdentityChangedError);
+    expect(fetchRequest).not.toHaveBeenCalled();
+  } finally {
+    useSession.getState().reset();
+  }
+});
+
 it('token rotation during ordinary refresh preserves the scan generation', async () => {
   const { api, useSession, authBridge } = await setup();
   const { readScanGeneration } = await import('@/auth/scan-generation');

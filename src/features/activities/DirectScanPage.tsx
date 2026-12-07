@@ -4,6 +4,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
 import { isApiError } from '@/api/errors';
+import { withRequestIdentity } from '@/api/transport';
+import { matchesTokenScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { takeWecomScanFragment } from '@/features/auth/wecom-flow';
 import { useSession } from '@/auth/session';
 import { Button, Card, Spinner, TopBar } from '@/ui';
@@ -45,8 +47,9 @@ export default function DirectScanPage() {
     };
     queueMicrotask(() => {
       if (!active) return;
-      const resumedHash = takeWecomScanFragment();
-      const hash = initialHash || resumedHash;
+      const resumed = takeWecomScanFragment();
+      const hash = initialHash || resumed?.fragment;
+      const tokenGeneration = initialHash ? undefined : resumed?.tokenGeneration;
       const token = hash ? shortScanUrl(hash) : null;
       if (!token || !userId) {
         const message = !hash
@@ -58,8 +61,14 @@ export default function DirectScanPage() {
         return;
       }
       const sameIdentity = () =>
+        matchesTokenScanGeneration(tokenGeneration) &&
         authBridge.getIdentityVersion() === identityVersion && useSession.getState().me?.userId === userId;
-      void api.app.AppAttendanceQrReferenceControllerResolve({ qrToken: token }).then(
+      if (!sameIdentity()) {
+        setError(identityChanged);
+        return;
+      }
+      void withRequestIdentity(sameIdentity,
+        () => api.app.AppAttendanceQrReferenceControllerResolve({ qrToken: token })).then(
         ({ data }) => {
           if (!active) return;
           if (!sameIdentity()) {
@@ -81,11 +90,11 @@ export default function DirectScanPage() {
             queryKey: activityKeys.punchState(data.activityId, data.sessionId),
             exact: true,
           });
-          setDirectScan({ ...data, token, userId, identityVersion });
+          setDirectScan({ ...data, token, userId, identityVersion, tokenGeneration });
           navigate(`/activities/${data.activityId}/scan`, { replace: true });
         },
         (failure: unknown) => {
-          if (active) setError(sameIdentity() ? resolveErrorMessage(failure) : identityChanged);
+          if (active) setError(sameIdentity() && !(failure instanceof ScanIdentityChangedError) ? resolveErrorMessage(failure) : identityChanged);
         },
       );
     });

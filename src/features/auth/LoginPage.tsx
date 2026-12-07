@@ -81,14 +81,14 @@ export default function LoginPage() {
     }
   };
 
-  const signIn = async (login: () => Promise<void>) => {
+  const signIn = async (login: () => Promise<string | void>) => {
     if (submitting.current) return;
     submitting.current = true;
     await run(async () => {
       try {
-        await login();
+        const generation = await login();
         if (mounted.current && useSession.getState().status === 'authenticated') {
-          navigate(resumeWecomScan(from), { replace: true });
+          navigate(resumeWecomScan(from, generation || undefined), { replace: true });
         }
       } finally {
         submitting.current = false;

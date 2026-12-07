@@ -1,5 +1,6 @@
 import { authBridge } from '@/api/auth-bridge';
 import { getSettings } from '@/api/settings';
+import { matchesTokenScanGeneration, readTokenScanGeneration } from '@/auth/scan-generation';
 
 type WecomIntent = 'login' | 'bind' | 'bind-self';
 type WecomReturn = { intent: WecomIntent; code: string; state: string; returnTo: string; scanGeneration?: string };
@@ -8,7 +9,7 @@ const intentKey = 'srvf.app.wecom.intent';
 const autoLoginKey = 'srvf.app.wecom.skip-auto-login';
 const scanReturnKey = 'srvf.app.wecom.scan-return';
 let pending: WecomReturn | undefined;
-let scanReturn: { fragment: string; expiresAt: number; identityVersion?: number } | undefined;
+let scanReturn: { fragment: string; expiresAt: number; identityVersion?: number; tokenGeneration?: string } | undefined;
 
 export function safeWecomPath(value: unknown): string {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\'))
@@ -53,23 +54,29 @@ export function wecomAuthorizeBody(value: string): { returnPath: string; scanFra
 }
 
 /** Arm the return for the identity that just completed login; never navigate with the fragment. */
-export function resumeWecomScan(value: string): string {
+export function resumeWecomScan(value: string, generation?: string): string {
   const path = safeWecomPath(value);
   if (wecomServerReturnPath(path) !== '/attendance/scan') {
     clearWecomScanReturn();
     return path;
   }
   if (scanReturn && scanReturn.identityVersion === undefined) {
-    scanReturn.identityVersion = authBridge.getIdentityVersion();
+    try {
+      scanReturn.tokenGeneration = generation?.startsWith('token:') ? generation : readTokenScanGeneration();
+      scanReturn.identityVersion = authBridge.getIdentityVersion();
+    } catch {
+      clearWecomScanReturn();
+    }
   }
   return '/attendance/scan';
 }
 
-export function takeWecomScanFragment(): string | undefined {
+export function takeWecomScanFragment(): { fragment: string; tokenGeneration?: string } | undefined {
   const entry = scanReturn;
   clearWecomScanReturn();
   return entry && entry.identityVersion === authBridge.getIdentityVersion() && entry.expiresAt > Date.now()
-    ? entry.fragment
+    && matchesTokenScanGeneration(entry.tokenGeneration)
+    ? { fragment: entry.fragment, tokenGeneration: entry.tokenGeneration }
     : undefined;
 }
 

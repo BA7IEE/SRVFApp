@@ -69,7 +69,7 @@ export default function WecomCallbackPage() {
       ? loginWithWecom(code, state, scanGeneration, true)
       : loginWithWecom(code, state, scanGeneration);
     void exchange.then(
-      ({ returnPath, bindingRequired, bindingTicket, scanFragment }) => {
+      ({ returnPath, bindingRequired, bindingTicket, scanFragment, completedScanGeneration }) => {
         if (!mounted.current) return;
         if (bindingRequired) {
           if (returnTo === '/attendance/scan') rememberWecomScanReturn(returnTo + (scanFragment ?? ''));
@@ -90,7 +90,7 @@ export default function WecomCallbackPage() {
           return;
         }
         if (returnTo === '/attendance/scan') rememberWecomScanReturn(returnTo + (scanFragment ?? ''));
-        navigate(resumeWecomScan(returnTo || returnPath), { replace: true });
+        navigate(resumeWecomScan(returnTo || returnPath, completedScanGeneration), { replace: true });
       },
       (error: unknown) => {
         clearWecomScanReturn();
