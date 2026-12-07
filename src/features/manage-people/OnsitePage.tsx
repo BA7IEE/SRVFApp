@@ -4,7 +4,7 @@ import { Copy, MapPin, ScanLine } from 'lucide-react';
 import type {
   AppActivityPunchReceiptDto,
   AppManagedActivityCheckInDto,
-  AppManagedActivitySessionDto,
+  AppManagedOnsiteSessionDto,
   AppManagedAttendanceQrCredentialDto,
   AppManagedOfflinePackageDto,
   AppManagedOfflineReviewItemDto,
@@ -116,7 +116,7 @@ type TabKey = 'qr' | 'records' | 'proxy' | 'offline' | 'import';
 type DemoState = ReturnType<typeof useDemoSnapshot>;
 
 const IMPORT_PARSER_VERSION = 'attendance-import-csv/v1' as const;
-const EMPTY_SESSIONS: AppManagedActivitySessionDto[] = [];
+const EMPTY_SESSIONS: AppManagedOnsiteSessionDto[] = [];
 
 const TABS: readonly SegmentOption<TabKey>[] = [
   { value: 'qr', label: '签到码' },
@@ -177,12 +177,12 @@ const ACTION_LABEL: Record<PunchAction, string> = { check_in: '签到', check_ou
 
 interface TabProps {
   activityId: string;
-  session: AppManagedActivitySessionDto;
+  session: AppManagedOnsiteSessionDto;
   demo: DemoState;
 }
 
 /** 必须或可选定位；演示数据源用签到点附近的演示坐标。 */
-function useOnsiteLocation(session: AppManagedActivitySessionDto, required = session.locationRequired, optional = false) {
+function useOnsiteLocation(session: AppManagedOnsiteSessionDto, required = session.locationRequired, optional = false) {
   const isMock = useSettings((settings) => settings.source) === 'mock';
   const geo = useGeolocation();
   const demo = useDemoLocation();
@@ -234,7 +234,7 @@ function ReceiptLine({ receipt }: { receipt: AppActivityPunchReceiptDto }) {
   );
 }
 
-function SessionBrief({ session }: { session: AppManagedActivitySessionDto }) {
+function SessionBrief({ session }: { session: AppManagedOnsiteSessionDto }) {
   return (
     <p className="mt-2 text-sm text-ink-2">
       签到 {fmtTime(session.checkInOpenAt)}–{fmtTime(session.checkInCloseAt)} · 签退{' '}
@@ -540,7 +540,7 @@ function QrTab({ activityId, session, demo }: TabProps) {
 
 // ───────────────────────── 打卡记录 ─────────────────────────
 
-function flagsOf(row: AppManagedActivityCheckInDto, session: AppManagedActivitySessionDto | undefined) {
+function flagsOf(row: AppManagedActivityCheckInDto, session: AppManagedOnsiteSessionDto | undefined) {
   if (!session) return { late: false, earlyLeave: false };
   const late = Date.parse(row.checkInAt) > Date.parse(session.startAt) + session.lateGraceMinutes * 60_000;
   const earlyLeave =
@@ -557,7 +557,7 @@ function RecordRow({
 }: {
   row: AppManagedActivityCheckInDto;
   events: DemoSegmentEvents | undefined;
-  session: AppManagedActivitySessionDto | undefined;
+  session: AppManagedOnsiteSessionDto | undefined;
   onCorrect: () => void;
 }) {
   const { late, earlyLeave } = flagsOf(row, session);
@@ -728,7 +728,7 @@ function RecordsTab({
   demo,
 }: {
   activityId: string;
-  sessions: AppManagedActivitySessionDto[];
+  sessions: AppManagedOnsiteSessionDto[];
   demo: DemoState;
 }) {
   const checkIns = useCheckIns(activityId);
@@ -2050,7 +2050,7 @@ function ImportTab({
   session,
   sessions,
   demo,
-}: TabProps & { sessions: AppManagedActivitySessionDto[] }) {
+}: TabProps & { sessions: AppManagedOnsiteSessionDto[] }) {
   const create = useCreateImportPreview(activityId, session.sessionId);
   const execute = useExecuteImportPreview(activityId);
   const createKey = useIntentKey();
@@ -2299,7 +2299,7 @@ export default function OnsitePage() {
   const source = useSettings((state) => state.source);
   const activity = useOnsiteActivity(activityId);
   const sessionsQuery = useOnsiteSessions(activityId);
-  const sessions = sessionsQuery.data ?? EMPTY_SESSIONS;
+  const sessions = sessionsQuery.isError ? EMPTY_SESSIONS : sessionsQuery.data ?? EMPTY_SESSIONS;
   const [pickedSessionId, setPickedSessionId] = useState('');
   const [unknownSessions, setUnknownSessions] = useState<Record<string, boolean>>({});
   const [tab, setTab] = useState<TabKey>('qr');
