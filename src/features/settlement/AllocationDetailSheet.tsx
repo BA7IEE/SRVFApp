@@ -34,7 +34,8 @@ export function AllocationDetailSheet({
       title="冻结的时长认定明细"
       description={`第 ${revision} 版`}
       footer={
-        !denied &&
+        query.isSuccess &&
+        matches &&
         onEdit && (
           <Button variant="secondary" block onClick={onEdit}>
             调整认定

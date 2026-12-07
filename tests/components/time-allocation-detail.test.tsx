@@ -123,9 +123,12 @@ it('显示自动认定原因及无分类时段空态', async () => {
 });
 
 it('拒绝详情读取时隐藏明细、重试和编辑入口', async () => {
-  readAllocation.mockRejectedValue(new ApiError({ code: 30100, status: 403, message: '无权限' }));
+  const pending = Promise.withResolvers<ReturnType<typeof response>>();
+  readAllocation.mockReturnValue(pending.promise);
   mount();
   const sheet = open(1);
+  expect(sheet.queryByRole('button', { name: '调整认定' })).not.toBeInTheDocument();
+  await act(async () => pending.reject(new ApiError({ code: 30100, status: 403, message: '无权限' })));
   expect(await sheet.findByText('无权查看认定明细')).toBeInTheDocument();
   expect(sheet.queryByText('认定方式')).not.toBeInTheDocument();
   expect(sheet.queryByRole('button', { name: '调整认定' })).not.toBeInTheDocument();
@@ -147,6 +150,7 @@ it('临时失败重试仍读取原活动与原版本', async () => {
   mount();
   const sheet = open(1);
   expect(await sheet.findByText('认定明细加载失败')).toBeInTheDocument();
+  expect(sheet.queryByRole('button', { name: '调整认定' })).not.toBeInTheDocument();
   fireEvent.click(sheet.getByRole('button', { name: '重新加载' }));
   expect(await sheet.findByText('手工认定')).toBeInTheDocument();
   expect(readAllocation.mock.calls).toEqual([['one', 'rev-a'], ['one', 'rev-a']]);
@@ -188,5 +192,6 @@ it('不渲染与选择不一致的返回版本', async () => {
   mount();
   const sheet = open(1);
   expect(await sheet.findByText('返回记录与所选认定版本不一致。')).toBeInTheDocument();
+  expect(sheet.queryByRole('button', { name: '调整认定' })).not.toBeInTheDocument();
   expect(sheet.queryByText('按现场记录补计培训')).not.toBeInTheDocument();
 });
