@@ -5,6 +5,7 @@ import type {
   AppActivityTimeCorrectionCommitResultDto,
   AppActivityTimeCorrectionDetailDto,
   AppActivityTimeCorrectionJobDto,
+  AppActivityTimeCorrectionJobLinkDto,
   AppActivityTimeCorrectionListItemDto,
   AppActivityTimeCorrectionPrepareResultDto,
   AppActivityTimeCorrectionResubmitResultDto,
@@ -358,6 +359,21 @@ export function useTimeCorrection(
       ).then((response) => response.data as AppActivityTimeCorrectionDetailDto),
     enabled: !!activityId && !!requestId && enabled,
   });
+}
+
+/** 独立于申请列表和当前入账版本，按活动找回本人任务。 */
+export function useCorrectionJobs(activityId: string, requestId?: string, enabled = true) {
+  return useInfiniteList<AppActivityTimeCorrectionJobLinkDto>(
+    [...settlementKeys.all, 'correction-jobs', activityId, requestId ?? ''],
+    (page, signal) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityTimeCorrectionJobsControllerList(activityId, {
+          page,
+          ...(requestId ? { requestId } : {}),
+        }),
+      ).then((response) => response.data),
+    !!activityId && enabled,
+  );
 }
 
 /** 后台生效任务：没生效前每 2 秒轮询一次。 */

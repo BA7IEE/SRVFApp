@@ -1140,12 +1140,38 @@ function enqueueJob(
   }
   request.job = {
     jobId: ctx.id('cj'),
+    createdAt: ctx.now.toISOString(),
     stage: applied ? 'applied' : 'queued',
     applied,
     attempt: 1,
     retryAllowed: false,
   };
   return jobDto(request);
+}
+
+function listJobs(ctx: RouteContext, activity: MockActivity) {
+  assertSettlementReviewer(ctx, activity);
+  const requestId = qStr(ctx.query, 'requestId');
+  const rows = ctx.db.timeCorrections.flatMap((request) => {
+    if (
+      request.activityId !== activity.id ||
+      (requestId && request.requestId !== requestId) ||
+      !request.job ||
+      request.application?.preparedByUserId !== ctx.user?.id
+    )
+      return [];
+    return [
+      {
+        requestId: request.requestId,
+        jobId: request.job.jobId,
+        createdAt: request.job.createdAt ?? request.submittedAt,
+      },
+    ];
+  });
+  rows.sort(
+    (left, right) => right.createdAt.localeCompare(left.createdAt) || right.jobId.localeCompare(left.jobId),
+  );
+  return pageOf(rows, ctx.query);
 }
 
 /** 演示后端没有常驻 worker：每次轮询推进一档，核验档完成真正的生效。 */
@@ -1191,6 +1217,7 @@ function jobDetail(
   ) {
     throw fail.notFound('后台任务不存在');
   }
+  assertSettlementReviewer(ctx, activity);
   advanceJob(ctx, activity, state, request);
   return jobDto(request);
 }
@@ -1212,6 +1239,7 @@ function retryJob(
   ) {
     throw fail.notFound('后台任务不存在');
   }
+  assertSettlementReviewer(ctx, activity);
   if (request.job.stage !== 'failed' || !request.job.retryAllowed || !isUnapplied(request)) {
     throw fail.conflict('该后台任务当前不可重试', CODE.correctionApplyStatusInvalid);
   }
@@ -1324,6 +1352,7 @@ function withActivity(handler: (ctx: RouteContext, activity: MockActivity) => un
 }
 
 export const timeCorrectionRoutes: RouteDef[] = [
+  route('GET', '/api/app/v1/my/managed-activities/:activityId/time-correction-jobs', withActivity(listJobs)),
   route(
     'GET',
     base,
