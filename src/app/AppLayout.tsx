@@ -85,7 +85,7 @@ export function RequireAuth() {
 
   if (status === 'booting') return <BootScreen />;
   if (status === 'anonymous') {
-    if (location.pathname === '/attendance/scan' && location.hash.startsWith('#v2.')) return <ScanLoginRedirect from={`${location.pathname}${location.hash}`} />;
+    if (location.pathname === '/attendance/scan' && location.hash) return <ScanLoginRedirect from={`${location.pathname}${location.hash}`} />;
     return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
   }
   if (me && !me.canUseApp && location.pathname !== '/me/settings') return <AccessDenied />;

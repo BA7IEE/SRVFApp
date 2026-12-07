@@ -1,23 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '@/api/client';
+import { authBridge } from '@/api/auth-bridge';
 import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
+import { readGeneration } from '@/auth/generation';
 import { useSession, useSessionStatus } from '@/auth/session';
 import { asText } from '@/lib/nullable';
-import { clearWecomScanReturn, liveWecomReturn, openWecom, readWecomScanReturn, safeWecomPath, takeWecomReturn, wecomServerReturnPath } from './wecom-flow';
+import { clearWecomScanReturn, openWecom, rememberWecomScanReturn, resumeWecomScan, safeWecomPath, takeWecomReturn, wecomAuthorizeBody, wecomServerReturnPath } from './wecom-flow';
 import { Button, Card, Spinner, toast } from '@/ui';
 
 export default function WecomCallbackPage() {
   const navigate = useNavigate();
   const sessionMode = useSettings((state) => state.sessionMode);
+  const source = useSettings((state) => state.source);
   const loginWithWecom = useSession((state) => state.loginWithWecom);
   const authenticated = useSessionStatus() === 'authenticated';
   const started = useRef(false);
+  const mounted = useRef(false);
   const intentRef = useRef<'login' | 'bind' | 'bind-self'>('login');
   const returnRef = useRef('/');
   const [phase, setPhase] = useState<'working' | 'failed'>('working');
   const [reason, setReason] = useState<string | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     // 授权 code / state 是一次性的：StrictMode 下 effect 会跑两次，必须只消费一次。
@@ -25,14 +34,14 @@ export default function WecomCallbackPage() {
     started.current = true;
     const result = takeWecomReturn();
     if (!result) {
-      returnRef.current = readWecomScanReturn() ?? '/';
+      clearWecomScanReturn();
       queueMicrotask(() => {
         setReason('本次授权已取消、失效，或不是从当前浏览器发起。请重新发起授权。');
         setPhase('failed');
       });
       return;
     }
-    const { intent, code, state, returnTo } = result;
+    const { intent, code, state, returnTo, scanGeneration } = result;
     intentRef.current = intent;
     returnRef.current = safeWecomPath(returnTo);
 
@@ -49,9 +58,16 @@ export default function WecomCallbackPage() {
 
     if (intent === 'bind' && sessionMode === 'token') {
       // 登录时发现身份未绑定：这次授权要拿绑定票据，所以直接读登录接口的响应。
+      const version = authBridge.getIdentityVersion();
       void api.auth.AuthControllerLoginByWecom({ code, state }).then(
         ({ data }) => {
+          if (!mounted.current) return;
+          if (version !== authBridge.getIdentityVersion()) {
+            fail('登录状态已变化，请重新进入。');
+            return;
+          }
           if (data.bindingRequired) {
+            if (returnTo === '/attendance/scan') rememberWecomScanReturn(returnTo + (data.scanFragment ?? ''));
             navigate('/auth/bind', {
               replace: true,
               state: { mode: 'wecom', bindingTicket: asText(data.bindingTicket), returnPath: wecomServerReturnPath(returnTo) },
@@ -66,9 +82,15 @@ export default function WecomCallbackPage() {
       return;
     }
 
-    void loginWithWecom(code, state).then(
-      ({ returnPath, bindingRequired, bindingTicket }) => {
+    void loginWithWecom(code, state, scanGeneration).then(
+      ({ returnPath, bindingRequired, bindingTicket, scanFragment }) => {
+        if (!mounted.current) return;
+        if (returnTo === '/attendance/scan') rememberWecomScanReturn(returnTo + (scanFragment ?? ''));
         if (bindingRequired) {
+          if (sessionMode === 'h5') {
+            fail('该企业微信尚未绑定，请先用队员账号登录，再在「账号与安全」中绑定。');
+            return;
+          }
           // 登录时发现身份未绑定：这次授权已经换到绑定票据，直接带去绑定页。
           navigate('/auth/bind', {
             replace: true,
@@ -76,30 +98,33 @@ export default function WecomCallbackPage() {
           });
           return;
         }
-        const target = liveWecomReturn(returnTo || returnPath);
-        clearWecomScanReturn();
-        navigate(target, { replace: true });
+        navigate(resumeWecomScan(returnTo || returnPath), { replace: true });
       },
       (error: unknown) => fail(errorMessage(error)),
     );
   }, [navigate, loginWithWecom, sessionMode]);
 
-  const retry = () => {
+  const retry = async () => {
     const intent = intentRef.current;
-    const authorize =
-      intent === 'bind-self'
-        ? api.auth.AuthControllerAuthorizeWecomBindSelf({ returnPath: '/me/account' })
-        : api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: wecomServerReturnPath(returnRef.current) });
-    void authorize.then(
-      ({ data }) => {
-        try {
-          openWecom(data.authorizeUrl, intent, liveWecomReturn(returnRef.current));
-        } catch (error) {
-          setReason(errorMessage(error));
-        }
-      },
-      (error: unknown) => setReason(errorMessage(error)),
-    );
+    const version = authBridge.getIdentityVersion();
+    const body = wecomAuthorizeBody(returnRef.current);
+    try {
+      const scanGeneration = body.scanFragment && source === 'real' && sessionMode === 'h5'
+        ? await readGeneration()
+        : undefined;
+      const { data } = intent === 'bind-self'
+        ? await api.auth.AuthControllerAuthorizeWecomBindSelf({ returnPath: '/me/account' })
+        : await api.auth.AuthControllerAuthorizeWecomLogin(body);
+      if (!mounted.current) return;
+      if (version !== authBridge.getIdentityVersion()) {
+        setReason('登录状态已变化，请重新进入。');
+        return;
+      }
+      if (scanGeneration === undefined) openWecom(data.authorizeUrl, intent, body.returnPath);
+      else openWecom(data.authorizeUrl, intent, body.returnPath, scanGeneration);
+    } catch (error) {
+      setReason(errorMessage(error));
+    }
   };
 
   if (phase === 'working') {
@@ -119,7 +144,7 @@ export default function WecomCallbackPage() {
           {reason ?? '请重新发起一次授权。'}
         </p>
         <div className="mt-4 flex flex-col gap-2">
-          <Button block onClick={retry}>
+          <Button block onClick={() => void retry()}>
             重新发起授权
           </Button>
           <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { state: authenticated ? undefined : { from: wecomServerReturnPath(returnRef.current) } })} variant="secondary" block>

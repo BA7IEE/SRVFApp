@@ -7,7 +7,7 @@ import { getSettings, useSettings, type SessionMode } from '@/api/settings';
 import type { AppCapabilityResponseDto, AppMeResponseDto } from '@/api/generated/app/types';
 import type { LoginResponseDto } from '@/api/generated/auth/types';
 import { asText } from '@/lib/nullable';
-import { clearWecomAuthAttempt, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
+import { clearWecomAuthAttempt, clearWecomScanReturn, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
 import { onGenerationChanged, readGeneration, writeGeneration } from './generation';
 
 /**
@@ -50,7 +50,8 @@ interface SessionState {
   loginWithWecom: (
     code: string,
     state: string,
-  ) => Promise<{ returnPath: string; bindingRequired: boolean; bindingTicket: string | null }>;
+    scanGeneration?: string,
+  ) => Promise<{ returnPath: string; bindingRequired: boolean; bindingTicket: string | null; scanFragment?: string }>;
   /** 绑定成功后的会话：后端直接返回 Token 会话，前端接管并完成登录。 */
   adoptSession: (session: LoginResponseDto, expectedIdentityVersion?: number) => Promise<void>;
   /** 退出当前设备。返回服务端是否确认退出（网络失败时本地已退出）。 */
@@ -519,21 +520,25 @@ useSession.setState({
     return { bindingRequired: data.bindingRequired };
   },
 
-  loginWithWecom: async (code, state) => {
+  loginWithWecom: async (code, state, scanGeneration) => {
     authBridge.invalidateIdentity();
     let version = authBridge.getIdentityVersion();
     const { data } = await withLock(async () => {
       assertIdentityVersion(version);
       sessionKind = getSettings().sessionMode;
       if (sessionKind === 'h5') {
+        if (scanGeneration !== undefined) {
+          if (scanGeneration !== await readGeneration()) throw new IdentityChangedError();
+          assertIdentityVersion(version);
+        }
         const closing = markGeneration('closed');
         version = authBridge.getIdentityVersion();
         await closing;
         assertIdentityVersion(version);
         const response = await api.auth.AuthControllerLoginH5ByWecom({ code, state });
         assertIdentityVersion(version);
-        if (response.data.bindingRequired || !response.data.session)
-          throw new Error('该企业微信尚未绑定，请先用队员账号登录，再在「账号与安全」中绑定。');
+        if (response.data.bindingRequired) return response;
+        if (!response.data.session) throw new Error('企业微信会话未建立，请重试。');
         adoptAccess(response.data.session.accessToken, response.data.session.expiresIn);
         await markGeneration('active');
         assertIdentityVersion(version);
@@ -553,6 +558,7 @@ useSession.setState({
     if (!data.bindingRequired) await completeLogin();
     return {
       returnPath: data.returnPath || '/',
+      scanFragment: data.scanFragment,
       bindingRequired: data.bindingRequired,
       bindingTicket: 'bindingTicket' in data ? asText(data.bindingTicket) : null,
     };
@@ -634,6 +640,7 @@ useSession.setState({
   },
 
   reset: () => {
+    clearWecomAuthAttempt();
     localH5RefreshRejection = false;
     clearLocal();
     identityGeneration = undefined;
@@ -697,6 +704,7 @@ if (typeof BroadcastChannel !== 'undefined') {
         clearLocal();
         toAnonymous();
       } else if (message?.type === 'login' && useSession.getState().status !== 'authenticated') {
+        clearWecomScanReturn();
         if (localH5RefreshRejection) {
           // 另一标签已建立新的会话，可在共享锁下尝试读取新的凭证。
           localH5RefreshRejection = false;

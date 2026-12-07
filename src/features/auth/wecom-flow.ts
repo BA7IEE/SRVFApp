@@ -1,12 +1,14 @@
+import { authBridge } from '@/api/auth-bridge';
 import { getSettings } from '@/api/settings';
 
 type WecomIntent = 'login' | 'bind' | 'bind-self';
-type WecomReturn = { intent: WecomIntent; code: string; state: string; returnTo: string };
+type WecomReturn = { intent: WecomIntent; code: string; state: string; returnTo: string; scanGeneration?: string };
 
 const intentKey = 'srvf.app.wecom.intent';
 const autoLoginKey = 'srvf.app.wecom.skip-auto-login';
 const scanReturnKey = 'srvf.app.wecom.scan-return';
 let pending: WecomReturn | undefined;
+let scanReturn: { fragment: string; expiresAt: number; identityVersion?: number } | undefined;
 
 export function safeWecomPath(value: unknown): string {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\'))
@@ -20,46 +22,55 @@ export function safeWecomPath(value: unknown): string {
   }
 }
 
-/** 短码只保存在当前标签，绝不放入服务端 OAuth returnPath。 */
+/** The pre-auth QR is held only by this document, never by the router or storage. */
 export function rememberWecomScanReturn(value: string): void {
+  clearWecomScanReturn();
   const path = safeWecomPath(value);
-  const match = /^\/attendance\/scan#v2\.[A-Za-z0-9_-]{8,64}\.([0-9a-z]{1,10})\.[A-Za-z0-9_-]{22}$/.exec(path);
-  if (!match) { clearWecomScanReturn(); return; }
-  const expiry = Number.parseInt(match[1], 36) * 1000;
-  if (!Number.isSafeInteger(expiry) || expiry <= Date.now()) { clearWecomScanReturn(); return; }
-  try {
-    sessionStorage.setItem(scanReturnKey, JSON.stringify({ path, expiresAt: Math.min(expiry, Date.now() + 15 * 60_000) }));
-  } catch {
-    // 无存储能力时仍允许手动重新扫码。
-  }
+  const match = /^\/attendance\/scan(#v2\.[A-Za-z0-9_-]{8,64}\.([0-9a-z]{1,10})\.[A-Za-z0-9_-]{22})$/.exec(path);
+  if (!match) return;
+  const expiresAt = Math.min(Number.parseInt(match[2], 36) * 1000, Date.now() + 15 * 60_000);
+  if (expiresAt <= Date.now()) return;
+  const entry = { fragment: match[1], expiresAt };
+  scanReturn = entry;
+  setTimeout(() => { if (scanReturn === entry) scanReturn = undefined; }, expiresAt - Date.now());
 }
 
-export function readWecomScanReturn(): string | undefined {
-  try {
-    const value: unknown = JSON.parse(sessionStorage.getItem(scanReturnKey) ?? 'null');
-    if (!value || typeof value !== 'object') return undefined;
-    const item = value as { path?: unknown; expiresAt?: unknown };
-    if (typeof item.expiresAt !== 'number' || item.expiresAt <= Date.now() || typeof item.path !== 'string' ||
-        !/^\/attendance\/scan#v2\.[A-Za-z0-9_-]{8,64}\.[0-9a-z]{1,10}\.[A-Za-z0-9_-]{22}$/.test(item.path)) {
-      sessionStorage.removeItem(scanReturnKey);
-      return undefined;
-    }
-    return safeWecomPath(item.path);
-  } catch {
-    return undefined;
-  }
-}
-
-export function clearWecomScanReturn(): void {
+function purgeLegacyScanReturn(): void {
   try { sessionStorage.removeItem(scanReturnKey); } catch { /* storage unavailable */ }
 }
 
-/** 临用时重新核对短码有效期，不复用页面渲染时的结果。 */
-export function liveWecomReturn(value: unknown): string {
+export function clearWecomScanReturn(): void {
+  scanReturn = undefined;
+  purgeLegacyScanReturn();
+}
+
+export function wecomAuthorizeBody(value: string): { returnPath: string; scanFragment?: string } {
+  const returnPath = wecomServerReturnPath(value);
+  const entry = scanReturn;
+  return returnPath === '/attendance/scan' && entry && entry.identityVersion === undefined && entry.expiresAt > Date.now()
+    ? { returnPath, scanFragment: entry.fragment }
+    : { returnPath };
+}
+
+/** Arm the return for the identity that just completed login; never navigate with the fragment. */
+export function resumeWecomScan(value: string): string {
   const path = safeWecomPath(value);
-  return wecomServerReturnPath(path) === '/attendance/scan'
-    ? readWecomScanReturn() ?? '/attendance/scan'
-    : path;
+  if (wecomServerReturnPath(path) !== '/attendance/scan') {
+    clearWecomScanReturn();
+    return path;
+  }
+  if (scanReturn && scanReturn.identityVersion === undefined) {
+    scanReturn.identityVersion = authBridge.getIdentityVersion();
+  }
+  return '/attendance/scan';
+}
+
+export function takeWecomScanFragment(): string | undefined {
+  const entry = scanReturn;
+  clearWecomScanReturn();
+  return entry && entry.identityVersion === authBridge.getIdentityVersion() && entry.expiresAt > Date.now()
+    ? entry.fragment
+    : undefined;
 }
 
 /** 退出时丢弃尚未完成的扫码回跳和企微授权上下文。 */
@@ -95,7 +106,7 @@ export function setWecomAutoLoginAllowed(allowed: boolean): void {
   }
 }
 
-export function openWecom(authorizeUrl: string, intent: WecomIntent, returnTo = '/'): void {
+export function openWecom(authorizeUrl: string, intent: WecomIntent, returnTo = '/', scanGeneration?: string): void {
   const url = new URL(authorizeUrl);
   const state = url.searchParams.get('state');
   const mock = getSettings().source === 'mock';
@@ -107,15 +118,16 @@ export function openWecom(authorizeUrl: string, intent: WecomIntent, returnTo = 
     !validTarget || url.username || url.password || !state ||
     (mock ? state.length > 128 : !/^[a-f0-9]{64}$/.test(state))
   ) throw new Error('企业微信授权链接无效，请重试。');
-  rememberWecomScanReturn(returnTo);
   const safeReturn = safeWecomPath(returnTo);
-  const storedReturn = safeReturn.startsWith('/attendance/scan#v2.') ? '/attendance/scan' : safeReturn;
-  sessionStorage.setItem(intentKey, JSON.stringify({ intent, state, returnTo: storedReturn }));
+  const storedReturn = wecomServerReturnPath(safeReturn) === '/attendance/scan' ? '/attendance/scan' : safeReturn;
+  sessionStorage.setItem(intentKey, JSON.stringify({ intent, state, returnTo: storedReturn, scanGeneration }));
+  clearWecomScanReturn();
   location.assign(url.href);
 }
 
 // Capture before the router starts so one-time authorization values never enter its history state.
 export function captureWecomReturn(): void {
+  purgeLegacyScanReturn();
   const url = new URL(location.href);
   const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   const legacy = url.hash.startsWith('#/wecom-return?');
@@ -135,8 +147,9 @@ export function captureWecomReturn(): void {
   try {
     const raw = sessionStorage.getItem(intentKey);
     sessionStorage.removeItem(intentKey);
+    clearWecomScanReturn();
     if (!raw || codes.length !== 1 || states.length !== 1) return;
-    const intent = JSON.parse(raw) as { intent?: unknown; state?: unknown; returnTo?: unknown };
+    const intent = JSON.parse(raw) as { intent?: unknown; state?: unknown; returnTo?: unknown; scanGeneration?: unknown };
     const code = codes[0];
     const state = states[0];
     if (
@@ -144,7 +157,11 @@ export function captureWecomReturn(): void {
       !code || code.length > 512 || !state || intent.state !== state
     ) return;
     const safeReturn = safeWecomPath(intent.returnTo);
-    pending = { intent: intent.intent, code, state, returnTo: safeReturn === '/attendance/scan' ? readWecomScanReturn() ?? safeReturn : safeReturn };
+    pending = {
+      intent: intent.intent, code, state,
+      returnTo: wecomServerReturnPath(safeReturn) === '/attendance/scan' ? '/attendance/scan' : safeReturn,
+      scanGeneration: typeof intent.scanGeneration === 'string' ? intent.scanGeneration : undefined,
+    };
   } catch {
     // Missing browser state requires a new authorization attempt.
   }

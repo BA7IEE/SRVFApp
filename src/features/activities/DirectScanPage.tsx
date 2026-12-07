@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
 import { isApiError } from '@/api/errors';
+import { takeWecomScanFragment } from '@/features/auth/wecom-flow';
 import { useSession } from '@/auth/session';
 import { Button, Card, Spinner, TopBar } from '@/ui';
 import { clearDirectScan, setDirectScan, shortScanUrl } from './direct-scan';
@@ -29,8 +30,7 @@ export default function DirectScanPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [token] = useState(() => shortScanUrl(location.hash));
-  const [locationHashPresent] = useState(() => Boolean(location.hash));
+  const [initialHash] = useState(location.hash);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -43,50 +43,54 @@ export default function DirectScanPage() {
     const cancel = () => {
       active = false;
     };
-    if (!token || !userId) {
-      const message = !locationHashPresent
-        ? '未收到二维码，请扫描现场负责人展示的二维码。'
-        : !token
-          ? '二维码格式无效，请重新扫描现场二维码。'
-          : signInAgain;
-      queueMicrotask(() => {
-        if (active) setError(message);
-      });
-      return cancel;
-    }
-    const sameIdentity = () =>
-      authBridge.getIdentityVersion() === identityVersion && useSession.getState().me?.userId === userId;
-    void api.app.AppAttendanceQrReferenceControllerResolve({ qrToken: token }).then(
-      ({ data }) => {
-        if (!active) return;
-        if (!sameIdentity()) {
-          setError(identityChanged);
-          return;
-        }
-        if (
-          typeof data?.activityId !== 'string' ||
-          !/^[A-Za-z0-9_-]+$/.test(data.activityId) ||
-          typeof data.sessionId !== 'string' ||
-          !/^[A-Za-z0-9_-]+$/.test(data.sessionId) ||
-          !['check_in', 'check_out'].includes(data.actionCode)
-        ) {
-          setError(resolveUnavailable);
-          return;
-        }
-        // 刚扫到的码必须对应新读回的本人状态，不能使用先前页面的缓存。
-        queryClient.removeQueries({
-          queryKey: activityKeys.punchState(data.activityId, data.sessionId),
-          exact: true,
-        });
-        setDirectScan({ ...data, token, userId, identityVersion });
-        navigate(`/activities/${data.activityId}/scan`, { replace: true });
-      },
-      (failure: unknown) => {
-        if (active) setError(sameIdentity() ? resolveErrorMessage(failure) : identityChanged);
-      },
-    );
+    queueMicrotask(() => {
+      if (!active) return;
+      const resumedHash = takeWecomScanFragment();
+      const hash = initialHash || resumedHash;
+      const token = hash ? shortScanUrl(hash) : null;
+      if (!token || !userId) {
+        const message = !hash
+          ? '未收到二维码，请扫描现场负责人展示的二维码。'
+          : !token
+            ? '二维码格式无效，请重新扫描现场二维码。'
+            : signInAgain;
+        setError(message);
+        return;
+      }
+      const sameIdentity = () =>
+        authBridge.getIdentityVersion() === identityVersion && useSession.getState().me?.userId === userId;
+      void api.app.AppAttendanceQrReferenceControllerResolve({ qrToken: token }).then(
+        ({ data }) => {
+          if (!active) return;
+          if (!sameIdentity()) {
+            setError(identityChanged);
+            return;
+          }
+          if (
+            typeof data?.activityId !== 'string' ||
+            !/^[A-Za-z0-9_-]+$/.test(data.activityId) ||
+            typeof data.sessionId !== 'string' ||
+            !/^[A-Za-z0-9_-]+$/.test(data.sessionId) ||
+            !['check_in', 'check_out'].includes(data.actionCode)
+          ) {
+            setError(resolveUnavailable);
+            return;
+          }
+          // 刚扫到的码必须对应新读回的本人状态，不能使用先前页面的缓存。
+          queryClient.removeQueries({
+            queryKey: activityKeys.punchState(data.activityId, data.sessionId),
+            exact: true,
+          });
+          setDirectScan({ ...data, token, userId, identityVersion });
+          navigate(`/activities/${data.activityId}/scan`, { replace: true });
+        },
+        (failure: unknown) => {
+          if (active) setError(sameIdentity() ? resolveErrorMessage(failure) : identityChanged);
+        },
+      );
+    });
     return cancel;
-  }, [navigate, queryClient, token, locationHashPresent]);
+  }, [navigate, queryClient, initialHash]);
 
   return (
     <div>

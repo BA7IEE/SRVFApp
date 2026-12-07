@@ -7,7 +7,7 @@ import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { clearWecomScanReturn, liveWecomReturn, openWecom, safeWecomPath } from './wecom-flow';
+import { clearWecomScanReturn, resumeWecomScan, openWecom, safeWecomPath, wecomAuthorizeBody } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
 
 type BindMode = 'wecom' | 'wechat';
@@ -62,8 +62,8 @@ export default function BindPage() {
 
   const authorize = () => {
     void run(async () => {
-      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: '/auth/bind' });
-      openWecom(data.authorizeUrl, 'bind', liveWecomReturn(returnPath));
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin(wecomAuthorizeBody(returnPath === '/attendance/scan' ? returnPath : '/auth/bind'));
+      openWecom(data.authorizeUrl, 'bind', returnPath);
     });
   };
 
@@ -102,10 +102,9 @@ export default function BindPage() {
       // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
       try {
         await adoptSession(data, version);
-        const resumePath = liveWecomReturn(returnPath);
-        clearWecomScanReturn();
-        navigate(resumePath, { replace: true });
+        navigate(resumeWecomScan(returnPath), { replace: true });
       } catch {
+        clearWecomScanReturn();
         setDone(true);
       }
     });

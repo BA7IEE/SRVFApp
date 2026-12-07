@@ -111,6 +111,18 @@ it('logout all response for an older account cannot clear a newer account', asyn
   expect(authBridge.getAccess()).toBe('new-account-access');
   useSession.getState().reset();
 });
+it('does not exchange a scan OAuth callback after another tab changed the H5 account', async () => {
+  const { api, useSession } = await setup();
+  const { useSettings } = await import('@/api/settings');
+  const generation = await import('@/auth/generation');
+  useSettings.setState({ source: 'real', sessionMode: 'h5', baseUrl: '' });
+  vi.mocked(generation.readGeneration).mockResolvedValueOnce('active:other-tab');
+  const exchange = vi.spyOn(api.auth, 'AuthControllerLoginH5ByWecom');
+  await expect(useSession.getState().loginWithWecom('synthetic', 'synthetic', 'closed:scan-start'))
+    .rejects.toThrow('登录状态已变化');
+  expect(exchange).not.toHaveBeenCalled();
+  expect(generation.writeGeneration).not.toHaveBeenCalled();
+});
 it('new identity sharing an old in-flight refresh is not logged out', async () => {
   const { api, authBridge, useSession } = await setup();
   localStorage.setItem('srvf.auth.token', JSON.stringify({ refreshToken: 'old-refresh', refreshExpiresAt: '' }));
