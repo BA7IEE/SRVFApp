@@ -39,6 +39,7 @@ export default function BindPage() {
 
   const ticket = routeState?.bindingTicket ?? '';
   const returnPath = safeWecomPath(routeState?.returnPath);
+  const wechatUnavailable = mode === 'wechat' && source !== 'mock';
   const needsTicket = mode === 'wecom' && !ticket;
 
   useEffect(() => {
@@ -67,6 +68,7 @@ export default function BindPage() {
   };
 
   const sendCode = () => {
+    if (wechatUnavailable) return;
     void run(async () => {
       if (mode === 'wecom')
         await api.auth.AuthControllerSendWecomBindCode({ bindingTicket: ticket, phone: phone.trim() });
@@ -78,6 +80,7 @@ export default function BindPage() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (wechatUnavailable) return;
     void run(async () => {
       const version = authBridge.getIdentityVersion();
       const { data } =
@@ -149,7 +152,14 @@ export default function BindPage() {
               ariaLabel="绑定方式"
             />
 
-            {needsTicket ? (
+            {wechatUnavailable ? (
+              <Card>
+                <h2 className="text-md font-semibold text-ink">网页版暂不支持绑定普通微信</h2>
+                <p className="mt-1 text-sm text-ink-2">
+                  可返回登录页，使用密码或短信验证码登录；需要绑定企业微信时，请切换到「企业微信绑定」。
+                </p>
+              </Card>
+            ) : needsTicket ? (
               <Card>
                 <h2 className="text-md font-semibold text-ink">需要先完成企业微信授权</h2>
                 <p className="mt-1 text-sm text-ink-2">
@@ -172,11 +182,7 @@ export default function BindPage() {
                     <Field
                       label="微信授权码"
                       htmlFor="bind-wechat-code"
-                      hint={
-                        source === 'mock'
-                          ? '演示环境任意填写即可。'
-                          : '由微信端授权后回传的一次性 code；H5 端无法自行发起微信授权。'
-                      }
+                      hint="演示环境任意填写即可。"
                     >
                       <Input
                         id="bind-wechat-code"
