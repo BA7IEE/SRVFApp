@@ -1096,3 +1096,37 @@ describe('页面走通整条流程', () => {
   });
 });
 
+it.each([false, true])('追加更正任务分页保留已加载行，暂时失败=%s', async (fails) => {
+  resetDb();
+  await login('chenlan');
+  let failNextPage = fails;
+  const list = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerList')
+    .mockImplementation(async (_activityId, query) => {
+      const page = query?.page ?? 1;
+      if (page === 2 && failNextPage) {
+        failNextPage = false;
+        throw new ApiError({ status: 503, code: 50300, message: '第二页暂时不可用' });
+      }
+      return { code: 0, message: 'ok', data: { items: [
+        { requestId: 'review-' + page, jobId: 'job-' + page, createdAt: '2026-12-07T00:00:00Z' },
+      ], page, pageSize: 1, total: 2 } } as unknown as Awaited<ReturnType<typeof api.app.AppManagedActivityTimeCorrectionJobsControllerList>>;
+    });
+  try {
+    renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+    const first = await screen.findByRole('button', { name: /更正申请 · review-1/ });
+    fireEvent.click(screen.getAllByRole('button', { name: '加载更多' })[0]!);
+    if (fails) {
+      const error = await screen.findByText('更多更正任务加载失败');
+      expect(first).toBeInTheDocument();
+      const retry = error.closest('[role=alert]')?.querySelector('button');
+      expect(retry).toBeTruthy();
+      fireEvent.click(retry!);
+    }
+    await screen.findByRole('button', { name: /更正申请 · review-2/ });
+    expect(list.mock.calls.map(([, query]) => query?.page)).toEqual(fails ? [1, 2, 2] : [1, 2]);
+    expect(list).toHaveBeenCalledWith('act-06', { page: 2 });
+    expect(first).toBeInTheDocument();
+  } finally {
+    list.mockRestore();
+  }
+});

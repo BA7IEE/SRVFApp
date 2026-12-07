@@ -551,7 +551,7 @@ export default function TimeCorrectionsPage() {
         <Section title="我提交的后台更正任务">
           {jobs.isPending ? (
             <SkeletonList rows={1} />
-          ) : jobs.isError ? (
+          ) : jobs.isError && !jobs.isFetchNextPageError ? (
             <ErrorState title="后台更正任务加载失败" error={jobs.error} onRetry={() => void jobs.refetch()} />
           ) : jobLinks.length === 0 ? (
             <Card>
@@ -569,11 +569,15 @@ export default function TimeCorrectionsPage() {
                   />
                 ))}
               </List>
-              <LoadMore
-                loading={jobs.isFetchingNextPage}
-                hasMore={jobs.hasNextPage}
-                onClick={() => void jobs.fetchNextPage()}
-              />
+              {jobs.isFetchNextPageError ? (
+                <ErrorState title="更多更正任务加载失败" error={jobs.error} onRetry={() => void jobs.fetchNextPage()} />
+              ) : (
+                <LoadMore
+                  loading={jobs.isFetchingNextPage}
+                  hasMore={jobs.hasNextPage}
+                  onClick={() => void jobs.fetchNextPage()}
+                />
+              )}
             </>
           )}
         </Section>
