@@ -11,8 +11,8 @@ vi.mock('@/features/manage/setup-api', () => ({
   useInvalidateSetup: () => vi.fn(),
 }));
 
-const startAt = '2026-12-10T01:00:00.000Z';
-const endAt = '2026-12-10T04:00:00.000Z';
+const startAt = '2026-12-10T01:00:23.456Z';
+const endAt = '2026-12-10T04:00:45.678Z';
 const session = {
   sessionId: 'session-001',
   statusCode: 'scheduled',
@@ -20,7 +20,8 @@ const session = {
   name: '原场次',
   startAt,
   endAt,
-  locationText: '合成地点',
+  locationText: '  合成地点  ',
+  meetingPoint: '  原集合点  ',
   locationRequired: false,
   checkInOpenAt: startAt,
   checkInCloseAt: startAt,
@@ -35,6 +36,10 @@ const position = {
   code: 'P1',
   name: '原岗位',
   attendanceRoleCode: 'member',
+  startAt,
+  endAt,
+  description: '  原岗位说明  ',
+  equipmentNotes: '  原装备说明  ',
   sortOrder: 0,
 };
 const detail = {
@@ -101,6 +106,40 @@ describe('已发布活动结构变更', () => {
     });
     finish(true);
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  });
+
+  it('只提交有意修改的地点和岗位文本，重新打开保存也不引入其他字段', async () => {
+    const submit = vi.fn(async (_proposal: ChangeProposal) => true);
+    show(submit);
+
+    click('编辑场次');
+    fill('地点', '合成地点');
+    fill('集合点', '');
+    click('保存到变更申请');
+    click('编辑场次');
+    click('保存到变更申请');
+
+    click('编辑岗位');
+    fill('岗位说明', '  新岗位说明  ');
+    click('保存到变更申请');
+    click('编辑岗位');
+    click('保存到变更申请');
+
+    fireEvent.click(screen.getByRole('checkbox'));
+    click('提交审核');
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      activityPatch: {},
+      sessions: {
+        create: [],
+        update: [{ sessionId: session.sessionId, locationText: '合成地点', meetingPoint: null }],
+        cancel: [],
+      },
+      positions: {
+        create: [],
+        update: [{ sessionId: session.sessionId, positionId: position.positionId, description: '新岗位说明' }],
+        cancel: [],
+      },
+    });
   });
 
   it('把新岗位挂在新场次的本次申请引用上，取消旧场次不重复提交岗位取消', async () => {

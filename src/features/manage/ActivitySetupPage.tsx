@@ -316,6 +316,21 @@ function sessionFormOf(session: ChangeReviewSessionCreateDto): SessionFormState 
   };
 }
 
+function stageEditedFields<T extends object>(
+  original: T | null,
+  normalized: T,
+  before: Partial<Record<keyof T, unknown>>,
+  after: Partial<Record<keyof T, unknown>>,
+): T {
+  if (!original) return normalized;
+  const staged = { ...normalized };
+  // Compare editor inputs, but carry forward the exact stored values for untouched fields.
+  for (const key of Object.keys(staged) as (keyof T)[]) {
+    if (before[key] === after[key]) staged[key] = original[key];
+  }
+  return staged;
+}
+
 function validateSessionForm(
   form: SessionFormState,
   activity: AppManagedActivityProjectionDto,
@@ -392,9 +407,10 @@ export function SessionSheet({
 }) {
   const id = useId();
   const invalidate = useInvalidateSetup();
-  const [form, setForm] = useState<SessionFormState>(() =>
+  const [initialForm] = useState(() =>
     session ? sessionFormOf(session) : defaultSessionForm(activity),
   );
+  const [form, setForm] = useState(initialForm);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof SessionFormState>(key: K, value: SessionFormState[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -444,7 +460,14 @@ export function SessionSheet({
     setError(message);
     if (message) return;
     if (onStage) {
-      onStage({ ...base, code: form.code.trim() });
+      onStage(
+        stageEditedFields<ChangeReviewSessionCreateDto>(
+          session,
+          { ...base, code: form.code.trim() },
+          { ...initialForm, radiusMeters: initialForm.locationRequired ? initialForm.radiusMeters : null },
+          { ...form, radiusMeters: form.locationRequired ? form.radiusMeters : null },
+        ),
+      );
       onClose();
     } else {
       mutation.mutate();
@@ -721,7 +744,8 @@ export function PositionSheet({
   const id = useId();
   const invalidate = useInvalidateSetup();
   const leaders = useLeaderOptions(activityId);
-  const [form, setForm] = useState<PositionFormState>(() => positionFormOf(position, session));
+  const [initialForm] = useState(() => positionFormOf(position, session));
+  const [form, setForm] = useState(initialForm);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof PositionFormState>(key: K, value: PositionFormState[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -791,7 +815,22 @@ export function PositionSheet({
     setError(message);
     if (message) return;
     if (onStage) {
-      onStage({ ...sessionLevel, code: form.code.trim() });
+      onStage(
+        stageEditedFields<PositionInput>(
+          position && 'positionId' in position ? position : null,
+          { ...sessionLevel, code: form.code.trim() },
+          {
+            ...initialForm,
+            locationRequired: initialForm.locationMode,
+            radiusMeters: initialForm.locationMode === 'required' ? initialForm.radiusMeters : null,
+          },
+          {
+            ...form,
+            locationRequired: form.locationMode,
+            radiusMeters: form.locationMode === 'required' ? form.radiusMeters : null,
+          },
+        ),
+      );
       onClose();
     } else {
       mutation.mutate();
