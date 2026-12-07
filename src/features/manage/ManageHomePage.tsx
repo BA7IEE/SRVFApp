@@ -23,6 +23,7 @@ import {
   Tag,
 } from '@/ui';
 import { PhaseBadge } from '@/features/activities/components/ActivityCard';
+import { OutcomeReportSearch } from '@/features/outcomes/OutcomeReportSearch';
 import {
   managedActivityQuery,
   useArchivedManagedActivities,
@@ -195,6 +196,8 @@ export default function ManageHomePage() {
           </Chip>
         ))}
       </div>
+
+      <OutcomeReportSearch key={tab === 'archived' ? 'archived' : 'active'} activities={items} />
 
       {source.isPending ? (
         <div className="space-y-4 px-4">

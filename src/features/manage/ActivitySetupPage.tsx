@@ -1,5 +1,6 @@
 import { useId, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
+import { MetricSelectionSection } from '@/features/outcomes/MetricSelectionSection';
 import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import type {
@@ -3624,7 +3625,10 @@ export default function ActivitySetupPage() {
             {tab === 'form' && <FormTab activityId={activityId} canEdit={canEdit} />}
             {tab === 'rules' && <RulesTab activityId={activityId} canEdit={canEdit} />}
             {tab === 'policy' && (
-              <PolicyTab activityId={activityId} activity={activity} canEdit={canEditPolicy} />
+              <>
+                {detail.data && <MetricSelectionSection activityId={activityId} detail={detail.data} />}
+                <PolicyTab activityId={activityId} activity={activity} canEdit={canEditPolicy} />
+              </>
             )}
           </div>
         </div>
