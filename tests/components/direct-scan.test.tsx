@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { ApiError } from '@/api/errors';
 import DirectScanPage from '@/features/activities/DirectScanPage';
 import { clearDirectScan, consumeDirectScan, peekDirectScan } from '@/features/activities/direct-scan';
+import { clearWecomScanReturn, rememberWecomScanReturn, resumeWecomScan } from '@/features/auth/wecom-flow';
 
 const state = vi.hoisted(() => ({
   resolve: vi.fn(),
@@ -38,6 +40,7 @@ function page(hash = reference) {
 }
 beforeEach(() => {
   clearDirectScan();
+  clearWecomScanReturn();
   state.resolve.mockReset();
   state.userId = 'member-a';
   state.version = 1;
@@ -45,6 +48,23 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('微信扫码落地', () => {
+  it('登录回到无片段路由时只解析一次，刷新不重放', async () => {
+    const expiry = Math.floor((Date.now() + 60_000) / 1000).toString(36);
+    const fragment = '#v2.cmx1234567890123456789012.' + expiry + '.' + 'A'.repeat(22);
+    rememberWecomScanReturn('/attendance/scan' + fragment);
+    resumeWecomScan('/attendance/scan');
+    state.resolve.mockResolvedValue({
+      data: { activityId: 'activity-1', sessionId: 'session-2', actionCode: 'check_in' },
+    });
+    const view = render(<StrictMode>{page('')}</StrictMode>);
+    expect(await screen.findByText('到达 /activities/activity-1/scan')).toBeInTheDocument();
+    expect(state.resolve).toHaveBeenCalledOnce();
+    expect(state.resolve.mock.calls[0][0].qrToken).toContain(fragment);
+    view.unmount();
+    render(page(''));
+    expect(await screen.findByRole('alert')).toHaveTextContent('未收到二维码');
+    expect(state.resolve).toHaveBeenCalledOnce();
+  });
   it('只读解析后进入指定场次，凭证不写进路由', async () => {
     state.resolve.mockResolvedValue({
       data: { activityId: 'activity-1', sessionId: 'session-2', actionCode: 'check_in' },

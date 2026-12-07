@@ -3,7 +3,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createHashRouter, Link, RouterProvider } from 'react-router-dom';
 import ActivityDetailPage from '@/features/activities/ActivityDetailPage';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
+import MyRegistrationDetailPage from '@/features/activities/MyRegistrationDetailPage';
+import { MyActivityItem } from '@/features/activities/components/MyActivityItem';
 import { ApiError } from '@/api/errors';
+import type { AppActivityPunchStateDto, AppMyRegistrationDetailDto } from '@/api/generated/app/types';
 import type * as Hooks from '@/lib/hooks';
 
 const state = vi.hoisted(() => {
@@ -39,7 +42,14 @@ const state = vi.hoisted(() => {
     serverTime: '2026-12-06T08:30:00Z',
     checkOutAllowedAt: '2026-12-06T08:31:00Z',
   };
-  return { activity, probe, noIdentity: false, mutate: vi.fn() };
+  return {
+    activity, probe, noIdentity: false, mutate: vi.fn(), probeUpdatedAt: 0,
+    overrideProbe: null as Partial<AppActivityPunchStateDto> | null,
+    registration: null as Partial<AppMyRegistrationDetailDto> | null,
+    activityMissing: false,
+    listStatus: 'published',
+    secondProbe: null as Partial<AppActivityPunchStateDto> | null,
+  };
 });
 const noIdentityError = new ApiError({ code: 22076, status: 404, message: '没有参与身份' });
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
@@ -48,7 +58,11 @@ vi.mock('@/api/settings', () => ({
 }));
 vi.mock('@/features/activities/api', () => ({
   activityKeys: { punchState: () => [] },
-  useActivityDetail: () => ({ isPending: false, isError: false, data: state.activity }),
+  useActivityDetail: () => state.activityMissing
+    ? { isPending: false, isError: true, error: noIdentityError }
+    : { isPending: false, isError: false, data: state.activity },
+  useMyRegistration: () => ({ isPending: false, data: state.registration }),
+  useCancelMyRegistration: () => ({ mutate: vi.fn() }),
   useTerminatedCheckout: () => ({ isSuccess: false, isFetching: false, isError: false }),
   useMyActivity: () => ({ data: { myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1' } }),
   useActivityPositions: () => ({ data: [] }),
@@ -56,10 +70,10 @@ vi.mock('@/features/activities/api', () => ({
   useActivityFeedback: () => ({ data: null }),
   useAcceptInvitation: () => ({ mutate: vi.fn() }),
   useDeclineInvitation: () => ({ mutate: vi.fn() }),
-  usePunchState: () =>
+  usePunchState: (_activityId: string, sessionId: string) =>
     state.noIdentity
       ? { isPending: false, error: noIdentityError, data: undefined }
-      : { isPending: false, error: null, data: state.probe },
+      : { isPending: false, error: null, data: (sessionId === 'session-2' && state.secondProbe) || state.overrideProbe || state.probe, dataUpdatedAt: state.probeUpdatedAt },
   usePunch: () => ({ checkIn: { mutate: state.mutate }, checkOut: { mutate: state.mutate } }),
 }));
 vi.mock('@/lib/hooks', async (original) => ({
@@ -73,6 +87,13 @@ afterEach(() => {
   router?.dispose();
   router = undefined;
   state.noIdentity = false;
+  state.overrideProbe = null;
+  state.registration = null;
+  state.activityMissing = false;
+  state.listStatus = 'published';
+  state.secondProbe = null;
+  state.activity.sessions.splice(1);
+  state.probeUpdatedAt = 0;
   state.mutate.mockReset();
 });
 
@@ -83,9 +104,111 @@ function mount(start: string) {
     { path: '/activities', element: <><h1>活动列表</h1><Link to="/activities/test" state={{ activityListReturnTo: '/activities?tab=mine&q=test' }}>筛选结果</Link></> },
     { path: '/activities/:activityId', element: <ActivityDetailPage /> },
     { path: '/activities/:activityId/scan', element: <ScanPunchPage /> },
+    { path: '/my/registrations/:registrationId', element: <MyRegistrationDetailPage /> },
+    { path: '/my/activities', element: <MyActivityItem item={{
+      activityId: 'test', title: '已排班活动', statusCode: state.listStatus,
+      startAt: state.activity.startAt, endAt: state.activity.endAt, location: '测试地点',
+      myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1',
+      activityTypeCode: 'training', coverImageUrl: null, myRegisteredAt: state.activity.startAt,
+    }} /> },
   ]);
   render(<RouterProvider router={router} />);
 }
+
+describe('本人场次结果与考勤入口', () => {
+  it('已下架的活动仍显示本人真实多场结果和已分配岗位', async () => {
+    state.activityMissing = true;
+    state.registration = {
+      activityId: 'test', activityTitle: '已下架活动', statusCode: 'pass', registeredAt: state.activity.startAt,
+      sessionResults: [
+        { sessionId: 'a', sessionName: '早场', statusCode: 'allocated', positionName: '引导岗' },
+        { sessionId: 'b', sessionName: '午场', statusCode: 'waitlisted', positionName: null },
+        { sessionId: 'c', sessionName: '晚场', statusCode: 'unallocated', positionName: null },
+        { sessionId: 'd', sessionName: '加场', statusCode: 'allocated', positionName: null },
+      ],
+    };
+    mount('/my/registrations/registration-1');
+    await screen.findByRole('heading', { name: '已下架活动' });
+    expect(screen.getAllByText('已录取')).toHaveLength(2);
+    for (const label of ['早场', '午场', '晚场', '加场', '岗位：引导岗', '候补', '未录取']) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+    expect(screen.getAllByText(/^岗位：/)).toHaveLength(1);
+    expect(screen.getByRole('link', { name: '查看参与与工时记录' })).toHaveAttribute('href', '#/ledger');
+    expect(screen.queryByRole('link', { name: '查看活动' })).not.toBeInTheDocument();
+    expect(screen.queryByText('扫码签到')).not.toBeInTheDocument();
+  });
+
+  it('仅活动报名头通过不推断场次结果', async () => {
+    state.registration = { activityId: 'test', activityTitle: '测试活动', statusCode: 'pass', sessionResults: [] };
+    mount('/my/registrations/registration-1');
+    await screen.findByRole('heading', { name: '报名详情' });
+    expect(screen.queryByText('场次录取结果')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '查看场次与考勤' })).not.toBeInTheDocument();
+  });
+
+  it('活动列表使用中性考勤入口', async () => {
+    mount('/my/activities');
+    expect(await screen.findByRole('link', { name: '查看场次与考勤' })).toHaveAttribute('href', '#/activities/test/scan');
+    expect(screen.queryByText('扫码签到')).not.toBeInTheDocument();
+  });
+
+  it('已完成活动的列表入口直接查看工时，保留评价', async () => {
+    state.listStatus = 'completed';
+    mount('/my/activities');
+    expect(await screen.findByRole('link', { name: '查看参与与工时记录' })).toHaveAttribute('href', '#/ledger');
+    expect(screen.getByRole('link', { name: '评价活动' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '查看场次与考勤' })).not.toBeInTheDocument();
+  });
+
+  it('切换场次时独立展示已结束记录和仍可签到的动作', async () => {
+    state.activity.sessions.push({ ...state.activity.sessions[0], id: 'session-2', name: '下一场' });
+    state.probeUpdatedAt = Date.now();
+    const availability = {
+      action: 'check_in', opensAt: '2026-12-06T08:00:00Z', closesAt: '2026-12-06T09:00:00Z',
+      reason: null,
+    } as const;
+    state.overrideProbe = {
+      ...state.probe, isPresent: false, attendanceStatus: 'checked_out', nextAllowedAction: 'check_in',
+      actionAvailability: { ...availability, status: 'closed' },
+    };
+    state.secondProbe = {
+      ...state.overrideProbe, attendanceStatus: 'not_checked_in',
+      actionAvailability: { ...availability, status: 'open' },
+    };
+    mount('/activities/test/scan');
+    expect(await screen.findByRole('link', { name: '查看参与与工时记录' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /下一场/ }));
+    expect(await screen.findByRole('button', { name: '扫码签到' })).toBeEnabled();
+    expect(screen.queryByRole('link', { name: '查看参与与工时记录' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['not_checked_in', 'open', 'check_in', '扫码签到'],
+    ['present', 'open', 'check_out', '扫码签退'],
+    ['checked_out', 'open', 'check_in', '扫码签到'],
+    ['checked_out', 'closed', 'check_in', null],
+  ] as const)('考勤 %s/%s 按服务端窗口显示动作', async (attendanceStatus, status, action, label) => {
+    state.overrideProbe = {
+      ...state.probe,
+      isPresent: attendanceStatus === 'present',
+      attendanceStatus,
+      nextAllowedAction: action,
+      actionAvailability: {
+        action, status,
+        opensAt: '2026-12-06T08:00:00Z', closesAt: '2026-12-06T09:00:00Z',
+      } as AppActivityPunchStateDto['actionAvailability'],
+    };
+    state.probeUpdatedAt = Date.now();
+    mount('/activities/test/scan');
+    if (label) {
+      expect(await screen.findByRole('button', { name: label })).toBeEnabled();
+    } else {
+      expect(await screen.findByRole('link', { name: '查看参与与工时记录' })).toHaveAttribute('href', '#/ledger');
+      expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+    }
+  });
+});
 
 describe('考勤页面返回', () => {
   it('从首页经活动详情进入考勤后，两次返回活动列表，不重复打卡', async () => {

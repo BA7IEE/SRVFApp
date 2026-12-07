@@ -11,6 +11,7 @@ import type {
 import { isApiError } from '@/api/errors';
 import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
+import { matchesTokenScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { useSettings } from '@/api/settings';
 import { bj, fmtDateTime, fmtRange, fmtTime } from '@/lib/format';
 import { useGeolocation, useNow, type GeoPosition } from '@/lib/hooks';
@@ -19,6 +20,7 @@ import { cn } from '@/lib/cn';
 import { toast } from '@/ui/Toast';
 import {
   Button,
+  ButtonLink,
   Card,
   EmptyState,
   ErrorState,
@@ -197,6 +199,7 @@ function PunchPanel({
     key: string;
     action: 'check_in' | 'check_out';
     identityVersion: number;
+    tokenGeneration?: string;
   } | null>(null);
   const attempted = useRef<string | null>(null);
   const activeScanner = useRef<{ identityVersion: number } | null>(null);
@@ -240,6 +243,11 @@ function PunchPanel({
   const availability = punchAvailability(state, typeof stateUpdatedAt === 'number' ? now - stateUpdatedAt : NaN);
   const terminatedBlocked = terminated && (!state.isPresent || state.nextAllowedAction !== 'check_out' || (availability.kind === 'legacy' && (!Number.isFinite(readyAt) || !Number.isFinite(closeAt) || now < readyAt || now > closeAt)));
   const windowBlocked = availability.kind !== 'open' && availability.kind !== 'legacy';
+  const attendanceEnded = !state.isPresent && (
+    availability.kind === 'closed' ||
+    (availability.kind === 'unavailable' &&
+      (state.attendanceStatus === 'checked_out' || state.attendanceStatus === 'early_departed'))
+  );
   const awaitingState = !!receipt && ((receipt.eventTypeCode === 'check_in' && !state.isPresent) || (receipt.eventTypeCode === 'check_out' && state.isPresent));
   const refreshBoundary = availability.kind === 'open' || (availability.kind === 'closed' && availability.value.status === 'open') ? availability.value.closesAt : availability.kind === 'not_started' ? availability.value.opensAt : null;
   const stateConflict = punchStateConflicts(state) || availability.kind === 'invalid';
@@ -290,7 +298,10 @@ function PunchPanel({
       queueMicrotask(() => { if (mounted.current) setFailure({ message: '考勤状态已变化', next: '请核对当前状态后重新扫码。' }); });
       return;
     }
-    queueMicrotask(() => { if (mounted.current) setIntent({ token: directScan.token, key: createOperationKey(), action, identityVersion: directScan.identityVersion }); });
+    queueMicrotask(() => { if (mounted.current) setIntent({
+      token: directScan.token, key: createOperationKey(), action,
+      identityVersion: directScan.identityVersion, tokenGeneration: directScan.tokenGeneration,
+    }); });
   }, [directScan, session.id, action, mutation.isPending, stateConflict, resultUnknown, terminatedBlocked, windowBlocked, awaitingState]);
 
   const onScan = (text: string, attempt: { identityVersion: number } | null) => {
@@ -344,7 +355,9 @@ function PunchPanel({
       attempted.current === intent.key
     )
       return;
-    if (intent.identityVersion !== authBridge.getIdentityVersion()) {
+    const sameIdentity = () => intent.identityVersion === authBridge.getIdentityVersion()
+      && matchesTokenScanGeneration(intent.tokenGeneration);
+    if (!sameIdentity()) {
       attempted.current = intent.key;
       queueMicrotask(() => {
         if (mounted.current) { setIntent(null); setFailure({ message: '登录状态已变化', next: '请重新扫码。' }); }
@@ -364,14 +377,27 @@ function PunchPanel({
       });
       return;
     }
-    void mutation.mutateAsync(body).then(
+    void mutation.mutateAsync(intent.tokenGeneration === undefined ? body : { ...body, checkIdentity: sameIdentity }).then(
       (data) => {
         clearPending(pendingId, intent.key);
         if (!mounted.current) return;
+        if (!sameIdentity()) {
+          setIntent(null);
+          setFailure({ message: '登录状态已变化', next: '请重新扫码。' });
+          return;
+        }
         setReceipt(data);
         setIntent(null);
       },
       (error: unknown) => {
+        if (error instanceof ScanIdentityChangedError) {
+          clearPending(pendingId, intent.key);
+          if (mounted.current) {
+            setIntent(null);
+            setFailure({ message: '登录状态已变化', next: '请重新扫码。' });
+          }
+          return;
+        }
         const info = describePunchError(error);
         const endpoint = `/api/app/v1/activities/${activityId}/sessions/${session.id}/punches/${intent.action === 'check_in' ? 'check-in' : 'check-out'}`;
         if (isCorrectedEvent(error, endpoint)) {
@@ -380,7 +406,7 @@ function PunchPanel({
             setFailure({ message: '这条考勤记录已被调整', next: '正在核对当前考勤状态。' });
           }
           void api.app.AppActivityPunchesControllerState(activityId, session.id).then(({ data }) => {
-            if (intent.identityVersion !== authBridge.getIdentityVersion() || !isVerifiedState(data)) throw new Error('状态无法确认');
+            if (!sameIdentity() || !isVerifiedState(data)) throw new Error('状态无法确认');
             queryClient.setQueryData(activityKeys.punchState(activityId, session.id), data);
             clearPending(pendingId, intent.key);
             if (!mounted.current) return;
@@ -459,7 +485,7 @@ function PunchPanel({
                 ? '本次考勤已完成。'
                 : state.attendanceStatus === 'early_departed'
                   ? '已记录提前离场。'
-                  : '如需签到，请扫描负责人展示的签到二维码。'
+                  : attendanceEnded ? '本场次签到已结束。' : '如需签到，请扫描负责人展示的签到二维码。'
           }
         />
         {(punchStatusLabel(state) === '已签退' || punchStatusLabel(state) === '提前离场') && (availablePunchTime(state.lastCheckInAt) || availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt)) && (
@@ -515,7 +541,13 @@ function PunchPanel({
         </div>
       )}
 
-      <Card className="space-y-5">
+      {attendanceEnded && (
+        <>
+          {resultUnknown && <p role="status" className="text-sm text-ink-2">结果尚未确认或浏览器无法安全保存状态，请先刷新状态核对，或联系现场负责人。</p>}
+          <ButtonLink to="/ledger" variant="secondary" block>查看参与与工时记录</ButtonLink>
+        </>
+      )}
+      {!attendanceEnded && <Card className="space-y-5">
         <div>
           <StepTitle index={1}>定位</StepTitle>
           <p className="mt-1.5 pl-7 text-sm text-ink-2">
@@ -590,7 +622,7 @@ function PunchPanel({
             </Button>
           )}
         </div>
-      </Card>
+      </Card>}
 
       <QrScanner
         open={scannerAttempt !== null}

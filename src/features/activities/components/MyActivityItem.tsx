@@ -9,8 +9,8 @@ import { PhaseBadge } from './ActivityCard';
 /** 「我的活动」的一行：活动信息可点进详情，下方是与本人相关的操作。 */
 export function MyActivityItem({ item }: { item: AppMyActivityListItemDto }) {
   const passed = item.myRegistrationStatusCode === 'pass';
-  const canScan = passed && item.statusCode === 'published';
-  const canFeedback = passed && item.statusCode === 'completed';
+  const canViewAttendance = passed && item.statusCode === 'published';
+  const completed = passed && item.statusCode === 'completed';
   return (
     <Card>
       <Link to={`/activities/${item.activityId}`} className="block rounded-[8px]">
@@ -34,17 +34,22 @@ export function MyActivityItem({ item }: { item: AppMyActivityListItemDto }) {
           </div>
         </div>
       </Link>
-      {(canScan || canFeedback) && (
+      {(canViewAttendance || completed) && (
         <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
-          {canScan && (
+          {canViewAttendance && (
             <ButtonLink to={`/activities/${item.activityId}/scan`} variant="primary" size="sm" block>
-              扫码签到
+              查看场次与考勤
             </ButtonLink>
           )}
-          {canFeedback && (
-            <ButtonLink to={`/activities/${item.activityId}/feedback`} variant="secondary" size="sm" block>
-              评价活动
-            </ButtonLink>
+          {completed && (
+            <>
+              <ButtonLink to="/ledger" variant="primary" size="sm" block>
+                查看参与与工时记录
+              </ButtonLink>
+              <ButtonLink to={`/activities/${item.activityId}/feedback`} variant="secondary" size="sm" block>
+                评价活动
+              </ButtonLink>
+            </>
           )}
         </div>
       )}

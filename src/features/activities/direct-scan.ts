@@ -1,5 +1,5 @@
 /** 临时扫码凭证仅留在当前 JS 会话，不写 URL、路由状态或持久存储。 */
-export type DirectScan = { activityId: string; sessionId: string; actionCode: 'check_in' | 'check_out'; token: string; userId: string; identityVersion: number };
+export type DirectScan = { activityId: string; sessionId: string; actionCode: 'check_in' | 'check_out'; token: string; userId: string; identityVersion: number; tokenGeneration?: string };
 let pending: DirectScan | undefined;
 
 export function setDirectScan(value: DirectScan): void {

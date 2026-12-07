@@ -11,7 +11,7 @@ import type {
   DeclineAppMyActivityInvitationDto,
   UpsertActivityFeedbackDto,
 } from '@/api/generated/app/types';
-import { withSignal } from '@/api/transport';
+import { withRequestIdentity, withSignal } from '@/api/transport';
 import { useAppMutation } from '@/lib/query';
 
 /**
@@ -297,20 +297,22 @@ export function usePunchState(activityId: string, sessionId: string, enabled = t
 }
 
 /** 本人签到 / 签退。 */
+type PunchCommand = AppActivityPunchDto & { checkIdentity?: () => boolean };
+
 export function usePunch(activityId: string, sessionId: string) {
   const invalidate = useActivityInvalidation();
   const checkIn = useAppMutation({
-    mutationFn: (body: AppActivityPunchDto) =>
-      api.app
-        .AppActivityPunchesControllerCheckIn(activityId, sessionId, body)
-        .then((response) => response.data),
+    mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
+      withRequestIdentity(checkIdentity, () =>
+        api.app.AppActivityPunchesControllerCheckIn(activityId, sessionId, body).then((response) => response.data),
+      ),
     onSuccess: () => invalidate(),
   });
   const checkOut = useAppMutation({
-    mutationFn: (body: AppActivityPunchDto) =>
-      api.app
-        .AppActivityPunchesControllerCheckOut(activityId, sessionId, body)
-        .then((response) => response.data),
+    mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
+      withRequestIdentity(checkIdentity, () =>
+        api.app.AppActivityPunchesControllerCheckOut(activityId, sessionId, body).then((response) => response.data),
+      ),
     onSuccess: () => invalidate(),
   });
   return { checkIn, checkOut };

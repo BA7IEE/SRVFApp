@@ -171,7 +171,7 @@ describe('真实模式提前离场', () => {
     const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockResolvedValue(response({ eventId: 'evt', eventTypeCode: 'early_departure_close', occurredAt: at, segmentStatusCode: 'closed_zero', serverTime: at, geoVerified: false, lowAccuracy: false, nextAllowedAction: 'check_in' }));
     await mount();
     expect(await screen.findByText(/该段工时和贡献均记为 0/)).toBeInTheDocument();
-    const select = screen.getByLabelText(/^提前离场队员/);
+    const select = await screen.findByLabelText(/^提前离场队员/);
     expect(within(select).getByRole('option', { name: '测试成员乙' })).toBeInTheDocument();
     expect(within(select).queryByRole('option', { name: '测试成员甲' })).not.toBeInTheDocument();
     const button = screen.getByRole('button', { name: '按提前离场闭合' });

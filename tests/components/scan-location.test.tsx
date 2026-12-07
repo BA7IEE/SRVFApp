@@ -7,6 +7,8 @@ import DirectScanPage from '@/features/activities/DirectScanPage';
 import type * as Ui from '@/ui';
 import { setDirectScan, clearDirectScan } from '@/features/activities/direct-scan';
 import { authBridge } from '@/api/auth-bridge';
+import { advanceTokenScanGeneration } from '@/auth/scan-generation';
+import { clearWecomScanReturn, rememberWecomScanReturn, resumeWecomScan } from '@/features/auth/wecom-flow';
 
 const testState = vi.hoisted(() => {
   const requestGeo = vi.fn();
@@ -77,6 +79,7 @@ vi.mock('@/auth/session', () => ({
   useSession: { getState: () => ({ me: { userId: 'test-user' } }) },
 }));
 vi.mock('@/api/settings', () => ({
+  getSettings: () => ({ source: 'real', sessionMode: 'token' }),
   useSettings: (select: (value: { source: string }) => string) => select({ source: 'real' }),
 }));
 vi.mock('@/features/activities/api', () => ({
@@ -122,9 +125,9 @@ const availabilityDescriptor = Object.getOwnPropertyDescriptor(testState.probe.d
 
 const externalScanHash = '#v2.cmx1234567890123456789012.abcdef.' + 'A'.repeat(22);
 
-function externalScanPage() {
+function externalScanPage(hash = externalScanHash) {
   return (
-    <MemoryRouter initialEntries={[`/attendance/scan${externalScanHash}`]}>
+    <MemoryRouter initialEntries={[`/attendance/scan${hash}`]}>
       <Routes>
         <Route path="/attendance/scan" element={<DirectScanPage />} />
         <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
@@ -139,6 +142,8 @@ beforeEach(() => {
   testState.setAvailability(undefined);
   testState.now = '2026-12-06T08:00:00Z';
   clearDirectScan();
+  clearWecomScanReturn();
+  localStorage.clear();
   sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
@@ -172,12 +177,13 @@ afterEach(() => {
 describe('权威窗口与扫码', () => {
   const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
   const availability = (status: string, opensAt = '2026-12-06T07:00:00Z', closesAt = '2026-12-06T10:00:00Z') => ({ action: 'check_in', status, opensAt, closesAt, reason: status === 'open' ? null : 'window_closed' });
-  it('已签退且签到窗口关闭，不显示可操作签到，也不发打卡请求', async () => {
+  it('已签退且签到窗口关闭，改为查看记录，也不发打卡请求', async () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
     testState.setAvailability(availability('closed', undefined, '2026-12-06T07:59:00Z'));
     render(page());
     expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看参与与工时记录' })).toHaveAttribute('href', '/ledger');
     expect(screen.queryByText('请扫描现场负责人展示的签到二维码。')).not.toBeInTheDocument();
     expect(testState.mutate).not.toHaveBeenCalled();
   });
@@ -202,7 +208,7 @@ describe('权威窗口与扫码', () => {
     testState.now = '2026-12-06T08:00:02Z';
     render(page());
     expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
   });
   it('后台延长窗口后只在重新读取确认开放时恢复', async () => {
     testState.setAvailability(availability('not_started', '2026-12-06T08:30:00Z'));
@@ -300,6 +306,52 @@ describe('场次签到定位', () => {
     view.rerender(page());
     expect(testState.mutate).not.toHaveBeenCalled();
   });
+  it.each(['before-resume', 'before-resolve', 'during-resolve', 'during-location', 'unchanged'])(
+    '企微回跳至签到期间保留原账号代次：%s',
+    async (phase) => {
+      const completedGeneration = advanceTokenScanGeneration(); // Tab A has completed OAuth.
+      const expiry = Math.floor((Date.now() + 60_000) / 1000).toString(36);
+      const fragment = '#v2.cmx1234567890123456789012.' + expiry + '.' + 'A'.repeat(22);
+      rememberWecomScanReturn('/attendance/scan' + fragment);
+      if (phase === 'before-resume') advanceTokenScanGeneration(); // Tab B switches account.
+      resumeWecomScan('/attendance/scan', completedGeneration);
+      let finish!: (value: unknown) => void;
+      testState.resolveReference.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+      testState.geo.state = 'locating';
+      testState.geo.position = null;
+      if (phase === 'before-resolve') advanceTokenScanGeneration();
+      const view = render(externalScanPage(''));
+      if (phase === 'before-resume' || phase === 'before-resolve') {
+        await screen.findByRole('alert');
+        expect(testState.resolveReference).not.toHaveBeenCalled();
+        expect(testState.mutate).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(testState.resolveReference).toHaveBeenCalledOnce());
+      if (phase === 'during-resolve') advanceTokenScanGeneration();
+      finish({ data: { activityId: 'test', sessionId: 'required', actionCode: 'check_in' } });
+      if (phase === 'during-resolve') {
+        expect(await screen.findByRole('alert')).toHaveTextContent('登录状态已变化');
+        expect(testState.mutate).not.toHaveBeenCalled();
+        return;
+      }
+      await screen.findByRole('heading', { name: '需要定位场' });
+      expect(testState.mutate).not.toHaveBeenCalled();
+      if (phase === 'during-location') advanceTokenScanGeneration();
+      testState.geo.state = 'ready';
+      testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+      view.rerender(externalScanPage(''));
+      if (phase === 'during-location') {
+        expect(await screen.findByText('登录状态已变化')).toBeInTheDocument();
+        expect(testState.mutate).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+        view.rerender(externalScanPage(''));
+        expect(testState.mutate).toHaveBeenCalledOnce();
+      }
+      expect(testState.resolveReference).toHaveBeenCalledOnce();
+    },
+  );
   it('外部扫码解析后只提交一次至指定场次', async () => {
     testState.resolveReference.mockResolvedValue({
       data: { activityId: 'test', sessionId: 'required', actionCode: 'check_in' },
