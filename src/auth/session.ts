@@ -7,8 +7,9 @@ import { getSettings, useSettings, type SessionMode } from '@/api/settings';
 import type { AppCapabilityResponseDto, AppMeResponseDto } from '@/api/generated/app/types';
 import type { LoginResponseDto } from '@/api/generated/auth/types';
 import { asText } from '@/lib/nullable';
-import { clearWecomAuthAttempt, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
+import { clearWecomAuthAttempt, clearWecomScanReturn, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
 import { onGenerationChanged, readGeneration, writeGeneration } from './generation';
+import { advanceTokenScanGeneration, assertScanGeneration } from './scan-generation';
 
 /**
  * 会话层：登录、续登、退出，以及「我是谁 / 我能做什么」。
@@ -44,15 +45,17 @@ interface SessionState {
   boot: () => Promise<void>;
   retryBoot: () => Promise<void>;
   reloadIdentity: () => Promise<void>;
-  loginWithPassword: (username: string, password: string) => Promise<void>;
-  loginWithSms: (phone: string, code: string) => Promise<void>;
+  loginWithPassword: (username: string, password: string) => Promise<string | void>;
+  loginWithSms: (phone: string, code: string) => Promise<string | void>;
   loginWithWechat: (code: string) => Promise<{ bindingRequired: boolean }>;
   loginWithWecom: (
     code: string,
     state: string,
-  ) => Promise<{ returnPath: string; bindingRequired: boolean; bindingTicket: string | null }>;
+    scanGeneration?: string,
+    bindingOnly?: boolean,
+  ) => Promise<{ returnPath: string; bindingRequired: boolean; bindingTicket: string | null; scanFragment?: string; completedScanGeneration?: string }>;
   /** 绑定成功后的会话：后端直接返回 Token 会话，前端接管并完成登录。 */
-  adoptSession: (session: LoginResponseDto, expectedIdentityVersion?: number) => Promise<void>;
+  adoptSession: (session: LoginResponseDto, expectedIdentityVersion?: number, scanGeneration?: string) => Promise<string | void>;
   /** 退出当前设备。返回服务端是否确认退出（网络失败时本地已退出）。 */
   logout: () => Promise<boolean>;
   /** 退出全部设备（仅 Token 会话；H5 会话退化为退出当前续登 family）。 */
@@ -81,6 +84,12 @@ function writeStoredRefresh(value: StoredRefresh | null): void {
   } catch {
     /* 存储不可用：Token 会话在刷新时自然失效 */
   }
+}
+
+function storeTokenLogin(value: StoredRefresh): string | undefined {
+  const marker = getSettings().source === 'real' ? advanceTokenScanGeneration() : undefined;
+  writeStoredRefresh(value);
+  return marker;
 }
 
 /** 后端时长串（"15m" / "900s" / "1h"）→ 秒。 */
@@ -112,12 +121,13 @@ function usesSharedGeneration(): boolean {
   return getSettings().source === 'real' && sessionKind === 'h5';
 }
 
-async function markGeneration(state: 'active' | 'closed'): Promise<void> {
+async function markGeneration(state: 'active' | 'closed'): Promise<string | undefined> {
   if (state === 'closed') authBridge.invalidateIdentity();
   if (!usesSharedGeneration()) return;
   const marker = state + ':' + crypto.randomUUID();
   await writeGeneration(marker);
   identityGeneration = state === 'active' ? marker : undefined;
+  return marker;
 }
 
 export const useSession = create<SessionState>()(() => ({
@@ -178,6 +188,7 @@ function clearAccessOnly(): void {
 function clearLocal(): void {
   pendingIdentityRecovery = null;
   clearAccessOnly();
+  if (readStoredRefresh()) advanceTokenScanGeneration();
   writeStoredRefresh(null);
 }
 
@@ -448,7 +459,7 @@ useSession.setState({
   loginWithPassword: async (username, password) => {
     authBridge.invalidateIdentity();
     let version = authBridge.getIdentityVersion();
-    await withLock(async () => {
+    const tokenGeneration = await withLock(async () => {
       assertIdentityVersion(version);
       sessionKind = getSettings().sessionMode;
       if (sessionKind === 'h5') {
@@ -464,19 +475,21 @@ useSession.setState({
       } else {
         const { data } = await api.auth.AuthControllerLogin({ username, password });
         assertIdentityVersion(version);
-        writeStoredRefresh({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
+        const marker = storeTokenLogin({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
         adoptAccess(data.accessToken, data.expiresIn);
+        return marker;
       }
     });
     assertIdentityVersion(version);
     await completeLogin();
+    return tokenGeneration;
   },
 
   loginWithSms: async (phone, code) => {
     authBridge.invalidateIdentity();
     let version = authBridge.getIdentityVersion();
     sessionKind = getSettings().sessionMode;
-    await withLock(async () => {
+    const tokenGeneration = await withLock(async () => {
       assertIdentityVersion(version);
       if (sessionKind === 'h5') {
         const closing = markGeneration('closed');
@@ -491,12 +504,14 @@ useSession.setState({
       } else {
         const { data } = await api.auth.AuthControllerLoginBySms({ phone, code });
         assertIdentityVersion(version);
-        writeStoredRefresh({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
+        const marker = storeTokenLogin({ refreshToken: data.refreshToken, refreshExpiresAt: data.refreshExpiresAt });
         adoptAccess(data.accessToken, data.expiresIn);
+        return marker;
       }
     });
     assertIdentityVersion(version);
     await completeLogin();
+    return tokenGeneration;
   },
 
   loginWithWechat: async (code) => {
@@ -507,7 +522,7 @@ useSession.setState({
       sessionKind = 'token';
       const response = await api.auth.AuthControllerLoginByWechat({ code });
       assertIdentityVersion(version);
-      writeStoredRefresh({
+      storeTokenLogin({
         refreshToken: response.data.session.refreshToken,
         refreshExpiresAt: response.data.session.refreshExpiresAt,
       });
@@ -519,46 +534,58 @@ useSession.setState({
     return { bindingRequired: data.bindingRequired };
   },
 
-  loginWithWecom: async (code, state) => {
+  loginWithWecom: async (code, state, scanGeneration, bindingOnly) => {
     authBridge.invalidateIdentity();
     let version = authBridge.getIdentityVersion();
+    let resultingGeneration = scanGeneration;
     const { data } = await withLock(async () => {
       assertIdentityVersion(version);
       sessionKind = getSettings().sessionMode;
+      if (scanGeneration !== undefined) {
+        await assertScanGeneration(scanGeneration);
+        assertIdentityVersion(version);
+      }
       if (sessionKind === 'h5') {
         const closing = markGeneration('closed');
         version = authBridge.getIdentityVersion();
-        await closing;
+        const closedGeneration = await closing;
         assertIdentityVersion(version);
         const response = await api.auth.AuthControllerLoginH5ByWecom({ code, state });
         assertIdentityVersion(version);
-        if (response.data.bindingRequired || !response.data.session)
-          throw new Error('该企业微信尚未绑定，请先用队员账号登录，再在「账号与安全」中绑定。');
+        if (scanGeneration !== undefined) resultingGeneration = closedGeneration;
+        if (response.data.bindingRequired) return response;
+        if (!response.data.session) throw new Error('企业微信会话未建立，请重试。');
         adoptAccess(response.data.session.accessToken, response.data.session.expiresIn);
         await markGeneration('active');
+        if (scanGeneration !== undefined) resultingGeneration = identityGeneration;
         assertIdentityVersion(version);
         return response;
       }
       const response = await api.auth.AuthControllerLoginByWecom({ code, state });
       assertIdentityVersion(version);
-      if (response.data.bindingRequired || !response.data.session) return response;
-      writeStoredRefresh({
+      if (bindingOnly || response.data.bindingRequired || !response.data.session) return response;
+      const marker = storeTokenLogin({
         refreshToken: response.data.session.refreshToken,
         refreshExpiresAt: response.data.session.refreshExpiresAt,
       });
       adoptAccess(response.data.session.accessToken, response.data.session.expiresIn);
+      if (scanGeneration !== undefined) resultingGeneration = marker;
       return response;
     });
     assertIdentityVersion(version);
-    if (!data.bindingRequired) await completeLogin();
+    if (!bindingOnly && !data.bindingRequired) await completeLogin();
+    if (resultingGeneration !== undefined) await assertScanGeneration(resultingGeneration);
+    assertIdentityVersion(version);
     return {
       returnPath: data.returnPath || '/',
+      scanFragment: data.scanFragment,
+      ...(resultingGeneration !== undefined && { completedScanGeneration: resultingGeneration }),
       bindingRequired: data.bindingRequired,
       bindingTicket: 'bindingTicket' in data ? asText(data.bindingTicket) : null,
     };
   },
 
-  adoptSession: async (session, expectedIdentityVersion) => {
+  adoptSession: async (session, expectedIdentityVersion, scanGeneration) => {
     if (expectedIdentityVersion !== undefined && authBridge.getIdentityVersion() !== expectedIdentityVersion) throw new IdentityChangedError();
     const sharedAtStart = usesSharedGeneration();
     const generationAtStart = sharedAtStart ? await readGeneration() : undefined;
@@ -566,15 +593,20 @@ useSession.setState({
     authBridge.invalidateIdentity();
     const adoptionVersion = authBridge.getIdentityVersion();
     // 绑定接口返回的就是一次完整的 Token 登录：换掉此前的「待绑定」会话。
-    await withLock(async () => {
+    const adoptedGeneration = await withLock(async () => {
       if (sharedAtStart && await readGeneration() !== generationAtStart) throw new IdentityChangedError();
+      if (scanGeneration !== undefined) await assertScanGeneration(scanGeneration);
       if (authBridge.getIdentityVersion() !== adoptionVersion) throw new IdentityChangedError();
       sessionKind = 'token';
-      writeStoredRefresh({ refreshToken: session.refreshToken, refreshExpiresAt: session.refreshExpiresAt });
+      const marker = storeTokenLogin({ refreshToken: session.refreshToken, refreshExpiresAt: session.refreshExpiresAt });
       adoptAccess(session.accessToken, session.expiresIn);
+      return marker;
     });
     if (authBridge.getIdentityVersion() !== adoptionVersion) throw new IdentityChangedError();
     await completeLogin();
+    if (scanGeneration !== undefined) await assertScanGeneration(adoptedGeneration);
+    assertIdentityVersion(adoptionVersion);
+    return adoptedGeneration;
   },
 
   logout: async () => {
@@ -634,6 +666,7 @@ useSession.setState({
   },
 
   reset: () => {
+    clearWecomAuthAttempt();
     localH5RefreshRejection = false;
     clearLocal();
     identityGeneration = undefined;
@@ -697,6 +730,7 @@ if (typeof BroadcastChannel !== 'undefined') {
         clearLocal();
         toAnonymous();
       } else if (message?.type === 'login' && useSession.getState().status !== 'authenticated') {
+        clearWecomScanReturn();
         if (localH5RefreshRejection) {
           // 另一标签已建立新的会话，可在共享锁下尝试读取新的凭证。
           localH5RefreshRejection = false;

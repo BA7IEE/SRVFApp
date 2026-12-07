@@ -7,6 +7,8 @@ import DirectScanPage from '@/features/activities/DirectScanPage';
 import type * as Ui from '@/ui';
 import { setDirectScan, clearDirectScan } from '@/features/activities/direct-scan';
 import { authBridge } from '@/api/auth-bridge';
+import { advanceTokenScanGeneration } from '@/auth/scan-generation';
+import { clearWecomScanReturn, rememberWecomScanReturn, resumeWecomScan } from '@/features/auth/wecom-flow';
 
 const testState = vi.hoisted(() => {
   const requestGeo = vi.fn();
@@ -77,6 +79,7 @@ vi.mock('@/auth/session', () => ({
   useSession: { getState: () => ({ me: { userId: 'test-user' } }) },
 }));
 vi.mock('@/api/settings', () => ({
+  getSettings: () => ({ source: 'real', sessionMode: 'token' }),
   useSettings: (select: (value: { source: string }) => string) => select({ source: 'real' }),
 }));
 vi.mock('@/features/activities/api', () => ({
@@ -122,9 +125,9 @@ const availabilityDescriptor = Object.getOwnPropertyDescriptor(testState.probe.d
 
 const externalScanHash = '#v2.cmx1234567890123456789012.abcdef.' + 'A'.repeat(22);
 
-function externalScanPage() {
+function externalScanPage(hash = externalScanHash) {
   return (
-    <MemoryRouter initialEntries={[`/attendance/scan${externalScanHash}`]}>
+    <MemoryRouter initialEntries={[`/attendance/scan${hash}`]}>
       <Routes>
         <Route path="/attendance/scan" element={<DirectScanPage />} />
         <Route path="/activities/:activityId/scan" element={<ScanPunchPage />} />
@@ -139,6 +142,8 @@ beforeEach(() => {
   testState.setAvailability(undefined);
   testState.now = '2026-12-06T08:00:00Z';
   clearDirectScan();
+  clearWecomScanReturn();
+  localStorage.clear();
   sessionStorage.clear();
   testState.requestGeo.mockReset();
   testState.mutate.mockReset();
@@ -300,6 +305,52 @@ describe('场次签到定位', () => {
     view.rerender(page());
     expect(testState.mutate).not.toHaveBeenCalled();
   });
+  it.each(['before-resume', 'before-resolve', 'during-resolve', 'during-location', 'unchanged'])(
+    '企微回跳至签到期间保留原账号代次：%s',
+    async (phase) => {
+      const completedGeneration = advanceTokenScanGeneration(); // Tab A has completed OAuth.
+      const expiry = Math.floor((Date.now() + 60_000) / 1000).toString(36);
+      const fragment = '#v2.cmx1234567890123456789012.' + expiry + '.' + 'A'.repeat(22);
+      rememberWecomScanReturn('/attendance/scan' + fragment);
+      if (phase === 'before-resume') advanceTokenScanGeneration(); // Tab B switches account.
+      resumeWecomScan('/attendance/scan', completedGeneration);
+      let finish!: (value: unknown) => void;
+      testState.resolveReference.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+      testState.geo.state = 'locating';
+      testState.geo.position = null;
+      if (phase === 'before-resolve') advanceTokenScanGeneration();
+      const view = render(externalScanPage(''));
+      if (phase === 'before-resume' || phase === 'before-resolve') {
+        await screen.findByRole('alert');
+        expect(testState.resolveReference).not.toHaveBeenCalled();
+        expect(testState.mutate).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(testState.resolveReference).toHaveBeenCalledOnce());
+      if (phase === 'during-resolve') advanceTokenScanGeneration();
+      finish({ data: { activityId: 'test', sessionId: 'required', actionCode: 'check_in' } });
+      if (phase === 'during-resolve') {
+        expect(await screen.findByRole('alert')).toHaveTextContent('登录状态已变化');
+        expect(testState.mutate).not.toHaveBeenCalled();
+        return;
+      }
+      await screen.findByRole('heading', { name: '需要定位场' });
+      expect(testState.mutate).not.toHaveBeenCalled();
+      if (phase === 'during-location') advanceTokenScanGeneration();
+      testState.geo.state = 'ready';
+      testState.geo.position = { longitude: 114, latitude: 22, accuracy: 10 };
+      view.rerender(externalScanPage(''));
+      if (phase === 'during-location') {
+        expect(await screen.findByText('登录状态已变化')).toBeInTheDocument();
+        expect(testState.mutate).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+        view.rerender(externalScanPage(''));
+        expect(testState.mutate).toHaveBeenCalledOnce();
+      }
+      expect(testState.resolveReference).toHaveBeenCalledOnce();
+    },
+  );
   it('外部扫码解析后只提交一次至指定场次', async () => {
     testState.resolveReference.mockResolvedValue({
       data: { activityId: 'test', sessionId: 'required', actionCode: 'check_in' },

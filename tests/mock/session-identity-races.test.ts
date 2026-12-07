@@ -1,5 +1,81 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
+it.each([
+  ['login', false],
+  ['login', true],
+  ['bind', false],
+  ['bind', true],
+] as const)('real token scan %s callback across documents (account changed=%s)', async (intent, changed) => {
+  const { api, useSession } = await setup();
+  // Tab A leaves the origin. Tab B may commit a different account while A receives no messages.
+  const { readScanGeneration } = await import('@/auth/scan-generation');
+  const tokenMarkerAtDeparture = await readScanGeneration();
+  if (changed) {
+    vi.spyOn(api.auth, 'AuthControllerLogin').mockResolvedValueOnce({ data: oldToken } as never);
+    await useSession.getState().loginWithPassword('other-tab', 'synthetic');
+  }
+  vi.resetModules();
+  const fresh = await setup();
+  const scanFragment = '#v2.synthetic';
+  const bindingOnly = intent === 'bind';
+  const exchange = vi.spyOn(fresh.api.auth, 'AuthControllerLoginByWecom').mockResolvedValueOnce({
+    data: { bindingRequired: bindingOnly, session: bindingOnly ? null : oldToken, returnPath: '/attendance/scan', scanFragment },
+  } as never);
+  const result = fresh.useSession.getState().loginWithWecom('synthetic', 'synthetic', tokenMarkerAtDeparture, bindingOnly);
+  try {
+    if (changed) {
+      await expect(result).rejects.toThrow('登录状态已变化');
+      expect(exchange).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({ scanFragment });
+      expect(exchange).toHaveBeenCalledOnce();
+    }
+  } finally {
+    fresh.useSession.getState().reset();
+  }
+});
+
+it('guarded scan requests recheck the account after an async transport guard', async () => {
+  const { api, authBridge, useSession } = await setup();
+  const { withRequestIdentity } = await import('@/api/transport');
+  const { advanceTokenScanGeneration, matchesTokenScanGeneration, ScanIdentityChangedError } = await import('@/auth/scan-generation');
+  const original = advanceTokenScanGeneration();
+  const fetchRequest = vi.fn();
+  vi.stubGlobal('fetch', fetchRequest);
+  let release!: () => void;
+  authBridge.setIdentityGuard(() => new Promise<void>((resolve) => { release = resolve; }));
+  const pending = withRequestIdentity(() => matchesTokenScanGeneration(original), () =>
+    api.app.AppActivityPunchesControllerCheckIn('activity', 'session', {
+      qrToken: 'synthetic', eventKey: 'synthetic',
+    }));
+  advanceTokenScanGeneration();
+  release();
+  try {
+    await expect(pending).rejects.toBeInstanceOf(ScanIdentityChangedError);
+    expect(fetchRequest).not.toHaveBeenCalled();
+  } finally {
+    useSession.getState().reset();
+  }
+});
+
+it('token rotation during ordinary refresh preserves the scan generation', async () => {
+  const { api, useSession, authBridge } = await setup();
+  const { readScanGeneration } = await import('@/auth/scan-generation');
+  vi.spyOn(api.auth, 'AuthControllerLogin').mockResolvedValueOnce({ data: oldToken } as never);
+  const refresh = vi.spyOn(api.auth, 'AuthControllerRefresh').mockResolvedValueOnce({
+    data: { ...oldToken, refreshToken: 'rotated-refresh' },
+  } as never);
+  await useSession.getState().loginWithPassword('same-user', 'synthetic');
+  const departure = await readScanGeneration();
+  try {
+    await expect(authBridge.refresh()).resolves.toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+    await expect(readScanGeneration()).resolves.toBe(departure);
+  } finally {
+    useSession.getState().reset();
+  }
+});
+
 vi.mock('@/auth/generation', () => ({ readGeneration: vi.fn(async () => 'active:original'), writeGeneration: vi.fn(async () => undefined), onGenerationChanged: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); vi.resetModules(); });
 
@@ -110,6 +186,18 @@ it('logout all response for an older account cannot clear a newer account', asyn
   await pending;
   expect(authBridge.getAccess()).toBe('new-account-access');
   useSession.getState().reset();
+});
+it('does not exchange a scan OAuth callback after another tab changed the H5 account', async () => {
+  const { api, useSession } = await setup();
+  const { useSettings } = await import('@/api/settings');
+  const generation = await import('@/auth/generation');
+  useSettings.setState({ source: 'real', sessionMode: 'h5', baseUrl: '' });
+  vi.mocked(generation.readGeneration).mockResolvedValueOnce('active:other-tab');
+  const exchange = vi.spyOn(api.auth, 'AuthControllerLoginH5ByWecom');
+  await expect(useSession.getState().loginWithWecom('synthetic', 'synthetic', 'closed:scan-start'))
+    .rejects.toThrow('登录状态已变化');
+  expect(exchange).not.toHaveBeenCalled();
+  expect(generation.writeGeneration).not.toHaveBeenCalled();
 });
 it('new identity sharing an old in-flight refresh is not logged out', async () => {
   const { api, authBridge, useSession } = await setup();

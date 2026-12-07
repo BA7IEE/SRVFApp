@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, Server } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
 import { lockRuntimeSettings, useSettings } from '@/api/settings';
+import { assertScanGeneration, readScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
+import { authBridge } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
-import { claimWecomAutoLogin, liveWecomReturn, openWecom, safeWecomPath, wecomServerReturnPath } from './wecom-flow';
+import { claimWecomAutoLogin, clearWecomScanReturn, openWecom, resumeWecomScan, safeWecomPath, wecomAuthorizeBody } from './wecom-flow';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
 import { DEMO_PASSWORD, DEMO_SMS_CODE } from '@/mock/demo';
 import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toast } from '@/ui';
@@ -41,14 +43,24 @@ export default function LoginPage() {
   const [sourceOpen, setSourceOpen] = useState(false);
   const [openingWecom, setOpeningWecom] = useState(false);
 
+  const submitting = useRef(false);
+  const mounted = useRef(false);
   const from = safeWecomPath((location.state as { from?: string } | null)?.from);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     void boot();
   }, [boot]);
 
   useEffect(() => {
-    if (status === 'authenticated') navigate(liveWecomReturn(from), { replace: true });
+    if (status === 'authenticated' && !submitting.current) {
+      clearWecomScanReturn();
+      navigate(from, { replace: true });
+    }
   }, [status, from, navigate]);
 
   useEffect(() => {
@@ -69,14 +81,29 @@ export default function LoginPage() {
     }
   };
 
+  const signIn = async (login: () => Promise<string | void>) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    await run(async () => {
+      try {
+        const generation = await login();
+        if (mounted.current && useSession.getState().status === 'authenticated') {
+          navigate(resumeWecomScan(from, generation || undefined), { replace: true });
+        }
+      } finally {
+        submitting.current = false;
+      }
+    });
+  };
+
   const submitPassword = (event: FormEvent) => {
     event.preventDefault();
-    void run(() => loginWithPassword(username.trim(), password));
+    void signIn(() => loginWithPassword(username.trim(), password));
   };
 
   const submitSms = (event: FormEvent) => {
     event.preventDefault();
-    void run(() => loginWithSms(phone.trim(), code.trim()));
+    void signIn(() => loginWithSms(phone.trim(), code.trim()));
   };
 
   const sendCode = () => {
@@ -92,9 +119,21 @@ export default function LoginPage() {
     setOpeningWecom(true);
     setError(null);
     try {
-      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: wecomServerReturnPath(from) });
-      if (useSession.getState().status === 'anonymous') openWecom(data.authorizeUrl, 'login', liveWecomReturn(from));
+      const version = authBridge.getIdentityVersion();
+      const body = wecomAuthorizeBody(from);
+      const scanGeneration = body.returnPath === '/attendance/scan'
+        ? await readScanGeneration()
+        : undefined;
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin(body);
+      await assertScanGeneration(scanGeneration);
+      if (mounted.current && useSession.getState().status === 'anonymous' && version === authBridge.getIdentityVersion()) {
+        openWecom(data.authorizeUrl, 'login', body.returnPath, scanGeneration);
+      } else {
+        setOpeningWecom(false);
+        setBusy(false);
+      }
     } catch (reason) {
+      if (reason instanceof ScanIdentityChangedError) clearWecomScanReturn();
       setError(errorMessage(reason));
       setOpeningWecom(false);
       setBusy(false);
@@ -133,7 +172,7 @@ export default function LoginPage() {
                   setMode('password');
                   setUsername(account.username);
                   setPassword(DEMO_PASSWORD);
-                  void run(() => loginWithPassword(account.username, DEMO_PASSWORD));
+                  void signIn(() => loginWithPassword(account.username, DEMO_PASSWORD));
                 }}
                 className="rounded-control border border-hairline bg-surface-2 px-3 py-2.5 text-left transition-colors active:bg-surface-3 disabled:opacity-50"
               >

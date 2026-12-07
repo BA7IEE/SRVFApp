@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import SettingsPage from '@/features/me/SettingsPage';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
-import { readWecomScanReturn, rememberWecomScanReturn } from '@/features/auth/wecom-flow';
+import { wecomAuthorizeBody, rememberWecomScanReturn } from '@/features/auth/wecom-flow';
 
 const originalLogout = useSession.getState().logout;
 afterEach(() => {
@@ -31,9 +31,9 @@ it('退出时清除当前标签待恢复的扫码目标', async () => {
   const expiry = Math.floor((Date.now() + 300_000) / 1000).toString(36);
   rememberWecomScanReturn(`/attendance/scan#v2.cmx1234567890123456789012.${expiry}.${'A'.repeat(22)}`);
   sessionStorage.setItem('srvf.app.wecom.intent', JSON.stringify({ returnTo: 'synthetic' }));
-  expect(readWecomScanReturn()).toBeDefined();
+  expect(wecomAuthorizeBody('/attendance/scan').scanFragment).toBeDefined();
   useSession.setState({ logout: originalLogout });
   await useSession.getState().logout();
-  expect(readWecomScanReturn()).toBeUndefined();
+  expect(wecomAuthorizeBody('/attendance/scan').scanFragment).toBeUndefined();
   expect(sessionStorage.getItem('srvf.app.wecom.intent')).toBeNull();
 });
