@@ -686,6 +686,7 @@ export interface MockTimeCorrection {
   } | null;
   job: {
     jobId: string;
+    createdAt?: string;
     stage: 'queued' | 'executing' | 'verifying' | 'failed' | 'applied';
     applied: boolean;
     attempt: number;
