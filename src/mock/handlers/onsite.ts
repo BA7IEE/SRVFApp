@@ -935,6 +935,28 @@ function resolveReview(ctx: RouteContext, action: 'approve' | 'reject'): AppMana
 // ───────────────────────── 路由 ─────────────────────────
 
 export const onsiteRoutes: RouteDef[] = [
+  route('GET', `${ONSITE}/sessions`, (ctx) => {
+    const { activity } = readable(ctx);
+    const sessions = ctx.db.sessions
+      .filter((s) => s.activityId === activity.id && !s.deletedAt)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map((s) => ({
+        sessionId: s.id,
+        code: s.code,
+        name: s.name,
+        startAt: s.startAt,
+        endAt: s.endAt,
+        checkInOpenAt: s.checkInOpenAt,
+        checkInCloseAt: s.checkInCloseAt,
+        checkOutOpenAt: s.checkOutOpenAt,
+        checkOutCloseAt: s.checkOutCloseAt,
+        locationRequired: s.locationRequired,
+        radiusMeters: s.radiusMeters,
+        lateGraceMinutes: s.lateGraceMinutes,
+        earlyLeaveThresholdMinutes: s.earlyLeaveThresholdMinutes,
+      }));
+    return pageOf(sessions, ctx.query);
+  }),
   // 打卡证据：后端只列已闭合的正式服务段（valid / early_departure_zero），按创建时间倒序。
   route('GET', `${PREFIX}/check-ins`, (ctx) => {
     const { activity } = readable(ctx);
