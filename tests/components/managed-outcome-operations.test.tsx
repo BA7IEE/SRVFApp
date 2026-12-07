@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
+import type { AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import ActivitySetupPage from '@/features/manage/ActivitySetupPage';
 import ManageHomePage from '@/features/manage/ManageHomePage';
+import { OutcomeReportSearch } from '@/features/outcomes/OutcomeReportSearch';
 import OutcomesPage from '@/features/outcomes/OutcomesPage';
 import { getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
@@ -31,7 +33,10 @@ beforeEach(async () => {
   useSettings.setState({ source: 'mock', mockLatency: 0 });
   await useSession.getState().loginWithPassword('chenlan', DEMO_PASSWORD);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 it('从工作台查询两场成果，分别显示确认状态', async () => {
   const first = (await api.app.AppManagedActivitiesControllerDetail('act-05')).data.activity.title;
@@ -43,6 +48,62 @@ it('从工作台查询两场成果，分别显示确认状态', async () => {
   fireEvent.click(screen.getByRole('button', { name: '查询成果（2）' }));
   expect(await screen.findByText(/已确认 · 第/)).toBeTruthy();
   expect(screen.getByText('未确认')).toBeTruthy();
+});
+
+it('活动列表刷新后释放批查名额、清除旧结果且只提交仍可见的活动', async () => {
+  const activities = Array.from({ length: 21 }, (_, index): AppManagedActivityListItemDto => ({
+    activityId: 'synthetic-' + index,
+    title: '合成活动 ' + index,
+    statusCode: 'completed',
+    startAt: '2026-12-01T01:00:00Z',
+    endAt: '2026-12-01T02:00:00Z',
+    relationship: 'owner',
+    pendingRegistrations: 0,
+    unresolvedAttendanceSheets: 0,
+    staleDraft: false,
+  }));
+  const query = vi.spyOn(api.app, 'AppManagedActivitiesControllerQueryOutcomeReports')
+    .mockImplementation(async ({ activityIds }) => ({
+      code: 0,
+      message: 'ok',
+      data: {
+        items: activityIds.map((activityId) => ({
+          activityId,
+          activityStatusCode: 'completed',
+          metricRequirementCode: 'unconfigured',
+          metricSelectionRevision: 0,
+          formalStatus: 'not_confirmed',
+          currentConfirmed: null,
+        })),
+      },
+    }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const wrap = (items: AppManagedActivityListItemDto[]) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <OutcomeReportSearch activities={items} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(wrap(activities));
+  fireEvent.click(screen.getByText('跨活动查成果'));
+  screen.getAllByRole('checkbox').slice(0, 20).forEach((box) => fireEvent.click(box));
+  const last = () => screen.getByRole<HTMLInputElement>('checkbox', { name: '合成活动 20' });
+  expect(last().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '查询成果（20）' }));
+  expect(await screen.findAllByText('未确认')).toHaveLength(20);
+
+  view.rerender(wrap([activities[0], activities[20]]));
+  expect(screen.queryByText('未确认')).toBeNull();
+  expect(last().disabled).toBe(false);
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '合成活动 0' }).checked).toBe(true);
+  expect(query).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(last());
+  fireEvent.click(screen.getByRole('button', { name: '查询成果（2）' }));
+  expect(await screen.findAllByText('未确认')).toHaveLength(2);
+  expect(query).toHaveBeenCalledTimes(2);
+  expect(query).toHaveBeenLastCalledWith({ activityIds: ['synthetic-0', 'synthetic-20'] });
 });
 
 it('活动设置保存草稿指标集，重新打开读到选择；已发布不可修改', async () => {

@@ -6,8 +6,16 @@ import { withSignal } from '@/api/transport';
 import { Button, ButtonLink, Card, ErrorState, Skeleton } from '@/ui';
 
 export function OutcomeReportSearch({ activities }: { activities: AppManagedActivityListItemDto[] }) {
-  const [selected, setSelected] = useState<string[]>([]);
-  const [requested, setRequested] = useState<string[]>([]);
+  const [selectedIds, setSelected] = useState<string[]>([]);
+  const [requestedIds, setRequested] = useState<string[]>([]);
+  const availableIds = new Set(activities.map(({ activityId }) => activityId));
+  const selected = selectedIds.filter((id) => availableIds.has(id));
+  const requested = requestedIds.every((id) => availableIds.has(id)) ? requestedIds : [];
+
+  // Drop removed selections and invalidate the whole submitted batch, not just its removed rows.
+  if (selected.length !== selectedIds.length) setSelected(selected);
+  if (requested !== requestedIds) setRequested(requested);
+
   const reports = useQuery({
     queryKey: ['outcomes', 'report-batch', requested],
     enabled: requested.length > 0,
@@ -54,7 +62,7 @@ export function OutcomeReportSearch({ activities }: { activities: AppManagedActi
             查询成果（{selected.length}）
           </Button>
         </form>
-        {reports.isError ? (
+        {!requested.length ? null : reports.isError ? (
           <ErrorState error={reports.error} onRetry={() => void reports.refetch()} />
         ) : reports.isFetching ? (
           <Skeleton className="mt-3 h-16 rounded-card" />
