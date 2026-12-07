@@ -44,6 +44,7 @@ import {
   TopBar,
   type BarSegment,
 } from '@/ui';
+import { AllocationDetailSheet } from './AllocationDetailSheet';
 import {
   useAllocateAllTime,
   useAllocateTime,
@@ -643,9 +644,14 @@ function RevisionDetail({
 
 export default function TimeSettlementPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
+  return <ActivityTimeSettlement key={activityId} activityId={activityId} />;
+}
+
+function ActivityTimeSettlement({ activityId }: { activityId: string }) {
   const workbench = useTimeSettlementWorkbench(activityId);
   const [filter, setFilter] = useState<SourceFilter>('all');
   const [editing, setEditing] = useState<AppTimeSettlementSourceDto | null>(null);
+  const [detailRevisionId, setDetailRevisionId] = useState<string | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -679,6 +685,10 @@ export default function TimeSettlementPage() {
 
   const sourcesQuery = useTimeSources(activityId, sourcesEnabled);
   const sources = useMemo(() => flattenPages(sourcesQuery.data?.pages), [sourcesQuery.data]);
+  const selectedSource =
+    sourcesEnabled && sourcesQuery.isSuccess && detailRevisionId
+      ? sources.find((source) => source.allocationRevisionId === detailRevisionId)
+      : undefined;
   const bucketsQuery = useTimeBuckets(activityId, latest?.timeRevisionId);
   const buckets = useMemo(() => flattenPages(bucketsQuery.data?.pages), [bucketsQuery.data]);
 
@@ -964,6 +974,8 @@ export default function TimeSettlementPage() {
                     const info = identityInfo.get(source.participationIdentityId);
                     const editable =
                       allocateReady && source.resultCode === 'valid' && source.blockerCode !== 'open_segment';
+                    const revisionId =
+                      !source.blockerCode && source.resultCode === 'valid' ? source.allocationRevisionId : null;
                     return (
                       <ListRow
                         key={source.sourceSegmentId}
@@ -984,8 +996,14 @@ export default function TimeSettlementPage() {
                             )}
                           </div>
                         }
-                        onClick={editable ? () => setEditing(source) : undefined}
-                        className={editable ? '' : 'cursor-default'}
+                        onClick={
+                          revisionId
+                            ? () => setDetailRevisionId(revisionId)
+                            : editable
+                              ? () => setEditing(source)
+                              : undefined
+                        }
+                        className={revisionId || editable ? '' : 'cursor-default'}
                       />
                     );
                   })}
@@ -1068,6 +1086,25 @@ export default function TimeSettlementPage() {
             identityInfo={identityInfo}
           />
         </Section>
+      )}
+
+      {selectedSource?.allocationRevisionId && (
+        <AllocationDetailSheet
+          key={selectedSource.allocationRevisionId}
+          activityId={activityId}
+          allocationRevisionId={selectedSource.allocationRevisionId}
+          sourceSegmentId={selectedSource.sourceSegmentId}
+          revision={selectedSource.allocationRevision}
+          onClose={() => setDetailRevisionId(null)}
+          onEdit={
+            allocateReady && !selectedSource.blockerCode && selectedSource.resultCode === 'valid'
+              ? () => {
+                  setDetailRevisionId(null);
+                  setEditing(selectedSource);
+                }
+              : undefined
+          }
+        />
       )}
 
       {draft && (
