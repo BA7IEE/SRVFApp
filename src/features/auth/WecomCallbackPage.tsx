@@ -20,7 +20,7 @@ export default function WecomCallbackPage() {
   const intentRef = useRef<'login' | 'bind' | 'bind-self'>('login');
   const returnRef = useRef('/');
   const generationRef = useRef<string | undefined>(undefined);
-  const [phase, setPhase] = useState<'working' | 'failed'>('working');
+  const [phase, setPhase] = useState<'working' | 'failed' | 'rescan'>('working');
   const [reason, setReason] = useState<string | null>(null);
 
   useEffect(() => {
@@ -36,8 +36,8 @@ export default function WecomCallbackPage() {
     if (!result) {
       clearWecomScanReturn();
       queueMicrotask(() => {
-        setReason('本次授权已取消、失效，或不是从当前浏览器发起。请重新发起授权。');
-        setPhase('failed');
+        setReason('本次授权已取消、失效，或未能恢复原窗口。请关闭本页，重新扫描负责人展示的最新二维码。');
+        setPhase('rescan');
       });
       return;
     }
@@ -113,7 +113,7 @@ export default function WecomCallbackPage() {
         ? generationRef.current ?? await readScanGeneration()
         : undefined;
       const { data } = intent === 'bind-self'
-        ? await api.auth.AuthControllerAuthorizeWecomBindSelf({ returnPath: '/me/account' })
+        ? await api.auth.AuthControllerAuthorizeWecomBindSelf(wecomAuthorizeBody('/me/account'))
         : await api.auth.AuthControllerAuthorizeWecomLogin(body);
       await assertScanGeneration(scanGeneration);
       if (!mounted.current) return;
@@ -150,12 +150,26 @@ export default function WecomCallbackPage() {
           {reason ?? '请重新发起一次授权。'}
         </p>
         <div className="mt-4 flex flex-col gap-2">
-          <Button block onClick={() => void retry()}>
-            重新发起授权
-          </Button>
-          <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { state: authenticated ? undefined : { from: wecomServerReturnPath(returnRef.current) } })} variant="secondary" block>
-            {authenticated ? '返回账号与安全' : '返回登录页'}
-          </Button>
+          {phase === 'rescan' ? (
+            <Button
+              block
+              onClick={() => navigate(authenticated ? '/' : '/login', {
+                replace: true,
+                state: authenticated ? undefined : { skipWecomAutoLogin: true },
+              })}
+            >
+              返回新版队员端
+            </Button>
+          ) : (
+            <>
+              <Button block onClick={() => void retry()}>
+                重新发起授权
+              </Button>
+              <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { state: authenticated ? undefined : { from: wecomServerReturnPath(returnRef.current) } })} variant="secondary" block>
+                {authenticated ? '返回账号与安全' : '返回登录页'}
+              </Button>
+            </>
+          )}
         </div>
       </Card>
     </div>
