@@ -73,6 +73,7 @@ import {
   toast,
 } from '@/ui';
 import type { SegmentOption } from '@/ui/Segmented';
+import { PunchCorrectionPanel } from './PunchCorrectionPanel';
 import {
   buildDemoImportCsv,
   buildDemoOfflineDraft,
@@ -998,7 +999,9 @@ function ProxyBulkTab({ activityId, session, demo, unknownOutcome, onUnknown }: 
     try {
       const pending = readOnsitePendingWrite(scope);
       if (!pending) throw new Error('待确认记录已变化');
-      if (pending.kind === 'early') {
+      if (pending.kind === 'correction') {
+        setLookupMessage('本场次有待核对的考勤更正，请到「打卡记录」查询更正回执。');
+      } else if (pending.kind === 'early') {
         const { data } = await api.app.AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt(activityId, session.sessionId, { eventKey: pending.operationKey });
         if (!stillCurrent()) return;
         if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
@@ -2292,6 +2295,8 @@ function ImportTab({
 
 export default function OnsitePage() {
   const { activityId = '' } = useParams();
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  const source = useSettings((state) => state.source);
   const activity = useOnsiteActivity(activityId);
   const sessionsQuery = useOnsiteSessions(activityId);
   const sessions = sessionsQuery.data ?? EMPTY_SESSIONS;
@@ -2372,7 +2377,10 @@ export default function OnsitePage() {
                 </div>
               )}
               {visited.records && (
-                <div key={`records-${session.sessionId}`} className="space-y-4" hidden={tab !== 'records'}>
+                <div key={JSON.stringify(['records', source, accountId, authBridge.getIdentityVersion(), activityId, sessionId])} className="space-y-4" hidden={tab !== 'records'}>
+                  {source === 'real' && accountId && (
+                    <PunchCorrectionPanel activityId={activityId} sessionId={sessionId} accountId={accountId} />
+                  )}
                   <RecordsTab activityId={activityId} sessions={sessions} demo={demo} />
                 </div>
               )}

@@ -58,6 +58,8 @@ export const settlementKeys = {
     ['settlement', activityId, 'version', versionId] as const,
   timeWorkbench: (activityId: string) => ['settlement', activityId, 'time', 'workbench'] as const,
   timeSources: (activityId: string) => ['settlement', activityId, 'time', 'sources'] as const,
+  timeAllocation: (activityId: string, allocationRevisionId: string) =>
+    ['settlement', activityId, 'time', 'allocation', allocationRevisionId] as const,
   timeBuckets: (activityId: string, timeRevisionId: string) =>
     ['settlement', activityId, 'time', timeRevisionId, 'buckets'] as const,
   timeBucketSources: (activityId: string, timeRevisionId: string) =>
@@ -198,6 +200,18 @@ export function useTimeSources(activityId: string | undefined, enabled = true) {
         .then((response) => response.data),
     !!activityId && enabled,
   );
+}
+
+export function useTimeAllocation(activityId: string, allocationRevisionId: string) {
+  return useQuery({
+    queryKey: settlementKeys.timeAllocation(activityId, allocationRevisionId),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityTimeSettlementControllerAllocation(activityId, allocationRevisionId),
+      ).then((response) => response.data),
+    gcTime: 0,
+    retry: false,
+  });
 }
 
 export function useTimeBuckets(

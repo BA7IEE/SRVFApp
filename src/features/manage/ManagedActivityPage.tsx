@@ -66,7 +66,7 @@ import {
   useResponsibilities,
   useSessionCount,
 } from './api';
-import { useTimePolicySelection } from './setup-api';
+import { useTimePolicyReadiness } from './setup-api';
 import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
 
 type Detail = AppManagedActivityDetailDto;
@@ -1318,7 +1318,7 @@ export default function ManagedActivityPage() {
   const registrations = useRegistrationCount(activityId);
   const passed = useRegistrationCount(activityId, 'pass');
   const sessions = useSessionCount(activityId);
-  const timePolicy = useTimePolicySelection(dialog.kind === 'submit-review' ? activityId : undefined);
+  const timePolicy = useTimePolicyReadiness(dialog.kind === 'submit-review' ? activityId : undefined);
 
   const command = useAppMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
@@ -1621,6 +1621,7 @@ export default function ManagedActivityPage() {
         checking={timePolicy.isFetching}
         error={timePolicy.isError}
         revision={timePolicy.data?.revision}
+        issueCodes={timePolicy.data?.issueCodes}
         setupPath={`${base}/setup`}
         busy={busy}
         onConfirm={() => void perform({ kind: 'submit-review' }).then((ok) => ok && close())}

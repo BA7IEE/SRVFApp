@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { TimePolicyPublishDialog, TimePolicyPublishWarning, TimePolicySummary } from '@/features/manage/TimePolicyPublishWarning';
 import { KeyValue } from '@/ui';
 
-function show(checking: boolean, error: boolean, revision?: number) {
+function show(checking: boolean, error: boolean, revision?: number, issueCodes: string[] = []) {
   return render(
     <MemoryRouter>
-      <TimePolicyPublishWarning checking={checking} error={error} revision={revision} setupPath="/manage/activities/a/setup" onClose={vi.fn()} />
+      <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath="/manage/activities/a/setup" onClose={vi.fn()} />
     </MemoryRouter>,
   );
 }
@@ -42,8 +42,15 @@ describe('发布前时长政策提示', () => {
     expect(screen.getByText(/暂时无法核对时长政策/)).toBeInTheDocument();
     expect(screen.queryByText(/尚未选择时长政策/)).not.toBeInTheDocument();
   });
-  it('已选政策仍提醒检查场次覆盖，不声称发布验收通过', () => {
+  it('配置有效时只确认当前时长政策', () => {
     show(false, false, 1);
-    expect(screen.getByText(/请确认时长政策覆盖所有场次和岗位/)).toBeInTheDocument();
+    expect(screen.getByText('已核对当前活动的时长政策。')).toBeInTheDocument();
+  });
+  it('逐项提示缺少覆盖、版本不可用和未知的问题', () => {
+    show(false, false, 2, ['TIME_POLICY_COVERAGE_INCOMPLETE', 'TIME_POLICY_REFERENCE_UNAVAILABLE', 'FUTURE_ISSUE']);
+    expect(screen.getByText(/部分场次或岗位缺少时长政策/)).toBeInTheDocument();
+    expect(screen.getByText(/所选政策版本已不可用/)).toBeInTheDocument();
+    expect(screen.getByText(/有一项时长设置需要核对/)).toBeInTheDocument();
+    expect(screen.queryByText(/已核对当前活动/)).not.toBeInTheDocument();
   });
 });
