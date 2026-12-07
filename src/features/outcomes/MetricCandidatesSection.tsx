@@ -1,16 +1,18 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '@/api/client';
+import { isApiError } from '@/api/errors';
 import type {
-  AppActivityMetricSetPointerDto,
+  AppActivityMetricCandidateDirectoryDto,
   AppCalculateActivityMetricCandidateDto,
 } from '@/api/generated/app/types';
 import { withSignal } from '@/api/transport';
 import { fmtDateTime } from '@/lib/format';
 import { useOperationKey } from '@/lib/operation-key';
 import { useAppMutation } from '@/lib/query';
-import { Button, Card, ErrorState, Field, Input, Section, Skeleton, StatusBadge } from '@/ui';
+import { Button, ButtonLink, Card, ErrorState, Section, Skeleton, StatusBadge } from '@/ui';
+import { outcomeKeys } from './api';
 
 const FRESHNESS = {
   fresh: { label: '有效', tone: 'ok' },
@@ -18,23 +20,44 @@ const FRESHNESS = {
   unavailable: { label: '不可用', tone: 'danger' },
 } as const;
 
-export function MetricCandidatesSection({
-  activityId,
-  pointer,
-  outcomeRevision,
-}: {
-  activityId: string;
-  pointer: AppActivityMetricSetPointerDto | null;
-  outcomeRevision: number | undefined;
-}) {
+const RULE_NAMES = {
+  actual_participant_count_v1: '实际参与人数',
+  actual_participation_hours_v1: '实际参与时长',
+};
+
+const STATUS_MESSAGES: Record<
+  Exclude<AppActivityMetricCandidateDirectoryDto['calculationStatus'], 'ready'>,
+  string
+> = {
+  not_required: '本活动不要求填报指标，无需计算候选。',
+  unconfigured: '尚未设置成果指标。请在活动设置中选择必填指标集。',
+  set_unavailable: '所选指标集已不可用于计算，请联系后台管理员核对指标集及指标是否有效。',
+  no_rules: '此指标集没有可用的系统规则，请联系后台管理员为指标配置计算规则。',
+  read_only: '当前活动状态或权限仅允许查看已保存的候选。',
+};
+
+export function MetricCandidatesSection({ activityId, isDraft }: { activityId: string; isDraft: boolean }) {
   const [params, setParams] = useSearchParams();
   const candidateId = params.get('candidate') ?? '';
-  const [lookup, setLookup] = useState(candidateId);
-  const [bindings, setBindings] = useState('');
-  const [revision, setRevision] = useState('0');
+  const [beforeRevision, setBeforeRevision] = useState<number>();
+  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [unconfirmed, setUnconfirmed] = useState<AppCalculateActivityMetricCandidateDto>();
   const operation = useOperationKey();
+  const queryClient = useQueryClient();
+  const directoryKey = ['outcomes', 'candidate-directory', activityId] as const;
+  const detailKey = ['outcomes', 'candidate', activityId] as const;
+  const directory = useQuery({
+    queryKey: [...directoryKey, beforeRevision],
+    queryFn: ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityMetricCandidatesControllerList(
+          activityId,
+          beforeRevision === undefined ? {} : { beforeRevision },
+        ),
+      ).then(({ data }) => data),
+  });
   const detail = useQuery({
-    queryKey: ['outcomes', 'candidate', activityId, candidateId],
+    queryKey: [...detailKey, candidateId],
     enabled: !!candidateId,
     staleTime: 0,
     queryFn: ({ signal }) =>
@@ -42,8 +65,8 @@ export function MetricCandidatesSection({
         api.app.AppManagedActivityMetricCandidatesControllerGet(activityId, candidateId),
       ).then(({ data }) => data),
   });
+
   const open = (id: string) => {
-    setLookup(id);
     if (candidateId === id) {
       void detail.refetch();
       return;
@@ -61,43 +84,68 @@ export function MetricCandidatesSection({
         .then(({ data }) => data),
     successMessage: '指标候选已保存，未确认成果',
     onSuccess: (result) => {
-      setRevision(String(result.revision));
+      setUnconfirmed(undefined);
       operation.rotate();
+      setBeforeRevision(undefined);
+      void queryClient.invalidateQueries({ queryKey: outcomeKeys.all });
       open(result.candidateId);
     },
+    onError: (error, body) => {
+      if (!isApiError(error) || error.isNetwork || error.status >= 500) {
+        setUnconfirmed(body);
+        void queryClient.invalidateQueries({ queryKey: directoryKey });
+        return;
+      }
+      setUnconfirmed(undefined);
+      operation.rotate();
+      if (error.isConflict || error.isNotFound || error.isForbidden)
+        void queryClient.invalidateQueries({ queryKey: outcomeKeys.all });
+    },
   });
-  const bindingIds = bindings
-    .trim()
-    .split(/[\s,，]+/)
-    .filter(Boolean);
+  const data = directory.data;
+  const rules = data?.rules ?? [];
+  const bindingIds = rules
+    .filter((rule) => selected[rule.metricDefinitionId] === rule.bindingId)
+    .map((rule) => rule.bindingId);
   const canCalculate =
-    /^\d+$/.test(revision) &&
-    Number(revision) <= 2147483647 &&
+    data?.calculationStatus === 'ready' &&
+    !directory.isFetching &&
     bindingIds.length > 0 &&
-    bindingIds.length <= 100 &&
-    new Set(bindingIds).size === bindingIds.length;
+    data.latestCandidateRevision < 2147483647 &&
+    data.latestOutcomeRevision < 2147483647;
 
   return (
     <Section title="系统指标候选">
       <Card className="space-y-4">
-        <form
-          className="space-y-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (lookup.trim()) open(lookup.trim());
-          }}
-        >
-          <Field label="候选编号" htmlFor="metric-candidate-id">
-            <Input
-              id="metric-candidate-id"
-              value={lookup}
-              onChange={(event) => setLookup(event.target.value)}
-            />
-          </Field>
-          <Button type="submit" variant="secondary" disabled={!lookup.trim()} loading={detail.isFetching}>
-            查看候选
-          </Button>
-        </form>
+        {directory.isError ? (
+          <ErrorState error={directory.error} onRetry={() => void directory.refetch()} />
+        ) : !data ? (
+          <Skeleton className="h-16" />
+        ) : (
+          <div className="space-y-2">
+            {data.candidates.length === 0 && <p className="text-sm text-ink-2">尚无已保存的候选。</p>}
+            {data.candidates.map((candidate) => (
+              <Button
+                key={candidate.candidateId}
+                variant="secondary"
+                aria-pressed={candidateId === candidate.candidateId}
+                onClick={() => open(candidate.candidateId)}
+              >
+                第 {candidate.revision} 版 · {fmtDateTime(candidate.createdAt)}
+              </Button>
+            ))}
+            {beforeRevision !== undefined && (
+              <Button variant="secondary" onClick={() => setBeforeRevision(undefined)}>
+                返回最新版本
+              </Button>
+            )}
+            {data.nextBeforeRevision !== undefined && (
+              <Button variant="secondary" onClick={() => setBeforeRevision(data.nextBeforeRevision)}>
+                查看更早版本
+              </Button>
+            )}
+          </div>
+        )}
         {candidateId &&
           (detail.isError ? (
             <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
@@ -112,68 +160,95 @@ export function MetricCandidatesSection({
                 <StatusBadge tone={FRESHNESS[detail.data.freshness].tone}>
                   {FRESHNESS[detail.data.freshness].label}
                 </StatusBadge>
-                <p className="break-all">候选编号：{detail.data.candidateId}</p>
                 {detail.data.values.map((value) => (
-                  <p key={value.metricDefinitionId} className="break-all">
-                    {value.ruleCode === 'actual_participant_count_v1' ? '实际参与人数' : '实际参与时长'}：
-                    {value.value} {value.unitCode === 'count' ? '人' : '小时'}（{value.metricDefinitionId}）
+                  <p key={value.metricDefinitionId}>
+                    {rules.find((rule) => rule.metricDefinitionId === value.metricDefinitionId)?.name ??
+                      RULE_NAMES[value.ruleCode]}
+                    ：{value.value} {value.unitCode === 'count' ? '人' : '小时'}
                   </p>
                 ))}
               </div>
             )
           ))}
-        {pointer && outcomeRevision !== undefined && (
-          <form
-            className="space-y-3 border-t border-hairline pt-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!canCalculate || calculate.isPending) return;
-              calculate.mutate({
-                schemaVersion: 1,
-                operationKey: operation.key,
-                expectedCandidateRevision: Number(revision),
-                expectedOutcomeRevision: outcomeRevision,
-                metricSetVersionId: pointer.id,
-                metricSetDefinitionHash: pointer.definitionHash,
-                bindingIds,
-              });
-            }}
-          >
-            <Field
-              label="规则绑定编号"
-              htmlFor="metric-rule-bindings"
-              hint="填写配置方提供的编号，多个编号用逗号分隔。"
+        {unconfirmed ? (
+          <div className="space-y-2 border-t border-hairline pt-3">
+            <p role="status">未收到保存结果。可先查看候选列表；重试会沿用原请求，不会重复生成。</p>
+            <Button
+              variant="secondary"
+              loading={calculate.isPending}
+              onClick={() => calculate.mutate(unconfirmed)}
             >
-              <Input
-                id="metric-rule-bindings"
-                value={bindings}
-                disabled={calculate.isPending}
-                onChange={(event) => {
-                  setBindings(event.target.value);
-                  operation.rotate();
-                }}
-              />
-            </Field>
-            <Field
-              label="最新候选修订号"
-              htmlFor="metric-candidate-revision"
-              hint="首次计算填 0；否则填已知的最新修订号。"
-            >
-              <Input
-                id="metric-candidate-revision"
-                inputMode="numeric"
-                value={revision}
-                disabled={calculate.isPending}
-                onChange={(event) => {
-                  setRevision(event.target.value);
-                  operation.rotate();
-                }}
-              />
-            </Field>
-            <Button type="submit" variant="secondary" disabled={!canCalculate} loading={calculate.isPending}>
-              计算并保存候选
+              核对原计算结果
             </Button>
-          </form>
+          </div>
+        ) : (
+          data &&
+          !directory.isError &&
+          (data.calculationStatus === 'ready' ? (
+            <form
+              className="space-y-3 border-t border-hairline pt-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (
+                  !canCalculate ||
+                  calculate.isPending ||
+                  !data.metricSetVersionId ||
+                  !data.metricSetDefinitionHash
+                )
+                  return;
+                calculate.mutate({
+                  schemaVersion: 1,
+                  operationKey: operation.key,
+                  expectedCandidateRevision: data.latestCandidateRevision,
+                  expectedOutcomeRevision: data.latestOutcomeRevision,
+                  metricSetVersionId: data.metricSetVersionId,
+                  metricSetDefinitionHash: data.metricSetDefinitionHash,
+                  bindingIds,
+                });
+              }}
+            >
+              <fieldset disabled={calculate.isPending} className="space-y-2">
+                <legend className="text-sm font-semibold">选择要计算的指标</legend>
+                {rules.map((rule) => (
+                  <label key={rule.bindingId} className="flex min-h-11 items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={selected[rule.metricDefinitionId] === rule.bindingId}
+                      onChange={(event) => {
+                        const bindingId = event.target.checked ? rule.bindingId : '';
+                        setSelected((current) => ({ ...current, [rule.metricDefinitionId]: bindingId }));
+                        operation.rotate();
+                      }}
+                    />
+                    {rule.name === RULE_NAMES[rule.ruleCode]
+                      ? rule.name
+                      : `${rule.name} · ${RULE_NAMES[rule.ruleCode]}`}
+                  </label>
+                ))}
+              </fieldset>
+              <Button
+                type="submit"
+                variant="secondary"
+                disabled={!canCalculate}
+                loading={calculate.isPending}
+              >
+                计算并保存候选
+              </Button>
+            </form>
+          ) : (
+            <div className="space-y-2 border-t border-hairline pt-3">
+              <p className="text-sm text-ink-2">
+                {data.calculationStatus === 'unconfigured' && !isDraft
+                  ? '本活动未配置成果指标，离开草稿后不能在此补配。请联系后台管理员核对活动配置。'
+                  : STATUS_MESSAGES[data.calculationStatus]}
+              </p>
+              {data.calculationStatus === 'unconfigured' && isDraft && (
+                <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
+                  打开活动设置
+                </ButtonLink>
+              )}
+            </div>
+          ))
         )}
       </Card>
     </Section>

@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
 import type { AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
@@ -48,6 +49,19 @@ it('从工作台查询两场成果，分别显示确认状态', async () => {
   fireEvent.click(screen.getByRole('button', { name: '查询成果（2）' }));
   expect(await screen.findByText(/已确认 · 第/)).toBeTruthy();
   expect(screen.getByText('未确认')).toBeTruthy();
+});
+
+it('所选活动不可访问时提示组织成果读取权限，不显示批查结果', async () => {
+  const title = (await api.app.AppManagedActivitiesControllerDetail('act-05')).data.activity.title;
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerQueryOutcomeReports').mockRejectedValueOnce(
+    new ApiError({ code: 20188, status: 404, message: '活动成果引用不存在或不可访问' }),
+  );
+  mount('/manage');
+  fireEvent.click(screen.getByText('跨活动查成果'));
+  fireEvent.click(await screen.findByRole('checkbox', { name: title }));
+  fireEvent.click(screen.getByRole('button', { name: '查询成果（1）' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('管理员核对你的成果读取权限');
+  expect(screen.queryByText('未确认')).toBeNull();
 });
 
 it('活动列表刷新后释放批查名额、清除旧结果且只提交仍可见的活动', async () => {
@@ -131,24 +145,56 @@ it('活动设置保存草稿指标集，重新打开读到选择；已发布不�
   expect(screen.queryByRole('button', { name: '保存成果指标' })).toBeNull();
 });
 
-it('从成果页计算系统候选，通过链接重开并拒绝不属于本活动的编号', async () => {
+it('按业务名称计算系统候选，重开页面后从版本列表读取', async () => {
   const path = '/manage/activities/act-05/outcomes';
   const first = mount(path);
-  fireEvent.change(await screen.findByLabelText('规则绑定编号'), {
-    target: {
-      value: 'bind:md-count:actual_participant_count_v1,bind:md-hours:actual_participation_hours_v1',
-    },
-  });
+  const selectCount = () => screen.findByRole('checkbox', { name: /实际参与人数/ });
+  fireEvent.click(await selectCount());
   fireEvent.click(screen.getByRole('button', { name: '计算并保存候选' }));
   expect(await screen.findByText(/实际参与人数：/)).toBeTruthy();
-  const id = screen.getByText(/^候选编号：/).textContent?.split('：')[1];
-  expect(id).toBeTruthy();
   first.unmount();
 
-  mount(path + '?candidate=' + encodeURIComponent(id ?? ''));
-  expect(await screen.findByText('有效')).toBeTruthy();
-  fireEvent.change(screen.getByLabelText('候选编号'), { target: { value: 'invalid-candidate' } });
-  fireEvent.click(screen.getByRole('button', { name: '查看候选' }));
-  await waitFor(() => expect(screen.queryByText(/实际参与人数：/)).toBeNull());
-  expect(await screen.findByText(/候选.*不存在/)).toBeTruthy();
+  mount(path);
+  const candidates = (await screen.findByText('系统指标候选')).closest('section');
+  if (!candidates) throw new Error('Missing candidate section');
+  fireEvent.click(await within(candidates).findByRole('button', { name: /第 1 版/ }));
+  expect(await within(candidates).findByText('有效')).toBeTruthy();
+});
+
+it('目录和候选详情沿用活动责任权限，未配置时区分原因', async () => {
+  const directory = (id: string) => api.app.AppManagedActivityMetricCandidatesControllerList(id);
+  await expect(directory('act-07')).resolves.toMatchObject({ data: { calculationStatus: 'unconfigured' } });
+  await expect(directory('act-01')).resolves.toMatchObject({ data: { calculationStatus: 'not_required' } });
+  const { data } = await directory('act-05');
+  expect(data.calculationStatus).toBe('ready');
+  expect(data.rules.map(({ name }) => name)).toContain('实际参与人数');
+  await useSession.getState().loginWithPassword('linhai', DEMO_PASSWORD);
+  await expect(directory('act-05')).rejects.toMatchObject({ code: 20188 });
+  await expect(
+    api.app.AppManagedActivityMetricCandidatesControllerGet('act-05', 'unknown'),
+  ).rejects.toMatchObject({ code: 20188 });
+});
+
+it('计算遇到版本冲突时重新读取，不自动提交，下一次使用当前修订', async () => {
+  const activityId = 'act-05';
+  mount('/manage/activities/act-05/outcomes');
+  fireEvent.click(await screen.findByRole('checkbox', { name: /实际参与人数/ }));
+  const { data } = await api.app.AppManagedActivityMetricCandidatesControllerList(activityId);
+  if (!data.metricSetVersionId || !data.metricSetDefinitionHash) throw new Error('Missing configured set');
+  await api.app.AppManagedActivityMetricCandidatesControllerCalculate(activityId, {
+    schemaVersion: 1,
+    operationKey: 'concurrent-synthetic-operator',
+    expectedCandidateRevision: data.latestCandidateRevision,
+    expectedOutcomeRevision: data.latestOutcomeRevision,
+    metricSetVersionId: data.metricSetVersionId,
+    metricSetDefinitionHash: data.metricSetDefinitionHash,
+    bindingIds: [data.rules[0].bindingId],
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: '计算并保存候选' }));
+  await screen.findByRole('button', { name: /第 1 版 ·/ });
+  expect(getDb().outcomes[activityId].candidates).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: '计算并保存候选' }));
+  expect(await screen.findByRole('button', { name: /第 2 版 ·/ })).toBeTruthy();
+  expect(getDb().outcomes[activityId].candidates).toHaveLength(2);
 });

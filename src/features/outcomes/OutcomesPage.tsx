@@ -484,7 +484,7 @@ export default function OutcomesPage() {
           <EmptyState
             icon={<ShieldCheck size={22} />}
             title="看不到这个活动的成果"
-            description="只有活动的负责人可以查看和确认成果。"
+            description="活动不存在或不可访问。发起人（草稿）或现任负责人也需要该活动所在组织的成果读取权限；请联系组织管理员核对。"
             action={
               <ButtonLink to="/manage" variant="secondary">
                 回到管理
@@ -647,17 +647,7 @@ export default function OutcomesPage() {
           </Card>
         </Section>
 
-        <MetricCandidatesSection
-          key={`${activityId}:${pointer?.id ?? ''}:${latest?.revision ?? 0}`}
-          activityId={activityId}
-          pointer={
-            selection.isSuccess && selection.data.selectable &&
-            ['draft', 'published', 'completed', 'terminated'].includes(status)
-              ? pointer
-              : null
-          }
-          outcomeRevision={history.isSuccess && !history.isFetching ? (latest?.revision ?? 0) : undefined}
-        />
+        <MetricCandidatesSection key={activityId} activityId={activityId} isDraft={status === 'draft'} />
 
         {/* 历史修订 */}
         <Section
