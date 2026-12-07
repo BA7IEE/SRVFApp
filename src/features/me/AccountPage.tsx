@@ -10,7 +10,7 @@ import { asText } from '@/lib/nullable';
 import { fmtDateTime } from '@/lib/format';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { openWecom, setWecomAutoLoginAllowed } from '@/features/auth/wecom-flow';
+import { openWecom, setWecomAutoLoginAllowed, wecomAuthorizeBody } from '@/features/auth/wecom-flow';
 import {
   Avatar,
   Button,
@@ -596,7 +596,7 @@ export default function AccountPage() {
 
   const authorizeWecom = useAppMutation({
     mutationFn: async () =>
-      (await api.auth.AuthControllerAuthorizeWecomBindSelf({ returnPath: '/me/account' })).data,
+      (await api.auth.AuthControllerAuthorizeWecomBindSelf(wecomAuthorizeBody('/me/account'))).data,
     onSuccess: (data) => {
       openWecom(data.authorizeUrl, 'bind-self', '/me/account');
     },

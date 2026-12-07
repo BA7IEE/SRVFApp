@@ -41,7 +41,7 @@ vi.mock('@/api/client', () => ({ api: { auth: {
 vi.mock('@/features/auth/wecom-flow', async (importOriginal) => ({
   ...(await importOriginal<typeof WecomFlow>()),
   takeWecomReturn: () => state.result,
-  claimWecomAutoLogin: () => false,
+  claimWecomAutoLogin: () => /wxwork/.test(navigator.userAgent),
   openWecom: state.open,
 }));
 
@@ -133,7 +133,7 @@ describe('扫码后的企微登录回跳', () => {
     expect(state.authorize).not.toHaveBeenCalled();
     expect(state.open).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '重新发起授权' }));
-    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/' }));
+    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ callbackClient: 'srvf-app', returnPath: '/' }));
   });
 
   it('绑定页停留期间另一标签切号，不提交绑定或接管会话', async () => {
@@ -156,7 +156,7 @@ describe('扫码后的企微登录回跳', () => {
     rememberWecomScanReturn(target);
     render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '/attendance/scan' } }]}><LoginPage /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
-    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/attendance/scan', scanFragment: fragmentOf(target) }));
+    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ callbackClient: 'srvf-app', returnPath: '/attendance/scan', scanFragment: fragmentOf(target) }));
     expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', '/attendance/scan', 'token:');
   });
 
@@ -170,18 +170,46 @@ describe('扫码后的企微登录回跳', () => {
     fireEvent.click(screen.getByRole('button', { name: '企业微信登录' }));
     await waitFor(() => expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', '/attendance/scan', 'token:'));
     expect(state.authorize).toHaveBeenCalledTimes(2);
-    expect(state.authorize).toHaveBeenNthCalledWith(1, { returnPath: '/attendance/scan', scanFragment: fragmentOf(target) });
-    expect(state.authorize).toHaveBeenNthCalledWith(2, { returnPath: '/attendance/scan', scanFragment: fragmentOf(target) });
+    expect(state.authorize).toHaveBeenNthCalledWith(1, { callbackClient: 'srvf-app', returnPath: '/attendance/scan', scanFragment: fragmentOf(target) });
+    expect(state.authorize).toHaveBeenNthCalledWith(2, { callbackClient: 'srvf-app', returnPath: '/attendance/scan', scanFragment: fragmentOf(target) });
   });
 
-  it('取消或刷新不恢复旧片段，不重放 code', async () => {
-    const target = scanPath();
-    rememberWecomScanReturn(target);
-    render(<MemoryRouter><WecomCallbackPage /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: '重新发起授权' }));
-    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: '/' }));
-    expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', '/');
-    expect(state.login).not.toHaveBeenCalled();
+  it.each(['missing', 'blocked', 'cancelled'])('%s：返回新版，不自动授权或恢复扫码', async (scenario) => {
+    vi.stubEnv('BASE_URL', '/h5/srvfapp/');
+    vi.stubEnv('VITE_HASH_ROUTER', 'true');
+    const flow = await vi.importActual<typeof WecomFlow>('@/features/auth/wecom-flow');
+    const key = 'srvf.app.wecom.intent';
+    if (scenario === 'cancelled') {
+      sessionStorage.setItem(key, JSON.stringify({ intent: 'login', state: 'oauth-state' }));
+    }
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('wxwork');
+    const read = scenario === 'blocked'
+      ? vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => { throw new Error('storage blocked'); })
+      : undefined;
+    try {
+      const query = scenario === 'cancelled' ? '' : 'code=oauth-code&state=oauth-state';
+      history.replaceState(null, '', '/h5/srvfapp/#/wecom-return?' + query);
+      captureWecomReturn();
+      expect(location.pathname + location.search + location.hash).toBe('/h5/srvfapp/#/auth/wecom/callback');
+      expect(flow.takeWecomReturn()).toBeUndefined();
+      expect(sessionStorage.getItem(key)).toBeNull();
+      render(<MemoryRouter initialEntries={['/callback']}><Routes>
+        <Route path="/callback" element={<WecomCallbackPage />} />
+        <Route path="/login" element={<LoginPage />} />
+      </Routes></MemoryRouter>);
+      expect(await screen.findByRole('alert')).toHaveTextContent('请关闭本页，重新扫描负责人展示的最新二维码');
+      expect(screen.queryByRole('button', { name: '重新发起授权' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '返回新版队员端' }));
+      expect(await screen.findByRole('button', { name: '企业微信登录' })).toBeInTheDocument();
+      expect(state.login).not.toHaveBeenCalled();
+      expect(state.authorize).not.toHaveBeenCalled();
+      expect(takeWecomScanFragment()).toBeUndefined();
+    } finally {
+      read?.mockRestore();
+      ua.mockRestore();
+      vi.unstubAllEnvs();
+      history.replaceState(null, '', '/');
+    }
   });
 
   it('通知授权失败后重试保留通知地址和筛选参数', async () => {
@@ -190,7 +218,7 @@ describe('扫码后的企微登录回跳', () => {
     state.login.mockRejectedValueOnce(new Error('网络断开'));
     render(<MemoryRouter><WecomCallbackPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '重新发起授权' }));
-    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ returnPath: target }));
+    await waitFor(() => expect(state.authorize).toHaveBeenCalledWith({ callbackClient: 'srvf-app', returnPath: target }));
     expect(state.open).toHaveBeenCalledWith(expect.any(String), 'login', target);
   });
 
@@ -242,7 +270,7 @@ describe('扫码后的企微登录回跳', () => {
     const flow = await vi.importActual<typeof WecomFlow>('@/features/auth/wecom-flow');
     const key = 'srvf.app.wecom.intent';
     sessionStorage.setItem(key, JSON.stringify({ intent: 'login', state: 'oauth-state', returnTo: '/attendance/scan', scanGeneration: 'token:' }));
-    history.replaceState(null, '', '/auth/wecom/callback?code=oauth-code&state=oauth-state');
+    history.replaceState(null, '', '/#/wecom-return?code=oauth-code&state=oauth-state');
     captureWecomReturn();
     state.result = flow.takeWecomReturn() as typeof state.result;
     expect(state.result?.returnTo).toBe('/attendance/scan');
