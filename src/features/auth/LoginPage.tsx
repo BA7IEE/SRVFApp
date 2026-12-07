@@ -22,6 +22,7 @@ const DEMO_ACCOUNTS = [
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const skipWecomAutoLogin = location.state?.skipWecomAutoLogin === true;
   const status = useSession((state) => state.status);
   const bootError = useSession((state) => state.bootError);
   const bootRetryable = useSession((state) => state.bootRetryable);
@@ -141,12 +142,12 @@ export default function LoginPage() {
   }, [from]);
 
   useEffect(() => {
-    if (status === 'anonymous' && !bootError && claimWecomAutoLogin()) {
+    if (status === 'anonymous' && !bootError && !skipWecomAutoLogin && claimWecomAutoLogin()) {
       queueMicrotask(() => {
         if (useSession.getState().status === 'anonymous') void loginWecom();
       });
     }
-  }, [status, bootError, loginWecom]);
+  }, [status, bootError, loginWecom, skipWecomAutoLogin]);
 
   return (
     <div className="flex min-h-dvh flex-col px-4 pt-[calc(2.5rem+var(--safe-top))] pb-[calc(1.5rem+var(--safe-bottom))]">

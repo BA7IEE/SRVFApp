@@ -15,6 +15,17 @@
       (() => {
         const search = window.location.search;
         const params = new URLSearchParams(search);
+        // The server-selected client only chooses the UI; it does not authorize a session.
+        const clients = params.getAll('client');
+        if (clients.length === 1 && clients[0] === 'srvf-app') {
+          const result = new URLSearchParams();
+          for (const key of ['code', 'state']) {
+            for (const value of params.getAll(key)) result.append(key, value);
+          }
+          window.history.replaceState(null, '', window.location.pathname);
+          window.location.replace('/h5/srvfapp/#/wecom-return?' + result.toString());
+          return;
+        }
         const state = params.get('state');
         const codes = params.getAll('code');
         let useNewApp = false;

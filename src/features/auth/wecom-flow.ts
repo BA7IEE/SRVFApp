@@ -45,12 +45,17 @@ export function clearWecomScanReturn(): void {
   purgeLegacyScanReturn();
 }
 
-export function wecomAuthorizeBody(value: string): { returnPath: string; scanFragment?: string } {
+export function wecomAuthorizeBody(value: string): {
+  callbackClient: 'srvf-app';
+  returnPath: string;
+  scanFragment?: string;
+} {
   const returnPath = wecomServerReturnPath(value);
+  const body = { callbackClient: 'srvf-app', returnPath } as const;
   const entry = scanReturn;
   return returnPath === '/attendance/scan' && entry && entry.identityVersion === undefined && entry.expiresAt > Date.now()
-    ? { returnPath, scanFragment: entry.fragment }
-    : { returnPath };
+    ? { ...body, scanFragment: entry.fragment }
+    : body;
 }
 
 /** Arm the return for the identity that just completed login; never navigate with the fragment. */
@@ -140,6 +145,7 @@ export function captureWecomReturn(): void {
   const legacy = url.hash.startsWith('#/wecom-return?');
   const hashCallback = url.hash.startsWith('#/auth/wecom/callback?');
   if (!legacy && !hashCallback && url.pathname !== base + '/auth/wecom/callback') return;
+  pending = undefined;
   const params = legacy
     ? new URLSearchParams(url.hash.slice('#/wecom-return?'.length))
     : hashCallback
