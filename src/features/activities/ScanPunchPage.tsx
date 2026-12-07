@@ -20,6 +20,7 @@ import { cn } from '@/lib/cn';
 import { toast } from '@/ui/Toast';
 import {
   Button,
+  ButtonLink,
   Card,
   EmptyState,
   ErrorState,
@@ -242,6 +243,11 @@ function PunchPanel({
   const availability = punchAvailability(state, typeof stateUpdatedAt === 'number' ? now - stateUpdatedAt : NaN);
   const terminatedBlocked = terminated && (!state.isPresent || state.nextAllowedAction !== 'check_out' || (availability.kind === 'legacy' && (!Number.isFinite(readyAt) || !Number.isFinite(closeAt) || now < readyAt || now > closeAt)));
   const windowBlocked = availability.kind !== 'open' && availability.kind !== 'legacy';
+  const attendanceEnded = !state.isPresent && (
+    availability.kind === 'closed' ||
+    (availability.kind === 'unavailable' &&
+      (state.attendanceStatus === 'checked_out' || state.attendanceStatus === 'early_departed'))
+  );
   const awaitingState = !!receipt && ((receipt.eventTypeCode === 'check_in' && !state.isPresent) || (receipt.eventTypeCode === 'check_out' && state.isPresent));
   const refreshBoundary = availability.kind === 'open' || (availability.kind === 'closed' && availability.value.status === 'open') ? availability.value.closesAt : availability.kind === 'not_started' ? availability.value.opensAt : null;
   const stateConflict = punchStateConflicts(state) || availability.kind === 'invalid';
@@ -479,7 +485,7 @@ function PunchPanel({
                 ? '本次考勤已完成。'
                 : state.attendanceStatus === 'early_departed'
                   ? '已记录提前离场。'
-                  : '如需签到，请扫描负责人展示的签到二维码。'
+                  : attendanceEnded ? '本场次签到已结束。' : '如需签到，请扫描负责人展示的签到二维码。'
           }
         />
         {(punchStatusLabel(state) === '已签退' || punchStatusLabel(state) === '提前离场') && (availablePunchTime(state.lastCheckInAt) || availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt)) && (
@@ -535,7 +541,13 @@ function PunchPanel({
         </div>
       )}
 
-      <Card className="space-y-5">
+      {attendanceEnded && (
+        <>
+          {resultUnknown && <p role="status" className="text-sm text-ink-2">结果尚未确认或浏览器无法安全保存状态，请先刷新状态核对，或联系现场负责人。</p>}
+          <ButtonLink to="/ledger" variant="secondary" block>查看参与与工时记录</ButtonLink>
+        </>
+      )}
+      {!attendanceEnded && <Card className="space-y-5">
         <div>
           <StepTitle index={1}>定位</StepTitle>
           <p className="mt-1.5 pl-7 text-sm text-ink-2">
@@ -610,7 +622,7 @@ function PunchPanel({
             </Button>
           )}
         </div>
-      </Card>
+      </Card>}
 
       <QrScanner
         open={scannerAttempt !== null}

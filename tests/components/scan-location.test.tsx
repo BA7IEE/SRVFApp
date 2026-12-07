@@ -177,12 +177,13 @@ afterEach(() => {
 describe('权威窗口与扫码', () => {
   const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
   const availability = (status: string, opensAt = '2026-12-06T07:00:00Z', closesAt = '2026-12-06T10:00:00Z') => ({ action: 'check_in', status, opensAt, closesAt, reason: status === 'open' ? null : 'window_closed' });
-  it('已签退且签到窗口关闭，不显示可操作签到，也不发打卡请求', async () => {
+  it('已签退且签到窗口关闭，改为查看记录，也不发打卡请求', async () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
     testState.setAvailability(availability('closed', undefined, '2026-12-06T07:59:00Z'));
     render(page());
     expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看参与与工时记录' })).toHaveAttribute('href', '/ledger');
     expect(screen.queryByText('请扫描现场负责人展示的签到二维码。')).not.toBeInTheDocument();
     expect(testState.mutate).not.toHaveBeenCalled();
   });
@@ -207,7 +208,7 @@ describe('权威窗口与扫码', () => {
     testState.now = '2026-12-06T08:00:02Z';
     render(page());
     expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
   });
   it('后台延长窗口后只在重新读取确认开放时恢复', async () => {
     testState.setAvailability(availability('not_started', '2026-12-06T08:30:00Z'));
