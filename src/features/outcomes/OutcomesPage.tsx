@@ -37,6 +37,7 @@ import {
   TopBar,
 } from '@/ui';
 import { useManagedActivity } from '@/features/manage/api';
+import { MetricCandidatesSection } from './MetricCandidatesSection';
 import {
   outcomeKeys,
   pointerOfSelection,
@@ -640,9 +641,23 @@ export default function OutcomesPage() {
                 },
               ]}
             />
-            <p className="mt-2 text-xs text-ink-3">指标集在活动设置里选择，这里只读。</p>
+            <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
+              打开活动设置
+            </ButtonLink>
           </Card>
         </Section>
+
+        <MetricCandidatesSection
+          key={`${activityId}:${pointer?.id ?? ''}:${latest?.revision ?? 0}`}
+          activityId={activityId}
+          pointer={
+            selection.isSuccess && selection.data.selectable &&
+            ['draft', 'published', 'completed', 'terminated'].includes(status)
+              ? pointer
+              : null
+          }
+          outcomeRevision={history.isSuccess && !history.isFetching ? (latest?.revision ?? 0) : undefined}
+        />
 
         {/* 历史修订 */}
         <Section
