@@ -2,9 +2,9 @@
 
 深圳公益救援队数字化平台 · 队员移动端（H5 / PWA）。React 19 + Vite 8 + Tailwind CSS 4 + TanStack Query 5。
 
-- 全量覆盖后端 `srvf-nest-api` 的 App 接口：`/api/app/v1/*`（197 个方法）与 `/api/auth/v1/*`（26 个方法），契约版本 0.72.0。
+- 接入后端 App 与 Auth API。方法签名见 [App 生成客户端](src/api/generated/app/client.ts)和 [Auth 生成客户端](src/api/generated/auth/client.ts)。
 - 含活动结算、分类时长结算、时长更正、我的参与账本与时长证明。
-- 内置 Mock 后端（浏览器内运行、localStorage 持久化），可在登录页或「我的 → 设置」一键切换到真实 API。
+- 内置 Mock 后端（浏览器内运行、localStorage 持久化），演示构建允许切换；真实数据构建锁定数据源、会话方式与 API 地址。
 
 ## 快速开始
 
@@ -24,16 +24,9 @@ pnpm dev        # http://127.0.0.1:5173，默认使用内置演示数据
 
 ## 切换到真实 API
 
-三种方式（优先级从高到低）：
+本地演示可在登录页或设置中切换。开发时可用 `pnpm dev:real` 读取仓内 `.env.real`。以 `VITE_DATA_SOURCE=real` 构建时，数据源、会话方式和 API 地址由构建配置锁定，浏览器保存的旧偏好不能覆盖它们。
 
-1. 运行时：登录页底部「数据源」→「真实 API」；或「我的 → 设置 → 数据源」。会话方式（token / h5）与 API 根地址在同一处。
-2. 启动参数：`pnpm dev:real`（读取 `.env.real`：`VITE_DATA_SOURCE=real`、token 会话、`/api` 代理到 `http://127.0.0.1:3000`）。
-3. 环境变量：复制 `.env.example` 为 `.env`，改 `VITE_DATA_SOURCE=real`。
-
-会话方式：
-
-- `token`（默认）：Bearer access（仅内存）+ refresh token（localStorage `srvf.auth.token`），可跨域，密码 / 短信 / 企微登录齐全。
-- `h5`：同源 HTTPS Cookie 会话。后端该能力仍是 Draft，要求页面与 API 同源且 HTTPS。
+会话选择以[设置实现](src/api/settings.ts)为准。仓内示例及本地 real 配置显式选择 token；未指定 token 时使用 h5 同源 HTTPS 会话。两种模式的凭据与企微绑定流程见[接口说明](docs/API.md)，网关接线见[企微回调手册](ops/wecom-callback-release.md)。
 
 ## 脚本
 

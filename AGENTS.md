@@ -8,7 +8,7 @@ SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到
 - `/Volumes/WorkSSD/AGENTS.md` 是存储安全底线：只在本仓库内工作；不在内置盘建替代项目；不把机器级缓存或配置放进项目；pnpm store 用 `/Volumes/WorkSSD/Development/Stores/pnpm`（`.npmrc` 已配）。
 - 未经用户明确要求：不 `git init`、不 commit、不 push、不改 remote。
 - README / AGENTS / 日志 / 种子数据里不写真实 token、密码、密钥、真实人员资料；演示数据一律虚构。
-- 后端参考副本（**只读，禁止修改或运行**）：`/Volumes/WorkSSD/Development/Scratch/srvf-nest-api-reference-20261206/repo/`。接口语义以它的源码为准，文档可能过期。
+- 后端参考副本（**只读，禁止修改或运行**）：`/Volumes/WorkSSD/Development/Scratch/srvf-nest-api-reference-20261206/repo/`。该副本用于还原当时行为；现行接口须对照目标 API main 或指定验收提交，仓内生成契约用于校验调用签名。
 - `src/api/generated/**` 由后端生成器产出（contractVersion 0.72.0），**请勿手改**。
 
 ## 1. 命令
@@ -28,7 +28,7 @@ pnpm format       # prettier --write
 
 1. `src/api/generated/app/types.ts`、`auth/types.ts`：DTO 字段、请求体、查询参数。**字段真相在这里，不手抄、不凭记忆。**
 2. `src/api/generated/app/client.ts`、`auth/client.ts`：方法名（`ControllerAction` 命名）与调用签名。
-3. 后端参考副本源码：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`repo/src/modules/**`，错误码在 `repo/src/common/exceptions/biz-code.constant.ts`。
+3. 与目标版本匹配的后端源码（使用历史副本前核对提交）：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`repo/src/modules/**`，错误码在 `repo/src/common/exceptions/biz-code.constant.ts`。
 4. `src/mock/types.ts` 是演示库的**内部记录**形状，不是 DTO；handler 负责投影成 DTO。
 
 ## 3. 分层与依赖方向

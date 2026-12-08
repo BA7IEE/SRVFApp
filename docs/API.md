@@ -1,5 +1,7 @@
 # API 层说明
 
+场次考勤从[场次扫码页](../src/features/activities/ScanPunchPage.tsx)或[直接扫码入口](../src/features/activities/DirectScanPage.tsx)进入。本人资料和能力由[会话模块](../src/auth/session.ts)读取，现场管理权限由服务端按活动和场次判定。企微回跳与绑定分支见[回调页面](../src/features/auth/WecomCallbackPage.tsx)。
+
 前端只通过生成客户端调用后端，不自己拼 `fetch`。数据源（Mock / 真实）在传输层按设置切换，业务代码无感知。
 
 ## 组成
@@ -42,14 +44,14 @@
 - 刷新是单飞的，并且跨标签页用 Web Lock（`srvf.auth`）互斥；标签页之间用 BroadcastChannel 同步登录 / 登出。
 - 传输层只在 `401 + code 40100` 时刷新一次并重放；登录、刷新、绑定、找回密码等端点的 401 不触发刷新。
 - 切换数据源或会话方式会重置会话。
-- 绑定接口（`wechat-bind` / `wecom-bind`）成功时返回的就是一次完整的 Token 登录（`LoginResponseDto`），前端用 `adoptSession` 接管并直接进入应用；企微登录遇到 `bindingRequired` 时把 `bindingTicket` 带去绑定页。
+- 绑定接口（`wechat-bind` / `wecom-bind`）成功时返回的就是一次完整的 Token 登录（`LoginResponseDto`），前端用 `adoptSession` 接管并直接进入应用；企微登录遇到 `bindingRequired` 时，token 模式将票据带到绑定页；h5 模式提示先登录队员账号，再到「账号与安全」完成绑定。
 
 两种会话方式：
 
 | 方式 | 凭据 | 适用 |
 | --- | --- | --- |
-| `token`（默认） | `Authorization: Bearer`；仅 H5 会话三个动作带 Cookie | 可跨域；密码 / 短信 / 企微登录齐全 |
-| `h5` | 同源 HTTPS Cookie | 后端 Draft；页面与 API 必须同源且 HTTPS |
+| `token`（显式配置） | `Authorization: Bearer`；企微授权、登录交换与本人绑定的指定请求允许同源 Cookie，具体路径见 [传输实现](../src/api/transport.ts) | 可跨域；密码 / 短信 / 企微登录齐全 |
+| `h5` | 业务请求使用 Bearer；H5 会话接口允许同源 Cookie | 页面与 API 使用同源 HTTPS；续登凭证由 Cookie 承载，access token 保存在内存 |
 
 ## 调用约定
 
