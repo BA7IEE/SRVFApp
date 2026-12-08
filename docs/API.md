@@ -50,7 +50,7 @@
 
 | 方式 | 凭据 | 适用 |
 | --- | --- | --- |
-| `token`（显式配置） | `Authorization: Bearer`；企微授权、登录交换与本人绑定的指定请求允许同源 Cookie，具体路径见 [传输实现](../src/api/transport.ts) | 可跨域；密码 / 短信 / 企微登录齐全 |
+| `token`（显式配置） | `Authorization: Bearer`；企微授权、登录交换与本人绑定的指定请求允许同源 Cookie，具体路径见 [传输实现](../src/api/transport.ts) | 不依赖 Cookie 的 Bearer 流程可跨域（须满足 API 的 CORS 配置）；企微浏览器授权、登录交换和本人绑定链路仍要求页面与 API 同源 HTTPS |
 | `h5` | 业务请求使用 Bearer；H5 会话接口允许同源 Cookie | 页面与 API 使用同源 HTTPS；续登凭证由 Cookie 承载，access token 保存在内存 |
 
 ## 调用约定
