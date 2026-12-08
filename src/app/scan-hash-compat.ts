@@ -1,6 +1,6 @@
 /** 仅修复扫码引用中的编码分隔符；不解码其他路由或引用内容。 */
 export function normalizeEncodedScanHash(hash: string): string | null {
-  const match = /^#\/attendance\/scan%23(v2\.[A-Za-z0-9_-]{8,64}\.[0-9a-z]{1,10}\.[A-Za-z0-9_-]{22})$/.exec(hash);
+  const match = /^#\/attendance\/scan(?:%23|%2523)(v2\.[A-Za-z0-9_-]{8,64}\.[0-9a-z]{1,10}\.[A-Za-z0-9_-]{22})$/.exec(hash);
   return match ? `#/attendance/scan#${match[1]}` : null;
 }
 
