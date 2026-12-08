@@ -289,6 +289,15 @@ describe('参与账本', () => {
 
     const ledger = await page('/api/app/v1/my/participation-ledger');
     expect(ledger.total).toBe(2);
+    const serviceKey = ledger.items.find((entry) => entry.entryTypeCode === 'service_credit')?.entryKey;
+    expect(typeof serviceKey).toBe('string');
+    expect(ledger.items[1]).not.toHaveProperty('attendanceSegments');
+    const detail = await page('/api/app/v1/my/participation-ledger', { entryKey: serviceKey });
+    expect(detail.total).toBe(1);
+    expect(detail.items[0]).toMatchObject({ entryKey: serviceKey, attendanceSegments: [] });
+    const foreignKey = db.ledger.find((entry) => entry.memberId === 'm-02')?.entryKey;
+    expect(foreignKey).toBeDefined();
+    expect((await page('/api/app/v1/my/participation-ledger', { entryKey: foreignKey })).total).toBe(0);
     expect(ledger.items.map((entry) => entry.entryTypeCode)).toEqual([
       'contribution_credit',
       'service_credit',

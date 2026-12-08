@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Plus, Trash2 } from 'lucide-react';
+import { isApiError } from '@/api/errors';
 import type { AppTimeSettlementDraftDto, AppTimeSettlementSourceDto } from '@/api/generated/app/types';
 import {
   fmtDateTime,
@@ -43,6 +44,7 @@ import {
   TopBar,
   type BarSegment,
 } from '@/ui';
+import { AllocationDetailSheet } from './AllocationDetailSheet';
 import {
   useAllocateAllTime,
   useAllocateTime,
@@ -72,6 +74,8 @@ import {
 type TimeCategory = (typeof TIME_CATEGORY_ORDER)[number];
 type SourceFilter = 'all' | 'todo' | 'done' | 'blocked';
 type DetailTab = 'buckets' | 'sources' | 'ledger' | 'shadow' | 'corrections';
+
+const SOURCE_NOT_READY_HINT = '认定未完成。可能是签到时没有有效时长政策，也可能是其他参与来源尚未就绪；请联系负责人核对。现在补选政策不会自动修改历史记录。';
 
 interface SliceDraft {
   categoryCode: TimeCategory;
@@ -112,6 +116,7 @@ function AllocationSheet({
   const allocate = useAllocateTime(activityId);
   const [slices, setSlices] = useState<SliceDraft[]>([]);
   const [reason, setReason] = useState('');
+  const [sourceWarning, setSourceWarning] = useState(false);
   const [seeded, setSeeded] = useState<string | null>(null);
 
   if (!source && seeded !== null) setSeeded(null);
@@ -125,6 +130,7 @@ function AllocationSheet({
       },
     ]);
     setReason('');
+    setSourceWarning(false);
   }
   if (!source) return null;
 
@@ -150,9 +156,11 @@ function AllocationSheet({
   const reasonError = reason.trim().length === 0 ? '请写明手工调整的原因' : undefined;
   const done = {
     onSuccess: () => {
+      setSourceWarning(false);
       onSaved();
       onClose();
     },
+    onError: (error: unknown) => setSourceWarning(isApiError(error) && error.code === 20222),
   };
 
   const updateSlice = (index: number, patch: Partial<SliceDraft>) =>
@@ -198,6 +206,7 @@ function AllocationSheet({
       }
     >
       <div className="space-y-4">
+        {sourceWarning && <p role="alert" className="text-sm text-warn-ink">{SOURCE_NOT_READY_HINT}</p>}
         <Card className="bg-surface-2">
           <KeyValue
             items={[
@@ -635,12 +644,18 @@ function RevisionDetail({
 
 export default function TimeSettlementPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
+  return <ActivityTimeSettlement key={activityId} activityId={activityId} />;
+}
+
+function ActivityTimeSettlement({ activityId }: { activityId: string }) {
   const workbench = useTimeSettlementWorkbench(activityId);
   const [filter, setFilter] = useState<SourceFilter>('all');
   const [editing, setEditing] = useState<AppTimeSettlementSourceDto | null>(null);
+  const [detailRevisionId, setDetailRevisionId] = useState<string | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [sourceWarning, setSourceWarning] = useState(false);
 
   const data = workbench.data;
   const run = data?.run;
@@ -670,6 +685,10 @@ export default function TimeSettlementPage() {
 
   const sourcesQuery = useTimeSources(activityId, sourcesEnabled);
   const sources = useMemo(() => flattenPages(sourcesQuery.data?.pages), [sourcesQuery.data]);
+  const selectedSource =
+    sourcesEnabled && sourcesQuery.isSuccess && detailRevisionId
+      ? sources.find((source) => source.allocationRevisionId === detailRevisionId)
+      : undefined;
   const bucketsQuery = useTimeBuckets(activityId, latest?.timeRevisionId);
   const buckets = useMemo(() => flattenPages(bucketsQuery.data?.pages), [bucketsQuery.data]);
 
@@ -724,6 +743,7 @@ export default function TimeSettlementPage() {
 
   const runAllocateAll = () => {
     if (!draft || !allocateReady || todoSources.length === 0) return;
+    setSourceWarning(false);
     setProgress({ done: 0, total: todoSources.length });
     allocateAll.mutate(
       todoSources.map((source) => ({
@@ -742,9 +762,10 @@ export default function TimeSettlementPage() {
           setDirty(true);
           setProgress(null);
         },
-        onError: () => {
+        onError: (error) => {
           setDirty(true);
           setProgress(null);
+          setSourceWarning(isApiError(error) && error.code === 20222);
         },
       },
     );
@@ -807,6 +828,7 @@ export default function TimeSettlementPage() {
                   ? '认定已整理成草稿修订，可以随结算一起送审。'
                   : '认定已齐，准备后生成一份草稿修订。'}
           </p>
+          {sourceWarning && <p role="alert" className="text-sm text-warn-ink">{SOURCE_NOT_READY_HINT} 已完成的认定会保留。</p>}
 
           {latest && buckets.length > 0 && (
             <HeroFigure
@@ -952,6 +974,8 @@ export default function TimeSettlementPage() {
                     const info = identityInfo.get(source.participationIdentityId);
                     const editable =
                       allocateReady && source.resultCode === 'valid' && source.blockerCode !== 'open_segment';
+                    const revisionId =
+                      !source.blockerCode && source.resultCode === 'valid' ? source.allocationRevisionId : null;
                     return (
                       <ListRow
                         key={source.sourceSegmentId}
@@ -972,8 +996,14 @@ export default function TimeSettlementPage() {
                             )}
                           </div>
                         }
-                        onClick={editable ? () => setEditing(source) : undefined}
-                        className={editable ? '' : 'cursor-default'}
+                        onClick={
+                          revisionId
+                            ? () => setDetailRevisionId(revisionId)
+                            : editable
+                              ? () => setEditing(source)
+                              : undefined
+                        }
+                        className={revisionId || editable ? '' : 'cursor-default'}
                       />
                     );
                   })}
@@ -1058,6 +1088,25 @@ export default function TimeSettlementPage() {
         </Section>
       )}
 
+      {selectedSource?.allocationRevisionId && (
+        <AllocationDetailSheet
+          key={selectedSource.allocationRevisionId}
+          activityId={activityId}
+          allocationRevisionId={selectedSource.allocationRevisionId}
+          sourceSegmentId={selectedSource.sourceSegmentId}
+          revision={selectedSource.allocationRevision}
+          onClose={() => setDetailRevisionId(null)}
+          onEdit={
+            allocateReady && !selectedSource.blockerCode && selectedSource.resultCode === 'valid'
+              ? () => {
+                  setDetailRevisionId(null);
+                  setEditing(selectedSource);
+                }
+              : undefined
+          }
+        />
+      )}
+
       {draft && (
         <AllocationSheet
           source={editing}
@@ -1096,7 +1145,7 @@ export default function TimeSettlementPage() {
       />
 
       <p className="px-4 text-xs text-ink-3">
-        分类时长决定队员端时长证明里的志愿服务、培训、组织与不计分四类时长；入账后只能通过
+        分类时长决定队员端时长明细里的志愿服务、培训、组织与不计分四类时长；入账后只能通过
         <Link to={`/manage/activities/${activityId}/time-corrections`} className="mx-1 text-navy">
           时长更正
         </Link>

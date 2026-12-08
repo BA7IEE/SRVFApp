@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import type { AppActivityTimeCorrectionListItemDto } from '@/api/generated/app/types';
+import { isApiError } from '@/api/errors';
+import type {
+  AppActivityTimeCorrectionJobLinkDto,
+  AppActivityTimeCorrectionListItemDto,
+} from '@/api/generated/app/types';
 import { fmtDateTime, fmtDecimal, shortId } from '@/lib/format';
 import { TIME_CATEGORY, TIME_CORRECTION_STATUS, TIME_CORRECTION_TYPE, labelOf, toneOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
@@ -32,6 +36,7 @@ import {
   useCommitCorrection,
   useCommitJob,
   useCorrectionLedger,
+  useCorrectionJobs,
   useEnqueueCommitJob,
   usePrepareCorrection,
   useResubmitCorrection,
@@ -399,7 +404,8 @@ export default function TimeCorrectionsPage() {
   const [note, setNote] = useState('');
   const [confirmCommit, setConfirmCommit] = useState(false);
   const [applications, setApplications] = useState<Record<string, CorrectionApplication>>({});
-  const [jobs, setJobs] = useState<Record<string, string>>({});
+  const [openedJob, setOpenedJob] = useState<AppActivityTimeCorrectionJobLinkDto | null>(null);
+  const jobs = useCorrectionJobs(activityId);
 
   const detail = useTimeCorrection(activityId, selectedId ?? undefined, !!selectedId);
   const selected = detail.data ?? null;
@@ -472,7 +478,11 @@ export default function TimeCorrectionsPage() {
   }, [selected, entries, baseVersionId]);
 
   const application = selectedId ? applications[selectedId] : undefined;
-  const jobId = selectedId ? jobs[selectedId] : undefined;
+  const requestJobs = useCorrectionJobs(activityId, selectedId ?? undefined, !!application);
+  const jobId = requestJobs.data?.pages[0]?.items[0]?.jobId;
+  const canCommit = requestJobs.isSuccess && !requestJobs.isFetching && !jobId;
+  const jobLinks = flattenPages(jobs.data?.pages);
+  const jobsForbidden = isApiError(jobs.error) && [401, 403].includes(jobs.error.status);
   const selectedStatus = selected?.statusCode ?? '';
   const openDetail = (requestId: string) => {
     setSelectedId(requestId);
@@ -536,6 +546,48 @@ export default function TimeCorrectionsPage() {
           )}
         </Card>
       </Section>
+
+      {!jobsForbidden && (
+        <Section title="我提交的后台更正任务">
+          {jobs.isPending ? (
+            <SkeletonList rows={1} />
+          ) : jobs.isError && !jobs.isFetchNextPageError ? (
+            <ErrorState title="后台更正任务加载失败" error={jobs.error} onRetry={() => void jobs.refetch()} />
+          ) : jobLinks.length === 0 ? (
+            <Card>
+              <EmptyState title="还没有后台更正任务" />
+            </Card>
+          ) : (
+            <>
+              <List>
+                {jobLinks.map((job) => (
+                  <ListRow
+                    key={job.jobId}
+                    title={`更正申请 · ${shortId(job.requestId, 8, 4)}`}
+                    subtitle={fmtDateTime(job.createdAt)}
+                    onClick={() => setOpenedJob(job)}
+                  />
+                ))}
+              </List>
+              {jobs.isFetchNextPageError ? (
+                <ErrorState title="更多更正任务加载失败" error={jobs.error} onRetry={() => void jobs.fetchNextPage()} />
+              ) : (
+                <LoadMore
+                  loading={jobs.isFetchingNextPage}
+                  hasMore={jobs.hasNextPage}
+                  onClick={() => void jobs.fetchNextPage()}
+                />
+              )}
+            </>
+          )}
+        </Section>
+      )}
+
+      <Sheet open={!!openedJob} onClose={() => setOpenedJob(null)} title="后台更正进度">
+        {openedJob && (
+          <JobPanel activityId={activityId} requestId={openedJob.requestId} jobId={openedJob.jobId} />
+        )}
+      </Sheet>
 
       <Section title="更正申请" hint={isOwner ? '全部申请' : '当前已入账版本的申请'}>
         {!listEnabled ? (
@@ -833,7 +885,17 @@ export default function TimeCorrectionsPage() {
               </Button>
             )}
 
-            {selectedStatus === 'applying' && application && (
+            {selectedStatus === 'applying' && application && requestJobs.isPending && (
+              <SkeletonList rows={1} />
+            )}
+            {selectedStatus === 'applying' && application && requestJobs.isError && (
+              <ErrorState
+                title="无法确认是否已有任务"
+                error={requestJobs.error}
+                onRetry={() => void requestJobs.refetch()}
+              />
+            )}
+            {selectedStatus === 'applying' && application && canCommit && (
               <div className="space-y-2">
                 <Button
                   variant="danger"
@@ -855,10 +917,7 @@ export default function TimeCorrectionsPage() {
                         correctionApplicationId: application.applicationId,
                         postingBatchId: application.postingBatchId,
                       },
-                      {
-                        onSuccess: (job) =>
-                          setJobs((value) => ({ ...value, [selected.requestId]: job.jobId })),
-                      },
+                      { onError: () => void requestJobs.refetch() },
                     )
                   }
                 >
@@ -892,7 +951,7 @@ export default function TimeCorrectionsPage() {
         danger
         loading={commit.isPending}
         onConfirm={() => {
-          if (!selected || !application) return;
+          if (!selected || !application || !canCommit) return;
           commit.mutate(
             {
               requestId: selected.requestId,

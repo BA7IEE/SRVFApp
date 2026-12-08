@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
 import { api } from '@/api/client';
@@ -8,25 +8,32 @@ import { useMe, useSession, useSessionStatus } from '@/auth/session';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
 import { cn } from '@/lib/cn';
 import { Button, ButtonLink, Spinner, TabBar } from '@/ui';
+import { rememberWecomScanReturn } from '@/features/auth/wecom-flow';
 
 /** 一级页：显示底部导航。 */
 const TAB_ROOTS = ['/', '/activities', '/ledger', '/manage', '/me'];
 
-export function useUnreadCount(): number {
+export function useUnreadCount(): number | undefined {
   const status = useSessionStatus();
-  const { data } = useQuery({
+  const { data, isSuccess, fetchStatus } = useQuery({
     queryKey: qk.unreadCount,
     queryFn: async () => (await api.app.NotificationAppControllerUnreadCount()).data.unreadCount,
     enabled: status === 'authenticated',
     staleTime: 30_000,
   });
-  return data ?? 0;
+  return status === 'authenticated' && isSuccess && fetchStatus === 'idle' ? data : undefined;
 }
 
 export function BootScreen() {
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center gap-4">
-      <img src="/logo.svg" alt="" width={45} height={56} className="h-14 w-auto" />
+      <img
+        src={`${import.meta.env.BASE_URL}logo.svg`}
+        alt=""
+        width={45}
+        height={56}
+        className="h-14 w-auto"
+      />
       <Spinner size={20} className="text-ink-3" />
     </div>
   );
@@ -57,6 +64,15 @@ function AccessDenied() {
 }
 
 /** 登录闸：启动时恢复会话；未登录去登录页；已登录但不可用队员端给说明。 */
+function ScanLoginRedirect({ from }: { from: string }) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    rememberWecomScanReturn(from);
+    navigate('/login', { replace: true, state: { from: '/attendance/scan' } });
+  }, [from, navigate]);
+  return <BootScreen />;
+}
+
 export function RequireAuth() {
   const status = useSessionStatus();
   const me = useMe();
@@ -69,7 +85,8 @@ export function RequireAuth() {
 
   if (status === 'booting') return <BootScreen />;
   if (status === 'anonymous') {
-    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+    if (location.pathname === '/attendance/scan' && location.hash) return <ScanLoginRedirect from={`${location.pathname}${location.hash}`} />;
+    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
   }
   if (me && !me.canUseApp && location.pathname !== '/me/settings') return <AccessDenied />;
   return <Outlet />;

@@ -1,16 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { DEMO_SMS_CODE } from '@/mock/demo';
+import { safeWecomPath } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, toast, TopBar } from '@/ui';
 
 const PHONE_SHAPE = /^1\d{10}$/;
 const PASSWORD_SHAPE = /^(?=.*[a-zA-Z])(?=.*\d).+$/;
 
 export default function ResetPasswordPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const from = safeWecomPath((location.state as { from?: string } | null)?.from);
+  const returnToLogin = () => navigate('/login', { replace: true, state: { from } });
   const source = useSettings((state) => state.source);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
@@ -49,6 +54,7 @@ export default function ResetPasswordPage() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (!ready || busy) return;
     void run(async () => {
       await api.auth.AuthControllerResetPasswordBySms({
         phone: phone.trim(),
@@ -64,11 +70,11 @@ export default function ResetPasswordPage() {
     newPassword.length > 0 && (newPassword.length < 8 || !PASSWORD_SHAPE.test(newPassword));
   const mismatch = confirm.length > 0 && confirm !== newPassword;
   const ready =
-    phoneValid && code.trim().length === 6 && newPassword.length > 0 && !passwordInvalid && !mismatch;
+    phoneValid && code.trim().length === 6 && newPassword.length > 0 && !passwordInvalid && confirm === newPassword;
 
   return (
     <div>
-      <TopBar title="找回密码" back="/login" />
+      <TopBar title="找回密码" back={returnToLogin} />
 
       <div className="space-y-4 px-4 pt-4">
         {done ? (
@@ -82,7 +88,7 @@ export default function ResetPasswordPage() {
                 <p className="mt-0.5 text-sm text-ink-2">其他设备上的登录状态已失效，请用新密码登录。</p>
               </div>
             </div>
-            <ButtonLink to="/login" block className="mt-4">
+            <ButtonLink to="/login" state={{ from }} block className="mt-4">
               回到登录页
             </ButtonLink>
           </Card>
@@ -167,7 +173,7 @@ export default function ResetPasswordPage() {
 
         <p className="text-center text-sm text-ink-2">
           想起来了？
-          <Link to="/login" className="ml-1 font-medium text-navy">
+          <Link to="/login" state={{ from }} className="ml-1 font-medium text-navy">
             返回登录
           </Link>
         </p>

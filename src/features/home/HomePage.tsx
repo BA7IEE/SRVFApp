@@ -9,13 +9,13 @@ import { useUnreadCount } from '@/app/AppLayout';
 import { bj, fmtDecimal, fmtRange } from '@/lib/format';
 import { asNumber, asText } from '@/lib/nullable';
 import { MEMBER_GRADE, labelOf, toneOf } from '@/lib/labels';
-import { ButtonLink, Card, EmptyState, HeroFigure, IconButton, PageHeader, Section, Skeleton, Stat, StatusBadge } from '@/ui';
+import { ButtonLink, Card, EmptyState, ErrorState, HeroFigure, IconButton, PageHeader, Section, Skeleton, Stat, StatusBadge } from '@/ui';
 import { useAvailableActivities, useMyActivities } from '@/features/activities/api';
 import { ActivityCard, PhaseBadge, phaseOf } from '@/features/activities/components/ActivityCard';
 
 const QUICK_ACTIONS = [
   { to: '/my/registrations', label: '我的报名', icon: ClipboardCheck },
-  { to: '/ledger/proof', label: '时长证明', icon: ScrollText },
+  { to: '/ledger/proof', label: '时长明细', icon: ScrollText },
   { to: '/my/certificates', label: '证书', icon: Award },
   { to: '/my/insurances', label: '保险', icon: ShieldCheck },
 ] as const;
@@ -72,12 +72,14 @@ export default function HomePage() {
         }
         actions={
           <IconButton
-            label={unread > 0 ? `通知，${unread} 条未读` : '通知'}
+            label={unread !== undefined && unread > 0 ? `通知，${unread} 条未读` : '通知'}
             onClick={() => navigate('/notifications')}
             className="relative"
           >
             <Bell size={21} />
-            {unread > 0 && <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-brand" />}
+            {unread !== undefined && unread > 0 && (
+              <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-brand" />
+            )}
           </IconButton>
         }
       />
@@ -124,9 +126,15 @@ export default function HomePage() {
         </Card>
       </div>
 
+      {mine.isError && !mine.data && (
+        <Section title="我的活动">
+          <ErrorState title="我的活动暂时加载失败" description="请重新加载，或稍后到活动列表查看。" onRetry={() => void mine.refetch()} className="py-6" />
+        </Section>
+      )}
+
       {next && (
         <Section
-          title={nextOngoing ? '正在进行' : phaseOf(next.startAt, next.endAt) === 'upcoming' ? '我的下一场' : '最近参加'}
+          title={mine.hasNextPage ? '我的活动' : nextOngoing ? '正在进行' : phaseOf(next.startAt, next.endAt) === 'upcoming' ? '我的下一场' : '最近参加'}
           action={
             <Link to="/activities?tab=mine" className="inline-flex items-center gap-0.5 font-medium text-navy">
               全部
@@ -141,10 +149,11 @@ export default function HomePage() {
             </div>
             <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(next.startAt, next.endAt)}</p>
             <p className="mt-1 text-sm text-ink-2">{next.location}</p>
+            {mine.hasNextPage && <p className="mt-2 text-sm text-ink-2">还有其他活动，点“全部”查看。</p>}
             <div className="mt-3.5 flex gap-2">
               {nextOngoing && (
                 <ButtonLink to={`/activities/${next.activityId}/scan`} variant="primary" block icon={<QrCode size={18} />}>
-                  扫码签到
+                  扫码考勤
                 </ButtonLink>
               )}
               <ButtonLink to={`/activities/${next.activityId}`} variant={nextOngoing ? 'secondary' : 'primary'} block>
@@ -189,6 +198,8 @@ export default function HomePage() {
             <Skeleton className="h-24 rounded-card" />
             <Skeleton className="h-24 rounded-card" />
           </div>
+        ) : available.isError && !available.data ? (
+          <ErrorState title="可报名活动暂时加载失败" description="请检查网络后重新加载。" onRetry={() => void available.refetch()} className="py-6" />
         ) : upcoming.length === 0 ? (
           <EmptyState title="暂时没有可报名的活动" description="有新活动发布后会出现在这里。" className="py-8" />
         ) : (

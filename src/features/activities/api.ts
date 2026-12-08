@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { authBridge } from '@/api/auth-bridge';
 import { useInfiniteList } from '@/lib/query';
 import type {
   AppActivityPunchDto,
@@ -10,7 +11,7 @@ import type {
   DeclineAppMyActivityInvitationDto,
   UpsertActivityFeedbackDto,
 } from '@/api/generated/app/types';
-import { withSignal } from '@/api/transport';
+import { withRequestIdentity, withSignal } from '@/api/transport';
 import { useAppMutation } from '@/lib/query';
 
 /**
@@ -23,6 +24,9 @@ export const activityKeys = {
   directory: (params: { q?: string; type?: string; date?: string }) => ['activities', 'directory', params] as const,
   mine: (status?: string) => ['activities', 'mine', status ?? 'all'] as const,
   detail: (activityId: string) => ['activities', 'detail', activityId] as const,
+  // Keep this context during the current checkout so the confirmed result remains visible;
+  // each subsequent mount revalidates the server's eligibility and deadline.
+  terminatedCheckout: (activityId: string, identityVersion: number) => ['terminated-checkout', activityId, identityVersion] as const,
   positions: (activityId: string) => ['activities', 'positions', activityId] as const,
   insurance: (activityId: string) => ['activities', 'insurance', activityId] as const,
   feedback: (activityId: string) => ['activities', 'feedback', activityId] as const,
@@ -73,6 +77,22 @@ export function useActivityDetail(activityId: string | undefined) {
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppActivitiesControllerFindOne(activityId ?? '')).then((r) => r.data),
     enabled: !!activityId,
+  });
+}
+
+/** 仅在公开详情不存在时查询本人仍有开放服务段的终止活动。 */
+export function useTerminatedCheckout(activityId: string | undefined, enabled: boolean) {
+  const identityVersion = authBridge.getIdentityVersion();
+  return useQuery({
+    queryKey: activityKeys.terminatedCheckout(activityId ?? '', identityVersion),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () => api.app.AppTerminatedCheckoutControllerContext(activityId ?? '')).then((r) => {
+        if (authBridge.getIdentityVersion() !== identityVersion) throw new Error('登录状态已变化');
+        return r.data;
+      }),
+    enabled: !!activityId && enabled,
+    retry: false,
+    refetchOnMount: 'always',
   });
 }
 
@@ -277,20 +297,22 @@ export function usePunchState(activityId: string, sessionId: string, enabled = t
 }
 
 /** 本人签到 / 签退。 */
+type PunchCommand = AppActivityPunchDto & { checkIdentity?: () => boolean };
+
 export function usePunch(activityId: string, sessionId: string) {
   const invalidate = useActivityInvalidation();
   const checkIn = useAppMutation({
-    mutationFn: (body: AppActivityPunchDto) =>
-      api.app
-        .AppActivityPunchesControllerCheckIn(activityId, sessionId, body)
-        .then((response) => response.data),
+    mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
+      withRequestIdentity(checkIdentity, () =>
+        api.app.AppActivityPunchesControllerCheckIn(activityId, sessionId, body).then((response) => response.data),
+      ),
     onSuccess: () => invalidate(),
   });
   const checkOut = useAppMutation({
-    mutationFn: (body: AppActivityPunchDto) =>
-      api.app
-        .AppActivityPunchesControllerCheckOut(activityId, sessionId, body)
-        .then((response) => response.data),
+    mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
+      withRequestIdentity(checkIdentity, () =>
+        api.app.AppActivityPunchesControllerCheckOut(activityId, sessionId, body).then((response) => response.data),
+      ),
     onSuccess: () => invalidate(),
   });
   return { checkIn, checkOut };

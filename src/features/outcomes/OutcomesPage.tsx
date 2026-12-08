@@ -37,6 +37,7 @@ import {
   TopBar,
 } from '@/ui';
 import { useManagedActivity } from '@/features/manage/api';
+import { MetricCandidatesSection } from './MetricCandidatesSection';
 import {
   outcomeKeys,
   pointerOfSelection,
@@ -483,7 +484,7 @@ export default function OutcomesPage() {
           <EmptyState
             icon={<ShieldCheck size={22} />}
             title="看不到这个活动的成果"
-            description="只有活动的负责人可以查看和确认成果。"
+            description="活动不存在或不可访问。发起人（草稿）或现任负责人也需要该活动所在组织的成果读取权限；请联系组织管理员核对。"
             action={
               <ButtonLink to="/manage" variant="secondary">
                 回到管理
@@ -640,9 +641,13 @@ export default function OutcomesPage() {
                 },
               ]}
             />
-            <p className="mt-2 text-xs text-ink-3">指标集在活动设置里选择，这里只读。</p>
+            <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
+              打开活动设置
+            </ButtonLink>
           </Card>
         </Section>
+
+        <MetricCandidatesSection key={activityId} activityId={activityId} isDraft={status === 'draft'} />
 
         {/* 历史修订 */}
         <Section

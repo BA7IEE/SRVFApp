@@ -34,6 +34,7 @@ import {
   pageOf,
   qNum,
   requireMember,
+  canManageRegistrations,
   route,
   type RouteContext,
   type RouteDef,
@@ -77,6 +78,15 @@ function loadManaged(ctx: RouteContext): MockActivity {
   const member = requireMember(ctx);
   const activity = findActivity(ctx.db, ctx.params.activityId);
   if (!isManager(ctx.db, activity, member.id)) throw fail.forbidden();
+  return activity;
+}
+
+function loadStructureForRead(ctx: RouteContext): MockActivity {
+  const member = requireMember(ctx);
+  const activity = findActivity(ctx.db, ctx.params.activityId);
+  if (activity.initiatorMemberId !== member.id && !canManageRegistrations(ctx.db, activity, member.id)) {
+    throw fail.notFound('活动不存在', 20001);
+  }
   return activity;
 }
 
@@ -1483,6 +1493,28 @@ function toContributionItem(db: MockDb, item: StoredItem): AppActivityContributi
   };
 }
 
+function getTimePolicyReadiness(ctx: RouteContext) {
+  const activity = loadManaged(ctx);
+  const state = storedState(ctx.db, activity.id, 'time');
+  const targets = resolutionTargets(ctx.db, activity.id, 'time');
+  const issues = new Set<string>();
+  if (!state.items.length) issues.add('TIME_POLICY_UNREPRESENTABLE');
+  else {
+    const scopeKeys = new Set(targets.map(scopeKey));
+    for (const item of state.items) {
+      if (!scopeKeys.has(scopeKey(item.scope))) issues.add('TIME_POLICY_TARGET_INVALID');
+      const pointer = item.selection.pointer;
+      if (pointer && !ctx.db.catalog.timePolicies.some((entry) =>
+        entry.policyId === pointer.policyId && entry.versionId === pointer.versionId &&
+        entry.definitionHash === pointer.definitionHash,
+      )) issues.add('TIME_POLICY_REFERENCE_UNAVAILABLE');
+    }
+    if (resolveTargets('time', state.items, targets).some((entry) => !entry.pointer))
+      issues.add('TIME_POLICY_COVERAGE_INCOMPLETE');
+  }
+  return { revision: state.revision, checkedAt: ctx.now.toISOString(), issueCodes: [...issues] };
+}
+
 function getSelection(
   ctx: RouteContext,
   kind: PolicyKind,
@@ -1771,7 +1803,7 @@ function templateResolution(db: MockDb, activity: MockActivity): ActivityTemplat
 export const managedSetupRoutes: RouteDef[] = [
   // ── 场次 ──
   route('GET', `${BASE}/sessions`, (ctx) => {
-    const activity = loadManaged(ctx);
+    const activity = loadStructureForRead(ctx);
     const items = byOrder(
       ctx.db.sessions.filter((session) => session.activityId === activity.id && !session.deletedAt),
     ).map(toSessionDto);
@@ -1981,7 +2013,7 @@ export const managedSetupRoutes: RouteDef[] = [
 
   // ── 场次岗位 ──
   route('GET', `${BASE}/sessions/:sessionId/positions`, (ctx) => {
-    const activity = loadManaged(ctx);
+    const activity = loadStructureForRead(ctx);
     const session = findSessionOrThrow(ctx.db, activity.id, ctx.params.sessionId);
     const items = byOrder(
       ctx.db.positions.filter(
@@ -2141,6 +2173,7 @@ export const managedSetupRoutes: RouteDef[] = [
   }),
 
   // ── 时长 / 贡献政策选择 ──
+  route('GET', `${BASE}/time-policy-readiness`, getTimePolicyReadiness),
   route('GET', `${BASE}/time-policy-selection`, (ctx) => getSelection(ctx, 'time')),
   route('PATCH', `${BASE}/time-policy-selection`, (ctx) => patchSelection(ctx, 'time')),
   route('GET', `${BASE}/contribution-policy-selection`, (ctx) => getSelection(ctx, 'contribution')),

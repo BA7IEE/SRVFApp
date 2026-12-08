@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { api } from '@/api/client';
 import type {
@@ -64,8 +64,10 @@ import {
   useOrganizationOptions,
   useRegistrationCount,
   useResponsibilities,
-  useSessionCount,
 } from './api';
+import { useTimePolicyReadiness } from './setup-api';
+import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
+import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
 
 type Detail = AppManagedActivityDetailDto;
 
@@ -126,7 +128,7 @@ type Action =
   | { kind: 'submit-review' }
   | { kind: 'withdraw-review' }
   | { kind: 'direct-publish' }
-  | { kind: 'change-review'; description: string }
+  | { kind: 'change-review'; proposal: ChangeProposal }
   | { kind: 'cancel'; reason: string }
   | { kind: 'terminate'; reason: string }
   | { kind: 'archive'; reason: string }
@@ -175,12 +177,10 @@ function OverviewCard({
   detail,
   registrations,
   passed,
-  sessions,
 }: {
   detail: Detail;
   registrations: CountQuery;
   passed: CountQuery;
-  sessions: CountQuery;
 }) {
   const { activity, closure, counts } = detail;
   return (
@@ -207,7 +207,7 @@ function OverviewCard({
         <Stat label="报名数" value={<CountValue query={registrations} />} unit="人" />
         <Stat label="待审报名" value={counts.pendingRegistrations} unit="人" />
         <Stat label="候补" value={counts.waitlistedRegistrations} unit="人" />
-        <Stat label="场次" value={<CountValue query={sessions} />} unit="个" />
+        <Stat label="场次" value={counts.sessions ?? '—'} unit="个" />
       </div>
     </Card>
   );
@@ -224,6 +224,8 @@ function LifecycleCard({
   onOpen,
   onClone,
   onDirectPublish,
+  onRefreshReview,
+  refreshingReview,
 }: {
   detail: Detail;
   meId: string;
@@ -233,6 +235,8 @@ function LifecycleCard({
   onOpen: (dialog: DialogState) => void;
   onClone: () => void;
   onDirectPublish: () => void;
+  onRefreshReview: () => void;
+  refreshingReview: boolean;
 }) {
   const { activity, closure, publishReview } = detail;
   const status = activity.statusCode;
@@ -257,7 +261,19 @@ function LifecycleCard({
       {reviewText && (
         <div className="rounded-control bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
           <p className="text-ink">{reviewText}</p>
+          {publishReview.requestType === 'change' && (
+            <p className="mt-1">
+              {publishReview.status === 'approved'
+                ? '变更已应用，可在活动设置查看当前场次和岗位。'
+                : '本次申请未改动原活动。'}
+            </p>
+          )}
           {publishReview.reviewNote && <p className="mt-1">审核意见：{publishReview.reviewNote}</p>}
+          {publishReview.requestType === 'change' && reviewPending && (
+            <Button className="mt-2" variant="secondary" disabled={busy} loading={refreshingReview} onClick={onRefreshReview}>
+              刷新审核状态
+            </Button>
+          )}
         </div>
       )}
 
@@ -642,61 +658,6 @@ function EditForm({
         </Button>
         <Button block onClick={() => void submit()} loading={busy}>
           保存
-        </Button>
-      </div>
-    </>
-  );
-}
-
-// ───────────────────────── 变更审核 ─────────────────────────
-
-function ChangeReviewForm({
-  detail,
-  busy,
-  onCancel,
-  onSubmit,
-}: {
-  detail: Detail;
-  busy: boolean;
-  onCancel: () => void;
-  onSubmit: (description: string) => Promise<boolean>;
-}) {
-  const [description, setDescription] = useState(detail.activity.description ?? '');
-  const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
-    if (!confirmed) {
-      setError('请先勾选确认');
-      return;
-    }
-    setError(null);
-    if (await onSubmit(description.trim())) onCancel();
-  };
-  return (
-    <>
-      <div className="space-y-4">
-        <p className="text-sm text-ink-2">变更审核批准前，活动保持原样；批准后才会应用新的活动说明。</p>
-        <Field label="变更后的活动说明" htmlFor="change-description" error={error}>
-          <Textarea
-            id="change-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            invalid={!!error}
-          />
-        </Field>
-        <Checkbox
-          checked={confirmed}
-          onChange={setConfirmed}
-          label="我确认提交变更审核"
-          description="审核期间不能再提交新的变更"
-        />
-      </div>
-      <div className="mt-5 flex gap-2">
-        <Button variant="secondary" block onClick={onCancel} disabled={busy}>
-          取消
-        </Button>
-        <Button block onClick={() => void submit()} loading={busy}>
-          提交审核
         </Button>
       </div>
     </>
@@ -1305,7 +1266,10 @@ export default function ManagedActivityPage() {
   const me = useMe();
   const meId = asText(me?.memberId) ?? '';
   const now = useNow(60_000);
-  const [dialog, setDialog] = useState<DialogState>({ kind: 'none' });
+  const [search, setSearch] = useSearchParams();
+  const [dialog, setDialog] = useState<DialogState>(() => ({
+    kind: search.get('changeReview') === '1' ? 'change-review' : 'none',
+  }));
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
 
@@ -1315,14 +1279,21 @@ export default function ManagedActivityPage() {
   const organizations = useOrganizationOptions();
   const registrations = useRegistrationCount(activityId);
   const passed = useRegistrationCount(activityId, 'pass');
-  const sessions = useSessionCount(activityId);
+  const timePolicy = useTimePolicyReadiness(dialog.kind === 'submit-review' ? activityId : undefined);
 
   const command = useAppMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
     onSuccess: () => void invalidate(),
   });
   const busy = command.isPending;
-  const close = () => setDialog({ kind: 'none' });
+  const close = () => {
+    setDialog({ kind: 'none' });
+    if (search.has('changeReview')) {
+      const next = new URLSearchParams(search);
+      next.delete('changeReview');
+      setSearch(next, { replace: true });
+    }
+  };
 
   const run = async (action: () => Promise<unknown>, success: string): Promise<boolean> => {
     try {
@@ -1357,16 +1328,16 @@ export default function ManagedActivityPage() {
       case 'direct-publish':
         return run(() => api.app.AppManagedActivitiesControllerDirectPublish(id), '已提交发布审核');
       case 'change-review': {
-        const operationKey = commandKey.next(`change-review:${id}:${action.description}`);
+        const operationKey = commandKey.next(`change-review:${id}:${JSON.stringify(action.proposal)}`);
         const ok = await run(
-          () =>
-            api.app.AppManagedActivitiesControllerCreateChangeReview(id, {
+          async () => {
+            await api.app.AppManagedActivitiesControllerCreateChangeReview(id, {
               operationKey,
               confirmation: true,
-              activityPatch: { description: action.description },
-              sessions: { create: [], update: [], cancel: [] },
-              positions: { create: [], update: [], cancel: [] },
-            }),
+              ...action.proposal,
+            });
+            await invalidate();
+          },
           '已提交变更审核',
         );
         if (ok) commandKey.reset();
@@ -1530,6 +1501,8 @@ export default function ManagedActivityPage() {
   const isInitiator = !!data.initiator && data.initiator.id === meId;
   const isOwner = ownerMemberId === meId;
   const reviewPending = data.publishReview.status === 'pending';
+  const changeReviewOpen =
+    dialog.kind === 'change-review' && isOwner && activity.statusCode === 'published' && !reviewPending;
   const editable = activity.statusCode === 'draft' || activity.statusCode === 'published';
   const canEdit = isInitiator && editable && !(activity.statusCode === 'draft' && reviewPending);
   const editHint = !isInitiator
@@ -1561,7 +1534,7 @@ export default function ManagedActivityPage() {
     <div className="pb-8">
       <TopBar title={activity.title} back="/manage" />
       <div className="space-y-4 px-4 pt-4">
-        <OverviewCard detail={data} registrations={registrations} passed={passed} sessions={sessions} />
+        <OverviewCard detail={data} registrations={registrations} passed={passed} />
 
         <LifecycleCard
           detail={data}
@@ -1572,6 +1545,8 @@ export default function ManagedActivityPage() {
           onOpen={setDialog}
           onClone={() => void clone()}
           onDirectPublish={() => void perform({ kind: 'direct-publish' })}
+          onRefreshReview={() => void invalidate()}
+          refreshingReview={detail.isFetching}
         />
 
         <BasicInfoCard
@@ -1613,19 +1588,21 @@ export default function ManagedActivityPage() {
         </section>
       </div>
 
-      <ConfirmDialog
+      <TimePolicyPublishDialog
         open={dialog.kind === 'submit-review'}
-        title="提交发布审核"
-        description="提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。"
-        confirmLabel="确认提交审核"
-        loading={busy}
+        checking={timePolicy.isFetching}
+        error={timePolicy.isError}
+        revision={timePolicy.data?.revision}
+        issueCodes={timePolicy.data?.issueCodes}
+        setupPath={`${base}/setup`}
+        busy={busy}
         onConfirm={() => void perform({ kind: 'submit-review' }).then((ok) => ok && close())}
-        onCancel={close}
+        onClose={close}
       />
       <ConfirmDialog
         open={dialog.kind === 'withdraw-review'}
         title="撤回审核"
-        description="撤回后审核请求作废。草稿可以继续修改后再提交；已发布的活动回到原样。"
+        description="撤回后审核请求作废。草稿可继续修改；已发布的活动不会被改动。"
         confirmLabel="确认撤回审核"
         loading={busy}
         onConfirm={() => void perform({ kind: 'withdraw-review' }).then((ok) => ok && close())}
@@ -1699,17 +1676,19 @@ export default function ManagedActivityPage() {
         )}
       </Sheet>
       <Sheet
-        open={dialog.kind === 'change-review'}
-        onClose={close}
+        open={changeReviewOpen}
+        onClose={() => {
+          if (!busy) close();
+        }}
         title="提交变更审核"
         description="由审核人批准后才会应用"
       >
-        {dialog.kind === 'change-review' && (
+        {changeReviewOpen && (
           <ChangeReviewForm
             detail={data}
             busy={busy}
             onCancel={close}
-            onSubmit={(description) => perform({ kind: 'change-review', description })}
+            onSubmit={(proposal) => perform({ kind: 'change-review', proposal })}
           />
         )}
       </Sheet>

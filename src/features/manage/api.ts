@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type {
   AppActivityContributionPolicyOptionDto,
@@ -37,7 +37,6 @@ export const manageKeys = {
   endingWorkbench: (activityId: string) => ['manage', 'ending-workbench', activityId] as const,
   registrationCount: (activityId: string, statusCode: string) =>
     ['manage', 'registration-count', activityId, statusCode] as const,
-  sessionCount: (activityId: string) => ['manage', 'session-count', activityId] as const,
 };
 
 const PAGE_SIZE = 20;
@@ -66,15 +65,18 @@ export function useArchivedManagedActivities(enabled = true) {
   );
 }
 
-export function useManagedActivity(activityId: string | undefined) {
-  return useQuery({
-    queryKey: manageKeys.detail(activityId ?? ''),
+export function managedActivityQuery(activityId: string) {
+  return queryOptions({
+    queryKey: manageKeys.detail(activityId),
     queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
+      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId)).then(
         (response) => response.data,
       ),
-    enabled: !!activityId,
   });
+}
+
+export function useManagedActivity(activityId: string | undefined) {
+  return useQuery({ ...managedActivityQuery(activityId ?? ''), enabled: !!activityId });
 }
 
 /** 新建控制面状态：mode / creationAvailability。 */
@@ -217,18 +219,6 @@ export function useRegistrationCount(activityId: string | undefined, statusCode?
           statusCode,
         })
       ).data.total,
-    enabled: !!activityId && enabled,
-    retry: false,
-  });
-}
-
-/** 场次数（只取分页总数）。 */
-export function useSessionCount(activityId: string | undefined, enabled = true) {
-  return useQuery({
-    queryKey: manageKeys.sessionCount(activityId ?? ''),
-    queryFn: async () =>
-      (await api.app.AppManagedActivitiesControllerListSessions(activityId ?? '', { page: 1, pageSize: 1 }))
-        .data.total,
     enabled: !!activityId && enabled,
     retry: false,
   });

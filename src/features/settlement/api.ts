@@ -5,6 +5,7 @@ import type {
   AppActivityTimeCorrectionCommitResultDto,
   AppActivityTimeCorrectionDetailDto,
   AppActivityTimeCorrectionJobDto,
+  AppActivityTimeCorrectionJobLinkDto,
   AppActivityTimeCorrectionListItemDto,
   AppActivityTimeCorrectionPrepareResultDto,
   AppActivityTimeCorrectionResubmitResultDto,
@@ -58,6 +59,8 @@ export const settlementKeys = {
     ['settlement', activityId, 'version', versionId] as const,
   timeWorkbench: (activityId: string) => ['settlement', activityId, 'time', 'workbench'] as const,
   timeSources: (activityId: string) => ['settlement', activityId, 'time', 'sources'] as const,
+  timeAllocation: (activityId: string, allocationRevisionId: string) =>
+    ['settlement', activityId, 'time', 'allocation', allocationRevisionId] as const,
   timeBuckets: (activityId: string, timeRevisionId: string) =>
     ['settlement', activityId, 'time', timeRevisionId, 'buckets'] as const,
   timeBucketSources: (activityId: string, timeRevisionId: string) =>
@@ -198,6 +201,18 @@ export function useTimeSources(activityId: string | undefined, enabled = true) {
         .then((response) => response.data),
     !!activityId && enabled,
   );
+}
+
+export function useTimeAllocation(activityId: string, allocationRevisionId: string) {
+  return useQuery({
+    queryKey: settlementKeys.timeAllocation(activityId, allocationRevisionId),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityTimeSettlementControllerAllocation(activityId, allocationRevisionId),
+      ).then((response) => response.data),
+    gcTime: 0,
+    retry: false,
+  });
 }
 
 export function useTimeBuckets(
@@ -344,6 +359,21 @@ export function useTimeCorrection(
       ).then((response) => response.data as AppActivityTimeCorrectionDetailDto),
     enabled: !!activityId && !!requestId && enabled,
   });
+}
+
+/** 独立于申请列表和当前入账版本，按活动找回本人任务。 */
+export function useCorrectionJobs(activityId: string, requestId?: string, enabled = true) {
+  return useInfiniteList<AppActivityTimeCorrectionJobLinkDto>(
+    [...settlementKeys.all, 'correction-jobs', activityId, requestId ?? ''],
+    (page, signal) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityTimeCorrectionJobsControllerList(activityId, {
+          page,
+          ...(requestId ? { requestId } : {}),
+        }),
+      ).then((response) => response.data),
+    !!activityId && enabled,
+  );
 }
 
 /** 后台生效任务：没生效前每 2 秒轮询一次。 */

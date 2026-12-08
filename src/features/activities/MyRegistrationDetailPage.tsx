@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { QrCode } from 'lucide-react';
 import { isApiError } from '@/api/errors';
 import { fmtDateTime, fmtRange } from '@/lib/format';
 import { asText } from '@/lib/nullable';
@@ -18,18 +17,24 @@ import {
   Textarea,
   TopBar,
 } from '@/ui';
-import { useActivityDetail, useCancelMyRegistration, useMyActivity, useMyRegistration } from './api';
+import { useActivityDetail, useCancelMyRegistration, useMyActivity, useMyRegistration, useTerminatedCheckout } from './api';
 
 const CANCELLABLE = ['pending', 'pass', 'waitlisted'];
 const REAPPLY = ['cancelled', 'reject'];
 
 const STATUS_NOTE: Record<string, string> = {
   pending: '报名已提交，等待负责人审核。',
-  pass: '报名已通过。按时到场后扫描现场二维码签到。',
+  pass: '报名已通过，录取以各场次结果为准。',
   waitlisted: '名额已满，你在候补队列中，有空位时会按顺序递补。',
   reject: '报名未通过。',
   cancelled: '报名已取消。',
 };
+
+const SESSION_RESULT_LABELS = {
+  allocated: '已录取',
+  waitlisted: '候补',
+  unallocated: '未录取',
+} as const;
 
 function DetailSkeleton() {
   return (
@@ -46,6 +51,8 @@ export default function MyRegistrationDetailPage() {
   const activityId = registration.data?.activityId;
   const mine = useMyActivity(activityId);
   const detail = useActivityDetail(activityId);
+  const activityUnavailable = isApiError(detail.error) && detail.error.isNotFound;
+  const terminated = useTerminatedCheckout(activityId, activityUnavailable);
   const cancel = useCancelMyRegistration();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reason, setReason] = useState('');
@@ -78,7 +85,18 @@ export default function MyRegistrationDetailPage() {
   const record = registration.data;
   const status = record.statusCode;
   const activity = detail.data;
-  const canScan = status === 'pass' && activity?.phase === 'ongoing';
+  const canFinishCheckout = terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0;
+  const sessionsById = new Map(activity?.sessions?.map((session) => [session.id, session]));
+  // Older servers also reported pending/cancelled identities as unallocated.
+  const sessionResults = (record.sessionResults ?? []).filter(
+    (result) => result.statusCode !== 'unallocated' || asText(result.sessionName),
+  );
+  const canViewAttendance =
+    canFinishCheckout ||
+    sessionResults.some((result) => result.statusCode === 'allocated') ||
+    (status === 'pass' && !asText(record.activityTitle));
+  const viewLedger = activityUnavailable && !canFinishCheckout;
+  const activityInfo = activity ?? mine.data;
   const canReapply = REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
   const canCancel = CANCELLABLE.includes(status);
   const reviewNote = asText(record.reviewNote);
@@ -92,7 +110,9 @@ export default function MyRegistrationDetailPage() {
         <Section>
           <Card>
             <div className="flex items-start justify-between gap-3">
-              <h2 className="text-lg font-semibold leading-snug text-ink">{mine.data?.title ?? '活动'}</h2>
+              <h2 className="text-lg font-semibold leading-snug text-ink">
+                {activityInfo?.title || asText(record.activityTitle) || '活动'}
+              </h2>
               <StatusBadge tone={toneOf(REGISTRATION_STATUS, status)} size="md">
                 {labelOf(REGISTRATION_STATUS, status)}
               </StatusBadge>
@@ -101,22 +121,21 @@ export default function MyRegistrationDetailPage() {
             {status === 'waitlisted' && record.waitlistPosition != null && (
               <p className="mt-1 text-sm text-ink-2">当前候补第 {record.waitlistPosition} 位。</p>
             )}
-            {mine.data && (
+            {activityInfo && (
               <p className="mt-3 border-t border-hairline pt-3 text-sm text-ink-2 tabular">
-                {fmtRange(mine.data.startAt, mine.data.endAt)} · {mine.data.location || '地点待定'}
+                {fmtRange(activityInfo.startAt, activityInfo.endAt)} · {activityInfo.location || '地点待定'}
               </p>
             )}
 
-            {(canScan || canReapply) && (
+            {(canViewAttendance || canReapply) && (
               <div className="mt-3">
-                {canScan && (
+                {canViewAttendance && (
                   <ButtonLink
-                    to={`/activities/${record.activityId}/scan`}
+                    to={viewLedger ? '/ledger' : `/activities/${record.activityId}/scan`}
                     variant="primary"
                     block
-                    icon={<QrCode size={18} />}
                   >
-                    扫码签到
+                    {viewLedger ? '查看参与与工时记录' : '查看场次与考勤'}
                   </ButtonLink>
                 )}
                 {canReapply && (
@@ -128,6 +147,28 @@ export default function MyRegistrationDetailPage() {
             )}
           </Card>
         </Section>
+
+        {sessionResults.length > 0 && (
+          <Section title="场次录取结果">
+            <Card>
+              <ul className="divide-y divide-hairline">
+                {sessionResults.map((result) => (
+                  <li key={result.sessionId} className="flex items-start justify-between gap-3 py-2">
+                    <div>
+                      <p className="text-sm font-medium text-ink">
+                        {asText(result.sessionName) || sessionsById.get(result.sessionId)?.name || '场次名称暂不可用'}
+                      </p>
+                      {result.statusCode === 'allocated' && asText(result.positionName) && (
+                        <p className="mt-1 text-sm text-ink-2">岗位：{result.positionName}</p>
+                      )}
+                    </div>
+                    <span className="shrink-0 text-sm text-ink-2">{SESSION_RESULT_LABELS[result.statusCode]}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          </Section>
+        )}
 
         <Section title="报名记录">
           <Card>
@@ -158,9 +199,11 @@ export default function MyRegistrationDetailPage() {
               ]}
             />
             <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
-              <ButtonLink to={`/activities/${record.activityId}`} variant="secondary" block>
-                查看活动
-              </ButtonLink>
+              {!activityUnavailable && (
+                <ButtonLink to={`/activities/${record.activityId}`} variant="secondary" block>
+                  查看活动
+                </ButtonLink>
+              )}
               {canCancel && (
                 <Button variant="danger" block onClick={() => setConfirmOpen(true)}>
                   取消报名

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
-import { isResultUnknown } from '@/api/errors';
+import { useSession } from '@/auth/session';
+import { authBridge } from '@/api/auth-bridge';
+import { isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityPunchReceiptDto,
   AppManagedActivityCheckInDto,
-  AppManagedActivitySessionDto,
+  AppManagedOnsiteSessionDto,
   AppManagedActivitySessionPositionDto,
   AppManagedAttendanceQrCredentialDto,
   AppManagedImportExecuteDto,
@@ -14,6 +16,7 @@ import type {
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
   AppManagedOnsiteLocationDto,
+  AppManagedSessionRosterItemDto,
 } from '@/api/generated/app/types';
 import { getSettings } from '@/api/settings';
 import { withSignal } from '@/api/transport';
@@ -36,6 +39,9 @@ export const onsiteKeys = {
   qr: (activityId: string, sessionId: string) => ['manage', 'onsite', activityId, 'qr', sessionId] as const,
   qrSvg: (activityId: string, credentialId: string) =>
     ['manage', 'onsite', activityId, 'qr-svg', credentialId] as const,
+  rosters: (activityId: string) => ['manage', 'onsite', activityId, 'roster'] as const,
+  roster: (activityId: string, sessionId: string) =>
+    [...onsiteKeys.rosters(activityId), sessionId] as const,
   checkIns: (activityId: string) => ['manage', 'onsite', activityId, 'check-ins'] as const,
   job: (activityId: string, jobId: string) => ['manage', 'onsite', activityId, 'job', jobId] as const,
   reviewItems: (activityId: string, sessionId: string, statusCode: string) =>
@@ -65,15 +71,33 @@ export function useOnsiteActivity(activityId: string | undefined) {
 }
 
 export function useOnsiteSessions(activityId: string | undefined) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
-    queryKey: onsiteKeys.sessions(activityId ?? ''),
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () =>
-        api.app.AppManagedActivitiesControllerListSessions(activityId ?? '', {
-          page: 1,
-          pageSize: LOOKUP_PAGE_SIZE,
-        }),
-      ).then((r) => r.data.items as AppManagedActivitySessionDto[]),
+    queryKey: [...onsiteKeys.sessions(activityId ?? ''), accountId],
+    queryFn: async ({ signal }) => {
+      const identityVersion = authBridge.getIdentityVersion();
+      const items: AppManagedOnsiteSessionDto[] = [];
+      for (let page = 1; ; page++) {
+        signal.throwIfAborted();
+        const { data } = await withSignal(signal, () =>
+          api.app.AppManagedActivityAttendancesControllerListOnsiteSessions(activityId ?? '', {
+            page,
+            pageSize: LOOKUP_PAGE_SIZE,
+          }),
+        );
+        signal.throwIfAborted();
+        if (
+          identityVersion !== authBridge.getIdentityVersion() ||
+          accountId !== (useSession.getState().me?.userId ?? '')
+        ) {
+          throw new DOMException('登录身份已变化', 'AbortError');
+        }
+        items.push(...data.items);
+        if (page * data.pageSize >= data.total || data.items.length === 0) return items;
+      }
+    },
+    gcTime: 0,
+    staleTime: 0,
     enabled: !!activityId,
   });
 }
@@ -119,7 +143,41 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
   });
 }
 
-/** 打卡证据（已闭合的服务段），活动级分页。 */
+/** 考勤责任人查看本场次可操作名单；返回按服务端权限裁剪。 */
+export function useSessionRoster(activityId: string, sessionId: string, enabled: boolean) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  const client = useQueryClient();
+  const queryKey = [...onsiteKeys.roster(activityId, sessionId), accountId];
+  return useInfiniteList<AppManagedSessionRosterItemDto>(
+    queryKey,
+    async (page, signal) => {
+      try {
+        const { data } = await api.app.AppManagedActivityAttendancesControllerListSessionRoster(
+          activityId, sessionId, { page, pageSize: LIST_PAGE_SIZE },
+        );
+        return data;
+      } catch (error) {
+        if (!signal?.aborted && accountId === useSession.getState().me?.userId && isRosterAccessDenied(error)) {
+          const cache = client.getQueryCache();
+          // 保留当前请求的错误通知，但不让重试继续沿用之前成功的分页。
+          cache.find({ queryKey, exact: true })?.setState({ data: undefined, dataUpdatedAt: 0 });
+          client.removeQueries({
+            queryKey: onsiteKeys.rosters(activityId),
+            predicate: ({ queryKey: key }) => key[4] !== sessionId && key[5] === accountId,
+          });
+        }
+        throw error;
+      }
+    },
+    enabled && !!accountId,
+  );
+}
+
+export function isRosterAccessDenied(error: unknown): boolean {
+  return isApiError(error) && (error.isForbidden || error.code === 30100 || error.code === 40300);
+}
+
+/** 打卡证据（含未签退的开放服务段），活动级分页。 */
 export function useCheckIns(activityId: string | undefined) {
   return useInfiniteList(
     onsiteKeys.checkIns(activityId ?? ''),
@@ -547,9 +605,9 @@ export function useExecuteImportPreview(activityId: string) {
 
 // ───────────────────────── 演示数据（仅内置 Mock） ─────────────────────────
 //
-// 后端契约里没有「场次参与身份名单」「现场事件标识」「离线包列表」「导入预览列表」的读接口：
-// - 打卡记录只回服务段，没有事件 ID，真实后端无法发起作废 / 替换；
-// - 报名列表没有场次与参与身份 ID，真实后端无法代签、按成员批量、提前离场闭合；
+// 打卡记录只回服务段，真实更正另走场次事件投影，不从服务段推导事件 ID。
+// 后端契约里没有「离线包列表」「导入预览列表」的读接口：
+// - 报名列表没有场次与参与身份 ID，名单改走场次考勤接口；演示模式仍由本地数据提供；
 // - 离线包与导入预览只有按 ID 的单条读，签发 / 上传得到的 ID 离开页面就找不到。
 // 内置演示数据源下，由这里直接读演示库补齐这些选项；真实后端下这些动作不提供。
 

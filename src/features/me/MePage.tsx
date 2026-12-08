@@ -14,6 +14,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useMe } from '@/auth/session';
+import { useSettings } from '@/api/settings';
 import { useUnreadCount } from '@/app/AppLayout';
 import { asText } from '@/lib/nullable';
 import { MEMBER_GRADE, MEMBER_STATUS, labelOf, toneOf } from '@/lib/labels';
@@ -24,7 +25,7 @@ import { useMyAvatar } from './api';
 const PARTICIPATION_ENTRIES = [
   { to: '/my/registrations', label: '我的报名', hint: '报名状态与审核结果', icon: ClipboardCheck },
   { to: '/ledger', label: '参与账本', hint: '服务时长与贡献分', icon: BookOpen },
-  { to: '/ledger/proof', label: '时长证明', hint: '可下载的正式证明', icon: ScrollText },
+  { to: '/ledger/proof', label: '时长明细', hint: '查看分类时长与记录', icon: ScrollText },
   { to: '/my/certificates', label: '证书', hint: '资质与核验状态', icon: Award },
   { to: '/my/insurances', label: '保险', hint: '自购保单与审核', icon: ShieldCheck },
   { to: '/my/credential', label: '成员凭证', hint: '现场签到用的二维码', icon: IdCard },
@@ -34,7 +35,7 @@ const ACCOUNT_ENTRIES = [
   { to: '/me/profile', label: '个人资料', hint: '昵称与队员信息', icon: UserCog },
   { to: '/me/account', label: '账号与安全', hint: '密码、手机号与绑定', icon: ShieldCheck },
   { to: '/me/team-join', label: '入队申请', hint: '申请进度与门槛', icon: UserPlus },
-  { to: '/me/settings', label: '设置', hint: '外观、数据源与关于', icon: Settings },
+  { to: '/me/settings', label: '设置', hint: '外观与账号设置', icon: Settings },
 ] as const;
 
 function IdentityCard() {
@@ -94,6 +95,7 @@ function IdentityCard() {
 
 export default function MePage() {
   const unread = useUnreadCount();
+  const source = useSettings((settings) => settings.source);
 
   return (
     <div className="space-y-6">
@@ -130,7 +132,11 @@ export default function MePage() {
                 <Bell size={18} />
               </span>
             }
-            meta={unread > 0 ? <span className="font-medium text-brand">{unread} 条未读</span> : '全部已读'}
+            meta={
+              unread === 0 ? '全部已读' : unread !== undefined && (
+                <span className="font-medium text-brand">{unread} 条未读</span>
+              )
+            }
           />
           <ListRow
             to="/contents"
@@ -152,7 +158,7 @@ export default function MePage() {
               key={entry.to}
               to={entry.to}
               title={entry.label}
-              subtitle={entry.hint}
+              subtitle={entry.to === '/me/team-join' && source === 'real' ? '申请暂未开放，可查看已有进度' : entry.hint}
               leading={
                 <span className="flex size-9 items-center justify-center rounded-[10px] bg-surface-2 text-ink">
                   <entry.icon size={18} />

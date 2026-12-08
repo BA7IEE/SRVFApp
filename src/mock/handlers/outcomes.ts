@@ -1,5 +1,6 @@
 import type {
   AppActivityMetricCandidateDetailDto,
+  AppActivityMetricCandidateDirectoryDto,
   AppActivityMetricCandidateResultDto,
   AppActivityMetricSetPointerDto,
   AppActivityOutcomeConfirmedDto,
@@ -715,6 +716,45 @@ export const outcomeRoutes: RouteDef[] = [
         };
       },
     );
+  }),
+
+  route('GET', `${PREFIX}/metric-candidates`, (ctx): AppActivityMetricCandidateDirectoryDto => {
+    const rawCursor = ctx.query.beforeRevision;
+    const cursor = rawCursor === undefined ? undefined : Number(rawCursor);
+    if (cursor !== undefined && !isIntIn(cursor, 1, MAX_REVISION)) throw fail.badRequest();
+    const activity = requireOutcomeAccess(ctx, ctx.params.activityId);
+    const state = stateOf(ctx.db, activity.id);
+    const all = [...state.candidates].sort((a, b) => b.revision - a.revision);
+    const rows = all.filter((candidate) => cursor === undefined || candidate.revision < cursor).slice(0, 21);
+    const data: AppActivityMetricCandidateDirectoryDto = {
+      latestCandidateRevision: all[0]?.revision ?? 0,
+      latestOutcomeRevision: latestOf(state)?.revision ?? 0,
+      calculationStatus: 'read_only',
+      rules: [],
+      candidates: rows.slice(0, 20).map(({ candidateId, revision, createdAt }) => ({ candidateId, revision, createdAt })),
+      ...(rows.length > 20 ? { nextBeforeRevision: rows[19].revision } : {}),
+    };
+    if (!WRITABLE.has(activity.statusCode)) return data;
+    if (state.metricRequirementCode !== 'required') {
+      data.calculationStatus = state.metricRequirementCode;
+      return data;
+    }
+    const set = setOf(ctx.db, state.metricSetVersionId);
+    if (!set || !selectionUsable(ctx.db, state)) {
+      data.calculationStatus = 'set_unavailable';
+      return data;
+    }
+    data.rules = itemsOf(ctx.db, set.id).flatMap((item) =>
+      ctx.db.catalog.metricBindings.filter((binding) =>
+        binding.metricDefinitionId === item.metricDefinitionId && binding.definitionHash === item.definitionHash,
+      ).map(({ bindingId, metricDefinitionId, ruleCode }) => ({
+        bindingId, metricDefinitionId, ruleCode, name: item.definition.name,
+      })),
+    );
+    data.calculationStatus = data.rules.length ? 'ready' : 'no_rules';
+    data.metricSetVersionId = set.id;
+    data.metricSetDefinitionHash = set.definitionHash;
+    return data;
   }),
 
   route('GET', `${PREFIX}/metric-candidates/:candidateId`, (ctx): AppActivityMetricCandidateDetailDto => {

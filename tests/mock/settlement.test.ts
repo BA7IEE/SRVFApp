@@ -2,7 +2,9 @@ import { createElement, type ComponentType } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import SettlementPage from '@/features/settlement/SettlementPage';
 import TimeCorrectionsPage from '@/features/settlement/TimeCorrectionsPage';
@@ -884,6 +886,13 @@ describe('时长更正', () => {
       })
     ).data as { jobId: string; stage: string; applied: boolean };
     expect(job).toMatchObject({ stage: 'queued', applied: false });
+    const discovered = () => call('GET', `${base}/act-06/time-correction-jobs`);
+    await login('admin');
+    await expect(discovered()).resolves.toMatchObject({ data: { total: 0, items: [] } });
+    await login('chenlan');
+    await expect(discovered()).resolves.toMatchObject({
+      data: { total: 1, items: [{ requestId: 'tc-06-002', jobId: job.jobId }] },
+    });
 
     // 让生效在核验档失败：把基础版本的时长修订摘掉，模拟环境变化。
     const state = getDb().timeSettlement['act-06']!;
@@ -971,6 +980,21 @@ describe('页面渲染', () => {
     expect(screen.getByRole('button', { name: '保存手工认定' })).toBeInTheDocument();
   });
 
+  it('分类认定来源未就绪时提示核对签到前政策，不显示全部认定成功', async () => {
+    closeOpenSegments();
+    await sealAndDraft();
+    const allocate = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerAllocate').mockRejectedValueOnce(
+      new ApiError({ code: 20222, status: 409, message: '分类结算参与来源尚未就绪' }),
+    );
+    renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
+    const bulk = await screen.findByRole('button', { name: /一键自动认定/ });
+    await waitFor(() => expect(bulk).toBeEnabled());
+    fireEvent.click(bulk);
+    expect(await screen.findByText(/可能是签到时没有有效时长政策/)).toBeInTheDocument();
+    expect(screen.queryByText('全部服务段已自动认定')).not.toBeInTheDocument();
+    allocate.mockRestore();
+  });
+
   it('时长更正：能看列表、打开详情、打开发起表单', async () => {
     await login('chenlan');
     renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
@@ -1022,9 +1046,9 @@ describe('页面走通整条流程', () => {
     expect(getDb().settlement['act-04']?.run.statusCode).toBe('pending_first_review');
   }, 30_000);
 
-  it('时长更正：后台生效任务入队后显示进度', async () => {
+  it('时长更正：后台生效任务离开页面并重新登录后找回同一任务', async () => {
     await login('chenlan');
-    renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+    const page = renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
     const rows = await screen.findAllByRole('button', { name: /待审核/ });
     fireEvent.click(rows[0]!);
     fireEvent.click(await screen.findByRole('button', { name: '通过' }));
@@ -1032,9 +1056,25 @@ describe('页面走通整条流程', () => {
     fireEvent.click(await screen.findByRole('button', { name: '后台生效' }));
     expect(await screen.findByText('后台生效任务')).toBeInTheDocument();
     expect(screen.getByText('任务在后台推进，页面会自动刷新。')).toBeInTheDocument();
-    expect(getDb().timeCorrections.find((request) => request.requestId === 'tc-06-002')?.job?.stage).not.toBe(
-      'applied',
-    );
+    const request = () => getDb().timeCorrections.find((row) => row.requestId === 'tc-06-002');
+    const originalJobId = request()?.job?.jobId;
+    expect(originalJobId).toBeTruthy();
+    page.unmount();
+    await call('POST', '/api/auth/v1/logout');
+    await login('chenlan');
+    const unavailable = vi
+      .spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
+      .mockRejectedValue(new ApiError({ status: 403, code: 30100, message: '没有权限' }));
+    try {
+      renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+      expect(await screen.findByText('现在看不了更正申请')).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: /更正申请 · tc-06-002/ }));
+      expect(await screen.findByText('后台生效任务')).toBeInTheDocument();
+    } finally {
+      unavailable.mockRestore();
+    }
+    expect(screen.queryByRole('button', { name: '后台生效' })).not.toBeInTheDocument();
+    expect(request()?.job?.jobId).toBe(originalJobId);
   });
 
   it('时长更正：从页面审核 → 准备 → 生效', async () => {
@@ -1056,3 +1096,37 @@ describe('页面走通整条流程', () => {
   });
 });
 
+it.each([false, true])('追加更正任务分页保留已加载行，暂时失败=%s', async (fails) => {
+  resetDb();
+  await login('chenlan');
+  let failNextPage = fails;
+  const list = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerList')
+    .mockImplementation(async (_activityId, query) => {
+      const page = query?.page ?? 1;
+      if (page === 2 && failNextPage) {
+        failNextPage = false;
+        throw new ApiError({ status: 503, code: 50300, message: '第二页暂时不可用' });
+      }
+      return { code: 0, message: 'ok', data: { items: [
+        { requestId: 'review-' + page, jobId: 'job-' + page, createdAt: '2026-12-07T00:00:00Z' },
+      ], page, pageSize: 1, total: 2 } } as unknown as Awaited<ReturnType<typeof api.app.AppManagedActivityTimeCorrectionJobsControllerList>>;
+    });
+  try {
+    renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+    const first = await screen.findByRole('button', { name: /更正申请 · review-1/ });
+    fireEvent.click(screen.getAllByRole('button', { name: '加载更多' })[0]!);
+    if (fails) {
+      const error = await screen.findByText('更多更正任务加载失败');
+      expect(first).toBeInTheDocument();
+      const retry = error.closest('[role=alert]')?.querySelector('button');
+      expect(retry).toBeTruthy();
+      fireEvent.click(retry!);
+    }
+    await screen.findByRole('button', { name: /更正申请 · review-2/ });
+    expect(list.mock.calls.map(([, query]) => query?.page)).toEqual(fails ? [1, 2, 2] : [1, 2]);
+    expect(list).toHaveBeenCalledWith('act-06', { page: 2 });
+    expect(first).toBeInTheDocument();
+  } finally {
+    list.mockRestore();
+  }
+});

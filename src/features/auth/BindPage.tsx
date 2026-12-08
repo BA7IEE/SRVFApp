@@ -2,11 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
 import { api } from '@/api/client';
+import { authBridge } from '@/api/auth-bridge';
 import { errorMessage } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
+import { assertScanGeneration, readScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { WECOM_INTENT_BIND, WECOM_INTENT_KEY } from '@/features/me/api';
+import { clearWecomScanReturn, resumeWecomScan, openWecom, safeWecomPath, wecomAuthorizeBody } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
 
 type BindMode = 'wecom' | 'wechat';
@@ -19,11 +21,7 @@ interface BindState {
   mode?: BindMode;
   bindingTicket?: string | null;
   returnPath?: string;
-}
-
-/** 只接受站内相对路径。 */
-function safePath(value: string | undefined): string {
-  return value && value.startsWith('/') && !value.startsWith('//') ? value : '/';
+  scanGeneration?: string;
 }
 
 export default function BindPage() {
@@ -42,6 +40,9 @@ export default function BindPage() {
   const [done, setDone] = useState(false);
 
   const ticket = routeState?.bindingTicket ?? '';
+  const returnPath = safeWecomPath(routeState?.returnPath);
+  const scanGeneration = routeState?.scanGeneration;
+  const wechatUnavailable = mode === 'wechat' && source !== 'mock';
   const needsTicket = mode === 'wecom' && !ticket;
 
   useEffect(() => {
@@ -56,6 +57,7 @@ export default function BindPage() {
     try {
       await action();
     } catch (reason) {
+      if (reason instanceof ScanIdentityChangedError) clearWecomScanReturn();
       setError(errorMessage(reason));
     } finally {
       setBusy(false);
@@ -64,18 +66,22 @@ export default function BindPage() {
 
   const authorize = () => {
     void run(async () => {
-      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin({ returnPath: '/auth/bind' });
-      try {
-        sessionStorage.setItem(WECOM_INTENT_KEY, WECOM_INTENT_BIND);
-      } catch {
-        /* 存储不可用：回调页会按登录处理 */
-      }
-      window.location.assign(data.authorizeUrl);
+      const version = authBridge.getIdentityVersion();
+      const generation = returnPath === '/attendance/scan' ? scanGeneration ?? await readScanGeneration() : undefined;
+      await assertScanGeneration(generation);
+      const body = wecomAuthorizeBody(returnPath === '/attendance/scan' ? returnPath : '/auth/bind');
+      const { data } = await api.auth.AuthControllerAuthorizeWecomLogin(body);
+      await assertScanGeneration(generation);
+      if (version !== authBridge.getIdentityVersion()) throw new ScanIdentityChangedError();
+      if (generation === undefined) openWecom(data.authorizeUrl, 'bind', returnPath);
+      else openWecom(data.authorizeUrl, 'bind', returnPath, generation);
     });
   };
 
   const sendCode = () => {
+    if (wechatUnavailable) return;
     void run(async () => {
+      if (scanGeneration !== undefined) await assertScanGeneration(scanGeneration);
       if (mode === 'wecom')
         await api.auth.AuthControllerSendWecomBindCode({ bindingTicket: ticket, phone: phone.trim() });
       else await api.auth.AuthControllerSendWechatBindCode({ phone: phone.trim() });
@@ -86,7 +92,11 @@ export default function BindPage() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (wechatUnavailable) return;
     void run(async () => {
+      const version = authBridge.getIdentityVersion();
+      if (scanGeneration !== undefined) await assertScanGeneration(scanGeneration);
+      if (authBridge.getIdentityVersion() !== version) throw new ScanIdentityChangedError();
       const { data } =
         mode === 'wecom'
           ? await api.auth.AuthControllerBindWecom({
@@ -99,11 +109,20 @@ export default function BindPage() {
               phone: phone.trim(),
               smsCode: code.trim(),
             });
+      if (scanGeneration !== undefined) await assertScanGeneration(scanGeneration);
+      if (authBridge.getIdentityVersion() !== version) {
+        clearWecomScanReturn();
+        throw new Error('登录状态已变化，请重新开始绑定。');
+      }
       // 绑定接口返回的就是一次登录：接管会话直接进入应用；接管失败才回登录页。
       try {
-        await adoptSession(data);
-        navigate(safePath(routeState?.returnPath), { replace: true });
-      } catch {
+        const generation = scanGeneration === undefined
+          ? await adoptSession(data, version)
+          : await adoptSession(data, version, scanGeneration);
+        navigate(resumeWecomScan(returnPath, generation || undefined), { replace: true });
+      } catch (reason) {
+        clearWecomScanReturn();
+        if (reason instanceof ScanIdentityChangedError) throw reason;
         setDone(true);
       }
     });
@@ -144,13 +163,21 @@ export default function BindPage() {
               ]}
               value={mode}
               onChange={(value) => {
+                if (value !== mode) clearWecomScanReturn();
                 setMode(value);
                 setError(null);
               }}
               ariaLabel="绑定方式"
             />
 
-            {needsTicket ? (
+            {wechatUnavailable ? (
+              <Card>
+                <h2 className="text-md font-semibold text-ink">网页版暂不支持绑定普通微信</h2>
+                <p className="mt-1 text-sm text-ink-2">
+                  可返回登录页，使用密码或短信验证码登录；需要绑定企业微信时，请切换到「企业微信绑定」。
+                </p>
+              </Card>
+            ) : needsTicket ? (
               <Card>
                 <h2 className="text-md font-semibold text-ink">需要先完成企业微信授权</h2>
                 <p className="mt-1 text-sm text-ink-2">
@@ -173,11 +200,7 @@ export default function BindPage() {
                     <Field
                       label="微信授权码"
                       htmlFor="bind-wechat-code"
-                      hint={
-                        source === 'mock'
-                          ? '演示环境任意填写即可。'
-                          : '由微信端授权后回传的一次性 code；H5 端无法自行发起微信授权。'
-                      }
+                      hint="演示环境任意填写即可。"
                     >
                       <Input
                         id="bind-wechat-code"

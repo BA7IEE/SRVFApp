@@ -75,7 +75,7 @@ function statusSentence(status: string, hasDraft: boolean, returned: boolean): s
     case 'posting':
       return '终审已通过，正在入账。';
     case 'posted':
-      return '已入账。关账后队员端可以看到结算结果与时长证明。';
+      return '已入账。关账后队员端可以看到结算结果与时长明细。';
     case 'closed':
       return '已关账。之后的修改只能走时长更正。';
     case 'correction_open':
@@ -708,7 +708,7 @@ export default function SettlementPage() {
       <ConfirmDialog
         open={confirm === 'close'}
         title="关账"
-        description="关账后活动进入闭环，队员端可以看到结算结果与时长证明。之后的修改只能走时长更正，更正生效后需要重新关账。"
+        description="关账后活动进入闭环，队员端可以看到结算结果与时长明细。之后的修改只能走时长更正，更正生效后需要重新关账。"
         confirmLabel="确认关账"
         danger
         loading={close.isPending}

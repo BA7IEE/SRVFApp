@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueries } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { api } from '@/api/client';
 import type { AppManagedActivityDetailDto, AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
@@ -24,7 +23,13 @@ import {
   Tag,
 } from '@/ui';
 import { PhaseBadge } from '@/features/activities/components/ActivityCard';
-import { manageKeys, useArchivedManagedActivities, useControlPlane, useManagedActivities } from './api';
+import { OutcomeReportSearch } from '@/features/outcomes/OutcomeReportSearch';
+import {
+  managedActivityQuery,
+  useArchivedManagedActivities,
+  useControlPlane,
+  useManagedActivities,
+} from './api';
 
 const TABS = [
   { value: 'all', label: '全部' },
@@ -60,7 +65,7 @@ function inTab(
     case 'archived':
       return true;
     case 'draft':
-      return item.statusCode === 'draft' && closureStatus !== 'publish-review-pending';
+      return item.statusCode === 'draft' && !!closureStatus && closureStatus !== 'publish-review-pending';
     case 'review':
       return item.statusCode === 'draft' && closureStatus === 'publish-review-pending';
     case 'published':
@@ -75,9 +80,11 @@ function inTab(
 function ManagedActivityCard({
   item,
   detail,
+  detailPending,
 }: {
   item: AppManagedActivityListItemDto;
   detail: AppManagedActivityDetailDto | undefined;
+  detailPending: boolean;
 }) {
   const closureStatus = detail?.closure.status;
   const waitlisted = detail?.counts.waitlistedRegistrations ?? 0;
@@ -88,9 +95,11 @@ function ManagedActivityCard({
     >
       <div className="flex items-start justify-between gap-2">
         <h3 className="line-clamp-2 text-base font-medium leading-snug text-ink">{item.title}</h3>
-        <StatusBadge tone={toneOf(ACTIVITY_STATUS, item.statusCode)}>
-          {labelOf(ACTIVITY_STATUS, item.statusCode)}
-        </StatusBadge>
+        {(item.statusCode !== 'draft' || (closureStatus && closureStatus !== 'publish-review-pending')) && (
+          <StatusBadge tone={toneOf(ACTIVITY_STATUS, item.statusCode)}>
+            {labelOf(ACTIVITY_STATUS, item.statusCode)}
+          </StatusBadge>
+        )}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
@@ -98,8 +107,10 @@ function ManagedActivityCard({
           <StatusBadge tone={toneOf(CLOSURE_STATUS, closureStatus)}>
             {labelOf(CLOSURE_STATUS, closureStatus)}
           </StatusBadge>
-        ) : (
+        ) : detailPending ? (
           <Skeleton className="h-5 w-20" />
+        ) : (
+          <Tag>详情状态暂不可用</Tag>
         )}
         <Tag>{RELATIONSHIP[item.relationship]}</Tag>
       </div>
@@ -115,7 +126,9 @@ function ManagedActivityCard({
           )}
         </span>
       </div>
-      {item.staleDraft && <p className="mt-2 text-sm text-warn-ink">长期未处理的草稿，可以在详情页归档</p>}
+      {item.staleDraft && closureStatus && closureStatus !== 'publish-review-pending' && (
+        <p className="mt-2 text-sm text-warn-ink">长期未处理的草稿，可以在详情页归档</p>
+      )}
     </Link>
   );
 }
@@ -131,24 +144,19 @@ export default function ManageHomePage() {
 
   // 列表项不带责任闭环状态与候补数：按活动读详情，同一活动在详情页复用同一份缓存。
   const details = useQueries({
-    queries: items.map((item) => ({
-      queryKey: manageKeys.detail(item.activityId),
-      queryFn: async () => (await api.app.AppManagedActivitiesControllerDetail(item.activityId)).data,
-    })),
+    queries: items.map((item) => managedActivityQuery(item.activityId)),
   });
-  const detailById = useMemo(() => {
-    const map = new Map<string, AppManagedActivityDetailDto>();
-    items.forEach((item, index) => {
-      const detail = details[index]?.data;
-      if (detail) map.set(item.activityId, detail);
-    });
-    return map;
-  }, [items, details]);
-
-  const filtered = items.filter((item) =>
-    inTab(tab, item, detailById.get(item.activityId)?.closure.status, now),
-  );
-  const closurePending = (tab === 'draft' || tab === 'review') && details.some((detail) => detail.isPending);
+  const needsClosure = tab === 'draft' || tab === 'review';
+  const rows = items.map((item, index) => ({
+    item,
+    query: details[index],
+    detail: details[index].isError ? undefined : details[index].data,
+  }));
+  const filtered = rows.filter(({ item, detail }) => inTab(tab, item, detail?.closure.status, now));
+  const reviewCandidates = needsClosure ? rows.filter(({ item }) => item.statusCode === 'draft') : [];
+  const failedDetails = (needsClosure ? reviewCandidates : filtered).filter(({ query }) => query.isError);
+  const closurePending = reviewCandidates.some(({ query }) => query.isPending);
+  const closureIncomplete = closurePending || (needsClosure && failedDetails.length > 0);
   const creationAvailability = controlPlane.data?.creationAvailability;
   const tabLabel = TABS.find((entry) => entry.value === tab)?.label ?? '';
 
@@ -181,6 +189,16 @@ export default function ManageHomePage() {
         </div>
       )}
 
+      <div className="no-scrollbar flex gap-2 overflow-x-auto px-4" role="group" aria-label="按状态筛选">
+        {TABS.map((entry) => (
+          <Chip key={entry.value} selected={entry.value === tab} onClick={() => setTab(entry.value)}>
+            {entry.label}
+          </Chip>
+        ))}
+      </div>
+
+      <OutcomeReportSearch key={tab === 'archived' ? 'archived' : 'active'} activities={items} />
+
       {source.isPending ? (
         <div className="space-y-4 px-4">
           <Card>
@@ -191,7 +209,7 @@ export default function ManageHomePage() {
         </div>
       ) : source.isError ? (
         <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
-      ) : items.length === 0 ? (
+      ) : tab === 'all' && items.length === 0 && !source.hasNextPage ? (
         <EmptyState title="还没有管理的活动" description="创建第一个活动，或等负责人把你加为协办。" />
       ) : (
         <>
@@ -208,31 +226,48 @@ export default function ManageHomePage() {
             </div>
           )}
 
-          <div className="no-scrollbar flex gap-2 overflow-x-auto px-4" role="group" aria-label="按状态筛选">
-            {TABS.map((entry) => (
-              <Chip key={entry.value} selected={entry.value === tab} onClick={() => setTab(entry.value)}>
-                {entry.label}
-              </Chip>
-            ))}
-          </div>
+          {failedDetails.length > 0 && (
+            <div className="space-y-2 px-4" role="status">
+              <p className="text-sm text-ink-2">
+                {needsClosure ? '部分活动的审核状态暂不可用，未计入此筛选。' : '部分活动详情暂不可用。'}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={failedDetails.every(({ query }) => query.isFetching)}
+                onClick={() => {
+                  failedDetails.forEach(({ query }) => {
+                    if (!query.isFetching) void query.refetch();
+                  });
+                }}
+              >
+                重试加载活动详情
+              </Button>
+            </div>
+          )}
 
-          {closurePending ? (
+          {filtered.length === 0 && closurePending ? (
             <div className="px-4">
               <SkeletonList rows={2} />
             </div>
           ) : filtered.length === 0 ? (
             source.hasNextPage ? (
-              <p className="px-4 text-sm text-ink-2">已加载的活动里没有{tabLabel}的，继续加载更多看看。</p>
-            ) : (
+              <p className="px-4 text-sm text-ink-2">
+                {closureIncomplete
+                  ? '继续加载更多活动。'
+                  : `已加载的活动里没有${tabLabel}的，继续加载更多看看。`}
+              </p>
+            ) : closureIncomplete ? null : (
               <EmptyState title={`没有${tabLabel}的活动`} description="换一个筛选看看。" className="py-8" />
             )
           ) : (
             <div className="space-y-2.5 px-4">
-              {filtered.map((item) => (
+              {filtered.map(({ item, detail, query }) => (
                 <ManagedActivityCard
                   key={item.activityId}
                   item={item}
-                  detail={detailById.get(item.activityId)}
+                  detail={detail}
+                  detailPending={query.isPending}
                 />
               ))}
             </div>

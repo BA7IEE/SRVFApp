@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Clock, MapPin } from 'lucide-react';
 import { bj, fmtRange, fmtWeekday } from '@/lib/format';
 import { ACTIVITY_PHASE, ACTIVITY_TYPE, labelOf, toneOf } from '@/lib/labels';
@@ -39,11 +39,13 @@ export interface ActivityCardProps {
  * 列表、首页、搜索结果共用；不要在这里塞业务判断。
  */
 export function ActivityCard({ id, title, activityTypeCode, startAt, endAt, location, status, footer, className }: ActivityCardProps) {
+  const locationState = useLocation();
   const start = bj(startAt);
   const typeLabel = labelOf(ACTIVITY_TYPE, activityTypeCode);
   return (
     <Link
       to={`/activities/${id}`}
+      state={locationState.pathname === '/activities' ? { activityListReturnTo: locationState.pathname + locationState.search } : undefined}
       className={cn('flex gap-3.5 rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2', className)}
     >
       <div className="w-12 shrink-0 text-center">

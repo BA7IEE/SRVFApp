@@ -7,6 +7,8 @@ export type ThemePref = 'system' | 'light' | 'dark';
 
 const envSource = import.meta.env.VITE_DATA_SOURCE === 'real' ? 'real' : 'mock';
 const envSession = import.meta.env.VITE_SESSION_MODE === 'token' ? 'token' : 'h5';
+// The acceptance/production build must not silently switch to demo data or a custom API.
+export const lockRuntimeSettings = import.meta.env.VITE_DATA_SOURCE === 'real';
 
 interface SettingsState {
   /** 数据源：内置演示数据或真实后端。 */
@@ -33,9 +35,9 @@ export const useSettings = create<SettingsState>()(
       baseUrl: import.meta.env.VITE_API_BASE_URL ?? '',
       mockLatency: 160,
       theme: 'system',
-      setSource: (source) => set({ source }),
-      setSessionMode: (sessionMode) => set({ sessionMode }),
-      setBaseUrl: (baseUrl) => set({ baseUrl: baseUrl.trim().replace(/\/+$/, '') }),
+      setSource: (source) => { if (!lockRuntimeSettings) set({ source }); },
+      setSessionMode: (sessionMode) => { if (!lockRuntimeSettings) set({ sessionMode }); },
+      setBaseUrl: (baseUrl) => { if (!lockRuntimeSettings) set({ baseUrl: baseUrl.trim().replace(/\/+$/, '') }); },
       setMockLatency: (mockLatency) => set({ mockLatency: Math.max(0, Math.min(2000, mockLatency)) }),
       setTheme: (theme) => {
         try {
@@ -46,7 +48,16 @@ export const useSettings = create<SettingsState>()(
         set({ theme });
       },
     }),
-    { name: 'srvf.settings', version: 1 },
+    {
+      name: 'srvfapp.settings',
+      version: 1,
+      merge: (persisted, current) => {
+        const merged = { ...current, ...(persisted as Partial<SettingsState>) };
+        return lockRuntimeSettings
+          ? { ...merged, source: 'real', sessionMode: envSession, baseUrl: import.meta.env.VITE_API_BASE_URL ?? '' }
+          : merged;
+      },
+    },
   ),
 );
 
