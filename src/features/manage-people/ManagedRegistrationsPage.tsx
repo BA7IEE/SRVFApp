@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { useSettings } from '@/api/settings';
+import { RegistrationAttachments } from '@/features/activities/RegistrationAttachments';
 import { ChevronDown, ClipboardList } from 'lucide-react';
 import type { AppManagedRegistrationDto, AppManagedRegistrationListItemDto } from '@/api/generated/app/types';
 import { fmtDateTimeShort } from '@/lib/format';
@@ -138,6 +140,7 @@ function ReasonDialog({
 
 export default function ManagedRegistrationsPage() {
   const { activityId = '' } = useParams();
+  const source = useSettings((settings) => settings.source);
   const [status, setStatus] = useState<RegistrationStatusCode | ''>('');
   const [keyword, setKeyword] = useState('');
   const debouncedKeyword = useDebouncedValue(keyword);
@@ -503,6 +506,9 @@ export default function ManagedRegistrationsPage() {
                           </div>
                         )}
                       </div>
+                    )}
+                    {expanded && source === 'real' && (
+                      <RegistrationAttachments key={activityId + ':' + id} registrationId={id} activityId={activityId} />
                     )}
                   </div>
                 );

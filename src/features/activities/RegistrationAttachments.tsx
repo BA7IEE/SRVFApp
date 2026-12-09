@@ -1,32 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '@/api/client';
-import { downloadBlob, withSignal } from '@/api/transport';
+import { isApiError } from '@/api/errors';
+import type { RegistrationAttachmentDto } from '@/api/generated/app/types';
+import { downloadBlob, transport, withSignal } from '@/api/transport';
 import { Button, Card, Section } from '@/ui';
 
-export function RegistrationAttachments({ registrationId }: { registrationId: string }) {
+export function RegistrationAttachments({ registrationId, activityId }: {
+  registrationId: string;
+  activityId?: string;
+}) {
+  const id = encodeURIComponent(registrationId);
+  const path = activityId
+    ? '/api/admin/v1/activities/' + encodeURIComponent(activityId) + '/registrations/' + id + '/attachments'
+    : '/api/app/v1/my/registrations/' + id + '/attachments';
   const [downloading, setDownloading] = useState<string>();
   const [failed, setFailed] = useState(false);
   const pending = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => pending.current?.abort(), []);
   const files = useQuery({
-    queryKey: ['my-registration-attachments', registrationId],
+    queryKey: ['registration-attachments', path],
     queryFn: ({ signal }) => withSignal(signal,
-      () => api.app.MyRegistrationAttachmentsControllerList(registrationId).then((reply) => reply.data)),
+      () => transport().json<RegistrationAttachmentDto[]>({ method: 'GET', path }).then((reply) => reply.data)),
+    retry: (count, error) => !(isApiError(error) && error.isNotFound) && count < 1,
     staleTime: 0,
     gcTime: 0,
   });
 
-  async function download(id: string, originalName: string) {
+  async function download(answerId: string, originalName: string) {
     if (pending.current) return;
     const task = new AbortController();
     pending.current = task;
-    setDownloading(id);
+    setDownloading(answerId);
     setFailed(false);
     try {
-      const path = '/api/app/v1/my/registrations/' + encodeURIComponent(registrationId)
-        + '/attachments/' + encodeURIComponent(id) + '/download';
-      const blob = await downloadBlob(path, task.signal);
+      const blob = await downloadBlob(path + '/' + encodeURIComponent(answerId) + '/download', task.signal);
       if (task.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -43,6 +50,7 @@ export function RegistrationAttachments({ registrationId }: { registrationId: st
   }
 
   if (files.isSuccess && files.data.length === 0) return null;
+  if (activityId && isApiError(files.error) && files.error.isNotFound) return null;
   return (
     <Section title="报名附件">
       <Card>
