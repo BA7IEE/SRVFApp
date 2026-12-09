@@ -56,6 +56,7 @@ vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ invalidateQue
 vi.mock('@/api/settings', () => ({
   useSettings: (fn: (v: { source: string }) => string) => fn({ source: 'real' }),
 }));
+vi.mock('@/features/activities/RegistrationAttachments', () => ({ RegistrationAttachments: () => null }));
 vi.mock('@/features/activities/api', () => ({
   activityKeys: { punchState: () => [] },
   useActivityDetail: () => state.activityMissing

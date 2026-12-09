@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { useSettings } from '@/api/settings';
+import { RegistrationAttachments } from './RegistrationAttachments';
 import { isApiError } from '@/api/errors';
 import { fmtDateTime, fmtRange } from '@/lib/format';
 import { asText } from '@/lib/nullable';
@@ -47,6 +49,7 @@ function DetailSkeleton() {
 
 export default function MyRegistrationDetailPage() {
   const { registrationId = '' } = useParams();
+  const source = useSettings((settings) => settings.source);
   const registration = useMyRegistration(registrationId);
   const activityId = registration.data?.activityId;
   const mine = useMyActivity(activityId);
@@ -147,6 +150,10 @@ export default function MyRegistrationDetailPage() {
             )}
           </Card>
         </Section>
+
+        {source === 'real' && (
+          <RegistrationAttachments key={record.id} registrationId={record.id} />
+        )}
 
         {sessionResults.length > 0 && (
           <Section title="场次录取结果">
