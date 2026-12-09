@@ -40,7 +40,6 @@ import { useManagedActivity } from '@/features/manage/api';
 import { MetricCandidatesSection } from './MetricCandidatesSection';
 import {
   outcomeKeys,
-  pointerOfSelection,
   useConfirmedOutcome,
   useMetricSelection,
   useOutcomeDetail,
@@ -499,7 +498,7 @@ export default function OutcomesPage() {
     );
   }
 
-  const pointer = pointerOfSelection(selection.data);
+  const pointer = selection.data?.metricSetPointer ?? null;
   const canEdit = requirement === 'required' && definitions.length > 0;
 
   return (

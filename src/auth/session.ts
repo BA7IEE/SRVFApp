@@ -516,17 +516,25 @@ useSession.setState({
 
   loginWithWechat: async (code) => {
     authBridge.invalidateIdentity();
-    const version = authBridge.getIdentityVersion();
+    let version = authBridge.getIdentityVersion();
     const { data } = await withLock(async () => {
       assertIdentityVersion(version);
       sessionKind = 'token';
       const response = await api.auth.AuthControllerLoginByWechat({ code });
       assertIdentityVersion(version);
+      const { bindingRequired, session } = response.data;
+      if (!session) {
+        clearLocal();
+        version = authBridge.getIdentityVersion();
+        toAnonymous();
+        if (!bindingRequired) throw new Error('微信会话未建立，请重试。');
+        return response;
+      }
       storeTokenLogin({
-        refreshToken: response.data.session.refreshToken,
-        refreshExpiresAt: response.data.session.refreshExpiresAt,
+        refreshToken: session.refreshToken,
+        refreshExpiresAt: session.refreshExpiresAt,
       });
-      adoptAccess(response.data.session.accessToken, response.data.session.expiresIn);
+      adoptAccess(session.accessToken, session.expiresIn);
       return response;
     });
     assertIdentityVersion(version);

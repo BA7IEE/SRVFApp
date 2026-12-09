@@ -167,7 +167,7 @@ function activityTypeGroups() {
   }));
 }
 
-function memberLine(member: { label: string; memberNo: string } | undefined): string {
+function memberLine(member: { label: string; memberNo: string } | null | undefined): string {
   return member ? `${member.label}（${member.memberNo}）` : '未指定';
 }
 
