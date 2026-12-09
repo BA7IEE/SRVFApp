@@ -170,7 +170,7 @@ export default function BatchJobDetailPage() {
                     </Link>
                   ),
                 },
-                { label: '发起人', value: data.createdBy.label },
+                { label: '发起人', value: data.createdBy?.label ?? '—' },
                 { label: '失败', value: data.failed },
                 { label: '跳过', value: data.skipped },
                 { label: '创建时间', value: fmtDateTime(data.createdAt) },
