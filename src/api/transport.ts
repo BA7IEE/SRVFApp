@@ -264,3 +264,37 @@ const mockTransport: Transport = {
 export function transport(): Transport {
   return getSettings().source === 'mock' ? mockTransport : realTransport;
 }
+
+/** Download a file through the authenticated API without handing a storage URL to the browser. */
+export async function downloadBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+  const request: FetchRequest = { method: 'GET', path };
+  const init = { accept: 'application/octet-stream' };
+  const identityVersion = authBridge.getIdentityVersion();
+  const assertIdentity = () => {
+    if (identityVersion !== authBridge.getIdentityVersion())
+      throw new Error('登录状态已变更，请重新操作。');
+  };
+  let response = await send(request, init, signal);
+  if (response.status === 401) {
+    const read = await readBody(response);
+    assertIdentity();
+    if (read.body?.code !== 40100) {
+      toEnvelope(read, request);
+      throw new Error('下载失败。');
+    }
+    const refreshed = await authBridge.refresh();
+    assertIdentity();
+    if (!refreshed) {
+      authBridge.notifyUnauthorized();
+      throw new Error('请重新登录。');
+    }
+    response = await send(request, init, signal);
+  }
+  if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+    throw new Error('下载失败，请稍后重试。');
+  }
+  const blob = await response.blob();
+  await authBridge.validateIdentity();
+  assertIdentity();
+  return blob;
+}
