@@ -2,6 +2,7 @@ import type {
   ActivityPublishReviewResponseDto,
   AppActivityArchiveResultDto,
   AppActivityControlPlaneStatusDto,
+  AppActivityCreationPlaceDto,
   AppActivityCreationResultDto,
   AppActivityEndingNoticeDto,
   AppActivityEndingWorkbenchDto,
@@ -89,7 +90,7 @@ const ATTENDANCE_CLOSURE_STATUSES = new Set([
   'attendance-final-review',
 ]);
 /** 已发布活动可直改的展示字段（后端 PUBLISHED_ACTIVITY_DISPLAY_FIELDS）。 */
-const PUBLISHED_DISPLAY_FIELDS = ['description', 'registrationNotes', 'content'];
+const PUBLISHED_DISPLAY_FIELDS = ['description', 'registrationNotes'];
 const EMERGENCY_FOLLOW_UP_CODES = [
   'session',
   'position',
@@ -164,6 +165,9 @@ interface CoreInput {
   endAt: string;
   location: string;
   description: string | null;
+  content?: MockActivity['content'];
+  locationLongitude?: number | null;
+  locationLatitude?: number | null;
   capacity: number | null;
   genderRequirementCode: string | null;
   registrationDeadline: string | null;
@@ -206,7 +210,7 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
   const out: Partial<CoreInput> = {};
   if ('title' in body) {
     const title = required(body, 'title', '活动标题必填');
-    if (title.length > 200) throw fail.badRequest('活动标题不能超过 200 字');
+    if ([...title].length > 100) throw fail.badRequest('活动标题不能超过 100 字');
     out.title = title;
   }
   if ('activityTypeCode' in body) {
@@ -224,6 +228,31 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
   if ('endAt' in body) out.endAt = iso(body.endAt, '活动结束时间无效');
   if ('location' in body) out.location = required(body, 'location', '请填写活动地点');
   if ('description' in body) out.description = text(body.description);
+  if (body.content !== undefined) {
+    const content = body.content as { format?: unknown; body?: unknown } | null;
+    if (
+      !content ||
+      content.format !== 'markdown' ||
+      typeof content.body !== 'string' ||
+      content.body.length > 50000
+    )
+      throw fail.badRequest('活动详情正文格式无效');
+    out.content = { format: 'markdown', body: content.body };
+  }
+  if ('locationLongitude' in body || 'locationLatitude' in body) {
+    const { locationLongitude, locationLatitude } = body;
+    if (
+      typeof locationLongitude !== 'number' ||
+      !Number.isFinite(locationLongitude) ||
+      Math.abs(locationLongitude) > 180 ||
+      typeof locationLatitude !== 'number' ||
+      !Number.isFinite(locationLatitude) ||
+      Math.abs(locationLatitude) > 90
+    )
+      throw fail.badRequest('地点坐标无效');
+    out.locationLongitude = locationLongitude;
+    out.locationLatitude = locationLatitude;
+  }
   if ('capacity' in body) out.capacity = optionalInt(body.capacity, 1, null, '活动名额配置无效', 20014);
   if ('genderRequirementCode' in body) {
     const gender = text(body.genderRequirementCode);
@@ -269,8 +298,8 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
 function assertCoreConsistent(core: Pick<CoreInput, 'startAt' | 'endAt' | 'registrationDeadline'>): void {
   if (Date.parse(core.startAt) >= Date.parse(core.endAt))
     throw fail.badRequest('活动起止时间无效：开始时间必须早于结束时间', 20015);
-  if (core.registrationDeadline && Date.parse(core.registrationDeadline) > Date.parse(core.endAt)) {
-    throw fail.badRequest('报名截止时间不得晚于活动结束时间', 20016);
+  if (core.registrationDeadline && Date.parse(core.registrationDeadline) > Date.parse(core.startAt)) {
+    throw fail.badRequest('报名截止时间不得晚于活动开始时间', 20016);
   }
 }
 
@@ -450,6 +479,14 @@ function toProjection(activity: MockActivity): AppManagedActivityProjectionDto {
     endAt: activity.endAt,
     location: activity.location,
     description: activity.description,
+    ...{
+      registrationNotes: activity.registrationNotes,
+      registrationDeadline: activity.registrationDeadline,
+      genderRequirementCode: activity.genderRequirementCode,
+      locationLongitude: activity.locationLongitude ?? null,
+      locationLatitude: activity.locationLatitude ?? null,
+      content: activity.content ?? null,
+    },
     capacity: activity.capacity,
     statusCode: activity.statusCode,
     workflowRevision: activity.workflowRevision,
@@ -648,6 +685,9 @@ function newActivity(
     code: `A-${bj(ctx.now).format('YYYY')}-${id.slice(4)}`,
     title: core.title,
     description: core.description,
+    content: core.content,
+    locationLongitude: core.locationLongitude,
+    locationLatitude: core.locationLatitude,
     activityTypeCode: core.activityTypeCode,
     allocationModeCode: core.allocationModeCode,
     organizationId: core.organizationId,
@@ -695,6 +735,8 @@ function addSession(
     startAt: string;
     endAt: string;
     locationText: string;
+    longitude?: number | null;
+    latitude?: number | null;
     meetingPoint?: string | null;
     capacity: number | null;
     checkInOpenAt: string;
@@ -715,6 +757,8 @@ function addSession(
     startAt: input.startAt,
     endAt: input.endAt,
     locationText: input.locationText,
+    longitude: input.longitude,
+    latitude: input.latitude,
     meetingPoint: input.meetingPoint ?? null,
     executionPoint: null,
     evacuationPoint: null,
@@ -1153,6 +1197,11 @@ function withdrawReview(
 // ───────────────────────── 路由 ─────────────────────────
 
 export const managedRoutes: RouteDef[] = [
+  route('GET', '/api/app/v1/my/activity-authoring/activity-types', (ctx) => {
+    requireMember(ctx);
+    return Object.entries(ACTIVITY_TYPE).map(([code, { label }]) => ({ code, label }));
+  }),
+
   // ── 列表与创建 ──
   route('GET', BASE, (ctx) => {
     const member = requireMember(ctx);
@@ -1205,6 +1254,12 @@ export const managedRoutes: RouteDef[] = [
       const visibility = required(body, 'defaultPlaceVisibilityCode', '请选择地点可见范围');
       if (!PLACE_VISIBILITY_CODES.includes(visibility as (typeof PLACE_VISIBILITY_CODES)[number]))
         throw fail.badRequest('地点可见范围无效');
+      const places = Array.isArray(body.places) ? (body.places as AppActivityCreationPlaceDto[]) : [];
+      const primary = places.find((place) => place?.roleCode === 'primary' && !place.sessionCode)?.inline;
+      const readPlacePoint = (coordinate: NonNullable<AppActivityCreationPlaceDto['inline']>['coordinate']) =>
+        coordinate?.coordinateSystemCode === 'wgs84'
+          ? readCore({ locationLongitude: coordinate.longitude, locationLatitude: coordinate.latitude })
+          : {};
       const core: CoreInput = {
         ...coreDefaults(organizationId),
         title: required(body, 'title', '活动标题必填'),
@@ -1213,7 +1268,19 @@ export const managedRoutes: RouteDef[] = [
         endAt: iso(body.endAt, '活动结束时间无效'),
         location: required(body, 'location', '请填写活动地点'),
         capacity: optionalInt(body.confirmedCapacity, 1, null, '活动名额配置无效', 20014),
+        registrationDeadline: optionalIso(body.registrationDeadline, '报名截止时间无效'),
+        ...readPlacePoint(primary?.coordinate),
       };
+      // The synthetic template starts at the requested location; an explicit scoped
+      // primary always wins, including an address-only choice.
+      const templateLocation = template.sessionLocationText ?? core.location;
+      core.location = text(primary?.addressText) ?? core.location;
+      const scopedPrimary = places.find((place) => place?.roleCode === 'primary' && place.sessionCode === 'S1');
+      const sessionPoint = scopedPrimary
+        ? readPlacePoint(scopedPrimary.inline?.coordinate)
+        : templateLocation.trim() === core.location.trim()
+          ? core
+          : {};
       assertCoreConsistent(core);
       const initiator = resolveInitiator(ctx.db, member, organizationId, body.initiatorMemberId);
       const activity = newActivity(ctx, core, initiator, 'quick');
@@ -1227,12 +1294,14 @@ export const managedRoutes: RouteDef[] = [
           name: `${template.family.name}主场次`,
           startAt: core.startAt,
           endAt: core.endAt,
-          locationText: core.location,
+          locationText: text(scopedPrimary?.inline?.addressText) ?? templateLocation,
+          longitude: sessionPoint.locationLongitude,
+          latitude: sessionPoint.locationLatitude,
           capacity: core.capacity,
-          checkInOpenAt: new Date(Date.parse(core.startAt) - 30 * 60_000).toISOString(),
-          checkInCloseAt: new Date(Date.parse(core.startAt) + 45 * 60_000).toISOString(),
-          checkOutOpenAt: new Date(Date.parse(core.endAt) - 30 * 60_000).toISOString(),
-          checkOutCloseAt: new Date(Date.parse(core.endAt) + 30 * 60_000).toISOString(),
+          checkInOpenAt: core.startAt,
+          checkInCloseAt: core.endAt,
+          checkOutOpenAt: core.startAt,
+          checkOutCloseAt: core.endAt,
           locationRequired: false,
           radiusMeters: null,
         },
@@ -1375,9 +1444,9 @@ export const managedRoutes: RouteDef[] = [
   route('GET', `${BASE}/template-version-options`, (ctx) => {
     const member = requireMember(ctx);
     assertInitiationEligible(ctx.db, member, required(ctx.query, 'organizationId', 'organizationId 必填'));
-    const items: AppActivityTemplateVersionOptionDto[] = ctx.db.catalog.templateVersions.filter(
-      (template) => template.statusCode === 'active',
-    );
+    const items: AppActivityTemplateVersionOptionDto[] = ctx.db.catalog.templateVersions
+      .filter((template) => template.statusCode === 'active')
+      .map(({ sessionLocationText: _sessionLocationText, ...option }) => option);
     return pageOf(items, ctx.query);
   }),
 
@@ -1446,7 +1515,8 @@ export const managedRoutes: RouteDef[] = [
     if (!displayOnly && activity.publishReview?.status === 'pending')
       throw fail.conflict('活动已有待处理的发布审核', 20032);
     const next = readCore(ctx.body);
-    assertCoreConsistent({ ...activity, ...next });
+    if (next.startAt !== undefined || next.endAt !== undefined || next.registrationDeadline !== undefined)
+      assertCoreConsistent({ ...activity, ...next });
     if (next.organizationId && next.organizationId !== activity.organizationId) {
       const organization = ctx.db.organizations.find((candidate) => candidate.id === next.organizationId);
       if (!organization) throw fail.notFound('组织不存在', 11001);
@@ -1460,6 +1530,9 @@ export const managedRoutes: RouteDef[] = [
     if (next.endAt !== undefined) activity.endAt = next.endAt;
     if (next.location !== undefined) activity.location = next.location;
     if (next.description !== undefined) activity.description = next.description;
+    if (next.content !== undefined) activity.content = next.content;
+    if (next.locationLongitude !== undefined) activity.locationLongitude = next.locationLongitude;
+    if (next.locationLatitude !== undefined) activity.locationLatitude = next.locationLatitude;
     if (next.capacity !== undefined) activity.capacity = next.capacity;
     if (next.genderRequirementCode !== undefined) activity.genderRequirementCode = next.genderRequirementCode;
     if (next.registrationDeadline !== undefined) activity.registrationDeadline = next.registrationDeadline;

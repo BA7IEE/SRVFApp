@@ -43,6 +43,7 @@ interface ActivityListItem {
   startAt: string;
   endAt: string;
   location: string;
+  coverImageUrl?: string | null;
   registrationStatusCode?: string;
   capacity: number | null;
   deadline: string | null;
@@ -132,6 +133,7 @@ export default function ActivitiesPage() {
           startAt: item.startAt,
           endAt: item.endAt,
           location: item.location,
+          coverImageUrl: asText(item.coverImageUrl),
           registrationStatusCode: item.myRegistrationStatusCode,
           capacity: null,
           deadline: null,
@@ -149,6 +151,7 @@ export default function ActivitiesPage() {
           startAt: item.startAt,
           endAt: item.endAt,
           location: item.location,
+          coverImageUrl: asText(item.coverImageUrl),
           capacity: asNumber(item.capacity),
           deadline: asText(item.registrationDeadline),
         }));
@@ -161,6 +164,7 @@ export default function ActivitiesPage() {
       startAt: item.startAt,
       endAt: item.endAt,
       location: item.location,
+      coverImageUrl: asText(item.coverImageUrl),
       capacity: null,
       deadline: null,
     }));
@@ -282,6 +286,7 @@ export default function ActivitiesPage() {
                 startAt={item.startAt}
                 endAt={item.endAt}
                 location={item.location}
+                coverImageUrl={item.coverImageUrl}
                 status={
                   item.registrationStatusCode ? (
                     <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.registrationStatusCode)}>
@@ -311,13 +316,15 @@ export default function ActivitiesPage() {
                   {active.isFetchingNextPage ? '加载中' : '重试加载'}
                 </button>
               </div>
-            ) : (items.length > 0 || active.hasNextPage) && (
-              <LoadMore
-                loading={active.isFetchingNextPage}
-                hasMore={!!active.hasNextPage}
-                onClick={() => void active.fetchNextPage()}
-                endLabel={tab === 'all' ? '已显示全部活动' : '没有更多了'}
-              />
+            ) : (
+              (items.length > 0 || active.hasNextPage) && (
+                <LoadMore
+                  loading={active.isFetchingNextPage}
+                  hasMore={!!active.hasNextPage}
+                  onClick={() => void active.fetchNextPage()}
+                  endLabel={tab === 'all' ? '已显示全部活动' : '没有更多了'}
+                />
+              )
             )}
           </div>
         )}

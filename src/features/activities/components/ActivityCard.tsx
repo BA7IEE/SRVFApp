@@ -27,6 +27,7 @@ export interface ActivityCardProps {
   startAt: string;
   endAt: string;
   location: string;
+  coverImageUrl?: string | null;
   /** 右侧状态（报名状态等）；不传则显示活动阶段。 */
   status?: ReactNode;
   /** 底部补充：名额进度、报名截止等。 */
@@ -38,21 +39,48 @@ export interface ActivityCardProps {
  * 活动卡片：左侧日期块，右侧标题与要点。
  * 列表、首页、搜索结果共用；不要在这里塞业务判断。
  */
-export function ActivityCard({ id, title, activityTypeCode, startAt, endAt, location, status, footer, className }: ActivityCardProps) {
+export function ActivityCard({
+  id,
+  title,
+  activityTypeCode,
+  startAt,
+  endAt,
+  location,
+  coverImageUrl,
+  status,
+  footer,
+  className,
+}: ActivityCardProps) {
   const locationState = useLocation();
   const start = bj(startAt);
   const typeLabel = labelOf(ACTIVITY_TYPE, activityTypeCode);
   return (
     <Link
       to={`/activities/${id}`}
-      state={locationState.pathname === '/activities' ? { activityListReturnTo: locationState.pathname + locationState.search } : undefined}
-      className={cn('flex gap-3.5 rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2', className)}
+      state={
+        locationState.pathname === '/activities'
+          ? { activityListReturnTo: locationState.pathname + locationState.search }
+          : undefined
+      }
+      className={cn(
+        'flex gap-3.5 rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2',
+        className,
+      )}
     >
-      <div className="w-12 shrink-0 text-center">
-        <div className="text-2xl font-semibold leading-none text-ink">{start.date()}</div>
-        <div className="mt-1 text-xs text-ink-2">{start.month() + 1}月</div>
-        <div className="mt-0.5 text-xs text-ink-3">{fmtWeekday(startAt)}</div>
-      </div>
+      {coverImageUrl ? (
+        <img
+          src={coverImageUrl}
+          alt=""
+          loading="lazy"
+          className="size-14 shrink-0 rounded-control object-cover"
+        />
+      ) : (
+        <div className="w-12 shrink-0 text-center">
+          <div className="text-2xl font-semibold leading-none text-ink">{start.date()}</div>
+          <div className="mt-1 text-xs text-ink-2">{start.month() + 1}月</div>
+          <div className="mt-0.5 text-xs text-ink-3">{fmtWeekday(startAt)}</div>
+        </div>
+      )}
       <div className="min-w-0 flex-1">
         <div className="flex items-start justify-between gap-2">
           <h3 className="line-clamp-2 text-base font-medium leading-snug text-ink">{title}</h3>

@@ -225,7 +225,6 @@ function sessionCreateInput(body: CreateAppManagedActivitySessionDto): SessionIn
 }
 
 function sessionUpdateInput(current: MockSession, body: UpdateAppManagedActivitySessionDto): SessionInput {
-  const pick = <T>(next: T | undefined, fallback: T): T => (next === undefined ? fallback : next);
   return {
     code: current.code,
     name: body.name === undefined ? current.name : requiredText(body.name, '场次名称必填'),
@@ -247,9 +246,14 @@ function sessionUpdateInput(current: MockSession, body: UpdateAppManagedActivity
       body.evacuationPoint === undefined
         ? current.evacuationPoint
         : optionalText(body.evacuationPoint, '撤离点格式不正确'),
-    // 演示库不存经纬度：请求里给了就按「成对」校验，不回写。
-    longitude: pick(optionalNumber(body.longitude, '经度格式不正确'), null),
-    latitude: pick(optionalNumber(body.latitude, '纬度格式不正确'), null),
+    longitude:
+      body.longitude === undefined
+        ? (current.longitude ?? null)
+        : optionalNumber(body.longitude, '经度格式不正确'),
+    latitude:
+      body.latitude === undefined
+        ? (current.latitude ?? null)
+        : optionalNumber(body.latitude, '纬度格式不正确'),
     capacity:
       body.capacity === undefined ? current.capacity : optionalInt(body.capacity, '场次名额必须是整数'),
     checkInOpenAt:
@@ -361,6 +365,7 @@ function toSessionDto(session: MockSession): AppManagedActivitySessionDto {
     startAt: session.startAt,
     endAt: session.endAt,
     locationText: session.locationText,
+    ...{ longitude: session.longitude ?? null, latitude: session.latitude ?? null },
     meetingPoint: session.meetingPoint,
     executionPoint: session.executionPoint,
     evacuationPoint: session.evacuationPoint,
@@ -1826,6 +1831,8 @@ export const managedSetupRoutes: RouteDef[] = [
       startAt: input.startAt,
       endAt: input.endAt,
       locationText: input.locationText,
+      longitude: input.longitude,
+      latitude: input.latitude,
       meetingPoint: input.meetingPoint,
       executionPoint: input.executionPoint,
       evacuationPoint: input.evacuationPoint,
@@ -1864,6 +1871,8 @@ export const managedSetupRoutes: RouteDef[] = [
     current.startAt = input.startAt;
     current.endAt = input.endAt;
     current.locationText = input.locationText;
+    current.longitude = input.longitude;
+    current.latitude = input.latitude;
     current.meetingPoint = input.meetingPoint;
     current.executionPoint = input.executionPoint;
     current.evacuationPoint = input.evacuationPoint;

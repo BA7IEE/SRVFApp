@@ -1,8 +1,10 @@
+import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Copy, ListChecks, Plus, Trash2, Zap } from 'lucide-react';
 import { api } from '@/api/client';
 import type {
+  AppActivityMetricSelectionInputDto,
   AppEmergencyActivityCreationDto,
   AppProfessionalActivityCreationDto,
   AppQuickActivityCreationDto,
@@ -10,12 +12,10 @@ import type {
 } from '@/api/generated/app/types';
 import { errorMessage } from '@/api/errors';
 import { useMe } from '@/auth/session';
+import { markdownContent } from '@/features/activities/ActivityMarkdown';
 import { cn } from '@/lib/cn';
 import { bj, fmtDateTime, fmtRange, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import {
-  ACTIVITY_TYPE,
-  ACTIVITY_TYPE_PARENT,
-  ACTIVITY_TYPE_PARENT_OF,
   ALLOCATION_MODE,
   ATTENDANCE_ROLE,
   GENDER_REQUIREMENT,
@@ -38,8 +38,10 @@ import {
   Switch,
   Textarea,
   TopBar,
+  buttonClass,
 } from '@/ui';
 import {
+  useActivityTypeOptions,
   useCommandKey,
   useContributionPolicyOptions,
   useControlPlane,
@@ -49,12 +51,25 @@ import {
   useTimePolicyOptions,
 } from './api';
 import { TimePolicySummary } from './TimePolicyPublishWarning';
+import { MapLocationPicker } from './MapLocationPicker';
+import { RulesTab } from './ActivitySetupPage';
+import { ActivityTypeSelect } from './ActivityTypeSelect';
 
 type Mode = 'quick' | 'professional' | 'template' | 'emergency';
 type AllocationMode = CreateAppManagedActivityDto['allocationModeCode'];
 type RegistrationMode = NonNullable<CreateAppManagedActivityDto['registrationModeCode']>;
 type VisibilityCode = NonNullable<CreateAppManagedActivityDto['visibilityCode']>;
 type PlaceVisibility = AppQuickActivityCreationDto['defaultPlaceVisibilityCode'];
+
+interface Coordinates {
+  longitude: number;
+  latitude: number;
+}
+
+function radius(value: string): number | null {
+  const number = value.trim() ? Number(value) : null;
+  return number !== null && Number.isInteger(number) && number >= 50 && number <= 10_000 ? number : null;
+}
 
 const MODES = [
   { value: 'quick', title: '快速创建', description: '只填必要信息，草稿生成后再补场次与岗位', icon: Zap },
@@ -108,6 +123,9 @@ interface SessionDraft {
   startAt: string;
   endAt: string;
   locationText: string;
+  coordinates: Coordinates | null;
+  locationRequired: boolean;
+  radiusMeters: string;
   capacity: string;
   positions: PositionDraft[];
 }
@@ -118,20 +136,25 @@ interface FormState {
   activityTypeCode: string;
   allocationModeCode: AllocationMode;
   description: string;
+  registrationNotes: string;
+  content: string;
   startAt: string;
   endAt: string;
   location: string;
+  coordinates: Coordinates | null;
+  defaultLocationRequired: boolean;
+  defaultRadiusMeters: string;
   capacity: string;
   registrationDeadline: string;
   registrationModeCode: RegistrationMode;
   visibilityCode: VisibilityCode;
-  isPublicRegistration: boolean;
   requiresInsurance: boolean;
   genderRequirementCode: string;
   templateVersionId: string;
   placeVisibility: PlaceVisibility;
   callOrganizationIds: string[];
   metricChoice: string;
+  metricSetId: string;
   timePolicyVersionId: string;
   contributionPolicyVersionId: string;
   sessions: SessionDraft[];
@@ -151,20 +174,25 @@ function initialForm(): FormState {
     activityTypeCode: '',
     allocationModeCode: 'first_come',
     description: '',
+    registrationNotes: '',
+    content: '',
     startAt: toDateTimeLocal(start.toISOString()),
     endAt: toDateTimeLocal(end.toISOString()),
     location: '',
+    coordinates: null,
+    defaultLocationRequired: false,
+    defaultRadiusMeters: '',
     capacity: '',
     registrationDeadline: '',
     registrationModeCode: 'open_apply',
     visibilityCode: 'internal',
-    isPublicRegistration: true,
     requiresInsurance: false,
     genderRequirementCode: '',
     templateVersionId: '',
     placeVisibility: 'public',
     callOrganizationIds: [],
     metricChoice: '',
+    metricSetId: '',
     timePolicyVersionId: '',
     contributionPolicyVersionId: '',
     sessions: [],
@@ -179,6 +207,9 @@ function defaultSession(form: FormState, index: number): SessionDraft {
     startAt: form.startAt,
     endAt: form.endAt,
     locationText: form.location,
+    coordinates: form.coordinates,
+    locationRequired: form.defaultLocationRequired,
+    radiusMeters: form.defaultRadiusMeters,
     capacity: form.capacity,
     positions: [{ key: nextKey(), name: '队员', code: 'member', attendanceRoleCode: 'member', capacity: '' }],
   };
@@ -197,7 +228,7 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
   const errors: Errors = {};
   if (step === 0) {
     if (!form.title.trim()) errors.title = '请填写活动标题';
-    else if (form.title.trim().length > 200) errors.title = '活动标题不能超过 200 字';
+    else if ([...form.title.trim()].length > 100) errors.title = '活动标题不能超过 100 字';
     if (!form.organizationId) errors.organizationId = '请选择活动组织';
     if (mode === 'template' && !form.templateVersionId) errors.templateVersionId = '请选择模板版本';
     if (mode !== 'template' && !form.activityTypeCode) errors.activityTypeCode = '请选择活动类型';
@@ -211,8 +242,8 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
     if (!Number.isNaN(start) && !Number.isNaN(end) && start >= end) errors.endAt = '结束时间必须晚于开始时间';
     if (!form.location.trim()) errors.location = '请填写活动地点';
     if (form.capacity && !isPositiveInteger(form.capacity)) errors.capacity = '名额必须是大于 0 的整数';
-    if (!Number.isNaN(deadline) && !Number.isNaN(end) && deadline > end)
-      errors.registrationDeadline = '报名截止时间不能晚于活动结束时间';
+    if (!Number.isNaN(deadline) && !Number.isNaN(start) && deadline > start)
+      errors.registrationDeadline = '报名截止时间不能晚于活动开始时间';
     if (mode === 'professional') {
       if (form.sessions.length === 0) errors.sessions = '至少需要一个场次';
       form.sessions.forEach((session, index) => {
@@ -220,6 +251,8 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
         if (!session.name.trim()) errors[`${prefix}.name`] = '请填写场次名称';
         if (!session.code.trim()) errors[`${prefix}.code`] = '请填写场次编码';
         if (!session.locationText.trim()) errors[`${prefix}.locationText`] = '请填写场次地点';
+        if (session.locationRequired && session.radiusMeters.trim() && radius(session.radiusMeters) === null)
+          errors[`${prefix}.radiusMeters`] = '请输入 50–10000 米之间的整数';
         const sessionStart = time(session.startAt);
         const sessionEnd = time(session.endAt);
         if (Number.isNaN(sessionStart) || Number.isNaN(sessionEnd))
@@ -240,20 +273,22 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
       });
     }
   }
+  if (step === 2 && (mode === 'quick' || mode === 'professional')) {
+    if (form.defaultLocationRequired && form.defaultRadiusMeters && radius(form.defaultRadiusMeters) === null)
+      errors.defaultRadiusMeters = '请输入 50–10000 米之间的整数';
+    if (form.metricChoice === 'required' && !form.metricSetId) errors.metricSetId = '请选择指标集';
+  }
   if (step === 2 && mode === 'emergency' && form.callOrganizationIds.length === 0) {
     errors.callOrganizationIds = '请至少选择一个呼叫组织';
   }
   return errors;
 }
 
-interface Payload {
-  mode: Mode;
-  body:
-    | CreateAppManagedActivityDto
-    | AppProfessionalActivityCreationDto
-    | AppQuickActivityCreationDto
-    | AppEmergencyActivityCreationDto;
-}
+type Payload =
+  | { mode: 'quick'; body: CreateAppManagedActivityDto; metricSelection?: AppActivityMetricSelectionInputDto }
+  | { mode: 'professional'; body: AppProfessionalActivityCreationDto }
+  | { mode: 'template'; body: AppQuickActivityCreationDto }
+  | { mode: 'emergency'; body: AppEmergencyActivityCreationDto };
 
 interface Catalog {
   metricSets: {
@@ -274,7 +309,26 @@ interface Catalog {
   }[];
 }
 
-const shift = (iso: string, minutes: number) => new Date(Date.parse(iso) + minutes * 60_000).toISOString();
+function metricSelection(form: FormState, catalog: Catalog): AppActivityMetricSelectionInputDto | undefined {
+  if (form.metricChoice === 'not_required') {
+    return {
+      metricRequirementCode: 'not_required',
+      metricSetPointer: null as unknown as AppActivityMetricSelectionInputDto['metricSetPointer'],
+    };
+  }
+  const set = catalog.metricSets.find((candidate) => candidate.id === form.metricSetId);
+  if (form.metricChoice !== 'required' || !set) return undefined;
+  return {
+    metricRequirementCode: 'required',
+    metricSetPointer: {
+      id: set.id,
+      code: set.code,
+      version: set.version,
+      schemaVersion: set.schemaVersion,
+      definitionHash: set.definitionHash,
+    },
+  };
+}
 
 function buildPayload(
   mode: Mode,
@@ -289,6 +343,17 @@ function buildPayload(
   const registrationDeadline = form.registrationDeadline
     ? fromDateTimeLocal(form.registrationDeadline)
     : null;
+  const activityPoint = form.coordinates
+    ? { locationLongitude: form.coordinates.longitude, locationLatitude: form.coordinates.latitude }
+    : {};
+  const content = form.content.trim() ? markdownContent(form.content) : undefined;
+  const radiusMeters = radius(form.defaultRadiusMeters);
+  const locationDefaults = {
+    defaultLocationRequired: form.defaultLocationRequired,
+    ...(form.defaultLocationRequired && radiusMeters !== null
+      ? { defaultCheckInRadiusMeters: radiusMeters }
+      : {}),
+  };
   if (mode === 'template') {
     return {
       mode,
@@ -301,7 +366,28 @@ function buildPayload(
         location: form.location.trim(),
         templateVersionId: form.templateVersionId,
         confirmedCapacity: capacity,
+        registrationDeadline,
         defaultPlaceVisibilityCode: form.placeVisibility,
+        ...(form.coordinates
+          ? {
+              places: [
+                {
+                  roleCode: 'primary',
+                  visibilityCode: form.placeVisibility,
+                  inline: {
+                    name: form.location.trim(),
+                    addressText: form.location.trim(),
+                    checkInEligible: false,
+                    coordinate: {
+                      longitude: form.coordinates.longitude,
+                      latitude: form.coordinates.latitude,
+                      coordinateSystemCode: 'wgs84',
+                    },
+                  },
+                },
+              ],
+            }
+          : {}),
       },
     };
   }
@@ -325,6 +411,7 @@ function buildPayload(
   if (mode === 'quick') {
     return {
       mode,
+      metricSelection: metricSelection(form, catalog),
       body: {
         title: form.title.trim(),
         activityTypeCode: form.activityTypeCode,
@@ -334,17 +421,20 @@ function buildPayload(
         endAt,
         location: form.location.trim(),
         description: form.description.trim() || undefined,
+        registrationNotes: form.registrationNotes.trim() || undefined,
+        content,
+        ...activityPoint,
+        ...locationDefaults,
         capacity: capacity ?? undefined,
         genderRequirementCode: form.genderRequirementCode || undefined,
         registrationDeadline,
-        isPublicRegistration: form.isPublicRegistration,
+        isPublicRegistration: form.registrationModeCode === 'open_apply',
         requiresInsurance: form.requiresInsurance,
         registrationModeCode: form.registrationModeCode,
         visibilityCode: form.visibilityCode,
       },
     };
   }
-  const metricSet = catalog.metricSets.find((set) => set.id === form.metricChoice);
   const timePolicy = catalog.timePolicies.find((policy) => policy.versionId === form.timePolicyVersionId);
   const contributionPolicy = catalog.contributionPolicies.find(
     (policy) => policy.versionId === form.contributionPolicyVersionId,
@@ -361,10 +451,14 @@ function buildPayload(
       activityTypeCode: form.activityTypeCode,
       allocationModeCode: form.allocationModeCode,
       description: form.description.trim() || undefined,
+      registrationNotes: form.registrationNotes.trim() || undefined,
+      ...activityPoint,
+      ...(content ? { content } : {}),
+      ...locationDefaults,
       capacity,
       genderRequirementCode: form.genderRequirementCode || undefined,
       registrationDeadline,
-      isPublicRegistration: form.isPublicRegistration,
+      isPublicRegistration: form.registrationModeCode === 'open_apply',
       requiresInsurance: form.requiresInsurance,
       registrationModeCode: form.registrationModeCode,
       visibilityCode: form.visibilityCode,
@@ -379,12 +473,14 @@ function buildPayload(
             endAt: sessionEnd,
             locationText: session.locationText.trim(),
             capacity: optionalNumber(session.capacity),
-            checkInOpenAt: shift(sessionStart, -30),
-            checkInCloseAt: shift(sessionStart, 45),
-            checkOutOpenAt: shift(sessionEnd, -30),
-            checkOutCloseAt: shift(sessionEnd, 30),
-            locationRequired: true,
-            radiusMeters: 200,
+            checkInOpenAt: startAt,
+            checkInCloseAt: endAt,
+            checkOutOpenAt: startAt,
+            checkOutCloseAt: endAt,
+            longitude: session.coordinates?.longitude,
+            latitude: session.coordinates?.latitude,
+            locationRequired: session.locationRequired,
+            radiusMeters: session.locationRequired ? (radius(session.radiusMeters) ?? undefined) : null,
             sortOrder: index,
           },
           positions: session.positions.map((position, positionIndex) => ({
@@ -396,19 +492,7 @@ function buildPayload(
           })),
         };
       }),
-      metricSelection:
-        form.metricChoice && metricSet
-          ? {
-              metricRequirementCode: form.metricChoice as 'not_required' | 'required',
-              metricSetPointer: {
-                id: metricSet.id,
-                code: metricSet.code,
-                version: metricSet.version,
-                schemaVersion: metricSet.schemaVersion,
-                definitionHash: metricSet.definitionHash,
-              },
-            }
-          : undefined,
+      metricSelection: metricSelection(form, catalog),
       timePolicySelection: timePolicy
         ? {
             activity: {
@@ -443,26 +527,56 @@ function buildPayload(
 
 async function submitPayload(payload: Payload): Promise<string> {
   if (payload.mode === 'template') {
-    return (
-      await api.app.AppManagedActivityCreationControllerQuick(payload.body as AppQuickActivityCreationDto)
-    ).data.activity.activityId;
+    return (await api.app.AppManagedActivityCreationControllerQuick(payload.body)).data.activity.activityId;
   }
   if (payload.mode === 'professional') {
-    return (
-      await api.app.AppManagedActivityCreationControllerProfessional(
-        payload.body as AppProfessionalActivityCreationDto,
-      )
-    ).data.activity.activityId;
+    return (await api.app.AppManagedActivityCreationControllerProfessional(payload.body)).data.activity
+      .activityId;
   }
   if (payload.mode === 'emergency') {
-    return (
-      await api.app.AppManagedActivityCreationControllerEmergency(
-        payload.body as AppEmergencyActivityCreationDto,
-      )
-    ).data.activity.activityId;
+    return (await api.app.AppManagedActivityCreationControllerEmergency(payload.body)).data.activity
+      .activityId;
   }
-  return (await api.app.AppManagedActivitiesControllerCreate(payload.body as CreateAppManagedActivityDto))
-    .data.activity.id;
+  return (await api.app.AppManagedActivitiesControllerCreate(payload.body)).data.activity.id;
+}
+
+function SaveDraftMetrics({
+  activityId,
+  selection,
+}: {
+  activityId: string;
+  selection: AppActivityMetricSelectionInputDto;
+}) {
+  const key = useCommandKey();
+  const save = useAppMutation({
+    mutationFn: async () => {
+      const { data: current } = await api.app.AppManagedActivityMetricsControllerGet(activityId);
+      if (
+        current.metricRequirementCode === selection.metricRequirementCode &&
+        current.metricSetPointer?.id === selection.metricSetPointer?.id
+      )
+        return;
+      await api.app.AppManagedActivityMetricsControllerSelect(activityId, {
+        operationKey: key.next(JSON.stringify({ selection, revision: current.metricSelectionRevision })),
+        expectedRevision: current.metricSelectionRevision,
+        metricSelection: selection,
+      });
+    },
+    successMessage: '成果指标已保存',
+  });
+  return (
+    <Card className="space-y-3">
+      <p>{selection.metricRequirementCode === 'required' ? '需要成果指标' : '无需成果指标'}</p>
+      <Button
+        variant="secondary"
+        onClick={() => save.mutate()}
+        loading={save.isPending}
+        disabled={save.isSuccess}
+      >
+        {save.isSuccess ? '成果指标已保存' : '保存成果指标'}
+      </Button>
+    </Card>
+  );
 }
 
 function ModeSelector({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }) {
@@ -547,9 +661,6 @@ function SessionEditor({
       <div className="flex items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-ink">场次与岗位</h2>
-          <p className="mt-0.5 text-sm text-ink-2">
-            签到与签退窗口按场次起止时间自动生成：提前 30 分钟开放签到，结束后 30 分钟关闭签退。
-          </p>
         </div>
       </div>
       {errors.sessions && <p className="text-sm text-danger-ink">{errors.sessions}</p>}
@@ -628,6 +739,40 @@ function SessionEditor({
                   invalid={!!errors[`${prefix}.locationText`]}
                 />
               </Field>
+              <div className="col-span-2">
+                <MapLocationPicker
+                  address={session.locationText}
+                  longitude={session.coordinates?.longitude}
+                  latitude={session.coordinates?.latitude}
+                  onSelect={({ address, longitude, latitude }) =>
+                    update(index, { locationText: address, coordinates: { longitude, latitude } })
+                  }
+                />
+              </div>
+              <div className="col-span-2 space-y-3">
+                <Switch
+                  checked={session.locationRequired}
+                  onChange={(checked) => update(index, { locationRequired: checked })}
+                  label="本场次要求定位签到"
+                />
+                {session.locationRequired && (
+                  <Field
+                    label="本场次允许距离（米）"
+                    htmlFor={`${prefix}.radiusMeters`}
+                    hint="留空沿用活动或系统规则"
+                    error={errors[`${prefix}.radiusMeters`]}
+                  >
+                    <Input
+                      id={`${prefix}.radiusMeters`}
+                      type="number"
+                      min={50}
+                      max={10000}
+                      value={session.radiusMeters}
+                      onChange={(event) => update(index, { radiusMeters: event.target.value })}
+                    />
+                  </Field>
+                )}
+              </div>
               <Field
                 label="名额"
                 htmlFor={`${prefix}.capacity`}
@@ -774,13 +919,21 @@ export default function CreateActivityPage() {
   const [errors, setErrors] = useState<Errors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const commandKey = useCommandKey();
+  const [draft, setDraft] = useState<{
+    id: string;
+    metric?: AppActivityMetricSelectionInputDto;
+    qualification: boolean;
+  } | null>(null);
 
   const controlPlane = useControlPlane();
   const organizations = useOrganizationOptions();
+  const activityTypes = useActivityTypeOptions(mode !== 'template' && !draft);
   const templates = useTemplateVersionOptions(mode === 'template' ? form.organizationId : '');
   const plannedFrom = Number.isNaN(time(form.startAt)) ? '' : fromDateTimeLocal(form.startAt);
   const plannedUntil = Number.isNaN(time(form.endAt)) ? '' : fromDateTimeLocal(form.endAt);
-  const metricSets = useMetricSetOptions(mode === 'professional' ? form.organizationId : '');
+  const metricSets = useMetricSetOptions(
+    mode === 'professional' || mode === 'quick' ? form.organizationId : '',
+  );
   const timePolicies = useTimePolicyOptions(
     mode === 'professional' ? form.organizationId : '',
     plannedFrom,
@@ -815,9 +968,13 @@ export default function CreateActivityPage() {
   const patch = (values: Partial<FormState>) =>
     setForm((current) => {
       const next = { ...current, ...values };
+      if (values.organizationId !== undefined && values.organizationId !== current.organizationId)
+        next.metricSetId = '';
       if (values.sessions || current.sessions.length === 0) return next;
       const follows = (sessionValue: string, activityValue: string) =>
         sessionValue === '' || sessionValue === activityValue;
+      const followsActivityLocation = (session: SessionDraft) =>
+        session.coordinates === current.coordinates && follows(session.locationText, current.location);
       next.sessions = current.sessions.map((session) => ({
         ...session,
         startAt:
@@ -827,9 +984,22 @@ export default function CreateActivityPage() {
         endAt:
           values.endAt !== undefined && follows(session.endAt, current.endAt) ? values.endAt : session.endAt,
         locationText:
-          values.location !== undefined && follows(session.locationText, current.location)
+          values.location !== undefined && followsActivityLocation(session)
             ? values.location
             : session.locationText,
+        coordinates:
+          values.coordinates !== undefined && followsActivityLocation(session)
+            ? values.coordinates
+            : session.coordinates,
+        locationRequired:
+          values.defaultLocationRequired !== undefined &&
+          session.locationRequired === current.defaultLocationRequired
+            ? values.defaultLocationRequired
+            : session.locationRequired,
+        radiusMeters:
+          values.defaultRadiusMeters !== undefined && session.radiusMeters === current.defaultRadiusMeters
+            ? values.defaultRadiusMeters
+            : session.radiusMeters,
         capacity:
           values.capacity !== undefined && follows(session.capacity, current.capacity)
             ? values.capacity
@@ -853,15 +1023,36 @@ export default function CreateActivityPage() {
   const create = useAppMutation({
     mutationFn: submitPayload,
     successMessage: mode === 'emergency' ? '紧急呼叫已发出，草稿已创建' : '草稿已创建',
-    onSuccess: (activityId) => {
+    onSuccess: (activityId, payload) => {
       commandKey.reset();
-      navigate(`/manage/activities/${activityId}`);
+      const metric = payload.mode === 'quick' ? payload.metricSelection : undefined;
+      const qualification =
+        (payload.mode === 'quick' || payload.mode === 'professional') &&
+        payload.body.allocationModeCode === 'qualification_rank';
+      if (metric || qualification) {
+        setDraft({ id: activityId, metric, qualification });
+      } else {
+        navigate(`/manage/activities/${activityId}`);
+      }
     },
     onError: (error) => setSubmitError(errorMessage(error)),
   });
 
+  const validateCurrentStep = (index: number) => {
+    const found = validateStep(index, form, mode);
+    if (
+      index === 0 &&
+      mode !== 'template' &&
+      form.activityTypeCode &&
+      (!activityTypes.isSuccess || !activityTypes.data.some(({ code }) => code === form.activityTypeCode))
+    ) {
+      found.activityTypeCode = '请从当前活动类型中重新选择';
+    }
+    return found;
+  };
+
   const goNext = () => {
-    const found = validateStep(step, form, mode);
+    const found = validateCurrentStep(step);
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     setSubmitError(null);
@@ -870,7 +1061,7 @@ export default function CreateActivityPage() {
 
   const submit = () => {
     for (let index = 0; index < STEPS.length - 1; index += 1) {
-      const found = validateStep(index, form, mode);
+      const found = validateCurrentStep(index);
       if (Object.keys(found).length > 0) {
         setErrors(found);
         setStep(index);
@@ -884,20 +1075,33 @@ export default function CreateActivityPage() {
     setErrors({});
     setSubmitError(null);
     const payload = buildPayload(mode, form, '', memberId, catalog);
-    const operationKey = commandKey.next(JSON.stringify(payload.body));
-    create.mutate({ ...payload, body: { ...payload.body, operationKey } as Payload['body'] });
+    if (payload.mode !== 'quick') payload.body.operationKey = commandKey.next(JSON.stringify(payload.body));
+    create.mutate(payload);
   };
 
-  const activityTypeGroups = useMemo(
-    () =>
-      Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
-        parent,
-        label: labelOf(ACTIVITY_TYPE_PARENT, parent),
-        codes: Object.keys(ACTIVITY_TYPE).filter((code) => ACTIVITY_TYPE_PARENT_OF[code] === parent),
-      })),
-    [],
-  );
-
+  if (draft) {
+    return (
+      <>
+        <TopBar title="完善活动草稿" back={`/manage/activities/${draft.id}`} />
+        <div className="space-y-3 px-4 py-4">
+          {draft.metric && <SaveDraftMetrics activityId={draft.id} selection={draft.metric} />}
+          {draft.qualification && <h2 className="text-lg font-medium">资格条件</h2>}
+        </div>
+        {draft.qualification && <RulesTab activityId={draft.id} canEdit />}
+        <div className="flex flex-wrap gap-2 px-4 py-4">
+          <Link
+            className={buttonClass('secondary', 'md')}
+            to={`/manage/activities/${draft.id}/setup?tab=form`}
+          >
+            编辑报名题目
+          </Link>
+          <Link className={buttonClass('primary', 'md')} to={`/manage/activities/${draft.id}`}>
+            打开草稿
+          </Link>
+        </div>
+      </>
+    );
+  }
   return (
     <div className="pb-8">
       <TopBar title="新建活动" back="/manage" />
@@ -940,10 +1144,9 @@ export default function CreateActivityPage() {
                   <Input
                     id="title"
                     value={form.title}
-                    onChange={(event) => patch({ title: event.target.value })}
+                    onChange={(event) => patch({ title: [...event.target.value].slice(0, 100).join('') })}
                     placeholder="例如：12 月水域救援演练"
                     invalid={!!errors.title}
-                    maxLength={200}
                   />
                 </Field>
                 <Field
@@ -1000,27 +1203,16 @@ export default function CreateActivityPage() {
                     )}
                   </Field>
                 ) : (
-                  <Field label="活动类型" required htmlFor="activityTypeCode" error={errors.activityTypeCode}>
-                    <Select
-                      id="activityTypeCode"
-                      value={form.activityTypeCode}
-                      onChange={(event) => patch({ activityTypeCode: event.target.value })}
-                      invalid={!!errors.activityTypeCode}
-                    >
-                      <option value="">请选择</option>
-                      {activityTypeGroups.map((group) => (
-                        <optgroup key={group.parent} label={group.label}>
-                          {group.codes.map((code) => (
-                            <option key={code} value={code}>
-                              {labelOf(ACTIVITY_TYPE, code)}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </Select>
-                  </Field>
+                  <ActivityTypeSelect
+                    id="activityTypeCode"
+                    options={activityTypes}
+                    value={form.activityTypeCode}
+                    onChange={(activityTypeCode) => patch({ activityTypeCode })}
+                    error={errors.activityTypeCode}
+                    required
+                  />
                 )}
-                <Field label="分配方式" htmlFor="allocationModeCode" hint="决定报名通过后如何分配岗位">
+                <Field label="录取方式" htmlFor="allocationModeCode">
                   <Select
                     id="allocationModeCode"
                     value={form.allocationModeCode}
@@ -1034,14 +1226,36 @@ export default function CreateActivityPage() {
                   </Select>
                 </Field>
                 {mode !== 'template' && mode !== 'emergency' && (
-                  <Field label="活动说明" htmlFor="description" hint="队员在活动详情里看到的内容">
+                  <Field label="活动说明" htmlFor="description" hint="列表上显示的简短说明">
                     <Textarea
                       id="description"
                       value={form.description}
                       onChange={(event) => patch({ description: event.target.value })}
-                      placeholder="集合安排、装备要求、注意事项"
+                      placeholder="简单介绍这场活动"
                     />
                   </Field>
+                )}
+                {(mode === 'quick' || mode === 'professional') && (
+                  <>
+                    <Field label="报名说明" htmlFor="registrationNotes">
+                      <Textarea
+                        id="registrationNotes"
+                        value={form.registrationNotes}
+                        onChange={(event) => patch({ registrationNotes: event.target.value })}
+                      />
+                    </Field>
+                    <Field
+                      label="详情正文"
+                      htmlFor="content"
+                      hint="支持 Markdown。活动建成草稿后可以插入图片。"
+                    >
+                      <ActivityBodyEditor
+                        id="content"
+                        value={form.content}
+                        onChange={(content) => patch({ content })}
+                      />
+                    </Field>
+                  </>
                 )}
               </>
             )}
@@ -1083,6 +1297,16 @@ export default function CreateActivityPage() {
                     invalid={!!errors.location}
                   />
                 </Field>
+                {mode !== 'emergency' && (
+                  <MapLocationPicker
+                    address={form.location}
+                    longitude={form.coordinates?.longitude}
+                    latitude={form.coordinates?.latitude}
+                    onSelect={({ address, longitude, latitude }) =>
+                      patch({ location: address, coordinates: { longitude, latitude } })
+                    }
+                  />
+                )}
                 <div className="grid grid-cols-2 gap-3">
                   {mode !== 'emergency' && (
                     <Field label="名额" htmlFor="capacity" error={errors.capacity} hint="留空为不限">
@@ -1097,23 +1321,51 @@ export default function CreateActivityPage() {
                       />
                     </Field>
                   )}
-                  {(mode === 'quick' || mode === 'professional') && (
+                  {mode !== 'emergency' && (
                     <Field
                       label="报名截止"
                       htmlFor="registrationDeadline"
                       error={errors.registrationDeadline}
-                      hint="留空为活动结束前"
+                      hint="最晚可到活动开始，留空为不限"
                     >
                       <Input
                         id="registrationDeadline"
                         type="datetime-local"
                         value={form.registrationDeadline}
+                        max={form.startAt || undefined}
                         onChange={(event) => patch({ registrationDeadline: event.target.value })}
                         invalid={!!errors.registrationDeadline}
                       />
                     </Field>
                   )}
                 </div>
+                {(mode === 'quick' || mode === 'professional') && (
+                  <Card className="space-y-3">
+                    <Switch
+                      checked={form.defaultLocationRequired}
+                      onChange={(checked) => patch({ defaultLocationRequired: checked })}
+                      label="要求定位签到"
+                      description="用于新建场次，关闭后仍可在考勤时间内扫码"
+                    />
+                    {form.defaultLocationRequired && (
+                      <Field
+                        label="默认允许距离（米）"
+                        htmlFor="defaultRadiusMeters"
+                        hint="留空沿用系统规则，可在场次单独设置"
+                        error={errors.defaultRadiusMeters}
+                      >
+                        <Input
+                          id="defaultRadiusMeters"
+                          type="number"
+                          min={50}
+                          max={10000}
+                          value={form.defaultRadiusMeters}
+                          onChange={(event) => patch({ defaultRadiusMeters: event.target.value })}
+                        />
+                      </Field>
+                    )}
+                  </Card>
+                )}
                 {mode === 'professional' && (
                   <SessionEditor form={form} errors={errors} onChange={(sessions) => patch({ sessions })} />
                 )}
@@ -1193,7 +1445,7 @@ export default function CreateActivityPage() {
                     ))}
                   </Select>
                 </Field>
-                <Field label="可见范围" htmlFor="visibilityCode">
+                <Field label="活动可见范围" htmlFor="visibilityCode">
                   <Select
                     id="visibilityCode"
                     value={form.visibilityCode}
@@ -1204,12 +1456,6 @@ export default function CreateActivityPage() {
                   </Select>
                 </Field>
                 <Card className="space-y-4">
-                  <Switch
-                    checked={form.isPublicRegistration}
-                    onChange={(checked) => patch({ isPublicRegistration: checked })}
-                    label="公开报名"
-                    description="关闭后队员不能自助报名，只能由负责人录入"
-                  />
                   <Switch
                     checked={form.requiresInsurance}
                     onChange={(checked) => patch({ requiresInsurance: checked })}
@@ -1233,6 +1479,36 @@ export default function CreateActivityPage() {
                       ))}
                   </Select>
                 </Field>
+                <Field label="成果指标" htmlFor="metricChoice">
+                  <Select
+                    id="metricChoice"
+                    value={form.metricChoice}
+                    onChange={(event) => patch({ metricChoice: event.target.value })}
+                  >
+                    {METRIC_CHOICES.map((choice) => (
+                      <option key={choice.value} value={choice.value}>
+                        {choice.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                {form.metricChoice === 'required' && (
+                  <Field label="指标集" htmlFor="metricSetId" error={errors.metricSetId}>
+                    <Select
+                      id="metricSetId"
+                      value={form.metricSetId}
+                      disabled={metricSets.isPending}
+                      onChange={(event) => patch({ metricSetId: event.target.value })}
+                    >
+                      <option value="">请选择</option>
+                      {metricSets.data?.map((set) => (
+                        <option key={set.id} value={set.id}>
+                          {set.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
                 {mode === 'professional' && (
                   <>
                     <div className="border-t border-hairline pt-4">
@@ -1241,25 +1517,6 @@ export default function CreateActivityPage() {
                         留空则沿用组织默认策略，创建后可在活动设置里调整。
                       </p>
                     </div>
-                    <Field label="成果指标" htmlFor="metricChoice" error={errors.metricChoice}>
-                      <Select
-                        id="metricChoice"
-                        value={form.metricChoice}
-                        onChange={(event) => patch({ metricChoice: event.target.value })}
-                        disabled={metricSets.isPending}
-                      >
-                        {METRIC_CHOICES.map((choice) => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.label}
-                          </option>
-                        ))}
-                        {metricSets.data?.map((set) => (
-                          <option key={set.id} value={set.id}>
-                            必须填报 · {set.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
                     <Field
                       label="时长政策"
                       htmlFor="timePolicy"
@@ -1278,7 +1535,9 @@ export default function CreateActivityPage() {
                           </option>
                         ))}
                       </Select>
-                      <p className="mt-1 text-sm text-ink-2">未选择时不会自动配置时长政策，可能导致活动结束后无法完成分类时长结算。</p>
+                      <p className="mt-1 text-sm text-ink-2">
+                        未选择时不会自动配置时长政策，可能导致活动结束后无法完成分类时长结算。
+                      </p>
                     </Field>
                     <Field
                       label="贡献政策"
@@ -1314,7 +1573,14 @@ export default function CreateActivityPage() {
                       { label: '组织', value: organizationName },
                       ...(mode === 'template'
                         ? [{ label: '模板', value: templateName }]
-                        : [{ label: '类型', value: labelOf(ACTIVITY_TYPE, form.activityTypeCode) }]),
+                        : [
+                            {
+                              label: '类型',
+                              value:
+                                activityTypes.data?.find(({ code }) => code === form.activityTypeCode)
+                                  ?.label ?? form.activityTypeCode,
+                            },
+                          ]),
                       {
                         label: '时间',
                         value: fmtRange(fromDateTimeLocal(form.startAt), fromDateTimeLocal(form.endAt)),
@@ -1337,7 +1603,6 @@ export default function CreateActivityPage() {
                               label: '可见范围',
                               value: form.visibilityCode === 'invitation' ? '仅受邀人可见' : '队员可见',
                             },
-                            { label: '公开报名', value: form.isPublicRegistration ? '是' : '否' },
                             { label: '保险', value: form.requiresInsurance ? '要求有效保险' : '不要求' },
                           ]
                         : []),
@@ -1351,14 +1616,20 @@ export default function CreateActivityPage() {
                               label: '成果指标',
                               value:
                                 METRIC_CHOICES.find((choice) => choice.value === form.metricChoice)?.label ??
-                                metricSets.data?.find((set) => set.id === form.metricChoice)?.name ??
+                                metricSets.data?.find((set) => set.id === form.metricSetId)?.name ??
                                 '—',
                             },
                             {
                               label: '时长政策',
-                              value: <TimePolicySummary policyName={timePolicies.data?.find(
-                                (policy) => policy.versionId === form.timePolicyVersionId,
-                              )?.policyName} />,
+                              value: (
+                                <TimePolicySummary
+                                  policyName={
+                                    timePolicies.data?.find(
+                                      (policy) => policy.versionId === form.timePolicyVersionId,
+                                    )?.policyName
+                                  }
+                                />
+                              ),
                             },
                             {
                               label: '贡献政策',

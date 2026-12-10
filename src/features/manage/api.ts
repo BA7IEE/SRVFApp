@@ -24,6 +24,7 @@ export const manageKeys = {
   detail: (activityId: string) => ['manage', 'activity', activityId] as const,
   controlPlane: () => ['manage', 'control-plane'] as const,
   organizationOptions: () => ['manage', 'organization-options'] as const,
+  activityTypeOptions: () => ['manage', 'activity-type-options'] as const,
   templateOptions: (organizationId: string) =>
     ['manage', 'template-version-options', organizationId] as const,
   timePolicyOptions: (organizationId: string, plannedFrom: string, plannedUntil: string) =>
@@ -93,6 +94,18 @@ export function useOrganizationOptions(enabled = true) {
   return useQuery({
     queryKey: manageKeys.organizationOptions(),
     queryFn: async () => (await api.app.AppManagedActivitiesControllerOrganizationOptions()).data,
+    enabled,
+    retry: false,
+  });
+}
+
+export function useActivityTypeOptions(enabled = true) {
+  return useQuery({
+    queryKey: manageKeys.activityTypeOptions(),
+    queryFn: ({ signal }) =>
+      withSignal(signal, () => api.app.AppActivityAuthoringOptionsControllerListActivityTypes()).then(
+        ({ data }) => data,
+      ),
     enabled,
     retry: false,
   });

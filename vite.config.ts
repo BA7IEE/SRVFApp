@@ -52,6 +52,7 @@ export default defineConfig(({ mode }) => {
           // 只预缓存应用外壳与静态资源。接口响应永不进 Cache Storage：
           // 队员资料与结算数据不应留在共享设备上。
           globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+          globIgnores: ['**/static/vditor-*/**'],
           navigateFallback: `${base}index.html`,
           navigateFallbackDenylist: [/^\/api\//],
           cleanupOutdatedCaches: true,

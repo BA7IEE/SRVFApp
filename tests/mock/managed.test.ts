@@ -245,11 +245,27 @@ describe('创建', () => {
         startAt,
         endAt,
         location: '笔架山公园',
+        locationLongitude: 114.02,
+        locationLatitude: 22.54,
+        description: '列表说明',
+        registrationNotes: '报名提示',
+        content: { format: 'markdown', body: '# 详情正文' },
         capacity: 20,
-        registrationDeadline: shift(endAt, -60),
+        registrationDeadline: startAt,
       })
     ).data as Detail;
     expect(created.activity.statusCode).toBe('draft');
+    expect(created.activity).toMatchObject({
+      description: '列表说明',
+      registrationNotes: '报名提示',
+      content: { format: 'markdown', body: '# 详情正文' },
+      registrationDeadline: startAt,
+    });
+    const edited = (await call('PATCH', BASE + '/' + created.activity.id, { location: '现场入口' })).data;
+    expect(edited).toMatchObject({
+      activity: { location: '现场入口', locationLongitude: 114.02, locationLatitude: 22.54 },
+    });
+
     expect(created.initiator?.id).toBe('m-01');
     expect(created.owner).toBeUndefined();
     expect(created.closure).toMatchObject({ status: 'draft', nextAction: '提交发布审核' });
@@ -271,7 +287,7 @@ describe('创建', () => {
       location: '地点',
     };
     await expectCode(call('POST', BASE, { ...base, startAt: endAt, endAt: startAt }), 20015);
-    await expectCode(call('POST', BASE, { ...base, registrationDeadline: shift(endAt, 30) }), 20016);
+    await expectCode(call('POST', BASE, { ...base, registrationDeadline: shift(startAt, 30) }), 20016);
     await expectCode(call('POST', BASE, { ...base, organizationId: 'org-hq' }), 20011);
     await expectCode(call('POST', BASE, { ...base, organizationId: 'org-water' }), 20020);
     await expectCode(call('POST', BASE, { ...base, organizationId: 'org-none' }), 11001);
@@ -357,10 +373,20 @@ describe('创建', () => {
       organizationId: 'org-city',
       startAt,
       endAt,
-      location: '梧桐山北门',
+      location: '梧桐山北门集合点',
       templateVersionId: 'tv-duty-v3',
       defaultPlaceVisibilityCode: 'public',
       confirmedCapacity: 12,
+      places: [{
+        roleCode: 'primary',
+        visibilityCode: 'public',
+        inline: {
+          name: '梧桐山集合点',
+          addressText: '梧桐山北门集合点',
+          checkInEligible: false,
+          coordinate: { longitude: 114.20123, latitude: 22.58234, coordinateSystemCode: 'wgs84' },
+        },
+      }],
     };
     const first = (await call('POST', `${BASE}/from-template`, body)).data as CreationResult;
     expect(first).toMatchObject({ mode: 'quick', replayed: false });
@@ -371,8 +397,51 @@ describe('创建', () => {
       templateVersionId: 'tv-duty-v3',
       activityTypeCode: 'wutongshan_duty',
       capacity: 12,
+      location: '梧桐山北门集合点',
+      locationLongitude: 114.20123,
+      locationLatitude: 22.58234,
     });
-    expect(getDb().sessions.filter((session) => session.activityId === activity?.id)).toHaveLength(1);
+    expect(getDb().sessions.filter((session) => session.activityId === activity?.id)).toEqual([
+      expect.objectContaining({
+        locationText: '梧桐山北门集合点',
+        longitude: 114.20123,
+        latitude: 22.58234,
+        checkInOpenAt: startAt,
+        checkInCloseAt: endAt,
+        checkOutOpenAt: startAt,
+        checkOutCloseAt: endAt,
+      }),
+    ]);
+    expect((await call('GET', `${BASE}/${first.activity.activityId}`)).data).toMatchObject({
+      activity: { locationLongitude: 114.20123, locationLatitude: 22.58234 },
+    });
+
+    const scoped = (await call('POST', `${BASE}/from-template`, {
+      ...body,
+      operationKey: 'op-template-scoped',
+      places: [...body.places, {
+        ...body.places[0],
+        sessionCode: 'S1',
+        inline: {
+          ...body.places[0].inline,
+          addressText: '另一个场次集合点',
+          coordinate: { longitude: 114.25, latitude: 22.59, coordinateSystemCode: 'wgs84' },
+        },
+      }],
+    })).data as CreationResult;
+    expect(getDb().sessions.find((session) => session.activityId === scoped.activity.activityId))
+      .toMatchObject({ locationText: '另一个场次集合点', longitude: 114.25, latitude: 22.59 });
+
+    getDb().catalog.templateVersions.find((version) => version.id === body.templateVersionId)!
+      .sessionLocationText = '模板独立集合点';
+    const distinct = (await call('POST', `${BASE}/from-template`, {
+      ...body,
+      operationKey: 'op-template-distinct',
+    })).data as CreationResult;
+    const distinctSession = getDb().sessions.find((session) => session.activityId === distinct.activity.activityId);
+    expect(distinctSession?.locationText).toBe('模板独立集合点');
+    expect(distinctSession?.longitude).toBeUndefined();
+    expect(distinctSession?.latitude).toBeUndefined();
 
     expect((await call('POST', `${BASE}/from-template`, body)).data).toMatchObject({ replayed: true });
     await expectCode(call('POST', `${BASE}/from-template`, { ...body, location: '别处' }), 20162);

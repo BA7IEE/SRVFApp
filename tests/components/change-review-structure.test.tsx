@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest';
 import type { AppManagedActivityDetailDto } from '@/api/generated/app/types';
 import { ChangeReviewForm, type ChangeProposal } from '@/features/manage/ChangeReviewForm';
+import * as activityMedia from '@/features/manage/activity-media';
 
 vi.mock('@/features/manage/setup-api', () => ({
   useSetupSessions: () => ({ data: [session] }),
@@ -23,10 +24,10 @@ const session = {
   locationText: '  合成地点  ',
   meetingPoint: '  原集合点  ',
   locationRequired: false,
-  checkInOpenAt: startAt,
-  checkInCloseAt: startAt,
-  checkOutOpenAt: endAt,
-  checkOutCloseAt: endAt,
+  checkInOpenAt: '2026-12-10T00:30:00.000Z',
+  checkInCloseAt: '2026-12-10T01:30:00.000Z',
+  checkOutOpenAt: '2026-12-10T03:30:00.000Z',
+  checkOutCloseAt: '2026-12-10T04:30:00.000Z',
   lateGraceMinutes: 15,
   earlyLeaveThresholdMinutes: 15,
 };
@@ -53,10 +54,20 @@ const detail = {
   },
 } as AppManagedActivityDetailDto;
 
-function show(onSubmit: (proposal: ChangeProposal) => Promise<boolean>, onCancel = vi.fn()) {
+function show(
+  onSubmit: (proposal: ChangeProposal) => Promise<boolean>,
+  onCancel = vi.fn(),
+  canUploadImage = false,
+) {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ChangeReviewForm detail={detail} busy={false} onCancel={onCancel} onSubmit={onSubmit} />
+      <ChangeReviewForm
+        detail={detail}
+        busy={false}
+        canUploadImage={canUploadImage}
+        onCancel={onCancel}
+        onSubmit={onSubmit}
+      />
     </QueryClientProvider>,
   );
 }
@@ -70,6 +81,47 @@ function fill(label: string, value: string) {
 }
 
 describe('已发布活动结构变更', () => {
+  it('把正文图片作为审核提案中的附件占位符，重新确认后才提交', async () => {
+    let confirmUpload: (attachmentId: string) => void = () => {};
+    const upload = vi.spyOn(activityMedia, 'uploadActivityImage').mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          confirmUpload = resolve;
+        }),
+    );
+    const submit = vi.fn(async () => true);
+    try {
+      show(submit, vi.fn(), true);
+      fill('变更后的详情正文', '# 修订正文');
+      fireEvent.click(screen.getByRole('checkbox'));
+      expect(screen.getByRole('button', { name: '提交审核' })).not.toBeDisabled();
+      const file = new File(['synthetic image'], 'sample.png', { type: 'image/png' });
+      fireEvent.change(screen.getByLabelText('插入正文图片'), { target: { files: [file] } });
+      await waitFor(() => expect(upload).toHaveBeenCalledExactlyOnceWith('activity-001', file));
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
+
+      confirmUpload('att-synthetic');
+      await waitFor(() =>
+        expect(screen.getByLabelText(/变更后的详情正文/)).toHaveValue(
+          '# 修订正文\n\n![](attachment:att-synthetic)',
+        ),
+      );
+      expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('checkbox'));
+      click('提交审核');
+      expect(submit).toHaveBeenCalledExactlyOnceWith({
+        activityPatch: {
+          content: { format: 'markdown', body: '# 修订正文\n\n![](attachment:att-synthetic)' },
+        },
+        sessions: { create: [], update: [], cancel: [] },
+        positions: { create: [], update: [], cancel: [] },
+      });
+    } finally {
+      upload.mockRestore();
+    }
+  });
+
   it('在同一申请暂存场次和岗位更新，只发送有差异的字段，连续点击不重复提交', async () => {
     let finish: (value: boolean) => void = () => {};
     const submit = vi.fn(
@@ -80,6 +132,7 @@ describe('已发布活动结构变更', () => {
     );
     const close = vi.fn();
     show(submit, close);
+    expect(screen.queryByRole('button', { name: '插入正文图片' })).not.toBeInTheDocument();
 
     click('编辑场次');
     fill('场次名称', '新场次名');
@@ -136,7 +189,9 @@ describe('已发布活动结构变更', () => {
       },
       positions: {
         create: [],
-        update: [{ sessionId: session.sessionId, positionId: position.positionId, description: '新岗位说明' }],
+        update: [
+          { sessionId: session.sessionId, positionId: position.positionId, description: '新岗位说明' },
+        ],
         cancel: [],
       },
     });
@@ -166,7 +221,14 @@ describe('已发布活动结构变更', () => {
     const proposal = submit.mock.calls[0]![0];
     expect(proposal.sessions.cancel).toEqual([{ sessionId: session.sessionId }]);
     expect(proposal.sessions.create).toEqual([
-      expect.objectContaining({ code: 'S2', clientRef: expect.any(String) }),
+      expect.objectContaining({
+        code: 'S2',
+        clientRef: expect.any(String),
+        checkInOpenAt: startAt,
+        checkInCloseAt: endAt,
+        checkOutOpenAt: startAt,
+        checkOutCloseAt: endAt,
+      }),
     ]);
     expect(proposal.positions).toEqual({
       create: [expect.objectContaining({ code: 'P2', sessionId: proposal.sessions.create[0]!.clientRef })],

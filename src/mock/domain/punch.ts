@@ -22,8 +22,7 @@ export function haversineMeters(lon1: number, lat1: number, lon2: number, lat2: 
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
   return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
@@ -44,7 +43,11 @@ export function effectiveRadius(activity: MockActivity, session: MockSession): n
   return session.radiusMeters ?? activity.defaultCheckInRadiusMeters ?? 500;
 }
 
-export function evaluateGeo(activity: MockActivity, session: MockSession, body: Record<string, unknown>): GeoEvidence {
+export function evaluateGeo(
+  activity: MockActivity,
+  session: MockSession,
+  body: Record<string, unknown>,
+): GeoEvidence {
   const longitude = readCoordinate(body, 'longitude');
   const latitude = readCoordinate(body, 'latitude');
   const accuracy = readCoordinate(body, 'accuracy');
@@ -59,8 +62,11 @@ export function evaluateGeo(activity: MockActivity, session: MockSession, body: 
     if (session.locationRequired) throw fail.badRequest('本场次要求定位签到，请开启定位后重试', 22090);
     return { distanceMeters: null, geoVerified: false, lowAccuracy: false };
   }
-  if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw fail.badRequest('定位坐标超出有效范围', 22091);
-  const distance = Math.round(haversineMeters(longitude, latitude, DEMO_VENUE.longitude, DEMO_VENUE.latitude));
+  if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180)
+    throw fail.badRequest('定位坐标超出有效范围', 22091);
+  const distance = Math.round(
+    haversineMeters(longitude, latitude, DEMO_VENUE.longitude, DEMO_VENUE.latitude),
+  );
   if (session.locationRequired && distance > radius) {
     throw fail.badRequest(`当前位置距签到点约 ${distance} 米，超出 ${radius} 米范围`, 22091);
   }
@@ -74,17 +80,30 @@ export function evaluateGeo(activity: MockActivity, session: MockSession, body: 
 export type PunchAction = 'check_in' | 'check_out';
 
 /** 本人 / 现场处理的下一可执行动作。 */
-export function nextActionOf(db: MockDb, participationId: string, activityId: string, sessionId: string): PunchAction {
+export function nextActionOf(
+  db: MockDb,
+  participationId: string,
+  activityId: string,
+  sessionId: string,
+): PunchAction {
   return openSegmentOf(db, activityId, sessionId, participationId) ? 'check_out' : 'check_in';
 }
 
-export function receiptOf(event: MockPunchEvent, nextAllowedAction: PunchAction, now: Date): AppActivityPunchReceiptDto {
+export function receiptOf(
+  event: MockPunchEvent,
+  nextAllowedAction: PunchAction,
+  now: Date,
+): AppActivityPunchReceiptDto {
   return {
     eventId: event.id,
     eventTypeCode: event.eventTypeCode,
     occurredAt: event.occurredAt,
     segmentStatusCode:
-      event.eventTypeCode === 'check_in' ? 'open' : event.eventTypeCode === 'early_departure_close' ? 'closed_zero' : 'closed_valid',
+      event.eventTypeCode === 'check_in'
+        ? 'open'
+        : event.eventTypeCode === 'early_departure_close'
+          ? 'closed_zero'
+          : 'closed_valid',
     serverTime: now.toISOString(),
     distanceMeters: event.distanceMeters === null ? null : String(event.distanceMeters),
     geoVerified: event.geoVerified,
@@ -140,24 +159,33 @@ export function recordPunch(db: MockDb, input: RecordPunchInput): MockPunchEvent
 }
 
 /** eventKey 重放判定：同 key 必须同一人、同一动作、同一坐标，否则稳定冲突。 */
-export function isSamePunchRequest(event: MockPunchEvent, memberId: string, action: string, body: Record<string, unknown>): boolean {
+export function isSamePunchRequest(
+  event: MockPunchEvent,
+  memberId: string,
+  action: string,
+  body: Record<string, unknown>,
+): boolean {
   if (event.memberId !== memberId || event.eventTypeCode !== action) return false;
   const sameNumber = (key: string, stored: number | null) => {
     const value = body[key];
     if (value === undefined) return stored === null;
     return typeof value === 'number' && stored !== null && Math.abs(value - stored) < 1e-6;
   };
-  return sameNumber('longitude', event.longitude) && sameNumber('latitude', event.latitude) && sameNumber('accuracy', event.accuracy);
+  return (
+    sameNumber('longitude', event.longitude) &&
+    sameNumber('latitude', event.latitude) &&
+    sameNumber('accuracy', event.accuracy)
+  );
 }
 
-/** 场次时间窗校验（本人打卡用；现场处理可绕过）。 */
-export function assertPunchWindow(session: MockSession, action: PunchAction, now: Date): void {
-  const windows = sessionWindows(session, now);
+/** 活动时段校验。 */
+export function assertPunchWindow(activity: MockActivity, action: PunchAction, now: Date): void {
+  const windows = sessionWindows(activity, now);
   if (action === 'check_in' && !windows.checkInOpen) {
-    throw fail.conflict(`不在签到时间内（${clock(session.checkInOpenAt)}–${clock(session.checkInCloseAt)}）`, 22089);
+    throw fail.conflict(`不在签到时间内（${clock(activity.startAt)}–${clock(activity.endAt)}）`, 22089);
   }
   if (action === 'check_out' && !windows.checkOutOpen) {
-    throw fail.conflict(`不在签退时间内（${clock(session.checkOutOpenAt)}–${clock(session.checkOutCloseAt)}）`, 22089);
+    throw fail.conflict(`不在签退时间内（${clock(activity.startAt)}–${clock(activity.endAt)}）`, 22089);
   }
 }
 
@@ -175,5 +203,10 @@ export function assertCheckOutDelay(checkInAt: string, now: Date): void {
 }
 
 function clock(iso: string): string {
-  return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' });
+  return new Date(iso).toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Shanghai',
+  });
 }

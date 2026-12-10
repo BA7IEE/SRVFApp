@@ -118,6 +118,9 @@ export interface MockActivity {
   defaultCheckInRadiusMeters: number | null;
   archiveWaitingDays: number;
   coverImageUrl: string | null;
+  content?: { format: 'markdown'; body: string } | null;
+  locationLongitude?: number | null;
+  locationLatitude?: number | null;
   galleryImageUrls: string[];
   initiatorMemberId: string | null;
   ownerMemberId: string | null;
@@ -142,6 +145,8 @@ export interface MockSession {
   startAt: string;
   endAt: string;
   locationText: string;
+  longitude?: number | null;
+  latitude?: number | null;
   meetingPoint: string | null;
   executionPoint: string | null;
   evacuationPoint: string | null;
@@ -1038,7 +1043,7 @@ export interface MockCatalog {
   timePolicies: { policyId: string; versionId: string; definitionHash: string; policyCode: string; policyName: string; effectiveFrom: string; effectiveUntil: string | null }[];
   contributionPolicies: { policyId: string; versionId: string; definitionHash: string; evaluatorVersion: number; policyCode: string; policyName: string; effectiveFrom: string; effectiveUntil: string | null }[];
   metricSets: { id: string; code: string; version: number; schemaVersion: 1; definitionHash: string; name: string }[];
-  templateVersions: { id: string; code: string; name: string; version: number; schemaVersion: 1 | 2 | 3 | 4 | 5; definitionHash: string; statusCode: 'active'; activityTypeCode: string; family: { id: string; code: string; name: string; categoryCode: string }; effectiveFrom: string; effectiveTo: string | null; createdAt: string; updatedAt: string }[];
+  templateVersions: { sessionLocationText?: string; id: string; code: string; name: string; version: number; schemaVersion: 1 | 2 | 3 | 4 | 5; definitionHash: string; statusCode: 'active'; activityTypeCode: string; family: { id: string; code: string; name: string; categoryCode: string }; effectiveFrom: string; effectiveTo: string | null; createdAt: string; updatedAt: string }[];
   /** metricSetVersionId → 指标集条目（含指标定义）。 */
   metricDefinitions: Record<string, MockMetricSetItem[]>;
   /** 系统指标规则绑定（bindingId → 规则）。 */
