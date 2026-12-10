@@ -1,19 +1,19 @@
 # SRVFApp · Agent 约定
 
 SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到真实后端 `srvf-nest-api`。
-本文件是本仓库内所有 agent 与协作者的硬性约定：先读它，再读代码。
+本文件适用于本仓的改动。按任务范围查阅对应源码和文档。
 
 ## 0. 上位规则（不可覆盖）
 
 - `/Volumes/WorkSSD/AGENTS.md` 是存储安全底线：只在本仓库内工作；不在内置盘建替代项目；不把机器级缓存或配置放进项目；pnpm store 用 `/Volumes/WorkSSD/Development/Stores/pnpm`（模板见 [`.npmrc.example`](.npmrc.example)）。
-- 未经用户明确要求：不 `git init`、不 commit、不 push、不改 remote。
+- 未经用户明确要求，不 `git init`、不 commit、不 push、不改 remote。合并、发布、部署、切流及操作生产数据库须经维护者明确授权。
 - README / AGENTS / 日志 / 种子数据里不写真实 token、密码、密钥、真实人员资料；演示数据一律虚构。
 - 后端参考副本（**只读，禁止修改或运行**）：`/Volumes/WorkSSD/Development/Scratch/srvf-nest-api-reference-20261206/repo/`。该副本用于还原当时行为；现行接口须对照目标 API main 或指定验收提交，仓内生成契约用于校验调用签名。
-- [生成客户端](src/api/generated/README.md)由后端生成器产出，**请勿手改**。来源提交和校验值以[契约锁](scripts/contract-digest/lock.json)为准。
+- [生成客户端](src/api/generated/README.md)和[契约锁](scripts/contract-digest/lock.json)须来自同一份已核准的后端契约产物。两者均禁止手改，来源提交和校验值以契约锁为准。
 
 ## 1. 本地开发
 
-启动与数据源配置见 [README](README.md)，命令的实际行为以 [package.json](package.json) 为准。完整检查见第 9 节。
+启动与数据源配置见 [README](README.md)，命令的实际行为以 [package.json](package.json) 为准。完整检查见[验证](#验证)。
 
 ## 2. 真相来源（按优先级）
 
@@ -22,13 +22,15 @@ SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到
 3. 与目标版本匹配的后端源码（使用历史副本前核对提交）：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`repo/src/modules/**`，错误码在 `repo/src/common/exceptions/biz-code.constant.ts`。
 4. `src/mock/types.ts` 是演示库的**内部记录**形状，不是 DTO；handler 负责投影成 DTO。
 
+前端和 Mock 依照目标版本的契约与后端行为实现。新增或调整后端字段、数据结构（schema）、权限（RBAC）、状态及流转须在后端确认并同步契约。缺少依据时标明缺口，避免自行推断实现。
+
 ## 3. 分层与依赖方向
 
 ```
 src/api        传输、设置、错误、QueryClient、生成客户端（不含业务）
 src/auth       会话（zustand）：boot / login / refresh / logout
 src/lib        纯函数与 hooks（format、labels、nullable、query、hooks、operation-key）
-src/ui         设计系统（只增不改）
+src/ui         共享设计系统
 src/app        路由表与外壳（唯一路由表在 app/router.tsx）
 src/features   业务页面，按域分目录
 src/mock       内置演示后端：engine / kit / domain / handlers / seed
@@ -59,8 +61,8 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 - 状态以 `ctx.db` 为准；写操作直接改 db，engine 在非 GET 后持久化。ID 用 `ctx.id('prefix')`。
 - 幂等命令用 `withOperationKey(ctx, scope, key, intent, run)`；需要二次确认的命令用 `assertConfirmed(ctx.body)`。
 - 投影必须与 generated DTO 对齐：必填字段不能是 `null`；可空标量用 `toNullable`。
-- 种子：每个域只写自己的 seed 文件、只写自己负责的集合；不要改 `seed/base.ts`。
-- 共享文件（`types.ts`、`domain/*`）原则只读。确实需要新增字段时：重新读文件 → 只做**最小追加式 Edit** → 在最终汇报里说明；绝不整文件重写。
+- 种子按业务域分文件，只写该域的集合。共享的 `seed/base.ts` 保持原有职责。
+- 共享文件（`types.ts`、`domain/*`）原则只读。授权范围内确需新增字段时，仅做必要的追加，说明影响范围。禁止整文件重写。
 
 ### 跨域契约
 
@@ -69,21 +71,9 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 - `src/mock/domain/segments.ts` 的 `buildSegments(db, activityId, sessionId?)` 是服务时段的唯一推导；`domain/punch.ts` 的 `recordPunch` 是打卡事件的唯一写入入口；`domain/qualification.ts` 是资格与保险判定。
 - `src/mock/domain/projection.ts` 是活动/报名 DTO 的投影函数；管理端需要新投影时写在 handler 所在域内，不要改它。
 
-## 6. 设计规则（现场手册 / Field Instrument）
+## 6. 界面与交互
 
-视觉方向的完整说明见 `docs/DESIGN.md`（若不存在，以本节为准）。页面结构范例：`src/features/home/HomePage.tsx`、`src/features/activities/ActivitiesPage.tsx`。
-
-- **只用语义 token**：`bg-page bg-surface bg-surface-2 bg-surface-3 text-ink text-ink-2 text-ink-3 border-hairline border-hairline-strong text-brand bg-brand-tint text-navy bg-navy-tint text-ok bg-ok-tint text-warn bg-warn-tint text-info bg-info-tint text-danger bg-danger-tint`（都带 `-ink` 文字变体）。**不写裸 hex**（二维码白底除外），不引入新颜色，深色模式靠 token 自动切换。
-- **一套中文系统无衬线走到底**，不换字体、不加装饰字体。大数字靠字重与比例；`.tabular` 只用在需要纵向对齐的数字列。
-- **盾标蓝是唯一的行动色**（`#19478A`）：一屏只有一个主按钮（`variant="primary"`）；次要动作用 `secondary`；破坏性动作用 `danger` 并配 `ConfirmDialog`。队服红（`#C4001B`）只用于警示、紧急与「进行中」，不当行动色。
-- **状态 = 形状 + 颜色 + 文字**：用 `<StatusBadge>` + `labelOf / toneOf`（`@/lib/labels`），绝不仅靠颜色。金色只用于身份/等级徽标。
-- 发丝线描边、圆角用 token（`rounded-control / rounded-card / rounded-sheet`）；不用厚重阴影、不用装饰性渐变、不用 emoji 当图标（用 `lucide-react`，尺寸 16–20）。
-- **一屏一个主角数字**（`<HeroFigure>`）；列表用 `List / ListRow`；键值用 `KeyValue`；指标用 `Stat / Meter`。
-- 图表只用 `SegmentedBar / ColumnChart`（`@/ui/Data`）：分类色用 `--series-1/2/3/other`（志愿服务 / 培训 / 组织 / 其他），颜色跟着实体走；细柱、柱宽 ≤ 24px、数据端 4px 圆角、2px 间隙、发丝网格；有图例，悬停/聚焦有提示，并提供表格视图切换。
-- 移动优先（360–430px）：触控目标 ≥ 44px；一级页底部有 60px 标签栏（`AppLayout` 已留出内边距）；二级页用 `TopBar`（带返回）。
-- 动效克制：只在页面主体首次出现时用一次 `animate-rise`；不做逐卡片悬停动画；`prefers-reduced-motion` 已全局处理。
-- 文案：平实中文、主动语态；按钮写清楚会发生什么（「提交报名」而不是「确定」），同一动作在流程里名称一致；空状态是行动邀请；错误说明下一步怎么做；不用感叹号、不道歉、不堆装饰性英文。
-- 可访问性：输入有 `label`，图标按钮有 `aria-label`，能用 `button / a` 就不用 `div`。
+改动涉及页面、交互、文案、样式或组件时，按范围查阅[设计说明](docs/DESIGN.md)。全局和各业务域沿用同一套组件与设计规则。
 
 ## 7. 路由与入口
 
@@ -91,30 +81,12 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 
 管理活动详情页到各子页的入口文案固定为：活动设置 / 报名与审核 / 访客与邀请 / 分配 / 现场作业 / 活动结算 / 分类时长结算 / 时长更正 / 成果。
 
-## 8. 文件归属
+## 8. 改动边界
 
-| 区域 | 页面 | Mock handler | Seed | 测试 |
-| --- | --- | --- | --- | --- |
-| A 队员端·活动 | `features/activities/**`（除下列基础文件） | `activities.ts` `registrations.ts` `punches.ts`（已实现，只补不改语义） | — | `tests/mock/activities*.test.ts` |
-| B 队员端·账本与内容 | `features/ledger/**`、`features/me/Notifications*`、`Contents*` | `ledger.ts` `certificates.ts` `insurances.ts` `notifications.ts` `contents.ts` | `ledger.ts` | `tests/mock/ledger.test.ts` |
-| C 队员端·我的与鉴权 | `features/me/{MePage,ProfilePage,AccountPage,SettingsPage,TeamJoinPage}`、`features/auth/{ResetPasswordPage,WecomCallbackPage,BindPage}` | `team-join.ts`；`me.ts` 只修 bug | `people.ts` | `tests/mock/me.test.ts` |
-| D1 管理端·活动总览 | `features/manage/{ManageHomePage,CreateActivityPage,ManagedActivityPage}`、`features/manage/api.ts` | `managed.ts` | `managed.ts` | `tests/mock/managed.test.ts` |
-| D2 管理端·活动设置 | `features/manage/ActivitySetupPage`、`features/manage/setup-api.ts` | `managed-setup.ts` | `managed-setup.ts` | `tests/mock/managed-setup.test.ts` |
-| E1 管理端·人员与分配 | `features/manage-people/{ManagedRegistrationsPage,GuestsPage,AllocationPage}` | `managed-people.ts` | `managed-people.ts` | `tests/mock/managed-people.test.ts` |
-| E2 管理端·现场作业 | `features/manage-people/OnsitePage` | `onsite.ts` | `onsite.ts` | `tests/mock/onsite.test.ts` |
-| F 结算与时长 | `features/settlement/**` | `settlement.ts` `time-settlement.ts` `time-corrections.ts` | `settlement.ts` `time.ts` | `tests/mock/settlement.test.ts` |
-| G 成果与批任务 | `features/outcomes/**` | `outcomes.ts` `batch-jobs.ts` | `outcomes.ts` `jobs.ts` | `tests/mock/outcomes.test.ts` |
-| 基础（负责人） | `home`、`activities/{ActivitiesPage,api.ts 列表部分,components/ActivityCard}`、`app`、`ui`、`lib`、`auth`、`api`、`mock/{engine,kit,routes,types,domain}`、`seed/{index,base}.ts` | | | `tests/mock/engine.test.ts` |
+- 业务页、接口封装、Mock handler、种子和测试按域组织。活动本身与场次、岗位、报名表、资格等结构策略仍分文件。
+- 共享组件、路由、会话、Mock 公共逻辑和依赖只在任务确有需要且授权涵盖时改动。涉及已有并行改动时与实际所有者协调，保留无关工作。
+- 页面按实际流程处理加载、空、错误和成功四种状态。凭证和权限按本文件的 API 规则处理。不得将令牌、凭证码或密码写入日志、URL 或 `localStorage`。刷新令牌仅由 `src/auth/session.ts` 管理。
 
-D1 写「活动本身」（列表、创建、更新、删除、克隆、生命周期、封面与相册、责任关系、控制面、收尾工作台）；D2 写「结构与策略」（场次、岗位、报名表单、资格规则、时长/贡献策略选择、模板解析）。两者 handler 与 seed 分文件，互不改动对方文件。
+## 验证
 
-## 9. 验证
-
-负责人在锁定依赖后运行 `pnpm check`，与 [GitHub Actions 检查](.github/workflows/check.yml)使用同一入口。功能 agent 可按改动范围先跑对应检查，跨文件的问题交给负责人协调。启动 dev server、生产构建、浏览器实测与视觉验收由负责人统一执行。
-
-## 10. 不要做的事
-
-- 不改 `src/ui`（缺组件就在自己的 feature 目录里用同样的 token 写）；不改路由表（需要新路由就在最终汇报里提出）。
-- 不引入新依赖（需要时提出，由负责人统一加）。
-- 不为了「看起来完成」而留 TODO 占位页：每个页面都要能走通真实流程（加载 / 空 / 错 / 成功四态）。
-- 不把 access token、refresh token、凭证码、密码写进日志、URL、localStorage（refresh token 的唯一存储由 `auth/session.ts` 管理）。
+用锁定依赖运行 `pnpm check` 作为完整本地检查，入口与 [GitHub Actions](.github/workflows/check.yml) 一致。按改动范围补对应的功能、浏览器或视觉复验，并注明实际验证的环境。禁止跳过仓库启用的提交钩子或绕过 CI 门禁。检查失败时修复或如实报告。
