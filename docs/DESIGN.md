@@ -8,7 +8,7 @@
 
 ## 颜色
 
-只用语义 token，定义在 `src/styles/tokens.css`，通过 `data-theme` 切换深浅。
+只用语义 token，定义在 `src/styles/tokens.css`，通过 `data-theme` 切换深浅。页面常用 `bg-page bg-surface bg-surface-2 bg-surface-3 text-ink text-ink-2 text-ink-3 border-hairline border-hairline-strong text-brand bg-brand-tint text-navy bg-navy-tint text-ok bg-ok-tint text-warn bg-warn-tint text-info bg-info-tint text-danger bg-danger-tint`（都带 `-ink` 文字变体）。**不写裸 hex**（二维码白底除外），不引入新颜色。
 
 | token | 浅色 | 深色 | 用途 |
 | --- | --- | --- | --- |
@@ -25,9 +25,9 @@
 
 规则：
 
-- 一屏只有一个主按钮（`variant="primary"`）。次要动作用描边按钮，破坏性动作用 `danger` 并配二次确认。
+- 一屏只有一个主按钮（`variant="primary"`）。次要动作用描边按钮 `secondary`，破坏性动作用 `danger` 并配 `ConfirmDialog`。
 - 队服红只表示「需要立刻注意」的状态，不当行动色；蓝色是唯一可以「点下去」的颜色。
-- 状态色只表示状态，不拿来当分类色。状态 = 形状 + 颜色 + 文字（`StatusBadge` 自带形状），不只靠颜色。
+- 状态色只表示状态，不拿来当分类色。状态 = 形状 + 颜色 + 文字（用 `<StatusBadge>` + `labelOf / toneOf`，组件自带形状），不只靠颜色。
 - 金色只用于身份 / 等级，不用于强调数据。
 - 图表分类色固定：`--series-1` 志愿服务、`--series-2` 培训、`--series-3` 组织、`--series-other` 不计分 / 其他。颜色跟着实体走，不跟着排名走。
 
@@ -47,7 +47,7 @@
 
 ## 布局
 
-移动优先（360–430px），页面左右 16px。
+移动优先（360–430px），页面左右 16px。结构可参考[首页](../src/features/home/HomePage.tsx)和[活动列表](../src/features/activities/ActivitiesPage.tsx)。
 
 ```
 ┌ TopBar  ← 标题                  动作 ┐   二级页：带返回
@@ -66,7 +66,9 @@
 
 - 分组用 `Section`（标题 + 右侧动作）；列表用 `List / ListRow`；键值用 `KeyValue`。
 - 表单与详情用底部抽屉 `Sheet`；破坏性动作用 `ConfirmDialog`。
-- 触控目标 ≥ 44px。
+- 触控目标 ≥ 44px。一级页底部的 60px 标签栏由 `AppLayout` 留出内边距，二级页用带返回的 `TopBar`。
+- 发丝线描边、圆角用 token（`rounded-control / rounded-card / rounded-sheet`）。不用厚重阴影或装饰性渐变。图标用 `lucide-react`，尺寸 16–20，避免用 emoji 当图标。
+- 一屏一个 `<HeroFigure>` 主角数字。指标用 `Stat / Meter`。
 
 ## 组件（`src/ui`）
 
@@ -88,10 +90,10 @@
 
 图表是「读数」，不是装饰：
 
-- 先选形式：单值 → 主角数字 / `Stat`；构成 → `SegmentedBar`；随时间变化 → `ColumnChart`。不画双轴图。
+- 先选形式：单值用主角数字或 `Stat`。构成和时间序列只用 `@/ui/Data` 的 `SegmentedBar / ColumnChart`，不画双轴图。
 - 细而高的柱，柱宽 ≤ 24px，数据端 4px 圆角、基线端平直；分段之间留 2px 表面色间隙。
 - 网格与轴用发丝线、实线、退到背景里；文字用文字 token，不用系列色。
-- 两个及以上系列必有图例；悬停 / 聚焦有提示；提供表格视图切换。
+- 提供图例、悬停与聚焦提示和表格视图切换。
 - 强调形式：突出的一列用系列色，其余用灰。
 
 ## 动效
@@ -102,7 +104,7 @@
 
 - 平实中文、主动语态。按钮写清楚会发生什么：「提交报名」而不是「确定」；同一动作在流程里名称一致。
 - 空状态是行动邀请（「还没有报名，去看看可报名的活动」），错误说明下一步怎么做。
-- 不用感叹号，不道歉，不堆砌术语；后端返回的中文 message 直接展示。
+- 不用感叹号，不道歉，不堆砌术语或装饰性英文；后端返回的中文 message 直接展示。
 
 ## 深色模式
 
