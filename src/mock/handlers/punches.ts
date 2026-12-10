@@ -76,7 +76,7 @@ function punch(ctx: RouteContext, action: PunchAction): AppActivityPunchReceiptD
     throw fail.conflict('活动当前状态不允许此操作', 20030);
   }
   validateQrToken(ctx, activity.id, session.id, action, qrToken);
-  assertPunchWindow(session, action, ctx.now);
+  assertPunchWindow(activity, action, ctx.now);
 
   const segments = buildSegments(ctx.db, activity.id, session.id).filter(
     (segment) => segment.participationIdentityId === participation.id,

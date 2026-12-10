@@ -58,6 +58,7 @@ export function toDirectoryItem(activity: MockActivity): AppActivityDirectoryLis
     endAt: activity.endAt,
     location: activity.location,
     registrationMode: toNullable(activity.registrationModeCode),
+    coverImageUrl: activity.coverImageUrl,
     createdAt: activity.createdAt,
   };
 }
@@ -182,6 +183,7 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
     requiresInsurance: activity.requiresInsurance,
     passCount: passCount(db, activity.id),
     coverImageUrl: toNullable(activity.coverImageUrl),
+    ...(activity.content ? { content: activity.content } : {}),
     createdAt: activity.createdAt,
     registrationMode: toNullable(activity.registrationModeCode),
     publicRegistrationOpen: publicRegistrationOpen(activity, now),

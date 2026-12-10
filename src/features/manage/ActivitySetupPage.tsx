@@ -1,5 +1,6 @@
 import { useId, useState, type ReactNode } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { MapLocationPicker } from './MapLocationPicker';
 import { MetricSelectionSection } from '@/features/outcomes/MetricSelectionSection';
 import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
@@ -252,14 +253,12 @@ interface SessionFormState {
   startAt: string | null;
   endAt: string | null;
   locationText: string;
+  longitude: number | null;
+  latitude: number | null;
   meetingPoint: string;
   executionPoint: string;
   evacuationPoint: string;
   capacity: string;
-  checkInOpenAt: string | null;
-  checkInCloseAt: string | null;
-  checkOutOpenAt: string | null;
-  checkOutCloseAt: string | null;
   preparationStartAt: string | null;
   locationRequired: boolean;
   radiusMeters: string;
@@ -277,17 +276,16 @@ function defaultSessionForm(activity: AppManagedActivityProjectionDto): SessionF
     startAt: at(start, 0),
     endAt: at(end, 0),
     locationText: activity.location,
+    longitude: activity.locationLongitude ?? null,
+    latitude: activity.locationLatitude ?? null,
     meetingPoint: '',
     executionPoint: '',
     evacuationPoint: '',
     capacity: '',
-    checkInOpenAt: at(start, -30),
-    checkInCloseAt: at(start, 45),
-    checkOutOpenAt: at(end, -30),
-    checkOutCloseAt: at(end, 30),
     preparationStartAt: null,
-    locationRequired: activity.defaultLocationRequired ?? true,
-    radiusMeters: String(activity.defaultCheckInRadiusMeters ?? 200),
+    locationRequired: activity.defaultLocationRequired ?? false,
+    radiusMeters:
+      activity.defaultCheckInRadiusMeters == null ? '' : String(activity.defaultCheckInRadiusMeters),
     lateGraceMinutes: '15',
     earlyLeaveThresholdMinutes: '15',
   };
@@ -300,14 +298,12 @@ function sessionFormOf(session: ChangeReviewSessionCreateDto): SessionFormState 
     startAt: session.startAt,
     endAt: session.endAt,
     locationText: session.locationText,
+    longitude: session.longitude ?? null,
+    latitude: session.latitude ?? null,
     meetingPoint: session.meetingPoint ?? '',
     executionPoint: session.executionPoint ?? '',
     evacuationPoint: session.evacuationPoint ?? '',
     capacity: session.capacity === null || session.capacity === undefined ? '' : String(session.capacity),
-    checkInOpenAt: session.checkInOpenAt,
-    checkInCloseAt: session.checkInCloseAt,
-    checkOutOpenAt: session.checkOutOpenAt,
-    checkOutCloseAt: session.checkOutCloseAt,
     preparationStartAt: session.preparationStartAt ?? null,
     locationRequired: session.locationRequired,
     radiusMeters:
@@ -347,15 +343,10 @@ function validateSessionForm(
   ) {
     return `场次时间必须在活动时间内（${fmtRange(activity.startAt, activity.endAt)}）`;
   }
-  if (!form.checkInOpenAt || !form.checkInCloseAt || !form.checkOutOpenAt || !form.checkOutCloseAt)
-    return '请填写签到与签退窗口';
-  if (Date.parse(form.checkInOpenAt) > Date.parse(form.checkInCloseAt)) return '签到开始不能晚于签到结束';
-  if (Date.parse(form.checkInCloseAt) > Date.parse(form.checkOutCloseAt)) return '签到结束不能晚于签退结束';
-  if (Date.parse(form.checkOutOpenAt) > Date.parse(form.checkOutCloseAt)) return '签退开始不能晚于签退结束';
   if (form.preparationStartAt && Date.parse(form.preparationStartAt) > Date.parse(form.startAt))
     return '准备开始时间不能晚于场次开始时间';
   if (form.capacity.trim() !== '' && !isCount(form.capacity)) return '容量必须是不小于 1 的整数';
-  if (form.locationRequired) {
+  if (form.locationRequired && form.radiusMeters.trim()) {
     const radius = num(form.radiusMeters);
     if (radius === null || !Number.isInteger(radius) || radius < 50 || radius > 10000)
       return '要求定位时，签到半径须为 50–10000 米的整数';
@@ -408,9 +399,7 @@ export function SessionSheet({
 }) {
   const id = useId();
   const invalidate = useInvalidateSetup();
-  const [initialForm] = useState(() =>
-    session ? sessionFormOf(session) : defaultSessionForm(activity),
-  );
+  const [initialForm] = useState(() => (session ? sessionFormOf(session) : defaultSessionForm(activity)));
   const [form, setForm] = useState(initialForm);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof SessionFormState>(key: K, value: SessionFormState[K]) =>
@@ -421,19 +410,26 @@ export function SessionSheet({
     startAt: form.startAt ?? '',
     endAt: form.endAt ?? '',
     locationText: form.locationText.trim(),
+    ...(form.longitude === null || form.latitude === null
+      ? {}
+      : { longitude: form.longitude, latitude: form.latitude }),
     meetingPoint: textOrNull(form.meetingPoint),
     executionPoint: textOrNull(form.executionPoint),
     evacuationPoint: textOrNull(form.evacuationPoint),
     capacity: num(form.capacity),
-    checkInOpenAt: form.checkInOpenAt ?? '',
-    checkInCloseAt: form.checkInCloseAt ?? '',
-    checkOutOpenAt: form.checkOutOpenAt ?? '',
-    checkOutCloseAt: form.checkOutCloseAt ?? '',
     preparationStartAt: form.preparationStartAt,
     locationRequired: form.locationRequired,
-    radiusMeters: form.locationRequired ? num(form.radiusMeters) : null,
+    radiusMeters: form.locationRequired ? (num(form.radiusMeters) ?? undefined) : null,
     lateGraceMinutes: num(form.lateGraceMinutes) ?? 15,
     earlyLeaveThresholdMinutes: num(form.earlyLeaveThresholdMinutes) ?? 15,
+  };
+
+  // Initialize the legacy columns only for new sessions.
+  const punchTimes = {
+    checkInOpenAt: session?.checkInOpenAt ?? activity.startAt,
+    checkInCloseAt: session?.checkInCloseAt ?? activity.endAt,
+    checkOutOpenAt: session?.checkOutOpenAt ?? activity.startAt,
+    checkOutCloseAt: session?.checkOutCloseAt ?? activity.endAt,
   };
 
   const mutation = useAppMutation({
@@ -445,6 +441,7 @@ export function SessionSheet({
       return (
         await api.app.AppManagedActivitiesControllerCreateSession(activityId, {
           ...base,
+          ...punchTimes,
           code: form.code.trim(),
         })
       ).data;
@@ -464,7 +461,7 @@ export function SessionSheet({
       onStage(
         stageEditedFields<ChangeReviewSessionCreateDto>(
           session,
-          { ...base, code: form.code.trim() },
+          { ...base, ...punchTimes, code: form.code.trim() },
           { ...initialForm, radiusMeters: initialForm.locationRequired ? initialForm.radiusMeters : null },
           { ...form, radiusMeters: form.locationRequired ? form.radiusMeters : null },
         ),
@@ -534,6 +531,14 @@ export function SessionSheet({
             onChange={(event) => set('locationText', event.target.value)}
           />
         </Field>
+        <MapLocationPicker
+          address={form.locationText}
+          longitude={form.longitude}
+          latitude={form.latitude}
+          onSelect={({ address, longitude, latitude }) =>
+            setForm((current) => ({ ...current, locationText: address, longitude, latitude }))
+          }
+        />
         <div className="grid grid-cols-1 gap-3">
           <Field label="集合点" htmlFor={`${id}-meeting`} hint="选填">
             <Input
@@ -567,37 +572,6 @@ export function SessionSheet({
           />
         </Field>
 
-        <p className="pt-1 text-sm font-medium text-ink">签到与签退</p>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="签到开始" htmlFor={`${id}-in-open`} required>
-            <DateTimeInput
-              id={`${id}-in-open`}
-              value={form.checkInOpenAt}
-              onChange={(value) => set('checkInOpenAt', value)}
-            />
-          </Field>
-          <Field label="签到结束" htmlFor={`${id}-in-close`} required>
-            <DateTimeInput
-              id={`${id}-in-close`}
-              value={form.checkInCloseAt}
-              onChange={(value) => set('checkInCloseAt', value)}
-            />
-          </Field>
-          <Field label="签退开始" htmlFor={`${id}-out-open`} required>
-            <DateTimeInput
-              id={`${id}-out-open`}
-              value={form.checkOutOpenAt}
-              onChange={(value) => set('checkOutOpenAt', value)}
-            />
-          </Field>
-          <Field label="签退结束" htmlFor={`${id}-out-close`} required>
-            <DateTimeInput
-              id={`${id}-out-close`}
-              value={form.checkOutCloseAt}
-              onChange={(value) => set('checkOutCloseAt', value)}
-            />
-          </Field>
-        </div>
         <Field label="准备开始时间" htmlFor={`${id}-prep`} hint="选填，装备准备或集结开始，不得晚于场次开始">
           <DateTimeInput
             id={`${id}-prep`}
@@ -632,7 +606,11 @@ export function SessionSheet({
           description="关闭后本场次不做地理围栏校验"
         />
         {form.locationRequired && (
-          <Field label="签到半径（米）" htmlFor={`${id}-radius`} required hint="50–10000 米">
+          <Field
+            label="签到半径（米）"
+            htmlFor={`${id}-radius`}
+            hint="留空沿用活动或系统规则，填写时为 50–10000 米"
+          >
             <Input
               id={`${id}-radius`}
               inputMode="numeric"
@@ -1108,7 +1086,7 @@ function StructureTab({
 
       <Section
         title="场次"
-        hint="每个场次有自己的签到签退窗口与定位要求"
+        hint="签到和签退使用活动起止时间，各场次可单独设置定位"
         action={
           canEdit && (
             <Button
@@ -1193,22 +1171,6 @@ function StructureTab({
                         ...(session.evacuationPoint
                           ? [{ label: '撤离点', value: session.evacuationPoint }]
                           : []),
-                        {
-                          label: '签到窗口',
-                          value: (
-                            <span className="tabular">
-                              {fmtRange(session.checkInOpenAt, session.checkInCloseAt)}
-                            </span>
-                          ),
-                        },
-                        {
-                          label: '签退窗口',
-                          value: (
-                            <span className="tabular">
-                              {fmtRange(session.checkOutOpenAt, session.checkOutCloseAt)}
-                            </span>
-                          ),
-                        },
                         {
                           label: '定位',
                           value: session.locationRequired
@@ -2929,7 +2891,7 @@ function RulesEditor({
   );
 }
 
-function RulesTab({ activityId, canEdit }: { activityId: string; canEdit: boolean }) {
+export function RulesTab({ activityId, canEdit }: { activityId: string; canEdit: boolean }) {
   const rules = useQualificationRules(activityId);
   const sessions = useSetupSessions(activityId);
   const organizations = useOrganizationOptions(canEdit);
@@ -3407,10 +3369,6 @@ const ACTIVITY_RESOLUTION_FIELDS: ResolutionField[] = [
 const SESSION_RESOLUTION_FIELDS: ResolutionField[] = [
   { key: 'locationRequired', label: '定位要求' },
   { key: 'radiusMeters', label: '签到半径' },
-  { key: 'checkInOpenAt', label: '签到开始' },
-  { key: 'checkInCloseAt', label: '签到结束' },
-  { key: 'checkOutOpenAt', label: '签退开始' },
-  { key: 'checkOutCloseAt', label: '签退结束' },
   { key: 'lateGraceMinutes', label: '迟到宽限' },
   { key: 'earlyLeaveThresholdMinutes', label: '早退阈值' },
 ];
@@ -3650,7 +3608,17 @@ function PolicyTab({
 
 export default function ActivitySetupPage() {
   const { activityId } = useParams<{ activityId: string }>();
-  const [tab, setTab] = useState<TabKey>('structure');
+  const [search, setSearch] = useSearchParams();
+  const tab = TAB_OPTIONS.find(({ value }) => value === search.get('tab'))?.value ?? 'structure';
+  const setTab = (value: TabKey) =>
+    setSearch(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.set('tab', value);
+        return next;
+      },
+      { replace: true },
+    );
   const detail = useSetupActivity(activityId);
   const activity = detail.data?.activity;
   const pendingReview = detail.data?.publishReview?.status === 'pending';
@@ -3685,7 +3653,10 @@ export default function ActivitySetupPage() {
                   detail.data?.myResponsibility?.responsibilityType === 'owner' && (
                     <>
                       {' '}
-                      <Link className="underline" to={`/manage/activities/${activityId}${pendingReview ? '' : '?changeReview=1'}`}>
+                      <Link
+                        className="underline"
+                        to={`/manage/activities/${activityId}${pendingReview ? '' : '?changeReview=1'}`}
+                      >
                         {pendingReview ? '查看审核状态' : '提交变更审核'}
                       </Link>
                     </>

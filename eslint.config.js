@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint';
 import prettier from 'eslint-config-prettier';
 
 export default tseslint.config(
-  { ignores: ['dist', 'dev-dist', 'coverage', 'node_modules', 'src/api/generated'] },
+  { ignores: ['dist', 'dev-dist', 'coverage', 'node_modules', 'src/api/generated', 'public/static/vditor-*/**'] },
   {
     files: ['**/*.{ts,tsx}'],
     // eslint-plugin-react-hooks 7 的 configs 仍是旧式（plugins 为数组），这里手工转成 flat config。

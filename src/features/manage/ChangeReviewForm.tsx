@@ -1,3 +1,4 @@
+import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useRef, useState } from 'react';
 import type {
   AppManagedActivityDetailDto,
@@ -6,6 +7,7 @@ import type {
   ChangeReviewSessionPositionCreateDto,
 } from '@/api/generated/app/types';
 import { fmtDateTime, fmtRange } from '@/lib/format';
+import { markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
 import { createOperationKey } from '@/lib/operation-key';
 import { ATTENDANCE_ROLE, GENDER_REQUIREMENT, labelOf } from '@/lib/labels';
 import { Button, Checkbox, ErrorState, Field, SkeletonList, Textarea } from '@/ui';
@@ -22,6 +24,7 @@ type Editor =
 type Props = {
   detail: AppManagedActivityDetailDto;
   busy: boolean;
+  canUploadImage?: boolean;
   onCancel: () => void;
   onSubmit: (proposal: ChangeProposal) => Promise<boolean>;
 };
@@ -39,14 +42,12 @@ const fieldLabels: Record<string, string> = {
   startAt: '开始时间',
   endAt: '结束时间',
   locationText: '地点',
+  longitude: '地图选点经度',
+  latitude: '地图选点纬度',
   meetingPoint: '集合点',
   executionPoint: '执行点',
   evacuationPoint: '撤离点',
   capacity: '容量',
-  checkInOpenAt: '签到开始',
-  checkInCloseAt: '签到结束',
-  checkOutOpenAt: '签退开始',
-  checkOutCloseAt: '签退结束',
   preparationStartAt: '准备开始',
   locationRequired: '要求定位',
   radiusMeters: '定位半径（米）',
@@ -140,6 +141,7 @@ function ProposalEditor({
   sessions,
   positions,
   busy,
+  canUploadImage = false,
   onCancel,
   onSubmit,
 }: Props & {
@@ -148,11 +150,14 @@ function ProposalEditor({
 }) {
   const { activity } = detail;
   const [description, setDescription] = useState(activity.description ?? '');
+  const savedBody = markdownBody(activity.content);
+  const [content, setContent] = useState(savedBody);
   const [sessionEdits, setSessionEdits] = useState<Record<string, Edit<Session>>>({});
   const [positionEdits, setPositionEdits] = useState<Record<string, Edit<Position>>>({});
   const [editor, setEditor] = useState<Editor>();
   const [confirmed, setConfirmed] = useState(false);
   const [sending, setSending] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const submitting = useRef(false);
 
   const currentSessions = sessions.map(
@@ -171,6 +176,7 @@ function ProposalEditor({
   };
   const descriptionChanged = description.trim() !== (activity.description ?? '').trim();
   if (descriptionChanged) proposal.activityPatch.description = description.trim();
+  if (content !== savedBody) proposal.activityPatch.content = markdownContent(content);
   for (const { value, original, cancelled } of Object.values(sessionEdits)) {
     const { sessionId, ...input } = value;
     if (!original) proposal.sessions.create.push({ ...input, clientRef: sessionId });
@@ -192,6 +198,7 @@ function ProposalEditor({
   }
   const hasChange =
     descriptionChanged ||
+    content !== savedBody ||
     Object.values(proposal.sessions).some((items) => items.length) ||
     Object.values(proposal.positions).some((items) => items.length);
 
@@ -238,7 +245,7 @@ function ProposalEditor({
     );
   }
 
-  const locked = busy || sending;
+  const locked = busy || sending || uploadingImage;
   const submit = async () => {
     if (locked || submitting.current || !confirmed || !hasChange) return;
     submitting.current = true;
@@ -263,6 +270,20 @@ function ProposalEditor({
           disabled={locked}
           onChange={(event) => {
             setDescription(event.target.value);
+            setConfirmed(false);
+          }}
+        />
+      </Field>
+      <Field label="变更后的详情正文" htmlFor="change-content" hint="支持 Markdown，审核通过后生效">
+        <ActivityBodyEditor
+          id="change-content"
+          value={content}
+          activityId={canUploadImage ? activity.id : undefined}
+          imageUrls={activity.contentImageUrls}
+          disabled={locked}
+          onUploadStateChange={setUploadingImage}
+          onChange={(body) => {
+            setContent(body);
             setConfirmed(false);
           }}
         />

@@ -309,7 +309,7 @@ function writeManagedPunch(db: MockDb, input: ManagedPunchInput): AppActivityPun
 
   if (activity.statusCode === 'terminated' && action !== 'check_out') throw biz.activityStatusInvalid();
 
-  assertPunchWindow(session, action, at);
+  assertPunchWindow(activity, action, at);
 
   const open = openSegmentOf(db, activity.id, session.id, participation.id);
   if (action === 'check_in') {
@@ -939,7 +939,10 @@ export const onsiteRoutes: RouteDef[] = [
     const { activity } = readable(ctx);
     const sessions = ctx.db.sessions
       .filter((s) => s.activityId === activity.id && !s.deletedAt)
-      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .sort(
+        (a, b) =>
+          a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      )
       .map((s) => ({
         sessionId: s.id,
         code: s.code,
@@ -1012,8 +1015,8 @@ export const onsiteRoutes: RouteDef[] = [
           actionCode: action,
           credentialVersion: Math.max(0, ...same.map((item) => item.credentialVersion)) + 1,
           statusCode: 'active',
-          validFrom: action === 'check_in' ? session.checkInOpenAt : session.checkOutOpenAt,
-          validUntil: action === 'check_in' ? session.checkInCloseAt : session.checkOutCloseAt,
+          validFrom: activity.startAt,
+          validUntil: activity.endAt,
           issuedAt,
           revokedAt: null,
           token: '',
@@ -1142,10 +1145,10 @@ export const onsiteRoutes: RouteDef[] = [
       return receiptOf(replay, nextActionOf(ctx.db, participation.id, activity.id, session.id), ctx.now);
     }
 
-    // 签退窗口内才能闭合；活动已终止时不再受签退截止时间限制。
+    // 活动终止后仍可由工作人员闭合未签退记录。
     const inWindow =
-      ctx.now.getTime() >= Date.parse(session.checkOutOpenAt) &&
-      (ctx.now.getTime() <= Date.parse(session.checkOutCloseAt) || activity.statusCode === 'terminated');
+      ctx.now.getTime() >= Date.parse(activity.startAt) &&
+      (ctx.now.getTime() <= Date.parse(activity.endAt) || activity.statusCode === 'terminated');
     if (!inWindow) throw biz.outsideWindow();
     if (!openSegmentOf(ctx.db, activity.id, session.id, participation.id)) throw biz.checkOutRequiresOpen();
 
@@ -1285,7 +1288,7 @@ export const onsiteRoutes: RouteDef[] = [
       },
       run: (): AppManagedOfflinePackageIssueReceiptDto => {
         const now = ctx.now;
-        if (now.getTime() >= Date.parse(session.checkOutCloseAt)) throw biz.badRequest();
+        if (now.getTime() >= Date.parse(activity.endAt)) throw biz.badRequest();
         const sameDevice = state.offlinePackages.filter(
           (item) => item.sessionId === session.id && item.deviceId === deviceId,
         );
@@ -1305,7 +1308,7 @@ export const onsiteRoutes: RouteDef[] = [
           .sort((a, b) => a.id.localeCompare(b.id));
         if (participants.length === 0) throw biz.badRequest();
         const validFrom = now.toISOString();
-        const validUntil = session.checkOutCloseAt;
+        const validUntil = activity.endAt;
         const uploadUntil = new Date(Date.parse(validUntil) + DAY_MS).toISOString();
         const pkg: MockOfflinePackage = {
           id: ctx.id('op'),
@@ -1469,7 +1472,7 @@ export const onsiteRoutes: RouteDef[] = [
       throw biz.offlineReviewRequired();
     }
 
-    const windows = sessionWindows(session, deviceTime);
+    const windows = sessionWindows(activity, deviceTime);
     let anomaly: AnomalyCode | null = null;
     let response: () => MockError = biz.offlineReviewRequired;
     if (input.sequence < pkg.nextExpectedSequence) anomaly = 'sequence_duplicate';

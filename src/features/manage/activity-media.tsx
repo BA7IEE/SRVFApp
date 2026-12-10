@@ -1,0 +1,72 @@
+import { useRef } from 'react';
+import { api } from '@/api/client';
+import { useAppMutation } from '@/lib/query';
+import { Button } from '@/ui';
+
+export async function uploadActivityImage(activityId: string, file: File): Promise<string> {
+  const { data: target } = await api.app.AppManagedActivityImagesControllerUploadUrl(activityId, {
+    originalName: file.name,
+    mime: file.type,
+    sizeBytes: file.size,
+  });
+  const url = new URL(target.uploadUrl, window.location.origin);
+  if (url.protocol !== 'https:' && url.origin !== window.location.origin) throw new Error('图片上传地址无效');
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(target.uploadHeaders)) {
+    if (typeof value !== 'string') throw new Error('图片上传配置无效');
+    headers.set(name, value);
+  }
+  const response = await fetch(url, {
+    method: target.uploadMethod,
+    headers,
+    body: file,
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+  });
+  if (!response.ok) throw new Error('图片未上传成功，请重新选择文件');
+  const { data: attachment } = await api.app.AppManagedActivityImagesControllerConfirm(activityId, {
+    uploadToken: target.uploadToken,
+  });
+  if (!attachment?.id) throw new Error('图片上传回执不完整');
+  return attachment.id;
+}
+
+export function ActivityImageInput({
+  label,
+  disabled,
+  upload,
+}: {
+  label: string;
+  disabled?: boolean;
+  upload: (file: File) => Promise<void>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const mutation = useAppMutation({ mutationFn: upload });
+  return (
+    <>
+      <input
+        ref={input}
+        className="sr-only"
+        type="file"
+        accept="image/jpeg,image/png,image/gif,image/webp"
+        aria-label={label}
+        tabIndex={-1}
+        onChange={(event) => {
+          const image = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (image && !mutation.isPending) mutation.mutate(image);
+        }}
+      />
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={disabled}
+        loading={mutation.isPending}
+        onClick={() => input.current?.click()}
+      >
+        {label}
+      </Button>
+    </>
+  );
+}

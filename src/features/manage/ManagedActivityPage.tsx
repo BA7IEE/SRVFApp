@@ -1,3 +1,4 @@
+import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
@@ -13,10 +14,9 @@ import { useDebouncedValue, useNow } from '@/lib/hooks';
 import {
   ACTIVITY_STATUS,
   ACTIVITY_TYPE,
-  ACTIVITY_TYPE_PARENT,
-  ACTIVITY_TYPE_PARENT_OF,
   ALLOCATION_MODE,
   CLOSURE_STATUS,
+  GENDER_REQUIREMENT,
   REGISTRATION_MODE,
   VISIBILITY,
   labelOf,
@@ -55,7 +55,12 @@ import {
   toast,
 } from '@/ui';
 import { PhaseBadge } from '@/features/activities/components/ActivityCard';
+import { ActivityMarkdown, markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
+import { MapLocationPicker } from './MapLocationPicker';
+import { ActivityTypeSelect } from './ActivityTypeSelect';
+import { ActivityImageInput, uploadActivityImage } from './activity-media';
 import {
+  useActivityTypeOptions,
   useCollaboratorOptions,
   useCommandKey,
   useEndingWorkbench,
@@ -157,14 +162,6 @@ interface CountQuery {
 function CountValue({ query }: { query: CountQuery }) {
   if (query.isPending) return <Skeleton className="h-7 w-12" />;
   return <>{query.data ?? '—'}</>;
-}
-
-function activityTypeGroups() {
-  return Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
-    parent,
-    label: labelOf(ACTIVITY_TYPE_PARENT, parent),
-    codes: Object.keys(ACTIVITY_TYPE).filter((code) => ACTIVITY_TYPE_PARENT_OF[code] === parent),
-  }));
 }
 
 function memberLine(member: { label: string; memberNo: string } | null | undefined): string {
@@ -270,7 +267,13 @@ function LifecycleCard({
           )}
           {publishReview.reviewNote && <p className="mt-1">审核意见：{publishReview.reviewNote}</p>}
           {publishReview.requestType === 'change' && reviewPending && (
-            <Button className="mt-2" variant="secondary" disabled={busy} loading={refreshingReview} onClick={onRefreshReview}>
+            <Button
+              className="mt-2"
+              variant="secondary"
+              disabled={busy}
+              loading={refreshingReview}
+              onClick={onRefreshReview}
+            >
               刷新审核状态
             </Button>
           )}
@@ -459,6 +462,8 @@ function EditForm({
 }) {
   const { activity } = detail;
   const published = activity.statusCode === 'published';
+  const activityTypes = useActivityTypeOptions(!published);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [title, setTitle] = useState(activity.title);
   const [activityTypeCode, setActivityTypeCode] = useState(activity.activityTypeCode);
   const [allocationModeCode, setAllocationModeCode] = useState(activity.allocationModeCode);
@@ -471,34 +476,79 @@ function EditForm({
     activity.registrationModeCode ?? 'open_apply',
   );
   const [visibilityCode, setVisibilityCode] = useState(activity.visibilityCode ?? 'internal');
-  const [isPublicRegistration, setIsPublicRegistration] = useState(activity.isPublicRegistration);
   const [requiresInsurance, setRequiresInsurance] = useState(activity.requiresInsurance);
+  const [registrationNotes, setRegistrationNotes] = useState(activity.registrationNotes ?? '');
+  const [registrationDeadline, setRegistrationDeadline] = useState(
+    activity.registrationDeadline ? toDateTimeLocal(activity.registrationDeadline) : '',
+  );
+  const [gender, setGender] = useState(activity.genderRequirementCode ?? 'any');
+  const [content, setContent] = useState(markdownBody(activity.content));
+  const [coordinates, setCoordinates] = useState<{ longitude: number; latitude: number } | null>(null);
+  const [defaultLocationRequired, setDefaultLocationRequired] = useState(
+    activity.defaultLocationRequired ?? false,
+  );
+  const [defaultRadius, setDefaultRadius] = useState(
+    activity.defaultCheckInRadiusMeters == null ? '' : String(activity.defaultCheckInRadiusMeters),
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const submit = async () => {
     const found: Record<string, string> = {};
+    if (
+      !published &&
+      activityTypeCode !== activity.activityTypeCode &&
+      (!activityTypes.isSuccess || !activityTypes.data.some(({ code }) => code === activityTypeCode))
+    )
+      found.activityType = '请从当前活动类型中重新选择';
     if (!title.trim()) found.title = '请填写活动标题';
+    if (title.trim() !== activity.title && [...title.trim()].length > 100)
+      found.title = '活动标题不能超过 100 字';
     if (!location.trim()) found.location = '请填写活动地点';
     const start = Date.parse(fromDateTimeLocal(startAt));
     const end = Date.parse(fromDateTimeLocal(endAt));
     if (Number.isNaN(start) || Number.isNaN(end)) found.time = '请选择起止时间';
     else if (start >= end) found.time = '结束时间必须晚于开始时间';
+    const startChanged = startAt !== toDateTimeLocal(activity.startAt);
+    const savedDeadline = activity.registrationDeadline ? toDateTimeLocal(activity.registrationDeadline) : '';
+    const deadlineChanged = registrationDeadline !== savedDeadline;
+    const deadline = registrationDeadline ? fromDateTimeLocal(registrationDeadline) : null;
+    if (!published && (deadlineChanged || startChanged) && deadline && Date.parse(deadline) > start)
+      found.deadline = '报名截止时间不能晚于活动开始时间';
+    const numericRadius = defaultRadius.trim() ? Number(defaultRadius) : null;
+    if (
+      defaultLocationRequired &&
+      numericRadius !== null &&
+      !(Number.isInteger(numericRadius) && numericRadius >= 50 && numericRadius <= 10000)
+    )
+      found.radius = '请输入 50–10000 米之间的整数';
     if (capacity && (!Number.isInteger(Number(capacity)) || Number(capacity) < 1))
       found.capacity = '名额必须是大于 0 的整数';
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     const patch: UpdateAppManagedActivityDto = { description: description.trim() };
     if (!published) {
-      patch.title = title.trim();
-      patch.activityTypeCode = activityTypeCode;
+      if (title.trim() !== activity.title) patch.title = title.trim();
+      if (activityTypeCode !== activity.activityTypeCode) patch.activityTypeCode = activityTypeCode;
       patch.allocationModeCode = allocationModeCode;
-      patch.startAt = fromDateTimeLocal(startAt);
-      patch.endAt = fromDateTimeLocal(endAt);
+      if (startChanged) patch.startAt = fromDateTimeLocal(startAt);
+      if (endAt !== toDateTimeLocal(activity.endAt)) patch.endAt = fromDateTimeLocal(endAt);
       patch.location = location.trim();
+      if (coordinates) {
+        patch.locationLongitude = coordinates.longitude;
+        patch.locationLatitude = coordinates.latitude;
+      }
+      if (deadlineChanged) patch.registrationDeadline = deadline;
+      if (registrationNotes !== (activity.registrationNotes ?? ''))
+        patch.registrationNotes = registrationNotes.trim();
+      if (content !== markdownBody(activity.content)) patch.content = markdownContent(content);
+      patch.genderRequirementCode = gender;
+      patch.defaultLocationRequired = defaultLocationRequired;
+      if (defaultLocationRequired && numericRadius !== (activity.defaultCheckInRadiusMeters ?? null))
+        patch.defaultCheckInRadiusMeters = numericRadius;
       patch.capacity = capacity ? Number(capacity) : null;
       patch.registrationModeCode = registrationModeCode;
       patch.visibilityCode = visibilityCode;
-      patch.isPublicRegistration = isPublicRegistration;
+      patch.isPublicRegistration = registrationModeCode === 'open_apply';
       patch.requiresInsurance = requiresInsurance;
     }
     if (await onSubmit(patch)) onCancel();
@@ -512,7 +562,7 @@ function EditForm({
             已发布的活动只能直接改活动说明；时间、地点、名额等改动需要负责人提交变更审核。
           </p>
         )}
-        <Field label="活动说明" htmlFor="edit-description" hint="队员在活动详情里看到的内容">
+        <Field label="活动说明" htmlFor="edit-description" hint="列表上的简短说明，用纯文本">
           <Textarea
             id="edit-description"
             value={description}
@@ -522,32 +572,43 @@ function EditForm({
         </Field>
         {!published && (
           <>
+            <Field label="报名说明" htmlFor="edit-registration-notes">
+              <Textarea
+                id="edit-registration-notes"
+                value={registrationNotes}
+                onChange={(event) => setRegistrationNotes(event.target.value)}
+              />
+            </Field>
+            <Field label="详情正文" htmlFor="edit-content" hint="支持 Markdown">
+              <ActivityBodyEditor
+                id="edit-content"
+                value={content}
+                onChange={setContent}
+                activityId={activity.id}
+                imageUrls={activity.contentImageUrls}
+                onUploadStateChange={setUploadingImage}
+                disabled={busy}
+              />
+            </Field>
             <Field label="活动标题" required htmlFor="edit-title" error={errors.title}>
               <Input
                 id="edit-title"
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 invalid={!!errors.title}
-                maxLength={200}
               />
             </Field>
-            <Field label="活动类型" htmlFor="edit-type">
-              <Select
-                id="edit-type"
-                value={activityTypeCode}
-                onChange={(event) => setActivityTypeCode(event.target.value)}
-              >
-                {activityTypeGroups().map((group) => (
-                  <optgroup key={group.parent} label={group.label}>
-                    {group.codes.map((code) => (
-                      <option key={code} value={code}>
-                        {labelOf(ACTIVITY_TYPE, code)}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </Select>
-            </Field>
+            <ActivityTypeSelect
+              id="edit-type"
+              options={activityTypes}
+              value={activityTypeCode}
+              existing={{
+                code: activity.activityTypeCode,
+                label: labelOf(ACTIVITY_TYPE, activity.activityTypeCode),
+              }}
+              onChange={setActivityTypeCode}
+              error={errors.activityType}
+            />
             <div className="grid grid-cols-2 gap-3">
               <Field label="开始时间" required htmlFor="edit-start" error={errors.time}>
                 <Input
@@ -574,6 +635,29 @@ function EditForm({
                 value={location}
                 onChange={(event) => setLocation(event.target.value)}
                 invalid={!!errors.location}
+              />
+            </Field>
+            <MapLocationPicker
+              address={location}
+              longitude={coordinates?.longitude ?? activity.locationLongitude}
+              latitude={coordinates?.latitude ?? activity.locationLatitude}
+              onSelect={({ address, longitude, latitude }) => {
+                setLocation(address);
+                setCoordinates({ longitude, latitude });
+              }}
+            />
+            <Field
+              label="报名截止"
+              htmlFor="edit-registration-deadline"
+              error={errors.deadline}
+              hint="最晚可到活动开始，留空为不限"
+            >
+              <Input
+                type="datetime-local"
+                id="edit-registration-deadline"
+                value={registrationDeadline}
+                max={startAt || undefined}
+                onChange={(event) => setRegistrationDeadline(event.target.value)}
               />
             </Field>
             <div className="grid grid-cols-2 gap-3">
@@ -623,7 +707,7 @@ function EditForm({
                 ))}
               </Select>
             </Field>
-            <Field label="可见范围" htmlFor="edit-visibility">
+            <Field label="活动可见范围" htmlFor="edit-visibility">
               <Select
                 id="edit-visibility"
                 value={visibilityCode}
@@ -637,12 +721,33 @@ function EditForm({
                 <option value="invitation">邀请制</option>
               </Select>
             </Field>
+            <Field label="性别要求" htmlFor="edit-gender">
+              <Select id="edit-gender" value={gender} onChange={(event) => setGender(event.target.value)}>
+                {Object.keys(GENDER_REQUIREMENT).map((code) => (
+                  <option key={code} value={code}>
+                    {labelOf(GENDER_REQUIREMENT, code)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
             <Switch
-              checked={isPublicRegistration}
-              onChange={setIsPublicRegistration}
-              label="公开报名"
-              description="关闭后队员不能自助报名，只能由负责人录入"
+              checked={defaultLocationRequired}
+              onChange={setDefaultLocationRequired}
+              label="要求定位签到"
+              description="用于新建场次，已有场次可分别调整"
             />
+            {defaultLocationRequired && (
+              <Field label="默认允许距离（米）" htmlFor="edit-radius" error={errors.radius}>
+                <Input
+                  id="edit-radius"
+                  type="number"
+                  min={50}
+                  max={10000}
+                  value={defaultRadius}
+                  onChange={(event) => setDefaultRadius(event.target.value)}
+                />
+              </Field>
+            )}
             <Switch
               checked={requiresInsurance}
               onChange={setRequiresInsurance}
@@ -656,7 +761,7 @@ function EditForm({
         <Button variant="secondary" block onClick={onCancel} disabled={busy}>
           取消
         </Button>
-        <Button block onClick={() => void submit()} loading={busy}>
+        <Button block onClick={() => void submit()} disabled={uploadingImage} loading={busy}>
           保存
         </Button>
       </div>
@@ -1058,10 +1163,12 @@ function ResponsibilitiesCard({
 function MediaCard({
   detail,
   canManage,
+  onSetCover,
   onOpen,
 }: {
   detail: Detail;
   canManage: boolean;
+  onSetCover: (file: File) => Promise<void>;
   onOpen: (dialog: DialogState) => void;
 }) {
   const { coverImageUrl, galleryImageUrls } = detail.activity;
@@ -1092,6 +1199,9 @@ function MediaCard({
         </div>
       ) : (
         <p className="text-sm text-ink-2">相册里还没有图片。</p>
+      )}
+      {canManage && (
+        <ActivityImageInput label={coverImageUrl ? '更换封面' : '上传封面'} upload={onSetCover} />
       )}
       {canManage && (coverImageUrl || galleryImageUrls.length > 0) && (
         <div className="flex flex-wrap gap-2">
@@ -1329,17 +1439,14 @@ export default function ManagedActivityPage() {
         return run(() => api.app.AppManagedActivitiesControllerDirectPublish(id), '已提交发布审核');
       case 'change-review': {
         const operationKey = commandKey.next(`change-review:${id}:${JSON.stringify(action.proposal)}`);
-        const ok = await run(
-          async () => {
-            await api.app.AppManagedActivitiesControllerCreateChangeReview(id, {
-              operationKey,
-              confirmation: true,
-              ...action.proposal,
-            });
-            await invalidate();
-          },
-          '已提交变更审核',
-        );
+        const ok = await run(async () => {
+          await api.app.AppManagedActivitiesControllerCreateChangeReview(id, {
+            operationKey,
+            confirmation: true,
+            ...action.proposal,
+          });
+          await invalidate();
+        }, '已提交变更审核');
         if (ok) commandKey.reset();
         return ok;
       }
@@ -1567,7 +1674,35 @@ export default function ManagedActivityPage() {
           onOpen={setDialog}
         />
 
-        <MediaCard detail={data} canManage={isInitiator && editable} onOpen={setDialog} />
+        <MediaCard
+          detail={data}
+          canManage={canEdit}
+          onOpen={setDialog}
+          onSetCover={async (file) => {
+            const attachmentId = await uploadActivityImage(activity.id, file);
+            await api.app.AppManagedActivitiesControllerSetCover(activity.id, { attachmentId });
+            await invalidate();
+            toast.success('封面已保存');
+          }}
+        />
+        {markdownBody(activity.content) && (
+          <Card className="space-y-3">
+            <CardHeader title="详情正文" />
+            <ActivityMarkdown body={markdownBody(activity.content)} />
+          </Card>
+        )}
+        {canEdit && activity.statusCode === 'draft' && (
+          <Card className="flex flex-wrap gap-2">
+            <ButtonLink to={`/manage/activities/${activity.id}/setup?tab=form`} variant="secondary">
+              编辑报名题目
+            </ButtonLink>
+            {activity.allocationModeCode === 'qualification_rank' && (
+              <ButtonLink to={`/manage/activities/${activity.id}/setup?tab=rules`} variant="secondary">
+                编辑资格条件
+              </ButtonLink>
+            )}
+          </Card>
+        )}
 
         <WorkbenchCard
           activityId={activityId}
@@ -1687,6 +1822,7 @@ export default function ManagedActivityPage() {
           <ChangeReviewForm
             detail={data}
             busy={busy}
+            canUploadImage={isInitiator}
             onCancel={close}
             onSubmit={(proposal) => perform({ kind: 'change-review', proposal })}
           />
