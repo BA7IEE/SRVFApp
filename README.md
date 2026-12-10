@@ -9,7 +9,7 @@
 ## 快速开始
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev        # http://127.0.0.1:5173，默认使用内置演示数据
 ```
 
@@ -28,19 +28,9 @@ pnpm dev        # http://127.0.0.1:5173，默认使用内置演示数据
 
 会话选择以[设置实现](src/api/settings.ts)为准。仓内示例及本地 real 配置显式选择 token；未指定 token 时使用 h5 同源 HTTPS 会话。两种模式的凭据与企微绑定流程见[接口说明](docs/API.md)，网关接线见[企微回调手册](ops/wecom-callback-release.md)。
 
-## 脚本
+## 检查与预览
 
-| 命令 | 作用 |
-| --- | --- |
-| `pnpm dev` | 开发服务器（Mock） |
-| `pnpm dev:real` | 开发服务器（真实后端代理） |
-| `pnpm typecheck` | `tsc --noEmit` |
-| `pnpm lint` | ESLint |
-| `pnpm test` | Vitest（Mock 引擎与各域 handler 测试） |
-| `pnpm build` | 类型检查 + 生产构建（含 PWA Service Worker） |
-| `pnpm preview` | 预览生产构建（http://127.0.0.1:4173） |
-| `pnpm check` | typecheck + lint + test + build |
-| `pnpm format` | Prettier |
+`pnpm check` 执行契约校验、类型检查、ESLint、测试和生产构建，与 [GitHub CI](.github/workflows/check.yml)使用同一入口。运行 `pnpm build` 后，可用 `pnpm preview` 在本机 4173 端口预览生产构建。其他命令见 [package.json](package.json)。
 
 ## 目录
 
@@ -59,7 +49,7 @@ tests/mock     Mock 行为测试
 
 - [AGENTS.md](AGENTS.md)：仓库内 agent 与协作者的硬性约定（先读这个）
 - [docs/DESIGN.md](docs/DESIGN.md)：视觉方向、token、组件与图表规则
-- [docs/API.md](docs/API.md)：API 层、鉴权、错误、幂等、端点清单
+- [docs/API.md](docs/API.md)：API 层、鉴权、错误、幂等和端点入口
 - [docs/MOCK.md](docs/MOCK.md)：Mock 架构、种子、跨域契约、如何加接口
 
 ## 说明

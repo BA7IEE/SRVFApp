@@ -5,24 +5,15 @@ SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到
 
 ## 0. 上位规则（不可覆盖）
 
-- `/Volumes/WorkSSD/AGENTS.md` 是存储安全底线：只在本仓库内工作；不在内置盘建替代项目；不把机器级缓存或配置放进项目；pnpm store 用 `/Volumes/WorkSSD/Development/Stores/pnpm`（`.npmrc` 已配）。
+- `/Volumes/WorkSSD/AGENTS.md` 是存储安全底线：只在本仓库内工作；不在内置盘建替代项目；不把机器级缓存或配置放进项目；pnpm store 用 `/Volumes/WorkSSD/Development/Stores/pnpm`（模板见 [`.npmrc.example`](.npmrc.example)）。
 - 未经用户明确要求：不 `git init`、不 commit、不 push、不改 remote。
 - README / AGENTS / 日志 / 种子数据里不写真实 token、密码、密钥、真实人员资料；演示数据一律虚构。
 - 后端参考副本（**只读，禁止修改或运行**）：`/Volumes/WorkSSD/Development/Scratch/srvf-nest-api-reference-20261206/repo/`。该副本用于还原当时行为；现行接口须对照目标 API main 或指定验收提交，仓内生成契约用于校验调用签名。
-- `src/api/generated/**` 由后端生成器产出（contractVersion 0.72.0），**请勿手改**。
+- [生成客户端](src/api/generated/README.md)由后端生成器产出，**请勿手改**。来源提交和校验值以[契约锁](scripts/contract-digest/lock.json)为准。
 
-## 1. 命令
+## 1. 本地开发
 
-```bash
-pnpm dev          # 本地开发（默认 Mock）
-pnpm dev:real     # 指向真实后端（.env.real）
-pnpm typecheck    # tsc --noEmit
-pnpm lint         # eslint
-pnpm test         # vitest run
-pnpm build        # tsc --noEmit && vite build
-pnpm check        # 以上全部
-pnpm format       # prettier --write
-```
+启动与数据源配置见 [README](README.md)，命令的实际行为以 [package.json](package.json) 为准。完整检查见第 9 节。
 
 ## 2. 真相来源（按优先级）
 
@@ -94,41 +85,9 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 - 文案：平实中文、主动语态；按钮写清楚会发生什么（「提交报名」而不是「确定」），同一动作在流程里名称一致；空状态是行动邀请；错误说明下一步怎么做；不用感叹号、不道歉、不堆装饰性英文。
 - 可访问性：输入有 `label`，图标按钮有 `aria-label`，能用 `button / a` 就不用 `div`。
 
-## 7. 路由表（`src/app/router.tsx`，唯一处）
+## 7. 路由与入口
 
-| 路径 | 页面文件 |
-| --- | --- |
-| `/` | `features/home/HomePage` |
-| `/activities` | `features/activities/ActivitiesPage` |
-| `/activities/:activityId` | `activities/ActivityDetailPage` |
-| `/activities/:activityId/register` | `activities/RegisterPage` |
-| `/activities/:activityId/scan` | `activities/ScanPunchPage` |
-| `/my/activities` | `activities/MyActivitiesPage` |
-| `/my/activities/:activityId/feedback` | `activities/FeedbackPage` |
-| `/my/registrations` | `activities/MyRegistrationsPage` |
-| `/my/registrations/:registrationId` | `activities/MyRegistrationDetailPage` |
-| `/my/credential` | `activities/MemberCredentialPage` |
-| `/ledger` | `features/ledger/LedgerPage` |
-| `/ledger/proof` | `ledger/TimeProofPage` |
-| `/my/certificates` | `ledger/CertificatesPage` |
-| `/my/insurances` | `ledger/InsurancesPage` |
-| `/notifications`、`/notifications/:notificationId` | `features/me/NotificationsPage`、`NotificationDetailPage` |
-| `/contents`、`/contents/:contentId` | `me/ContentsPage`、`ContentDetailPage` |
-| `/me`、`/me/profile`、`/me/account`、`/me/settings`、`/me/team-join` | `me/MePage`、`ProfilePage`、`AccountPage`、`SettingsPage`、`TeamJoinPage` |
-| `/manage` | `features/manage/ManageHomePage` |
-| `/manage/activities/new` | `manage/CreateActivityPage` |
-| `/manage/activities/:activityId` | `manage/ManagedActivityPage` |
-| `/manage/activities/:activityId/setup` | `manage/ActivitySetupPage` |
-| `/manage/activities/:activityId/registrations` | `manage-people/ManagedRegistrationsPage` |
-| `/manage/activities/:activityId/guests` | `manage-people/GuestsPage` |
-| `/manage/activities/:activityId/allocation` | `manage-people/AllocationPage` |
-| `/manage/activities/:activityId/onsite` | `manage-people/OnsitePage` |
-| `/manage/activities/:activityId/settlement` | `features/settlement/SettlementPage` |
-| `/manage/activities/:activityId/time-settlement` | `settlement/TimeSettlementPage` |
-| `/manage/activities/:activityId/time-corrections` | `settlement/TimeCorrectionsPage` |
-| `/manage/activities/:activityId/outcomes` | `features/outcomes/OutcomesPage` |
-| `/manage/jobs`、`/manage/jobs/:jobId` | `outcomes/BatchJobsPage`、`BatchJobDetailPage` |
-| `/login`、`/forgot-password`、`/auth/wecom/callback`、`/auth/bind` | `features/auth/*` |
+现行路径及页面对应关系以[路由定义](src/app/router.tsx)为准。
 
 管理活动详情页到各子页的入口文案固定为：活动设置 / 报名与审核 / 访客与邀请 / 分配 / 现场作业 / 活动结算 / 分类时长结算 / 时长更正 / 成果。
 
@@ -151,18 +110,11 @@ D1 写「活动本身」（列表、创建、更新、删除、克隆、生命�
 
 ## 9. 验证
 
-```bash
-pnpm exec tsc --noEmit 2>&1 | grep -E "src/(features|mock)/<你的路径>"   # 只修自己的报错
-pnpm exec eslint <你的路径>
-pnpm exec vitest run tests/mock/<你的测试>.test.ts
-pnpm exec prettier --write <你的路径>
-```
-
-全项目 `tsc` 会看到其他 agent 正在写的文件的报错——那不是你的问题，不要去改别人的文件。功能 agent 不启动 dev server、不跑 `pnpm build`、不使用浏览器工具（浏览器实测与视觉验收由负责人统一做）。
+负责人在锁定依赖后运行 `pnpm check`，与 [GitHub Actions 检查](.github/workflows/check.yml)使用同一入口。功能 agent 可按改动范围先跑对应检查，跨文件的问题交给负责人协调。启动 dev server、生产构建、浏览器实测与视觉验收由负责人统一执行。
 
 ## 10. 不要做的事
 
-- 不改生成客户端；不改 `src/ui`（缺组件就在自己的 feature 目录里用同样的 token 写）；不改路由表（需要新路由就在最终汇报里提出）。
+- 不改 `src/ui`（缺组件就在自己的 feature 目录里用同样的 token 写）；不改路由表（需要新路由就在最终汇报里提出）。
 - 不引入新依赖（需要时提出，由负责人统一加）。
 - 不为了「看起来完成」而留 TODO 占位页：每个页面都要能走通真实流程（加载 / 空 / 错 / 成功四态）。
 - 不把 access token、refresh token、凭证码、密码写进日志、URL、localStorage（refresh token 的唯一存储由 `auth/session.ts` 管理）。
