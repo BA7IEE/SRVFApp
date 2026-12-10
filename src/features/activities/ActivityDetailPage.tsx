@@ -7,6 +7,7 @@ import { fmtDateTime, fmtDateTimeShort, fmtRange, fmtRelative } from '@/lib/form
 import { useNow } from '@/lib/hooks';
 import { asNumber, asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
+import { ActivityMarkdown, markdownBody } from './ActivityMarkdown';
 import {
   ACTIVITY_PHASE,
   ALLOCATION_MODE,
@@ -98,6 +99,7 @@ export default function ActivityDetailPage() {
   const terminated = useTerminatedCheckout(activityId, isApiError(detail.error) && detail.error.isNotFound);
   const mine = useMyActivity(activityId);
   const activity = detail.data;
+  const activityBody = markdownBody(activity?.content);
   const positions = useActivityPositions(activityId, !!activity);
   const insurance = useRegistrationInsurance(activityId, !!activity?.requiresInsurance);
   const feedback = useActivityFeedback(activityId, mine.data?.statusCode === 'completed');
@@ -238,6 +240,13 @@ export default function ActivityDetailPage() {
 
       <div className="space-y-6 pt-4">
         <Section>
+          {asText(activity.coverImageUrl) && (
+            <img
+              src={asText(activity.coverImageUrl) ?? undefined}
+              alt="活动封面"
+              className="mb-3 aspect-[16/9] w-full rounded-card object-cover"
+            />
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge tone={toneOf(ACTIVITY_PHASE, activity.phase)}>
               {labelOf(ACTIVITY_PHASE, activity.phase)}
@@ -425,6 +434,13 @@ export default function ActivityDetailPage() {
           </Section>
         )}
 
+        {activityBody && (
+          <Section title="活动详情">
+            <Card>
+              <ActivityMarkdown body={activityBody} />
+            </Card>
+          </Section>
+        )}
         {(asText(activity.description) || asText(activity.registrationNotes)) && (
           <Section title="活动说明">
             <Card className="space-y-4">

@@ -147,12 +147,12 @@ describe('签到码', () => {
       validFrom: string;
       validUntil: string;
     };
-    const session = getDb().sessions.find((item) => item.id === 's-01a');
+    const activity = getDb().activities.find((item) => item.id === 'act-01');
     expect(issued).toMatchObject({
       credentialVersion: 2,
       statusCode: 'active',
-      validFrom: session?.checkInOpenAt,
-      validUntil: session?.checkInCloseAt,
+      validFrom: activity?.startAt,
+      validUntil: activity?.endAt,
     });
 
     const after = (await call('GET', `${P}/sessions/s-01a/qr-credentials`)).data as {
@@ -415,6 +415,25 @@ describe('提前离场与事件更正', () => {
       items: { member: { id: string }; checkOutAt: string | null }[];
     };
     expect(checkIns.items.find((item) => item.member.id === 'm-05')?.checkOutAt).toBeTruthy();
+  });
+
+  it('活动终止后可在旧签退开放时间前关闭未签退记录', async () => {
+    const activity = getDb().activities.find((item) => item.id === 'act-01')!;
+    const session = getDb().sessions.find((item) => item.id === 's-01a')!;
+    activity.statusCode = 'terminated';
+    session.checkOutOpenAt = activity.endAt;
+
+    const receipt = (
+      await call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, {
+        participationIdentityId: identityOf('m-05'),
+        eventKey: 'early-close-after-termination',
+        reason: '活动已提前终止',
+      })
+    ).data as Receipt;
+    expect(receipt).toMatchObject({
+      eventTypeCode: 'early_departure_close',
+      segmentStatusCode: 'closed_zero',
+    });
   });
 
   it('作废签到事件后服务段消失；同一事件不能更正两次', async () => {

@@ -1,4 +1,4 @@
-import type { MockDb, MockPunchEvent, MockSession } from '../types';
+import type { MockActivity, MockDb, MockPunchEvent, MockSession } from '../types';
 
 /**
  * 服务段（service segment）：一次「签到 → 签退」构成的事实。
@@ -7,11 +7,7 @@ import type { MockDb, MockPunchEvent, MockSession } from '../types';
  */
 export type SegmentStatus = 'closed_valid' | 'open' | 'closed_zero' | 'voided';
 export type SegmentAnomaly =
-  | 'duplicate_check_in'
-  | 'missing_check_out'
-  | 'voided_check_in'
-  | 'voided_check_out'
-  | 'replaced_check_out';
+  'duplicate_check_in' | 'missing_check_out' | 'voided_check_in' | 'voided_check_out' | 'replaced_check_out';
 
 export interface ServiceSegment {
   /** sourceSegmentId：稳定标识（参与身份 + 场次 + 签到事件）。 */
@@ -62,7 +58,8 @@ export function buildSegments(db: MockDb, activityId: string, sessionId?: string
   const segments: ServiceSegment[] = [];
   for (const participation of participations) {
     const mine = events.filter(
-      (event) => event.participationIdentityId === participation.id && event.sessionId === participation.sessionId,
+      (event) =>
+        event.participationIdentityId === participation.id && event.sessionId === participation.sessionId,
     );
     let open: ServiceSegment | null = null;
 
@@ -144,8 +141,12 @@ export function openSegmentOf(
   );
 }
 
-export function segmentFlags(segment: ServiceSegment, session: MockSession): { late: boolean; earlyLeave: boolean } {
-  const late = Date.parse(segment.checkInAt) > Date.parse(session.startAt) + session.lateGraceMinutes * 60_000;
+export function segmentFlags(
+  segment: ServiceSegment,
+  session: MockSession,
+): { late: boolean; earlyLeave: boolean } {
+  const late =
+    Date.parse(segment.checkInAt) > Date.parse(session.startAt) + session.lateGraceMinutes * 60_000;
   const earlyLeave =
     segment.status === 'closed_valid' &&
     !!segment.checkOutAt &&
@@ -153,11 +154,9 @@ export function segmentFlags(segment: ServiceSegment, session: MockSession): { l
   return { late, earlyLeave };
 }
 
-/** 某场次是否处于签到 / 签退窗口。 */
-export function sessionWindows(session: MockSession, now: Date) {
+/** 普通签到、签退共用活动时间。 */
+export function sessionWindows(activity: Pick<MockActivity, 'startAt' | 'endAt'>, now: Date) {
   const t = now.getTime();
-  return {
-    checkInOpen: t >= Date.parse(session.checkInOpenAt) && t <= Date.parse(session.checkInCloseAt),
-    checkOutOpen: t >= Date.parse(session.checkOutOpenAt) && t <= Date.parse(session.checkOutCloseAt),
-  };
+  const open = t >= Date.parse(activity.startAt) && t <= Date.parse(activity.endAt);
+  return { checkInOpen: open, checkOutOpen: open };
 }

@@ -93,6 +93,14 @@ function ManagedActivityCard({
       to={`/manage/activities/${item.activityId}`}
       className="block rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2"
     >
+      {detail?.activity?.coverImageUrl && (
+        <img
+          src={detail.activity.coverImageUrl}
+          alt=""
+          loading="lazy"
+          className="mb-3 aspect-[16/9] w-full rounded-control object-cover"
+        />
+      )}
       <div className="flex items-start justify-between gap-2">
         <h3 className="line-clamp-2 text-base font-medium leading-snug text-ink">{item.title}</h3>
         {(item.statusCode !== 'draft' || (closureStatus && closureStatus !== 'publish-review-pending')) && (

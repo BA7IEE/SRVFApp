@@ -21,7 +21,6 @@ import {
   fmtDateTimeShort,
   fmtDistance,
   fmtRange,
-  fmtTime,
   fromDateTimeLocal,
   shortId,
   toDateTimeLocal,
@@ -238,8 +237,6 @@ function ReceiptLine({ receipt }: { receipt: AppActivityPunchReceiptDto }) {
 function SessionBrief({ session }: { session: AppManagedOnsiteSessionDto }) {
   return (
     <p className="mt-2 text-sm text-ink-2">
-      签到 {fmtTime(session.checkInOpenAt)}–{fmtTime(session.checkInCloseAt)} · 签退{' '}
-      {fmtTime(session.checkOutOpenAt)}–{fmtTime(session.checkOutCloseAt)} ·{' '}
       {session.locationRequired ? `需定位（${session.radiusMeters ?? '—'} 米内）` : '不要求定位'}
     </p>
   );

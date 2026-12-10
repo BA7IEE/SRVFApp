@@ -10,9 +10,9 @@
     "pnpm": ">=10"
   },
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "dev:real": "vite --mode real --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "dev": "node scripts/stage-vditor-assets.mjs && vite --host 127.0.0.1",
+    "dev:real": "node scripts/stage-vditor-assets.mjs && vite --mode real --host 127.0.0.1",
+    "build": "node scripts/stage-vditor-assets.mjs && tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -32,6 +32,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-router-dom": "7.18.7",
+    "vditor": "3.11.2",
     "zustand": "5.1.0"
   },
   "devDependencies": {

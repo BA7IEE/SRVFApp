@@ -485,11 +485,11 @@ describe('扫码签到（队员端）', () => {
     await expectCode(checkIn({ qrToken: credential.token, eventKey: 'e-v', ...near }), 22089);
     credential.validUntil = original.validUntil;
 
-    const session = getDb().sessions.find((item) => item.id === 's-01a')!;
-    const closeAt = session.checkInCloseAt;
-    session.checkInCloseAt = new Date(Date.now() - 60_000).toISOString();
+    const activity = getDb().activities.find((item) => item.id === 'act-01')!;
+    const closeAt = activity.endAt;
+    activity.endAt = new Date(Date.now() - 60_000).toISOString();
     await expectCode(checkIn({ qrToken: credential.token, eventKey: 'e-w', ...near }), 22089);
-    session.checkInCloseAt = closeAt;
+    activity.endAt = closeAt;
 
     await expectCode(checkIn({ qrToken: 'not-a-token', eventKey: 'e-x', ...near }), 22084);
     await expectCode(
@@ -504,10 +504,9 @@ describe('扫码签到（队员端）', () => {
     );
   });
 
-  it('签到后状态变为已签到；签退窗口未开时给出开放时间', async () => {
+  it('签到后状态变为已签到；满最短服务时间后可签退', async () => {
     await login('linhai');
     const session = getDb().sessions.find((item) => item.id === 's-01a')!;
-    const openAt = session.checkOutOpenAt;
     session.checkOutOpenAt = new Date(Date.now() + 30 * 60_000).toISOString();
 
     const receipt = (await checkIn({ qrToken: qr('qr-01a-in'), eventKey: 'e-ok', ...near })).data as {
@@ -527,17 +526,6 @@ describe('扫码签到（队员端）', () => {
     expect(present.isPresent).toBe(true);
     expect(present.checkInAt).toBeTruthy();
     expect(Date.parse(present.checkOutAllowedAt!) - Date.parse(present.checkInAt)).toBe(30 * 60_000);
-
-    // 签退窗口未开：22089。
-    await expectCode(
-      call('POST', '/api/app/v1/activities/act-01/sessions/s-01a/punches/check-out', {
-        qrToken: qr('qr-01a-out'),
-        eventKey: 'e-early',
-        ...near,
-      }),
-      22089,
-    );
-    session.checkOutOpenAt = openAt;
 
     // 签到后不足 30 分钟：22094；把签到事件回拨后可签退。
     await expectCode(
