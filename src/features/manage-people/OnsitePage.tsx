@@ -597,6 +597,7 @@ function RecordRow({
   onCorrect: () => void;
 }) {
   const { late, earlyLeave } = flagsOf(row, session);
+  const earlyDeparture = row.earlyDeparture === true;
   const corrected = !!events && (events.checkInCorrected || events.checkOutCorrected);
 
   return (
@@ -616,17 +617,24 @@ function RecordRow({
           <dd className="text-ink tabular">{fmtDateTimeShort(row.checkInAt)}</dd>
         </div>
         <div>
-          <dt className="text-ink-3">签退</dt>
+          <dt className="text-ink-3">{earlyDeparture ? '提前离场' : '签退'}</dt>
           <dd className="text-ink tabular">{row.checkOutAt ? fmtDateTimeShort(row.checkOutAt) : '未签退'}</dd>
         </div>
         <div>
           <dt className="text-ink-3">签到距离</dt>
           <dd className="text-ink tabular">{fmtDistance(row.checkInDistance)}</dd>
         </div>
-        <div>
-          <dt className="text-ink-3">签退距离</dt>
-          <dd className="text-ink tabular">{row.checkOutAt ? fmtDistance(row.checkOutDistance) : '—'}</dd>
-        </div>
+        {earlyDeparture ? (
+          <div>
+            <dt className="text-ink-3">认定结果</dt>
+            <dd className="text-ink">0 工时，0 贡献</dd>
+          </div>
+        ) : (
+          <div>
+            <dt className="text-ink-3">签退距离</dt>
+            <dd className="text-ink tabular">{row.checkOutAt ? fmtDistance(row.checkOutDistance) : '—'}</dd>
+          </div>
+        )}
       </dl>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {events && <Tag>{labelOf(PUNCH_SOURCE, events.checkInSource)}</Tag>}
