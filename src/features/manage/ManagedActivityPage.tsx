@@ -631,7 +631,7 @@ function EditForm({
               onChange={setActivityTypeCode}
               error={errors.activityType}
             />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field label="开始时间" required htmlFor="edit-start" error={errors.time}>
                 <Input
                   id="edit-start"
