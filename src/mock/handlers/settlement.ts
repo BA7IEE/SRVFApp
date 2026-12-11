@@ -655,6 +655,8 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
   const run = state?.run;
   const seal = activeSealOf(state);
   const closure = state?.closure && state.closure.statusCode === 'active' ? state.closure : undefined;
+  const posted = state && run ? versionAt(state, run.currentPostedVersion) : undefined;
+  const postingBatchId = run?.statusCode === 'posted' || run?.statusCode === 'closed' ? posted?.postingBatchId ?? null : null;
   return {
     activityId: activity.id,
     run: run
@@ -670,7 +672,7 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
     seal: seal ? toSealSummary(seal) : undefined,
     draft: state && run ? pointerOrUndefined(state, run.currentDraftVersion) : undefined,
     submitted: state && run ? pointerOrUndefined(state, run.currentSubmittedVersion) : undefined,
-    posted: state && run ? pointerOrUndefined(state, run.currentPostedVersion) : undefined,
+    posted: posted ? { ...toVersionPointer(posted), postingBatchId } : undefined,
     closure: closure
       ? {
           id: closure.id,

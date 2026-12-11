@@ -43,8 +43,6 @@ import {
   useSettlementVersion,
   useSettlementWorkbench,
   useSubmitSettlement,
-  useTimeLedger,
-  useTimeSettlementWorkbench,
   useUpdateDraftItem,
 } from './api';
 import {
@@ -395,14 +393,7 @@ export default function SettlementPage() {
   const canShowDraftTotal = !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
   const version = useSettlementVersion(activityId, versionId ?? undefined, !!versionId);
 
-  // 关账要带账本批次号：已入账版本的分类时长账本报告里带着它。
-  const timeWorkbench = useTimeSettlementWorkbench(activityId);
-  const postedRevisionId =
-    posted && timeWorkbench.data?.latestRevision?.settlementVersionId === posted.id
-      ? timeWorkbench.data.latestRevision.timeRevisionId
-      : undefined;
-  const ledger = useTimeLedger(activityId, postedRevisionId);
-  const postingBatchId = ledger.data?.pages[0]?.report.postingBatchId;
+  const postingBatchId = posted?.postingBatchId;
 
   const sealEvidence = useSealEvidence(activityId);
   const generate = useGenerateSettlement(activityId);
@@ -677,9 +668,7 @@ export default function SettlementPage() {
               </Button>
               {!postingBatchId && (
                 <p className="text-sm text-ink-2">
-                  {postedRevisionId && ledger.isPending
-                    ? '正在读取已入账版本的账本批次'
-                    : '读不到已入账版本的账本批次，暂时不能关账。'}
+                  读不到已入账版本的账本批次，暂时不能关账。
                 </p>
               )}
             </>
