@@ -70,3 +70,31 @@ test('settlement overview labels a loaded page as subtotal', async () => {
   expect(ui.getByRole('button', { name: /加载更多/ })).toBeTruthy();
   expect(read).toHaveBeenCalledTimes(1);
 });
+
+test('the organizer can refresh settlement through both backend review stages and posting', async () => {
+  const submitted = { id: 'submitted-1', version: 1, statusCode: 'submitted' };
+  const posted = { ...submitted, statusCode: 'posted' };
+  const base = { seal: { id: 'seal-1', sealRevision: 1 }, draft: null, closure: null, gaps: [] };
+  const workbench = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
+    .mockResolvedValueOnce(envelope({ ...base, run: { statusCode: 'pending_first_review' }, submitted, posted: null }))
+    .mockResolvedValueOnce(envelope({ ...base, run: { statusCode: 'pending_final_review' }, submitted, posted: null }))
+    .mockResolvedValueOnce(envelope({ ...base, run: { statusCode: 'posting' }, submitted, posted: null }))
+    .mockResolvedValue(envelope({ ...base, run: { statusCode: 'posted' }, submitted: null, posted }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({
+    draft: null, latestRevision: null, blockers: [],
+  }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([])));
+  const submission = vi.spyOn(api.app, 'AppManagedActivitiesControllerSubmitSettlement');
+  const ui = mount(React.createElement(SettlementPage));
+
+  expect(await ui.findByText(/已提交，等待初审/)).toBeInTheDocument();
+  fireEvent.click(ui.getByRole('button', { name: '刷新结算状态' }));
+  expect(await ui.findByText(/已通过初审，等待终审/)).toBeInTheDocument();
+  fireEvent.click(ui.getByRole('button', { name: '刷新结算状态' }));
+  expect(await ui.findByText(/终审已通过，正在入账/)).toBeInTheDocument();
+  fireEvent.click(ui.getByRole('button', { name: '刷新结算状态' }));
+  expect(await ui.findByText(/^已入账。关账后/)).toBeInTheDocument();
+  expect(ui.queryByRole('button', { name: '刷新结算状态' })).not.toBeInTheDocument();
+  expect(workbench).toHaveBeenCalledTimes(4);
+  expect(submission).not.toHaveBeenCalled();
+});

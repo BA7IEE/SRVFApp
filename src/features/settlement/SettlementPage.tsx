@@ -520,7 +520,16 @@ export default function SettlementPage() {
           {(status === 'pending_first_review' ||
             status === 'pending_final_review' ||
             status === 'posting') && (
-            <p className="text-sm text-ink-2">入账由审核人在终审通过时完成，这里只展示进度。</p>
+            <div className="space-y-2">
+              <p className="text-sm text-ink-2">审核在管理后台完成。终审通过后由系统入账。</p>
+              <Button
+                variant="secondary"
+                onClick={() => void workbench.refetch()}
+                loading={workbench.isFetching}
+              >
+                刷新结算状态
+              </Button>
+            </div>
           )}
           {status === 'correction_open' && (
             <ButtonLink

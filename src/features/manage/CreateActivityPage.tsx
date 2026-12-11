@@ -10,7 +10,7 @@ import type {
   AppQuickActivityCreationDto,
   CreateAppManagedActivityDto,
 } from '@/api/generated/app/types';
-import { errorMessage } from '@/api/errors';
+import { errorMessage, isApiError } from '@/api/errors';
 import { useMe } from '@/auth/session';
 import { markdownContent } from '@/features/activities/ActivityMarkdown';
 import { cn } from '@/lib/cn';
@@ -564,9 +564,16 @@ function SaveDraftMetrics({
     },
     successMessage: '成果指标已保存',
   });
+  const denied = isApiError(save.error) && save.error.isForbidden;
   return (
     <Card className="space-y-3">
       <p>{selection.metricRequirementCode === 'required' ? '需要成果指标' : '无需成果指标'}</p>
+      {denied && (
+        <p role="alert" className="text-sm text-warn-ink">
+          草稿已经建立。当前账号没有这场草稿的指标配置权限，完成配置前无法提交审核。
+          请联系管理人员核对权限，或从管理后台使用已配置指标的活动模板创建。
+        </p>
+      )}
       <Button
         variant="secondary"
         onClick={() => save.mutate()}

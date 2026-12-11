@@ -5,6 +5,7 @@ import type {
   AppActivityMetricSetPointerDto,
   AppActivityOutcomeConfirmedDto,
   AppActivityOutcomeDetailDto,
+  AppActivityOutcomeEntryContextDto,
   AppActivityOutcomeFinalizationResultDto,
   AppActivityOutcomeReportDto,
   AppActivityOutcomeResultDto,
@@ -775,6 +776,25 @@ export const outcomeRoutes: RouteDef[] = [
       sortBy(state.revisions, (revision) => revision.revision, true),
       ctx.query,
     );
+  }),
+
+  route('GET', `${PREFIX}/outcomes/entry-context`, (ctx): AppActivityOutcomeEntryContextDto => {
+    const activity = requireOutcomeAccess(ctx, ctx.params.activityId);
+    const state = stateOf(ctx.db, activity.id);
+    const latest = latestOf(state);
+    if (!WRITABLE.has(activity.statusCode)) throw fail.conflict('活动当前状态不允许此操作', 20030);
+    if (latest && latest.statusCode !== 'draft') throw stale();
+    const set = setOf(ctx.db, state.metricSetVersionId);
+    if (state.metricRequirementCode !== 'required' || !set || !selectionUsable(ctx.db, state))
+      throw unavailable();
+    return {
+      metricSetVersionId: set.id,
+      metricSetDefinitionHash: set.definitionHash,
+      expectedRevision: latest?.revision ?? 0,
+      definitions: itemsOf(ctx.db, set.id).map(({ metricDefinitionId, definition, required }) => ({
+        metricDefinitionId, definition, required,
+      })),
+    };
   }),
 
   route('GET', `${PREFIX}/outcomes/:outcomeRevisionId`, (ctx): AppActivityOutcomeDetailDto => {

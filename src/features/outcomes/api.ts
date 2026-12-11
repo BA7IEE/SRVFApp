@@ -21,6 +21,7 @@ export const outcomeKeys = {
   report: (activityId: string) => ['outcomes', 'report', activityId] as const,
   confirmed: (activityId: string) => ['outcomes', 'confirmed', activityId] as const,
   selection: (activityId: string) => ['outcomes', 'metric-selection', activityId] as const,
+  entryContext: (activityId: string) => ['outcomes', 'entry-context', activityId] as const,
   history: (activityId: string) => ['outcomes', 'history', activityId] as const,
   detail: (activityId: string, outcomeRevisionId: string) =>
     ['outcomes', 'detail', activityId, outcomeRevisionId] as const,
@@ -65,6 +66,17 @@ export function useMetricSelection(activityId: string | undefined) {
     queryKey: outcomeKeys.selection(activityId ?? ''),
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppManagedActivityMetricsControllerGet(activityId ?? '')).then(
+        (response) => response.data,
+      ),
+    enabled: !!activityId,
+  });
+}
+
+export function useOutcomeEntryContext(activityId: string | undefined) {
+  return useQuery({
+    queryKey: outcomeKeys.entryContext(activityId ?? ''),
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () => api.app.AppManagedActivityOutcomesControllerEntryContext(activityId ?? '')).then(
         (response) => response.data,
       ),
     enabled: !!activityId,
