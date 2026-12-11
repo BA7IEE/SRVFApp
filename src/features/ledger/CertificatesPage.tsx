@@ -38,7 +38,6 @@ function expiryHint(certificate: AppMyCertificateDto): { text: string; className
 }
 
 function CertificateRow({ certificate }: { certificate: AppMyCertificateDto }) {
-  const level = asText(certificate.certLevelCode);
   const number = asText(certificate.certNumber);
   const note = asText(certificate.verifyNote);
   const hint = expiryHint(certificate);
@@ -65,7 +64,6 @@ function CertificateRow({ certificate }: { certificate: AppMyCertificateDto }) {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-medium text-ink">
               {certificate.standardName}
-              {level ? ` · ${level}` : ''}
             </h3>
             {certificate.isInternal && <Tag>队内</Tag>}
           </div>
