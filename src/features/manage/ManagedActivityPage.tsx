@@ -222,10 +222,17 @@ function OverviewCard({
 
 // ───────────────────────── 下一步 ─────────────────────────
 
+function closedArchiveHint(readiness: Detail['settledArchiveReadiness']): string {
+  if (readiness === 'waiting') return '归档等待期尚未结束';
+  if (readiness === 'not_closed') return '当前没有生效的关账记录，暂不能归档';
+  return '暂时无法确认归档条件，请刷新后重试';
+}
+
 function LifecycleCard({
   detail,
   meId,
   ownerMemberId,
+  canArchive,
   now,
   busy,
   onOpen,
@@ -237,6 +244,7 @@ function LifecycleCard({
   detail: Detail;
   meId: string;
   ownerMemberId: string | undefined;
+  canArchive: boolean;
   now: Date;
   busy: boolean;
   onOpen: (dialog: DialogState) => void;
@@ -347,9 +355,7 @@ function LifecycleCard({
           </Button>
         )}
 
-        {isOwner &&
-          (status === 'published' || status === 'completed' || status === 'terminated') &&
-          closure.status === 'closed' && (
+        {status !== 'draft' && canArchive && (
             <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
               归档
             </Button>
@@ -387,11 +393,13 @@ function LifecycleCard({
         )}
       </div>
 
-      {isOwner &&
-        ['published', 'completed', 'terminated'].includes(status) &&
-        closure.status !== 'closed' && (
-          <p className="text-sm text-ink-2">结算闭环并过归档等待期后才能归档。</p>
-        )}
+      {isOwner && ['published', 'completed', 'terminated'].includes(status) && !canArchive && (
+        <p className="text-sm text-ink-2">
+          {closure.status === 'closed'
+            ? closedArchiveHint(detail.settledArchiveReadiness)
+            : '结算闭环并过归档等待期后才能归档。'}
+        </p>
+      )}
       {status === 'cancelled' && (
         <p className="text-sm text-ink-2">已取消的活动不能归档；需要复用配置时可以克隆为新草稿。</p>
       )}
@@ -1326,7 +1334,7 @@ function WorkbenchCard({
         : status === 'draft'
           ? { state: 'todo', note: canArchive ? '长期未处理，可以归档' : '长期未处理的草稿才可归档' }
           : closed
-            ? { state: 'todo', note: canArchive ? '已闭环，可以归档' : '归档等待期结束后由负责人归档' }
+            ? { state: 'todo', note: canArchive ? '已闭环，可以归档' : closedArchiveHint(detail.settledArchiveReadiness) }
             : { state: 'todo', note: '结算闭环并过归档等待期后可归档' };
 
   const steps = [
@@ -1740,7 +1748,8 @@ export default function ManagedActivityPage() {
       ? isInitiator && data.staleDraft === true
       : isOwner &&
         data.closure.status === 'closed' &&
-        ['published', 'completed', 'terminated'].includes(activity.statusCode);
+        ['published', 'completed', 'terminated'].includes(activity.statusCode) &&
+        data.settledArchiveReadiness === 'ready';
   const base = `/manage/activities/${activityId}`;
 
   return (
@@ -1753,6 +1762,7 @@ export default function ManagedActivityPage() {
           detail={data}
           meId={meId}
           ownerMemberId={ownerMemberId}
+          canArchive={canArchive}
           now={now}
           busy={busy}
           onOpen={setDialog}

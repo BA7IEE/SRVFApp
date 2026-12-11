@@ -1,3 +1,4 @@
+import type { AppManagedActivityDetailDto } from '@/api/generated/app/types';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
@@ -875,6 +876,8 @@ describe('生命周期', () => {
     await expectCode(call('POST', `${BASE}/act-04/archive`, { operationKey: 'op-archive-0003' }), 20156); // 未关账
 
     seedClosure('act-06', new Date().toISOString());
+    const notReady = (await call('GET', `${BASE}/act-06`)).data as AppManagedActivityDetailDto;
+    expect(notReady.settledArchiveReadiness).toBe('waiting');
     await expectCode(call('POST', `${BASE}/act-06/archive`, { operationKey: 'op-archive-0004' }), 20157);
 
     const activity = getDb().activities.find((candidate) => candidate.id === 'act-07');
@@ -901,6 +904,8 @@ describe('生命周期', () => {
     await expectCode(call('POST', `${BASE}/act-07/unarchive`, { operationKey: 'op-unarchive-0002' }), 20030);
 
     seedClosure('act-06', shift(new Date().toISOString(), -40 * 24 * 60));
+    const ready = (await call('GET', `${BASE}/act-06`)).data as AppManagedActivityDetailDto;
+    expect(ready.settledArchiveReadiness).toBe('ready');
     const settled = (await call('POST', `${BASE}/act-06/archive`, { operationKey: 'op-archive-0006' }))
       .data as { reasonCode: string };
     expect(settled.reasonCode).toBe('settled');

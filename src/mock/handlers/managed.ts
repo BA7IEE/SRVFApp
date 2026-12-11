@@ -504,6 +504,20 @@ function toProjection(activity: MockActivity): AppManagedActivityProjectionDto {
   };
 }
 
+function settledArchiveReadiness(
+  db: MockDb, activity: MockActivity, now: Date,
+): NonNullable<AppManagedActivityDetailDto['settledArchiveReadiness']> {
+  const closedAt =
+    db.settlement[activity.id]?.closure?.closedAt ??
+    (activity.closureStatus === 'closed'
+      ? (activity.attendanceDeclaredCompleteAt ?? activity.endAt)
+      : null);
+  if (!closedAt) return 'not_closed';
+  return now.getTime() < Date.parse(closedAt) + activity.archiveWaitingDays * DAY_MS
+    ? 'waiting'
+    : 'ready';
+}
+
 function toDetail(
   db: MockDb, activity: MockActivity, member: MockMember, now: Date,
 ): AppManagedActivityDetailDto {
@@ -515,6 +529,10 @@ function toDetail(
   return {
     activity: toProjection(activity),
     staleDraft: isStaleDraft(activity, now),
+    ...(mine?.responsibilityType === 'owner' && activity.closureStatus === 'closed' &&
+      activity.statusCode !== 'draft' && ARCHIVABLE_STATUSES.includes(activity.statusCode)
+      ? { settledArchiveReadiness: settledArchiveReadiness(db, activity, now) }
+      : {}),
     initiator: memberSummary(db, activity.initiatorMemberId),
     owner: owner ? memberSummary(db, owner.memberId) : undefined,
     myResponsibility: mine
@@ -1847,14 +1865,9 @@ export const managedRoutes: RouteDef[] = [
           throw fail.conflict('草稿尚未达到长期无人处理的归档阈值', 20155);
         reasonCode = 'stale_draft';
       } else {
-        const closure = ctx.db.settlement[activity.id]?.closure;
-        const closedAt =
-          closure?.closedAt ??
-          (activity.closureStatus === 'closed'
-            ? (activity.attendanceDeclaredCompleteAt ?? activity.endAt)
-            : null);
-        if (!closedAt) throw fail.conflict('活动尚未机器关账，不能按结算路径归档', 20156);
-        if (ctx.now.getTime() < Date.parse(closedAt) + activity.archiveWaitingDays * DAY_MS)
+        const readiness = settledArchiveReadiness(ctx.db, activity, ctx.now);
+        if (readiness === 'not_closed') throw fail.conflict('活动尚未机器关账，不能按结算路径归档', 20156);
+        if (readiness === 'waiting')
           throw fail.conflict('归档等待期尚未结束', 20157);
         reasonCode = 'settled';
       }
