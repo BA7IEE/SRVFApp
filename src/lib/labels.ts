@@ -372,6 +372,10 @@ export const BATCH_JOB_TYPE: Dict = {
   reconciliation: d('对账'),
 };
 
+export function batchJobTypeLabel(code: string, isSettlementDraftGeneration?: boolean) {
+  return isSettlementDraftGeneration ? '生成结算草稿' : labelOf(BATCH_JOB_TYPE, code);
+}
+
 export const BATCH_JOB_STATUS: Dict = {
   pending: d('排队中', 'neutral'),
   processing: d('执行中', 'navy'),

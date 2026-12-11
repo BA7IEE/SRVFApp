@@ -2,6 +2,7 @@ import { useCallback, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { isApiError } from '@/api/errors';
+import { batchJobKeys } from '@/features/outcomes/api';
 import type {
   AppActivityTimeCorrectionCommitResultDto,
   AppActivityTimeCorrectionDetailDto,
@@ -477,10 +478,14 @@ interface GenerateVars {
 export function useGenerateSettlement(activityId: string | undefined) {
   const { next, reset } = useIntentKeys();
   const invalidate = useInvalidateSettlement();
+  const queryClient = useQueryClient();
+  const refreshGeneration = async () => {
+    await Promise.all([invalidate(), queryClient.invalidateQueries({ queryKey: batchJobKeys.all })]);
+  };
   const intentOf = (vars: GenerateVars) => JSON.stringify(['generate', activityId, vars.evidenceSealId, vars.previousJobId]);
   const confirmDraft = (vars: GenerateVars) => {
     reset(intentOf(vars));
-    void invalidate();
+    void refreshGeneration();
   };
   const mutation = useMutation<AppSettlementGenerateResponseDto, unknown, GenerateVars>({
     mutationFn: (vars) =>
@@ -488,7 +493,7 @@ export function useGenerateSettlement(activityId: string | undefined) {
         .AppManagedActivitiesControllerGenerateSettlement(activityId ?? '', { operationKey: next(intentOf(vars)) })
         .then((response) => response.data),
     onSuccess: (result, vars) => {
-      if (result.outcome === 'job') return invalidate();
+      if (result.outcome === 'job') return refreshGeneration();
       toast.success('结算草稿已生成');
       confirmDraft(vars);
     },

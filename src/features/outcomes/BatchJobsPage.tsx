@@ -1,7 +1,7 @@
 import { useSearchParams } from 'react-router-dom';
 import { ListChecks } from 'lucide-react';
 import { fmtRelative } from '@/lib/format';
-import { BATCH_JOB_STATUS, BATCH_JOB_TYPE, labelOf, toneOf } from '@/lib/labels';
+import { BATCH_JOB_STATUS, batchJobTypeLabel, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
   Card,
@@ -48,7 +48,7 @@ export default function BatchJobsPage() {
                 <ListRow
                   key={job.jobId}
                   to={`/manage/jobs/${job.jobId}`}
-                  title={labelOf(BATCH_JOB_TYPE, job.jobTypeCode)}
+                  title={batchJobTypeLabel(job.jobTypeCode, job.isSettlementDraftGeneration)}
                   subtitle={
                     <>
                       <span className="block truncate">{job.activity.title}</span>
