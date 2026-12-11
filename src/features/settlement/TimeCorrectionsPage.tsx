@@ -33,6 +33,7 @@ import {
   toast,
 } from '@/ui';
 import {
+  isCorrectionCommitBaselineChanged,
   useCommitCorrection,
   useCommitJob,
   useCorrectionLedger,
@@ -80,9 +81,6 @@ interface FormInitial {
   reason: string;
 }
 
-/** 本次会话里提交过的申请目标：详情接口不返回目标，重新提交时要沿用原目标。 */
-const submittedTargets = new Map<string, string | null>();
-
 const minutesOf = (seconds: number) => fmtDecimal(seconds / 60);
 const hoursOf = (seconds: number) => fmtDecimal(seconds / 3600);
 
@@ -107,29 +105,6 @@ function changeSetOf(
       })),
     },
   };
-}
-
-/** 从变更集推断申请目标：改动的分录只属于一个人时，就是这个人；否则按整场活动。 */
-function inferTarget(changeSet: Record<string, unknown> | null, entries: RootEntry[]): string | null {
-  const timeCorrection = changeSet?.timeCorrection;
-  if (!timeCorrection || typeof timeCorrection !== 'object') return null;
-  const items = (timeCorrection as { items?: unknown }).items;
-  if (!Array.isArray(items)) return null;
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const identities = new Set<string>();
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    const row = item as { rootEntryId?: unknown; recognizedSeconds?: unknown };
-    const entry = typeof row.rootEntryId === 'string' ? byId.get(row.rootEntryId) : undefined;
-    if (
-      entry &&
-      typeof row.recognizedSeconds === 'number' &&
-      row.recognizedSeconds !== entry.effectiveSeconds
-    ) {
-      identities.add(entry.identityId);
-    }
-  }
-  return identities.size === 1 ? [...identities][0]! : null;
 }
 
 function useReadRemainingPages({ hasNextPage, isFetching, isError, fetchNextPage }: {
@@ -166,6 +141,7 @@ function CorrectionFormSheet({
   entries,
   identityOptions,
   initial,
+  lockTarget = false,
   available,
   pending,
   submitLabel,
@@ -180,6 +156,7 @@ function CorrectionFormSheet({
   entries: RootEntry[];
   identityOptions: IdentityOption[];
   initial: FormInitial | null;
+  lockTarget?: boolean;
   available: boolean;
   pending: boolean;
   submitLabel: string;
@@ -235,6 +212,7 @@ function CorrectionFormSheet({
         : undefined;
   const reasonError = reason.trim().length === 0 ? '请写明申请理由' : undefined;
   const invalid = invalidEntries.length > 0 || !!changeReasonError || !!reasonError || changed.length === 0;
+  const canSubmit = available && (!lockTarget || initial !== null);
 
   return (
     <Sheet
@@ -251,11 +229,11 @@ function CorrectionFormSheet({
             variant="primary"
             block
             loading={pending}
-            disabled={invalid || !available}
+            disabled={invalid || !canSubmit}
             onClick={() => {
-              if (!available) return;
+              if (!canSubmit) return;
               onSubmit({
-                participationIdentityId: target === '' ? null : target,
+                participationIdentityId: lockTarget && initial ? initial.target : target === '' ? null : target,
                 requestedChangeJson: changeSetOf(baseVersionId, baseHash, changeReason, entries, seconds),
                 reason: reason.trim(),
               });
@@ -268,16 +246,23 @@ function CorrectionFormSheet({
     >
       <div className="space-y-4">
         {!available && <p role="alert" className="text-sm text-warn-ink">账本正在核对或版本已更新。请关闭表单，确认最新账本后重新打开。</p>}
-        <Field label="更正目标" htmlFor="correction-target" hint="同一目标只能有一张处理中的申请">
-          <Select id="correction-target" value={target} onChange={(event) => setTarget(event.target.value)}>
-            <option value="">整场活动</option>
-            {identityOptions.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {lockTarget && initial ? (
+          <KeyValue items={[{
+            label: '更正目标',
+            value: initial.target === null ? '整场活动' : labelOfIdentity(initial.target),
+          }]} />
+        ) : (
+          <Field label="更正目标" htmlFor="correction-target" hint="同一目标只能有一张处理中的申请">
+            <Select id="correction-target" value={target} onChange={(event) => setTarget(event.target.value)}>
+              <option value="">整场活动</option>
+              {identityOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
 
         <div className="space-y-2">
           <h3 className="text-md font-semibold text-ink">分类时长</h3>
@@ -420,6 +405,10 @@ export default function TimeCorrectionsPage() {
   const baseVersionId = settlement.data?.posted?.id ?? '';
   const runStatus = settlement.data?.run?.statusCode ?? 'not_started';
   const canCreate = runStatus === 'posted' || runStatus === 'closed' || runStatus === 'correction_open';
+  const backgroundDisabled = settlement.data?.gaps?.some(
+    (gap) => gap.gapCode === 'human_correction_background_disabled',
+  ) === true;
+  const queryBackgroundJobs = !!settlement.data && !backgroundDisabled;
 
   const listEnabled = isOwner || !!baseVersionId;
   const list = useTimeCorrections(activityId, isOwner ? '' : baseVersionId, listEnabled);
@@ -435,7 +424,7 @@ export default function TimeCorrectionsPage() {
   const [confirmCommit, setConfirmCommit] = useState(false);
   const [applications, setApplications] = useState<Record<string, CorrectionApplication>>({});
   const [openedJob, setOpenedJob] = useState<AppActivityTimeCorrectionJobLinkDto | null>(null);
-  const jobs = useCorrectionJobs(activityId);
+  const jobs = useCorrectionJobs(activityId, undefined, queryBackgroundJobs);
 
   const detail = useTimeCorrection(activityId, selectedId ?? undefined, !!selectedId);
   const selected = detail.data ?? null;
@@ -529,9 +518,12 @@ export default function TimeCorrectionsPage() {
   }, [selected, entries, baseVersionId]);
 
   const application = selectedId ? applications[selectedId] : undefined;
-  const requestJobs = useCorrectionJobs(activityId, selectedId ?? undefined, !!application);
-  const jobId = requestJobs.data?.pages[0]?.items[0]?.jobId;
-  const canCommit = requestJobs.isSuccess && !requestJobs.isFetching && !jobId;
+  const requestJobs = useCorrectionJobs(activityId, selectedId ?? undefined, queryBackgroundJobs && !!application);
+  const jobId = queryBackgroundJobs ? requestJobs.data?.pages[0]?.items[0]?.jobId : undefined;
+  const commitConflict = !!selected && commit.variables?.requestId === selected.requestId &&
+    isCorrectionCommitBaselineChanged(commit.error);
+  const noBackgroundJob = requestJobs.isSuccess && !requestJobs.isFetching && !jobId;
+  const canCommit = !commitConflict && (backgroundDisabled || (queryBackgroundJobs && noBackgroundJob));
   const jobLinks = flattenPages(jobs.data?.pages);
   const jobsForbidden = isApiError(jobs.error) && [401, 403].includes(jobs.error.status);
   const selectedStatus = selected?.statusCode ?? '';
@@ -551,7 +543,9 @@ export default function TimeCorrectionsPage() {
   };
 
   const resubmitInitial = useMemo<FormInitial | null>(() => {
-    if (!selected) return null;
+    if (!selected || !selected.requestedChangeJson) return null;
+    const target = selected.participationIdentityId;
+    if (target !== null && (typeof target !== 'string' || target.length === 0)) return null;
     const changeSet = selected.requestedChangeJson;
     const timeCorrection = changeSet?.timeCorrection;
     const items =
@@ -575,12 +569,12 @@ export default function TimeCorrectionsPage() {
         ? (timeCorrection as { reason: string }).reason
         : '';
     return {
-      target: submittedTargets.get(selected.requestId) ?? inferTarget(changeSet, entries),
+      target,
       seconds,
       changeReason,
       reason: asText(selected.reason) ?? '',
     };
-  }, [selected, entries]);
+  }, [selected]);
 
   return (
     <div className="space-y-6 pb-8">
@@ -591,7 +585,9 @@ export default function TimeCorrectionsPage() {
           <p className="text-sm text-ink-2">
             {canCreate
               ? '更正会冲销已入账的分类时长并补记新金额，生成新的已入账版本；旧关账随之失效，需要重新关账。'
-              : '活动还没有已入账的结算版本，现在不能发起更正。'}
+              : baseVersionId && runStatus === 'posting'
+                ? '活动已有入账记录，当前更正还在处理中。'
+                : '活动还没有已入账的结算版本，现在不能发起更正。'}
           </p>
           {canCreate && (
             <Button variant="primary" block disabled={!rootsReady} onClick={() => {
@@ -613,7 +609,7 @@ export default function TimeCorrectionsPage() {
         </Card>
       </Section>
 
-      {!jobsForbidden && (
+      {queryBackgroundJobs && !jobsForbidden && (
         <Section title="我提交的后台更正任务">
           {jobs.isPending ? (
             <SkeletonList rows={1} />
@@ -719,7 +715,6 @@ export default function TimeCorrectionsPage() {
             { ...vars, requestTypeCode: 'time' },
             {
               onSuccess: (result) => {
-                submittedTargets.set(result.requestId, vars.participationIdentityId);
                 setCreating(false);
                 openDetail(result.requestId);
               },
@@ -739,6 +734,7 @@ export default function TimeCorrectionsPage() {
           entries={formBaseline?.entries ?? []}
           identityOptions={identityOptions}
           initial={formBaseline?.initial ?? null}
+          lockTarget
           available={canSubmitForm}
           pending={resubmit.isPending}
           submitLabel="重新提交"
@@ -753,7 +749,6 @@ export default function TimeCorrectionsPage() {
                     setSelectedId(null);
                     return;
                   }
-                  submittedTargets.set(result.requestId, vars.participationIdentityId);
                   openDetail(result.requestId);
                 },
               },
@@ -921,7 +916,7 @@ export default function TimeCorrectionsPage() {
               </div>
             )}
 
-            {selectedStatus === 'returned' && (
+            {selectedStatus === 'returned' && (resubmitInitial ? (
               <Button variant="primary" block disabled={!rootsReady} onClick={() => {
                 if (!rootsReady) return;
                 setFormBaseline({ baseVersionId, baseHash, entries, initial: resubmitInitial });
@@ -929,12 +924,28 @@ export default function TimeCorrectionsPage() {
               }}>
                 重新提交
               </Button>
+            ) : (
+              <p role="status" className="text-sm text-ink-2">无法核对原申请的更正目标，暂不能重新提交。</p>
+            ))}
+
+            {commitConflict && (selectedStatus === 'applying' || selectedStatus === 'approved') && (
+              <div className="space-y-2">
+                <p role="status" className="text-sm text-ink-2">
+                  {selectedStatus === 'approved'
+                    ? '入账基线已经变化。原入账仍有效，请重新准备更正。'
+                    : '入账基线已经变化，正在核对更正申请。'}
+                </p>
+                {selectedStatus === 'applying' && !detail.isFetching && (
+                  <Button variant="secondary" onClick={() => void detail.refetch()}>重新读取申请</Button>
+                )}
+              </div>
             )}
 
-            {(selectedStatus === 'approved' || (selectedStatus === 'applying' && !application)) && (
+            {(selectedStatus === 'approved' || (selectedStatus === 'applying' && !application && !commitConflict)) && (
               <Button
                 variant="primary"
                 block
+                disabled={commitConflict && detail.isFetching}
                 loading={prepare.isPending}
                 onClick={() =>
                   prepare.mutate(
@@ -943,7 +954,8 @@ export default function TimeCorrectionsPage() {
                       expectedBaseSettlementVersionId: selected.baseSettlementVersionId,
                     },
                     {
-                      onSuccess: (result) =>
+                      onSuccess: (result) => {
+                        if (commitConflict) commit.reset();
                         setApplications((value) => ({
                           ...value,
                           [selected.requestId]: {
@@ -951,7 +963,8 @@ export default function TimeCorrectionsPage() {
                             postingBatchId: result.postingBatchId,
                             settlementVersionId: result.settlementVersionId,
                           },
-                        })),
+                        }));
+                      },
                     },
                   )
                 }
@@ -960,10 +973,10 @@ export default function TimeCorrectionsPage() {
               </Button>
             )}
 
-            {selectedStatus === 'applying' && application && requestJobs.isPending && (
+            {selectedStatus === 'applying' && application && queryBackgroundJobs && requestJobs.isPending && (
               <SkeletonList rows={1} />
             )}
-            {selectedStatus === 'applying' && application && requestJobs.isError && (
+            {selectedStatus === 'applying' && application && queryBackgroundJobs && requestJobs.isError && (
               <ErrorState
                 title="无法确认是否已有任务"
                 error={requestJobs.error}
@@ -980,24 +993,26 @@ export default function TimeCorrectionsPage() {
                 >
                   立即生效
                 </Button>
-                <Button
-                  variant="secondary"
-                  block
-                  loading={enqueue.isPending}
-                  onClick={() =>
-                    enqueue.mutate(
-                      {
-                        requestId: selected.requestId,
-                        expectedBaseSettlementVersionId: selected.baseSettlementVersionId,
-                        correctionApplicationId: application.applicationId,
-                        postingBatchId: application.postingBatchId,
-                      },
-                      { onError: () => void requestJobs.refetch() },
-                    )
-                  }
-                >
-                  后台生效
-                </Button>
+                {!backgroundDisabled && (
+                  <Button
+                    variant="secondary"
+                    block
+                    loading={enqueue.isPending}
+                    onClick={() =>
+                      enqueue.mutate(
+                        {
+                          requestId: selected.requestId,
+                          expectedBaseSettlementVersionId: selected.baseSettlementVersionId,
+                          correctionApplicationId: application.applicationId,
+                          postingBatchId: application.postingBatchId,
+                        },
+                        { onError: () => void requestJobs.refetch() },
+                      )
+                    }
+                  >
+                    后台生效
+                  </Button>
+                )}
               </div>
             )}
 
@@ -1034,7 +1049,21 @@ export default function TimeCorrectionsPage() {
               correctionApplicationId: application.applicationId,
               postingBatchId: application.postingBatchId,
             },
-            { onSuccess: () => setConfirmCommit(false) },
+            {
+              onSuccess: () => setConfirmCommit(false),
+              onError: (error) => {
+                if (!isCorrectionCommitBaselineChanged(error)) return;
+                setConfirmCommit(false);
+                setApplications((value) => {
+                  const previous = value[selected.requestId];
+                  if (previous?.applicationId !== application.applicationId ||
+                      previous.postingBatchId !== application.postingBatchId) return value;
+                  const next = { ...value };
+                  delete next[selected.requestId];
+                  return next;
+                });
+              },
+            },
           );
         }}
         onCancel={() => setConfirmCommit(false)}

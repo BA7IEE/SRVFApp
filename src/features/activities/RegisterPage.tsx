@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type {
   AppActivityDetailDto,
@@ -16,9 +17,9 @@ import { toast } from '@/ui/Toast';
 import InsurancesPage from '@/features/ledger/InsurancesPage';
 import { Button, ButtonLink, Card, ErrorState, Section, Skeleton, TopBar } from '@/ui';
 import {
+  activityKeys,
   useAcceptInvitation,
   useActivityDetail,
-  useActivityPositions,
   useMyActivity,
   useRegistrationInsurance,
   useSubmitRegistration,
@@ -70,7 +71,6 @@ function RegisterForm({
   onOpenInsurance: () => void;
 }) {
   const navigate = useNavigate();
-  const positions = useActivityPositions(activityId);
   const insurance = useRegistrationInsurance(activityId, activity.requiresInsurance);
   const submit = useSubmitRegistration(activityId);
   const accept = useAcceptInvitation();
@@ -92,16 +92,6 @@ function RegisterForm({
   const sessions = useMemo(
     () => invitationSessions(activity.sessions, invitation),
     [activity.sessions, invitation],
-  );
-  const remaining = useMemo(
-    () =>
-      new Map(
-        (positions.data ?? []).map((position) => [
-          position.activityPositionId,
-          position.remainingCapacity ?? null,
-        ]),
-      ),
-    [positions.data],
   );
   const deadline = asText(activity.registrationDeadline);
   const pending = submit.isPending || accept.isPending;
@@ -196,7 +186,6 @@ function RegisterForm({
           <div ref={preferencesRef} className="scroll-mt-16">
             <PreferencePicker
               sessions={sessions}
-              remaining={remaining}
               value={preferences}
               onChange={changePreferences}
               error={preferenceError}
@@ -293,7 +282,13 @@ export default function RegisterPage() {
 }
 
 function RegisterActivity({ activityId, invitationId }: { activityId: string; invitationId: string | null }) {
+  const queryClient = useQueryClient();
   const [insuranceOpen, setInsuranceOpen] = useState(false);
+  const closeInsurance = () => {
+    setInsuranceOpen(false);
+    // 审核可能在另一个账号完成，返回时重新读取本场资格。
+    void queryClient.invalidateQueries({ queryKey: activityKeys.insurance(activityId), exact: true });
+  };
   useEffect(() => {
     if (!insuranceOpen) return;
     const previous = document.body.style.overflow;
@@ -383,7 +378,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
             className="fixed inset-0 z-40 overflow-y-auto bg-surface"
           >
             <div className="mx-auto max-w-[560px] pb-8">
-              <InsurancesPage onClose={() => setInsuranceOpen(false)} />
+              <InsurancesPage onClose={closeInsurance} />
             </div>
           </div>,
           document.body,

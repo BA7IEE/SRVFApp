@@ -205,8 +205,10 @@ export default function TeamJoinPage() {
   const points = record ? Number(record.contributionPoints) || 0 : 0;
   const satisfiedCount = generalGates.filter((gate) => gate.satisfied).length;
   const selectedOrganizationId = asText(record?.selectedOrganizationId);
-  // This endpoint supplies organization IDs only; the demo directory is not a real-name source.
-  const displayOrganization = (id: string) => source === 'real' ? '部门名称暂不可用' : organizationName(id);
+  const displayOrganization = (id: string) =>
+    source === 'real'
+      ? record?.organizationLabels?.find((organization) => organization.id === id)?.name ?? '部门名称暂不可用'
+      : organizationName(id);
   const eliminationStage = asText(record?.eliminationStage);
   const evaluationNote = asText(record?.evaluationNote);
 

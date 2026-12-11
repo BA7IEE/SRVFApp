@@ -9,6 +9,7 @@ import type { AppManagedSessionRosterItemDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import * as hooks from '@/lib/hooks';
+import { toNullable } from '@/lib/nullable';
 import { useOnsiteSessions } from '@/features/manage-people/onsite-api';
 import OnsitePage from '@/features/manage-people/OnsitePage';
 import { onsiteWriteScope, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
@@ -46,7 +47,7 @@ function response<T>(data: T) {
   return { code: 0, message: 'ok', data };
 }
 
-async function mount() {
+async function mount(tab = '代签与批量') {
   useSettings.setState({ source: 'real' });
   useSession.setState({ status: 'authenticated', me: { userId: 'operator-one' } as never });
   vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(
@@ -66,7 +67,7 @@ async function mount() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  fireEvent.click(await screen.findByText('代签与批量'));
+  fireEvent.click(await screen.findByText(tab, { exact: true }));
   return client;
 }
 
@@ -163,6 +164,228 @@ afterEach(() => {
   vi.unstubAllGlobals();
   useSettings.setState({ source: 'mock' });
   vi.restoreAllMocks();
+});
+
+it('跨刷新核对同一批导入，查不到时继续锁定，只认冻结预览的真实关联', async () => {
+  const previewId = 'previous-preview';
+  const preview = { jobId: previewId, statusCode: 'succeeded', total: 1, succeeded: 1, failed: 0, skipped: 0, replayed: false } as const;
+  const form = vi.spyOn(api, 'form').mockResolvedValue(response(preview) as never);
+  vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerGetImportPreview').mockResolvedValue(response({
+    ...preview,
+    fileDigest: 'synthetic-file',
+    parserVersion: 'attendance-import-csv/v1',
+    previewHash: 'synthetic-preview',
+    items: { items: [{ line: 2, statusCode: 'succeeded' }], total: 1, page: 1, pageSize: 50 },
+  }));
+  const execute = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerExecuteImportPreview')
+    .mockRejectedValue(new ApiError({ code: 0, status: 0, message: 'offline', method: 'POST' }));
+  const job = {
+    jobId: 'exact-job', jobTypeCode: 'import_execute', activity: { id: 'activity-one', title: '活动', statusCode: 'published' },
+    createdBy: null, statusCode: 'succeeded', total: 1, succeeded: 1, failed: 0, skipped: 0, leaseStateText: '',
+    retryStateText: '', createdAt: at, startedAt: null, completedAt: null,
+  } as const;
+  const wrong = {...job, jobId: 'other-job'};
+  const list = vi.spyOn(api.app, 'AppMyActivityBatchJobsControllerList')
+    .mockResolvedValueOnce(response({ items: [wrong], page: 1, pageSize: 50, total: 1 }) as never)
+    .mockResolvedValue(response({ items: [wrong, job], page: 1, pageSize: 50, total: 2 }) as never);
+  vi.spyOn(api.app, 'AppMyActivityBatchJobsControllerListItems').mockImplementation(async (id) => response({
+    items: [{ itemId: 'read-only-row', itemKey: `preview:${id === job.jobId ? previewId : 'other-preview'}:line:2`,
+      statusCode: 'succeeded', attempts: 1, lastErrorCode: null, safeMessage: null }],
+    page: 1, pageSize: 1, total: 1,
+  }) as never);
+  const detail = vi.spyOn(api.app, 'AppMyActivityBatchJobsControllerDetail')
+    .mockResolvedValue(response({ ...job, retryFailedAllowed: false, cancelAllowed: false }));
+
+  await mount('导入');
+  fireEvent.change(document.querySelector('input[accept=".csv,text/csv"]')!, {
+    target: { files: [new File(['synthetic member'], 'do-not-store.csv', { type: 'text/csv' })] },
+  });
+  fireEvent.change(screen.getByLabelText(/^导入原因/), { target: { value: 'sensitive example reason' } });
+  const generate = screen.getByRole('button', {name: '生成预览'});
+  await waitFor(() => expect(generate).toBeEnabled());
+  fireEvent.click(generate);
+  await screen.findByRole('button', { name: '执行导入' });
+
+  cleanup();
+  await mount('导入');
+  await screen.findByText('导入预览', { exact: true });
+  const submit = await screen.findByRole('button', { name: '执行导入' });
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  await screen.findByText('上次导入待核对', { exact: true });
+  cleanup();
+  await mount('导入');
+  await screen.findByText('上次导入待核对', { exact: true });
+  fireEvent.click(screen.getByRole('button', {name: '核对上次导入'}));
+  await screen.findByText(/暂时查不到与本次预览对应/);
+  expect(screen.getByRole('button', { name: '执行导入' })).toBeDisabled();
+  expect(detail).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: '核对上次导入'}));
+  await screen.findByText('导入结果', { exact: true });
+  expect(screen.queryByRole('button', {name: '执行导入'})).not.toBeInTheDocument();
+  expect(execute).toHaveBeenCalledOnce();
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(form).toHaveBeenCalledOnce();
+  expect(detail).toHaveBeenCalledWith(job.jobId);
+  expect(JSON.stringify(localStorage)).not.toMatch(/sensitive example reason|synthetic member|do-not-store/);
+
+  cleanup();
+  await mount('导入');
+  await screen.findByText('导入结果', { exact: true });
+  expect(screen.queryByText('上次导入待核对')).not.toBeInTheDocument();
+  act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+  await waitFor(() => expect(screen.queryByText('导入结果', { exact: true })).not.toBeInTheDocument());
+  expect(screen.queryByText('导入预览', { exact: true })).not.toBeInTheDocument();
+});
+
+it('生成预览回执丢失后，刷新用同一键核对，未知和处理中均不重新提交', async () => {
+  const previewId = 'recovered-original-preview';
+  const form = vi.spyOn(api, 'form')
+    .mockRejectedValue(new ApiError({ code: 0, status: 0, message: 'offline', method: 'POST' }));
+  const lookup = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupImportPreview')
+    .mockResolvedValueOnce(response({ status: 'unknown' }))
+    .mockResolvedValueOnce(response({ status: 'recorded', previewId, jobStatus: 'pending' }))
+    .mockResolvedValueOnce(response({ status: 'recorded', previewId, jobStatus: 'succeeded' }));
+  const detail = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerGetImportPreview')
+    .mockResolvedValue(response({
+      jobId: previewId, statusCode: 'succeeded', total: 1, succeeded: 1, failed: 0, skipped: 0,
+      fileDigest: 'synthetic-file', parserVersion: 'attendance-import-csv/v1', previewHash: 'synthetic-preview',
+      items: { items: [], total: 1, page: 1, pageSize: 50 },
+    }));
+  const execute = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerExecuteImportPreview');
+  await mount('导入');
+  fireEvent.change(document.querySelector('input[accept=".csv,text/csv"]')!, {
+    target: { files: [new File(['do-not-persist-csv'], 'do-not-persist-name.csv', { type: 'text/csv' })] },
+  });
+  fireEvent.change(screen.getByLabelText(/^导入原因/), { target: { value: 'do-not-persist-reason' } });
+  const generate = screen.getByRole('button', { name: '生成预览' });
+  await waitFor(() => expect(generate).toBeEnabled());
+  fireEvent.click(generate);
+  await waitFor(() => expect(form).toHaveBeenCalledOnce());
+  const operationKey = (form.mock.calls[0][1] as FormData).get('operationKey');
+  expect(typeof operationKey).toBe('string');
+  expect(JSON.stringify(localStorage)).not.toMatch(/do-not-persist/);
+  cleanup();
+
+  await mount('导入');
+  await screen.findByText('上次生成预览待核对', { exact: true });
+  const query = screen.getByRole('button', { name: '核对上次预览' });
+  fireEvent.click(query);
+  await screen.findByText(/暂时无法确认服务器是否收到这次预览/);
+  expect(screen.getByRole('button', { name: '生成预览' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: '执行导入' })).not.toBeInTheDocument();
+  fireEvent.click(query);
+  await screen.findByText(/服务器尚未返回处理结果/);
+  expect(detail).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: '生成预览' })).toBeDisabled();
+  fireEvent.click(query);
+  await screen.findByText(/已找到这次预览/);
+  await waitFor(() => expect(screen.getByRole('button', { name: '执行导入' })).toBeEnabled());
+  expect(lookup.mock.calls.map((call) => call[2])).toEqual(Array(3).fill({ operationKey }));
+  expect(detail.mock.calls[0]?.[1]).toBe(previewId);
+  expect(form).toHaveBeenCalledOnce();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it.each([
+  {
+    statusCode: 'failed',
+    rows: [],
+    expected: '这次预览没有完成。请重新选择 CSV 文件，再生成预览。',
+  },
+  {
+    statusCode: 'partial_failed',
+    rows: [{ line: 2, statusCode: 'failed', lastErrorCode: toNullable('BAD_REQUEST'), safeMessage: toNullable('原 CSV 行不符合导入条件') }],
+    expected: '有不合格的行，预览不能执行。请修正文件后重新生成预览。',
+  },
+])('CSV 预览 $statusCode 提示对应的处理办法并保留失败行', async ({ statusCode, rows, expected }) => {
+  const previewId = 'synthetic-failed-preview';
+  const receipt = { jobId: previewId, statusCode, total: rows.length, succeeded: 0, failed: rows.length, skipped: 0, replayed: false };
+  const form = vi.spyOn(api, 'form').mockResolvedValue(response(receipt) as never);
+  vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerGetImportPreview')
+    .mockResolvedValue(response({
+      ...receipt,
+      fileDigest: 'synthetic-file', parserVersion: 'attendance-import-csv/v1', previewHash: 'synthetic-preview',
+      items: { items: rows, total: rows.length, page: 1, pageSize: 50 },
+    }));
+  await mount('导入');
+  fireEvent.change(document.querySelector('input[accept=".csv,text/csv"]')!, {
+    target: { files: [new File(['synthetic-csv'], 'synthetic.csv', { type: 'text/csv' })] },
+  });
+  fireEvent.change(screen.getByLabelText(/^导入原因/), { target: { value: '合成回执验证' } });
+  const generate = screen.getByRole('button', { name: '生成预览' });
+  await waitFor(() => expect(generate).toBeEnabled());
+  fireEvent.click(generate);
+  await screen.findByText(expected);
+  expect(screen.queryByRole('button', { name: '执行导入' })).not.toBeInTheDocument();
+  if (rows.length > 0) expect(screen.getByText('原 CSV 行不符合导入条件')).toBeInTheDocument();
+  expect(form).toHaveBeenCalledOnce();
+});
+
+it('换同名同尺寸 CSV 或改原因均要求新预览，只执行最后一份核对结果', async () => {
+  const result = (jobId: string) => ({
+    jobId, statusCode: 'succeeded', total: 1, succeeded: 1, failed: 0, skipped: 0, replayed: false,
+  } as const);
+  let releasePreview!: () => void;
+  const pendingPreview = new Promise<void>((resolve) => { releasePreview = resolve; });
+  const create = vi.spyOn(api, 'form')
+    .mockImplementationOnce(async () => {
+      await pendingPreview;
+      return response(result('preview-a')) as never;
+    })
+    .mockResolvedValueOnce(response(result('preview-b')) as never)
+    .mockResolvedValueOnce(response(result('preview-c')) as never);
+  vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerGetImportPreview')
+    .mockImplementation(async (_activityId, previewId) => response({
+      ...result(previewId),
+      fileDigest: `file-${previewId}`,
+      parserVersion: 'attendance-import-csv/v1',
+      previewHash: `hash-${previewId}`,
+      items: { items: [{ line: 2, statusCode: 'succeeded' }], total: 1, page: 1, pageSize: 50 },
+    }));
+  const execute = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerExecuteImportPreview')
+    .mockResolvedValue(response(result('execution')));
+  await mount('导入');
+  const input = document.querySelector<HTMLInputElement>('input[accept=".csv,text/csv"]')!;
+  const reason = screen.getByLabelText(/^导入原因/);
+  const generate = screen.getByRole('button', { name: '生成预览' });
+  const first = new File(['甲'], 'same.csv', { type: 'text/csv' });
+  const second = new File(['乙'], 'same.csv', { type: 'text/csv' });
+  expect(first.size).toBe(second.size);
+  fireEvent.change(input, { target: { files: [first] } });
+  fireEvent.change(reason, { target: { value: '补录甲' } });
+  await waitFor(() => expect(generate).toBeEnabled());
+  fireEvent.click(generate);
+  await waitFor(() => {
+    expect(input).toBeDisabled();
+    expect(reason).toBeDisabled();
+  });
+  await act(async () => releasePreview());
+  await screen.findByRole('button', { name: '执行导入' });
+
+  fireEvent.change(input, { target: { files: [second] } });
+  expect(screen.queryByRole('button', { name: '执行导入' })).not.toBeInTheDocument();
+  expect(screen.getByText(/请重新生成预览/)).toBeInTheDocument();
+  fireEvent.click(generate);
+  await screen.findByRole('button', { name: '执行导入' });
+  const [original, replaced] = create.mock.calls.map(([, form]) => form as FormData);
+  expect(original?.get('operationKey')).not.toBe(replaced?.get('operationKey'));
+  expect(replaced?.get('file')).toBe(second);
+
+  fireEvent.change(reason, { target: { value: '补录乙' } });
+  expect(screen.queryByRole('button', { name: '执行导入' })).not.toBeInTheDocument();
+  expect(execute).not.toHaveBeenCalled();
+  fireEvent.click(generate);
+  fireEvent.click(await screen.findByRole('button', { name: '执行导入' }));
+  await screen.findByText('导入结果', { exact: true });
+  expect(create.mock.calls[2]?.[1]?.get('reason')).toBe('补录乙');
+  expect(execute).toHaveBeenCalledExactlyOnceWith('activity-one', 'preview-c', {
+    fileDigest: 'file-preview-c',
+    parserVersion: 'attendance-import-csv/v1',
+    previewHash: 'hash-preview-c',
+    operationKey: expect.any(String),
+  });
+  expect(screen.queryByRole('button', { name: '执行导入' })).not.toBeInTheDocument();
 });
 
 describe('真实模式提前离场', () => {

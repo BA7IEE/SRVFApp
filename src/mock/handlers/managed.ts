@@ -504,7 +504,9 @@ function toProjection(activity: MockActivity): AppManagedActivityProjectionDto {
   };
 }
 
-function toDetail(db: MockDb, activity: MockActivity, member: MockMember): AppManagedActivityDetailDto {
+function toDetail(
+  db: MockDb, activity: MockActivity, member: MockMember, now: Date,
+): AppManagedActivityDetailDto {
   const assignments = activeAssignments(db, activity.id);
   const owner = assignments.find((row) => row.responsibilityType === 'owner');
   const mine = assignments.find((row) => row.memberId === member.id);
@@ -512,6 +514,7 @@ function toDetail(db: MockDb, activity: MockActivity, member: MockMember): AppMa
   const review = activity.publishReview;
   return {
     activity: toProjection(activity),
+    staleDraft: isStaleDraft(activity, now),
     initiator: memberSummary(db, activity.initiatorMemberId),
     owner: owner ? memberSummary(db, owner.memberId) : undefined,
     myResponsibility: mine
@@ -1237,7 +1240,7 @@ export const managedRoutes: RouteDef[] = [
     }
     assertCoreConsistent(core);
     const initiator = resolveInitiator(ctx.db, member, core.organizationId);
-    return toDetail(ctx.db, newActivity(ctx, core, initiator, 'legacy'), member);
+    return toDetail(ctx.db, newActivity(ctx, core, initiator, 'legacy'), member, ctx.now);
   }),
 
   route('POST', `${BASE}/from-template`, (ctx) => {
@@ -1496,7 +1499,7 @@ export const managedRoutes: RouteDef[] = [
   route('GET', `${BASE}/:activityId`, (ctx) => {
     const member = requireMember(ctx);
     const activity = loadManaged(ctx, ctx.params.activityId);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('PATCH', `${BASE}/:activityId`, (ctx) => {
@@ -1548,7 +1551,7 @@ export const managedRoutes: RouteDef[] = [
     if (next.archiveWaitingDays !== undefined) activity.archiveWaitingDays = next.archiveWaitingDays;
     activity.workflowRevision += 1;
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('DELETE', `${BASE}/:activityId`, (ctx) => {
@@ -1722,7 +1725,7 @@ export const managedRoutes: RouteDef[] = [
       operationKey: `compat-publish:${ctx.id('op')}`,
       confirmation: true,
     });
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('POST', `${BASE}/:activityId/change-reviews`, (ctx) => {
@@ -1907,7 +1910,7 @@ export const managedRoutes: RouteDef[] = [
     }
     activity.coverImageUrl = null;
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('PUT', `${BASE}/:activityId/gallery`, (ctx) => {
@@ -1918,7 +1921,7 @@ export const managedRoutes: RouteDef[] = [
     if (attachmentIds.length > 0) throw fail.notFound('附件不存在或不属于本活动', 20001);
     activity.galleryImageUrls = [];
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   // ── 责任关系 ──

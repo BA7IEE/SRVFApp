@@ -25,6 +25,19 @@ describe('发布前时长政策提示', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认提交审核' }));
     expect(confirm).toHaveBeenCalledOnce();
   });
+  it('未知结果时只显示核对审核状态入口', () => {
+    const check = vi.fn();
+    render(
+      <MemoryRouter>
+        <TimePolicyPublishDialog open busy={false} checking error={false} revision={undefined}
+          setupPath="/setup" awaitingReceipt onClose={vi.fn()} onConfirm={check} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button', { name: '确认提交审核' })).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('暂时无法确认提交结果');
+    fireEvent.click(screen.getByRole('button', { name: '核对审核状态' }));
+    expect(check).toHaveBeenCalledOnce();
+  });
   it('创建确认摘要对空选择显示暂不选择，有选择时显示政策名', () => {
     const view = render(<KeyValue items={[{ label: '时长政策', value: <TimePolicySummary /> }]} />);
     expect(screen.getByText('暂不选择')).toBeInTheDocument();

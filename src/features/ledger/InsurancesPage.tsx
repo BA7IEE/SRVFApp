@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { Plus, ShieldCheck } from 'lucide-react';
 import type { AppMyInsuranceDto } from '@/api/generated/app/types';
 import { errorMessage, isApiError } from '@/api/errors';
-import { bj, fmtDate } from '@/lib/format';
+import { beijingDay, bj } from '@/lib/format';
 import { INSURANCE_STATUS, labelOf, type Tone } from '@/lib/labels';
 import { asText, textOf } from '@/lib/nullable';
 import {
@@ -30,10 +30,12 @@ interface DisplayState {
   hint: string;
 }
 
-/** 列表状态：审核中 / 有效 / 即将到期（30 天内）/ 已过期 / 未通过。 */
+/** 只有日期的保单字段已经是北京日，不能按设备时区再解释一次。 */
+function insuranceDay(value: string): string {
+  return value.length === 10 ? value : beijingDay(value);
+}
+
 function displayState(item: AppMyInsuranceDto): DisplayState {
-  const end = asText(item.coverageEnd);
-  const days = end ? bj(end).startOf('day').diff(bj().startOf('day'), 'day') : 0;
   if (item.reviewStatusCode === 'pending')
     return { tone: 'warn', label: '审核中', hint: '审核通过后才能用于报名' };
   if (item.reviewStatusCode === 'rejected')
@@ -41,6 +43,14 @@ function displayState(item: AppMyInsuranceDto): DisplayState {
   if (item.reviewStatusCode !== 'approved' && item.reviewStatusCode !== 'verified') {
     return { tone: 'neutral', label: labelOf(INSURANCE_STATUS, item.reviewStatusCode), hint: '' };
   }
+  const today = bj().startOf('day');
+  const start = asText(item.coverageStart);
+  const startDay = start ? insuranceDay(start) : null;
+  if (startDay && startDay > today.format('YYYY-MM-DD')) {
+    return { tone: 'neutral', label: '未生效', hint: `${startDay} 起保` };
+  }
+  const end = asText(item.coverageEnd);
+  const days = end ? bj(new Date(insuranceDay(end))).startOf('day').diff(today, 'day') : 0;
   if (days < 0) return { tone: 'neutral', label: '已过期', hint: `已过期 ${-days} 天，不再用于报名` };
   if (days <= 30) return { tone: 'warn', label: '即将到期', hint: `${days} 天后到期` };
   return { tone: 'ok', label: '有效', hint: `${days} 天后到期` };
@@ -191,8 +201,8 @@ function InsuranceCard({
       <KeyValue
         className="mt-2"
         items={[
-          { label: '起保日期', value: start ? fmtDate(start) : '未填写' },
-          { label: '到期日期', value: fmtDate(asText(item.coverageEnd)) },
+          { label: '起保日期', value: start ? insuranceDay(start) : '未填写' },
+          { label: '到期日期', value: item.coverageEnd ? insuranceDay(item.coverageEnd) : '—' },
         ]}
       />
       {state.hint && <p className="mt-2 text-sm text-ink-2">{state.hint}</p>}

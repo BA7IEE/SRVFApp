@@ -156,12 +156,25 @@ export function useTimePolicySelection(activityId: string | undefined) {
   return useQuery({
     queryKey: setupKeys.timePolicy(activityId ?? ''),
     queryFn: async ({ signal }) =>
-      withSignal(signal, () =>
-        api.app.AppManagedActivityTimePolicySelectionControllerGet(activityId ?? '', {
+      withSignal(signal, async (): Promise<AppActivityTimePolicySelectionResponseDto> => {
+        const first = (await api.app.AppManagedActivityTimePolicySelectionControllerGet(activityId ?? '', {
           page: 1,
           pageSize: PAGE_SIZE,
-        }),
-      ).then((response) => response.data as AppActivityTimePolicySelectionResponseDto),
+        })).data;
+        if (first.items.length >= first.total) return first;
+        // The template item can follow all position items. Read the rest from the same revision.
+        const items = [...first.items];
+        const lastPage = Math.ceil(first.total / PAGE_SIZE);
+        for (let page = 2; page <= lastPage; page += 1) {
+          const { data } = await api.app.AppManagedActivityTimePolicySelectionControllerGet(activityId ?? '', {
+            page,
+            pageSize: PAGE_SIZE,
+            revision: first.revision,
+          });
+          items.push(...data.items);
+        }
+        return { ...first, items };
+      }),
     enabled: !!activityId,
   });
 }

@@ -3009,7 +3009,7 @@ interface PolicyOptionView {
 }
 
 interface PolicyItemView {
-  layerCode: 'activity' | 'session' | 'position';
+  layerCode: PolicyScopeTarget['layerCode'] | 'template';
   sessionId: string | null;
   positionId: string | null;
   mode: 'inherit' | 'explicit';
@@ -3061,15 +3061,41 @@ function sameScope(item: PolicyItemView, target: PolicyScopeTarget): boolean {
   );
 }
 
-function resolutionChain(targets: PolicyScopeTarget[], target: PolicyScopeTarget): PolicyScopeTarget[] {
-  const activity = targets.find((candidate) => candidate.layerCode === 'activity');
-  const session =
-    target.layerCode === 'position'
-      ? targets.find(
-          (candidate) => candidate.layerCode === 'session' && candidate.sessionId === target.sessionId,
-        )
-      : undefined;
-  return [target, ...(session ? [session] : []), ...(activity ? [activity] : [])];
+function resolveTimePolicy(items: PolicyItemView[], targets: PolicyScopeTarget[], target: PolicyScopeTarget) {
+  const activity = target.layerCode !== 'activity'
+    ? targets.find((candidate) => candidate.layerCode === 'activity')
+    : undefined;
+  const session = target.layerCode === 'position'
+    ? targets.find((candidate) => candidate.layerCode === 'session' && candidate.sessionId === target.sessionId)
+    : undefined;
+  for (const scope of [target, session, activity]) {
+    if (!scope) continue;
+    const pointer = items.find((item) => sameScope(item, scope))?.pointer;
+    if (pointer) return { versionId: pointer.versionId, sourceLabel: scope.label };
+  }
+  const template = items.find((item) => item.layerCode === 'template')?.pointer;
+  return template ? { versionId: template.versionId, sourceLabel: '模板默认' } : null;
+}
+
+function readResolvedContributionPolicy(
+  selection: AppActivityContributionPolicySelectionResponseDto | undefined,
+  target: PolicyScopeTarget,
+) {
+  for (const row of selection?.resolved ?? []) {
+    const entry = asRecord(row);
+    const scope = asRecord(entry?.scope);
+    if (scope?.layerCode !== target.layerCode || scope.sessionId !== target.sessionId || scope.positionId !== target.positionId)
+      continue;
+    if (entry?.pointer === null) return null;
+    const versionId = asText(asRecord(entry?.pointer)?.versionId);
+    const source = entry?.sourceLayerCode;
+    if (!versionId) return undefined;
+    if (source === 'template') return { versionId, sourceLabel: '模板默认' };
+    if (source === 'activity') return { versionId, sourceLabel: '活动' };
+    if (source === 'position') return { versionId, sourceLabel: target.label };
+    return undefined;
+  }
+  return undefined;
 }
 
 function PolicyScopeSheet({
@@ -3358,15 +3384,9 @@ function PolicyCard({
         <div className="divide-y divide-hairline border-t border-hairline">
           {targets.map((target) => {
             const item = items.find((candidate) => sameScope(candidate, target)) ?? null;
-            const resolved = resolutionChain(targets, target)
-              .map((step) => ({
-                step,
-                item: items.find(
-                  (candidate) =>
-                    sameScope(candidate, step) && candidate.mode === 'explicit' && candidate.pointer !== null,
-                ),
-              }))
-              .find((entry) => entry.item !== undefined);
+            const resolved = kind === 'time'
+              ? resolveTimePolicy(items, targets, target)
+              : readResolvedContributionPolicy(contributionSelection, target);
             return (
               <div
                 key={`${target.layerCode}:${target.sessionId ?? ''}:${target.positionId ?? ''}`}
@@ -3385,9 +3405,11 @@ function PolicyCard({
                         : '还没有选择'}
                   </p>
                   <p className="mt-0.5 text-sm text-ink-2">
-                    {resolved?.item?.pointer
-                      ? `生效：${optionName(resolved.item.pointer.versionId)}（来源：${resolved.step.label}）`
-                      : '未生效：上级没有指定政策'}
+                    {resolved
+                      ? `生效：${optionName(resolved.versionId)}（来源：${resolved.sourceLabel}）`
+                      : resolved === null
+                        ? '未生效：没有指定适用的政策'
+                        : '暂时无法核对这个范围的生效政策'}
                   </p>
                 </div>
                 {canEdit && (
@@ -3497,7 +3519,15 @@ function ResolutionRows({
   return <KeyValue items={items} className={className} />;
 }
 
-function TemplateSection({ query }: { query: ReturnType<typeof useTemplateResolution> }) {
+function TemplateSection({
+  query,
+  sessionList,
+  positionsBySession,
+}: {
+  query: ReturnType<typeof useTemplateResolution>;
+  sessionList: Session[];
+  positionsBySession: Map<string, SessionPosition[]>;
+}) {
   if (query.isPending) {
     return (
       <Section title="模板解析" hint="最终生效的默认值与来源，只读">
@@ -3538,13 +3568,16 @@ function TemplateSection({ query }: { query: ReturnType<typeof useTemplateResolu
           </Card>
         ) : (
           sessions.map((session, index) => {
+            const sessionId = asText(session.sessionId);
+            const liveSession = sessionList.find((row) => row.sessionId === sessionId);
             const positions = Array.isArray(session.positions) ? session.positions : [];
+            const livePositions = sessionId ? positionsBySession.get(sessionId) ?? [] : [];
             return (
-              <Card key={asText(session.sessionId) ?? index} flush>
+              <Card key={sessionId ?? index} flush>
                 <div className="p-4">
                   <CardHeader
-                    title={`场次 · ${asText(session.name) ?? '未命名场次'}`}
-                    subtitle={fmtRange(asText(session.startAt), asText(session.endAt))}
+                    title={`场次 · ${liveSession?.name ?? asText(session.name) ?? asText(session.code) ?? '未命名场次'}`}
+                    subtitle={fmtRange(liveSession?.startAt ?? asText(session.startAt), liveSession?.endAt ?? asText(session.endAt))}
                   />
                   <ResolutionRows
                     className="mt-2"
@@ -3559,10 +3592,12 @@ function TemplateSection({ query }: { query: ReturnType<typeof useTemplateResolu
                       {positions.map((raw, positionIndex) => {
                         const position = asRecord(raw);
                         if (!position) return null;
+                        const positionId = asText(position.positionId);
+                        const livePosition = livePositions.find((row) => row.positionId === positionId);
                         return (
-                          <div key={asText(position.positionId) ?? positionIndex} className="py-2.5">
+                          <div key={positionId ?? positionIndex} className="py-2.5">
                             <p className="text-base font-medium text-ink">
-                              {asText(position.name) ?? '未命名岗位'}
+                              {livePosition?.name ?? asText(position.name) ?? asText(position.code) ?? '未命名岗位'}
                             </p>
                             <ResolutionRows
                               record={asRecord(position.resolution) ?? {}}
@@ -3605,14 +3640,17 @@ function PolicyTab({
   const targets: PolicyScopeTarget[] = [
     { layerCode: 'activity', sessionId: null, positionId: null, label: '活动' },
   ];
+  const positionsBySession = new Map<string, SessionPosition[]>();
   sessionList.forEach((session, index) => {
+    const positions = positionResults[index]?.data ?? [];
+    positionsBySession.set(session.sessionId, positions);
     targets.push({
       layerCode: 'session',
       sessionId: session.sessionId,
       positionId: null,
       label: `场次 · ${session.name}`,
     });
-    for (const position of positionResults[index]?.data ?? []) {
+    for (const position of positions) {
       targets.push({
         layerCode: 'position',
         sessionId: session.sessionId,
@@ -3663,7 +3701,7 @@ function PolicyTab({
           canEdit={canEdit}
         />
       </div>
-      <TemplateSection query={template} />
+      <TemplateSection query={template} sessionList={sessionList} positionsBySession={positionsBySession} />
     </div>
   );
 }

@@ -85,7 +85,7 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
   });
   expect(body.registrationDeadline).toBe(body.startAt);
   expect(body.capacity).toBeUndefined();
-  expect(body).not.toHaveProperty('operationKey');
+  expect(body.operationKey).toEqual(expect.any(String));
   expect(await screen.findByText('进入活动草稿')).toBeTruthy();
 });
 

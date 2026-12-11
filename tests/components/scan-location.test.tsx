@@ -227,7 +227,11 @@ describe('权威窗口与扫码', () => {
     fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
     expect(await screen.findByText('签到已记录')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码签到' })).toBeDisabled();
+    const session = screen.getByRole('button', { name: /^无需定位场/ });
+    expect(session).toHaveTextContent('已签到');
+    expect(session).not.toHaveTextContent(/未签到|当前未在场/);
+    expect(screen.getByRole('button', { name: '正在核对考勤状态' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '扫码签退' })).not.toBeInTheDocument();
     Object.assign(testState.probe.data, { attendanceStatus: 'present', isPresent: true, nextAllowedAction: 'check_out' });
     testState.setAvailability({ ...availability('open'), action: 'check_out' });
     testState.probe.data = { ...testState.probe.data };
@@ -287,6 +291,9 @@ describe('场次签到定位', () => {
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
     await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
     expect(await screen.findByText('签退已记录')).toBeInTheDocument();
+    expect(screen.getByText('已签退', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('已签到', { exact: true })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '正在核对考勤状态' })).toBeDisabled();
     Object.assign(testState.probe.data, { isPresent: false, attendanceStatus: 'checked_out', nextAllowedAction: 'check_in' });
     testState.probe.data = { ...testState.probe.data };
     view.rerender(page());
@@ -810,9 +817,34 @@ describe('场次签到定位', () => {
     expect(testState.mutate).toHaveBeenCalledOnce();
   });
 
-  it('签到专用 22101 出现在签退接口时不得解除防重', async () => {
+  it('报名资格变化的 400/22076 只清本场暂存，明确提示报名结果', async () => {
+    const pendingKey = 'srvf-punch-pending:test:optional';
+    const otherKey = 'srvf-punch-pending:test:required';
+    sessionStorage.setItem(otherKey, 'another-session');
+    testState.mutate.mockImplementationOnce(async () => {
+      expect(sessionStorage.getItem(pendingKey)).toBeTruthy();
+      throw new ApiError({
+        code: 22076,
+        status: 400,
+        message: '关联报名必须属于该活动与该队员且已审核通过',
+        method: 'POST',
+        path: '/api/app/v1/activities/test/sessions/optional/punches/check-in',
+        data: { code: 22076 },
+      });
+    });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    expect(await screen.findByText('请核对本场次的报名结果，或联系活动负责人。')).toBeInTheDocument();
+    expect(screen.queryByText('未能确认打卡结果')).not.toBeInTheDocument();
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    expect(sessionStorage.getItem(otherKey)).toBe('another-session');
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it.each([[22101, 409], [22076, 400]])('签到专用 %s 出现在签退接口时不得解除防重', async (code, status) => {
     Object.assign(testState.probe.data, { attendanceStatus: 'present', isPresent: true, nextAllowedAction: 'check_out' });
-    testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22101, status: 409, message: '冲突', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-out', data: { code: 22101 } }));
+    testState.mutate.mockRejectedValueOnce(new ApiError({ code, status, message: '冲突', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-out', data: { code } }));
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '扫码签退' }));
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));

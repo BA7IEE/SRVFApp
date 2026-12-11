@@ -1,0 +1,127 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { api } from '@/api/client';
+import type { AppManagedAttendanceQrCredentialDto } from '@/api/generated/app/types';
+import { useSettings } from '@/api/settings';
+import { useSession } from '@/auth/session';
+import { fmtDateTime } from '@/lib/format';
+import type * as Hooks from '@/lib/hooks';
+import OnsitePage from '@/features/manage-people/OnsitePage';
+
+vi.mock('@/lib/hooks', async (original) => ({
+  ...await original<typeof Hooks>(),
+  useNow: () => new Date('2026-12-12T01:10:00+08:00'),
+}));
+
+const current = '2026-12-12T01:38:04+08:00';
+const old = '2026-12-12T02:35:00+08:00';
+const start = '2026-12-12T00:35:00+08:00';
+const session = {
+  sessionId: 'session-id',
+  code: 'session',
+  name: '合成场次',
+  startAt: start,
+  endAt: old,
+  checkInOpenAt: start,
+  checkInCloseAt: old,
+  checkOutOpenAt: start,
+  checkOutCloseAt: old,
+  locationRequired: false,
+  lateGraceMinutes: 0,
+  earlyLeaveThresholdMinutes: 0,
+};
+
+function success<T>(data: T) {
+  return { code: 0, message: 'ok', data };
+}
+
+function showQr({
+  state,
+  deadline,
+  validUntil = old,
+}: {
+  state: string;
+  deadline?: string | null;
+  validUntil?: string;
+}) {
+  useSettings.setState({ source: 'real' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'actor' } as never });
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail')
+    .mockResolvedValue(success({ activity: { title: '合成活动', statusCode: state } }) as never);
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListOnsiteSessions')
+    .mockResolvedValue(success({
+      items: [{ ...session, activityStatusCode: state, terminationCheckOutDeadline: deadline }],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    }) as never);
+  const codes = (['check_in', 'check_out'] as const).map((action): AppManagedAttendanceQrCredentialDto => ({
+    credentialId: action,
+    activityId: 'activity',
+    sessionId: session.sessionId,
+    actionCode: action,
+    statusCode: 'active',
+    credentialVersion: 1,
+    validFrom: start,
+    validUntil,
+    issuedAt: start,
+    revokedAt: null,
+  }));
+  vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerList').mockResolvedValue(success(codes));
+  const renderSvg = vi.spyOn(api, 'svg').mockResolvedValue('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/manage/activity/onsite']}>
+        <Routes><Route path="/manage/:activityId/onsite" element={<OnsitePage />} /></Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return renderSvg;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it('提前终止时只重取已有签退码，显示实际终止截止并隐藏 QR 写操作', async () => {
+  const apiSvg = showQr({ state: 'terminated', deadline: current });
+  expect(await screen.findByRole('img', { name: '二维码' })).toBeInTheDocument();
+  expect(apiSvg).toHaveBeenCalledTimes(1);
+  expect(apiSvg).toHaveBeenCalledWith(expect.stringContaining('check_out/render'));
+  expect(screen.getByText(new RegExp(`签退截止 ${fmtDateTime(current)}`))).toBeInTheDocument();
+  expect(screen.getByText('活动已提前终止，签到码停止使用。')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '重新签发' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '作废' })).not.toBeInTheDocument();
+});
+
+it('如原凭证更早到期则使用服务端凭证有效期', async () => {
+  const earlier = '2026-12-12T01:22:00+08:00';
+  showQr({ state: 'terminated', deadline: current, validUntil: earlier });
+  expect(await screen.findByText(new RegExp(`签退截止 ${fmtDateTime(earlier)}`))).toBeInTheDocument();
+  expect(screen.queryByText(new RegExp(`签退截止 ${fmtDateTime(current)}`))).not.toBeInTheDocument();
+});
+
+it('场次缺实际终止截止时不冒用计划，不阻断服务端仍允许重取的旧签退码', async () => {
+  showQr({ state: 'terminated', deadline: null });
+  expect(await screen.findByRole('img', { name: '二维码' })).toBeInTheDocument();
+  expect(screen.queryByText(/签退截止|第 1 版 · 有效/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '重新签发' })).not.toBeInTheDocument();
+});
+
+it('实际截止已过时不再取码，显示已知截止', async () => {
+  const elapsed = '2026-12-12T01:05:00+08:00';
+  const apiSvg = showQr({ state: 'terminated', deadline: elapsed });
+  expect(await screen.findByText('当前没有可用的签退码。')).toBeInTheDocument();
+  expect(screen.getByText(new RegExp(`签退截止 ${fmtDateTime(elapsed)}`))).toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
+  expect(apiSvg).not.toHaveBeenCalled();
+});
+
+it('发布活动保持可签发和作废二维码的现有操作', async () => {
+  showQr({ state: 'published' });
+  expect(await screen.findAllByRole('button', { name: '重新签发' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: '作废' })).toHaveLength(2);
+});

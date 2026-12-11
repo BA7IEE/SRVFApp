@@ -1,6 +1,7 @@
 import { useCallback, useRef } from 'react';
-import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { isApiError } from '@/api/errors';
 import type {
   AppActivityTimeCorrectionCommitResultDto,
   AppActivityTimeCorrectionDetailDto,
@@ -43,18 +44,19 @@ import type { PageResult } from '@/api/generated/shared/types';
 import { withSignal } from '@/api/transport';
 import { useOperationKey } from '@/lib/operation-key';
 import { useAppMutation, useInfiniteList } from '@/lib/query';
+import { toast } from '@/ui/Toast';
 
 /**
  * 结算域（活动结算 / 分类时长结算 / 时长更正）的查询键、读 hook 与写命令。
  * 键统一以 ['settlement', activityId, ...] 开头；活动详情复用管理端总览域的键，缓存互通。
- * 写命令一律走 `useAppMutation`（失败自动提示），成功后刷新本域；影响账本与活动闭环的命令再刷新对应域。
+ * 写命令成功后刷新本域；影响账本与活动闭环的命令再刷新对应域。
  */
 
 export const settlementKeys = {
   all: ['settlement'] as const,
   workbench: (activityId: string) => ['settlement', activityId, 'workbench'] as const,
-  items: (activityId: string, filters: SettlementItemFilters) =>
-    ['settlement', activityId, 'items', filters] as const,
+  items: (activityId: string, filters: SettlementItemFilters, draftId?: string) =>
+    ['settlement', activityId, 'items', filters, draftId] as const,
   version: (activityId: string, versionId: string) =>
     ['settlement', activityId, 'version', versionId] as const,
   timeWorkbench: (activityId: string) => ['settlement', activityId, 'time', 'workbench'] as const,
@@ -137,6 +139,13 @@ export function useSettlementWorkbench(activityId: string | undefined) {
         api.app.AppManagedActivitiesControllerSettlementWorkbench(activityId ?? ''),
       ).then((response) => response.data as AppSettlementWorkbenchResponseDto),
     enabled: !!activityId,
+    refetchInterval: ({ state: { data } }) => {
+      const job = data?.draftGenerationJob;
+      if (job?.statusCode === 'pending' || job?.statusCode === 'processing') return 1500;
+      if (job?.statusCode === 'succeeded' && job.settlementVersionId &&
+        data?.draft?.id !== job.settlementVersionId) return 1500;
+      return false;
+    },
   });
 }
 
@@ -145,9 +154,10 @@ export function useSettlementItems(
   activityId: string | undefined,
   filters: SettlementItemFilters = {},
   enabled = true,
+  draftId?: string,
 ) {
   return useInfiniteList<AppSettlementItemDto>(
-    settlementKeys.items(activityId ?? '', filters),
+    settlementKeys.items(activityId ?? '', filters, draftId),
     (page: number) =>
       api.app
         .AppManagedActivitiesControllerSettlementItems(activityId ?? '', {
@@ -458,22 +468,32 @@ export function useSealEvidence(activityId: string | undefined) {
   });
 }
 
-/** 生成结算草稿。 */
+interface GenerateVars {
+  evidenceSealId?: string;
+  previousJobId?: string;
+}
+
+/** 生成结算草稿，异步响应仅确认任务已提交。 */
 export function useGenerateSettlement(activityId: string | undefined) {
   const { next, reset } = useIntentKeys();
   const invalidate = useInvalidateSettlement();
-  const intent = 'generate';
-  return useAppMutation<AppSettlementGenerateResponseDto, void>({
-    mutationFn: () =>
+  const intentOf = (vars: GenerateVars) => JSON.stringify(['generate', activityId, vars.evidenceSealId, vars.previousJobId]);
+  const confirmDraft = (vars: GenerateVars) => {
+    reset(intentOf(vars));
+    void invalidate();
+  };
+  const mutation = useMutation<AppSettlementGenerateResponseDto, unknown, GenerateVars>({
+    mutationFn: (vars) =>
       api.app
-        .AppManagedActivitiesControllerGenerateSettlement(activityId ?? '', { operationKey: next(intent) })
+        .AppManagedActivitiesControllerGenerateSettlement(activityId ?? '', { operationKey: next(intentOf(vars)) })
         .then((response) => response.data),
-    successMessage: '结算草稿已生成',
-    onSuccess: () => {
-      reset(intent);
-      invalidate();
+    onSuccess: (result, vars) => {
+      if (result.outcome === 'job') return invalidate();
+      toast.success('结算草稿已生成');
+      confirmDraft(vars);
     },
   });
+  return { ...mutation, confirmDraft };
 }
 
 /** 认定 / 调整某一个人的结算结果。 */
@@ -495,57 +515,40 @@ export function useUpdateDraftItem(activityId: string | undefined) {
 interface SubmitVars {
   expectedDraftVersion: number;
   evidenceSealId: string;
+  returnedVersionId?: string;
 }
 
-/** 提交送审：草稿 → 送审版本，由审核人初审与终审。 */
+/** 初次送审和退回后重提共用请求键和工作台读回。 */
 export function useSubmitSettlement(activityId: string | undefined) {
   const { next, reset } = useIntentKeys();
   const invalidate = useInvalidateSettlement();
   const invalidateFacts = useInvalidateFacts(activityId);
-  const intentOf = (vars: SubmitVars) => `submit:${vars.expectedDraftVersion}:${vars.evidenceSealId}`;
-  return useAppMutation<AppSettlementSubmitResponseDto, SubmitVars>({
-    mutationFn: (vars) =>
-      api.app
-        .AppManagedActivitiesControllerSubmitSettlement(activityId ?? '', {
-          operationKey: next(intentOf(vars)),
-          expectedDraftVersion: vars.expectedDraftVersion,
-          evidenceSealId: vars.evidenceSealId,
-          confirmation: true,
-        })
-        .then((response) => response.data),
-    successMessage: '已提交送审',
+  const intentOf = (vars: SubmitVars) =>
+    `submit:${activityId ?? ''}:${vars.returnedVersionId ?? 'first'}:${vars.expectedDraftVersion}:${vars.evidenceSealId}`;
+  const confirmSubmission = (vars: SubmitVars) => {
+    reset(intentOf(vars));
+    void invalidate();
+    invalidateFacts();
+  };
+  const mutation = useMutation<AppSettlementSubmitResponseDto, unknown, SubmitVars>({
+    mutationFn: async (vars) => {
+      const command = {
+        operationKey: next(intentOf(vars)),
+        expectedDraftVersion: vars.expectedDraftVersion,
+        evidenceSealId: vars.evidenceSealId,
+        confirmation: true,
+      };
+      const response = vars.returnedVersionId
+        ? await api.app.AppManagedActivitiesControllerResubmitSettlement(activityId ?? '', vars.returnedVersionId, command)
+        : await api.app.AppManagedActivitiesControllerSubmitSettlement(activityId ?? '', command);
+      return response.data;
+    },
     onSuccess: (_data, vars) => {
-      reset(intentOf(vars));
-      invalidate();
-      invalidateFacts();
+      toast.success(vars.returnedVersionId ? '已重新提交送审' : '已提交送审');
+      confirmSubmission(vars);
     },
   });
-}
-
-/** 退回后重新提交：把当前草稿作为被退回版本的新一版送审。 */
-export function useResubmitSettlement(activityId: string | undefined) {
-  const { next, reset } = useIntentKeys();
-  const invalidate = useInvalidateSettlement();
-  const invalidateFacts = useInvalidateFacts(activityId);
-  const intentOf = (vars: SubmitVars & { versionId: string }) =>
-    `resubmit:${vars.versionId}:${vars.expectedDraftVersion}:${vars.evidenceSealId}`;
-  return useAppMutation<AppSettlementSubmitResponseDto, SubmitVars & { versionId: string }>({
-    mutationFn: (vars) =>
-      api.app
-        .AppManagedActivitiesControllerResubmitSettlement(activityId ?? '', vars.versionId, {
-          operationKey: next(intentOf(vars)),
-          expectedDraftVersion: vars.expectedDraftVersion,
-          evidenceSealId: vars.evidenceSealId,
-          confirmation: true,
-        })
-        .then((response) => response.data),
-    successMessage: '已重新提交送审',
-    onSuccess: (_data, vars) => {
-      reset(intentOf(vars));
-      invalidate();
-      invalidateFacts();
-    },
-  });
+  return { ...mutation, confirmSubmission };
 }
 
 /** 关账：八类闸门全过才落关账记录。 */
@@ -815,6 +818,10 @@ export function usePrepareCorrection(activityId: string | undefined) {
 
 type CorrectionCommitVars = { requestId: string } & Omit<AppCommitActivityTimeCorrectionDto, 'operationKey'>;
 
+export function isCorrectionCommitBaselineChanged(error: unknown): boolean {
+  return isApiError(error) && error.status === 409 && error.code === 20084;
+}
+
 /** 立即生效：冲销旧分录、补记新分录，旧关账失效。 */
 export function useCommitCorrection(activityId: string | undefined) {
   const { next, reset } = useIntentKeys();
@@ -831,6 +838,11 @@ export function useCommitCorrection(activityId: string | undefined) {
         })
         .then((response) => response.data),
     successMessage: '更正已生效',
+    onError: (error, vars) => {
+      if (!isCorrectionCommitBaselineChanged(error)) return;
+      reset(intentOf(vars));
+      void invalidate();
+    },
     onSuccess: (_data, vars) => {
       reset(intentOf(vars));
       invalidate();

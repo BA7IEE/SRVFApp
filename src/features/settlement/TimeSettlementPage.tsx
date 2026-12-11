@@ -262,7 +262,7 @@ function AllocationSheet({
                   ))}
                 </Select>
               </Field>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-3">
                 <Field label="开始" htmlFor={`slice-start-${index}`}>
                   <Input
                     id={`slice-start-${index}`}

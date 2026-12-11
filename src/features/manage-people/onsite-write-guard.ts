@@ -10,11 +10,12 @@ export const ONSITE_WRITE_CHANGED = 'srvf:onsite-write-changed';
 
 export interface OnsitePendingWrite {
   version: 1;
-  kind: 'proxy' | 'bulk' | 'early' | 'correction';
+  kind: 'proxy' | 'bulk' | 'early' | 'correction' | 'import';
   operationKey: string;
   payloadDigest: string;
   targetDigest?: string;
   correction?: { targetEventId: string; actionCode: 'void' | 'replace' };
+  importPreviewId?: string;
 }
 
 /**
@@ -24,7 +25,7 @@ export interface OnsitePendingWrite {
  */
 export function isDefinitiveOnsiteRejection(
   error: unknown,
-  kind: Exclude<OnsitePendingWrite['kind'], 'correction'>,
+  kind: Exclude<OnsitePendingWrite['kind'], 'correction' | 'import'>,
   activityId: string,
   sessionId: string,
 ): boolean {
@@ -64,11 +65,12 @@ export function readOnsitePendingWrite(scope: string): OnsitePendingWrite | null
   if (raw === null) return null;
   let record: Partial<OnsitePendingWrite>;
   try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
-  if (!record || record.version !== 1 || !['proxy', 'bulk', 'early', 'correction'].includes(record.kind ?? '') ||
+  if (!record || record.version !== 1 || !['proxy', 'bulk', 'early', 'correction', 'import'].includes(record.kind ?? '') ||
       typeof record.operationKey !== 'string' || !record.operationKey || record.operationKey.length > 128 ||
       typeof record.payloadDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.payloadDigest) ||
       (record.kind === 'early' && (typeof record.targetDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.targetDigest))) ||
-      (record.kind === 'correction' && !validCorrection(record.correction))) {
+      (record.kind === 'correction' && !validCorrection(record.correction)) ||
+      (record.kind === 'import' && !validImportPreviewId(record.importPreviewId))) {
     throw new Error('待确认操作信息异常。');
   }
   return record as OnsitePendingWrite;
@@ -79,7 +81,11 @@ function validCorrection(value: OnsitePendingWrite['correction']): boolean {
     (value.actionCode === 'void' || value.actionCode === 'replace');
 }
 
-async function withScopeLock<T>(scope: string, run: () => T): Promise<T> {
+function validImportPreviewId(value: unknown): value is string {
+  return typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
+}
+
+export async function withOnsiteWriteLock<T>(scope: string, run: () => T): Promise<T> {
   if (!navigator.locks) throw new Error('当前浏览器不支持安全的操作同步，请更换浏览器。');
   return navigator.locks.request(`srvf:onsite:write:${scope}`, { mode: 'exclusive' }, run);
 }
@@ -90,7 +96,9 @@ export async function reserveOnsiteWrite(
   operationKey: string,
   payload: unknown,
   correction?: OnsitePendingWrite['correction'],
+  importPreviewId?: string,
 ): Promise<boolean> {
+  if (kind === 'import' && !validImportPreviewId(importPreviewId)) throw new Error('待确认导入预览无效。');
   if (kind === 'correction' && !validCorrection(correction)) throw new Error('待更正事件未确认。');
   if (typeof crypto.randomUUID !== 'function') throw new Error('当前浏览器无法安全生成操作标识。');
   const salt = crypto.randomUUID();
@@ -98,12 +106,13 @@ export async function reserveOnsiteWrite(
   const targetId = kind === 'early' && typeof payload === 'object' && payload !== null && 'participationIdentityId' in payload ? payload.participationIdentityId : undefined;
   if (kind === 'early' && (typeof targetId !== 'string' || !targetId)) throw new Error('待处理队员未确认。');
   const targetDigest = kind === 'early' ? await digest(JSON.stringify(['early-target-v1', operationKey, targetId])) : undefined;
-  return withScopeLock(scope, () => {
+  return withOnsiteWriteLock(scope, () => {
     if (hasOnsitePendingWrite(scope)) return false;
     // Discard the random salt. A stored digest cannot be checked against guesses
     // of low-entropy coordinates or reasons; it is only a non-reversible marker.
     const record: OnsitePendingWrite = { version: 1, kind, operationKey, payloadDigest, ...(targetDigest ? { targetDigest } : {}) };
     if (kind === 'correction') record.correction = correction;
+    if (kind === 'import') record.importPreviewId = importPreviewId;
     const serialized = JSON.stringify(record);
     localStorage.setItem(PREFIX + scope, serialized);
     if (localStorage.getItem(PREFIX + scope) !== serialized) throw new Error('无法保存操作状态，未发起提交。');
@@ -115,9 +124,9 @@ export async function reserveOnsiteWrite(
 export async function releaseOnsiteWrite(
   scope: string,
   operationKey: string,
-  expected?: Pick<OnsitePendingWrite, 'kind' | 'payloadDigest' | 'targetDigest' | 'correction'> & { stillCurrent: () => boolean },
+  expected?: Pick<OnsitePendingWrite, 'kind' | 'payloadDigest' | 'targetDigest' | 'correction' | 'importPreviewId'> & { stillCurrent: () => boolean },
 ): Promise<boolean> {
-  return withScopeLock(scope, () => {
+  return withOnsiteWriteLock(scope, () => {
     const raw = localStorage.getItem(PREFIX + scope);
     if (raw === null) throw new Error('无法核对待确认操作，请检查后重试。');
     let record: Partial<OnsitePendingWrite>;
@@ -125,6 +134,7 @@ export async function releaseOnsiteWrite(
     if (record.version !== 1 || record.operationKey !== operationKey) throw new Error('待确认操作已变化。');
     if (expected && (record.kind !== expected.kind || record.payloadDigest !== expected.payloadDigest || (expected.kind === 'early' && record.targetDigest !== expected.targetDigest))) throw new Error('待确认操作已变化。');
     if (expected?.kind === 'correction' && (record.correction?.targetEventId !== expected.correction?.targetEventId || record.correction?.actionCode !== expected.correction?.actionCode)) throw new Error('待确认事件已变化。');
+    if (expected?.kind === 'import' && record.importPreviewId !== expected.importPreviewId) throw new Error('待确认导入预览已变化。');
     if (expected && !expected.stillCurrent()) return false;
     localStorage.removeItem(PREFIX + scope);
     if (hasOnsitePendingWrite(scope)) throw new Error('无法更新操作状态。');

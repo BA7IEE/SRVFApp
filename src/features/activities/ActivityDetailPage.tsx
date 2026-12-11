@@ -37,7 +37,6 @@ import {
   useAcceptInvitation,
   useActivityDetail,
   useActivityFeedback,
-  useActivityPositions,
   useDeclineInvitation,
   useMyActivity,
   useRegistrationInsurance,
@@ -100,7 +99,6 @@ export default function ActivityDetailPage() {
   const mine = useMyActivity(activityId);
   const activity = detail.data;
   const activityBody = markdownBody(activity?.content);
-  const positions = useActivityPositions(activityId, !!activity);
   const insurance = useRegistrationInsurance(activityId, !!activity?.requiresInsurance);
   const feedback = useActivityFeedback(activityId, mine.data?.statusCode === 'completed');
   const accept = useAcceptInvitation();
@@ -462,8 +460,8 @@ export default function ActivityDetailPage() {
         )}
 
         {activity.sessions.length > 0 && (
-          <Section title="场次与岗位" hint="岗位余量来自当前有效报名。">
-            <SessionList sessions={activity.sessions} positions={positions.data} />
+          <Section title="场次与岗位">
+            <SessionList sessions={activity.sessions} />
           </Section>
         )}
 

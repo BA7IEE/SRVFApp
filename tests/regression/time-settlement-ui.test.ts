@@ -102,8 +102,10 @@ test('the organizer can refresh settlement through both backend review stages an
 test.each([
   { stage: 'drafting', gapCode: 'missing_contribution_rule', recoverable: true },
   { stage: 'drafting', gapCode: 'pending_result', recoverable: false },
+  { stage: 'drafting', gapCode: 'posting_preparation_failed', recoverable: true },
+  { stage: 'posting', gapCode: 'posting_preparation_failed', recoverable: false },
   { stage: 'pending_first_review', gapCode: 'missing_contribution_rule', recoverable: false },
-] as const)('settlement regeneration is gated by draft status and its missing rule ($stage, $gapCode)', async ({ stage, gapCode, recoverable }) => {
+] as const)('settlement regeneration is gated by draft status and recovery reason ($stage, $gapCode)', async ({ stage, gapCode, recoverable }) => {
   const workingDraft = { id: 'draft-1', version: 1, statusCode: 'draft' };
   const setup = { run: { statusCode: stage }, seal: { id: 'seal-1', sealRevision: 1 },
     draft: workingDraft, submitted: null, posted: null, closure: null };
@@ -129,6 +131,9 @@ test.each([
   fireEvent.click(retry);
   let confirmation = within(ui.getByRole('dialog', { name: '重新生成结算草稿' }));
   expect(confirmation.getByText(/替换当前未送审草稿及其人工调整/)).toBeInTheDocument();
+  if (gapCode === 'posting_preparation_failed') {
+    expect(confirmation.getByText(/上次入账准备未完成/)).toBeInTheDocument();
+  }
   fireEvent.click(confirmation.getByRole('button', { name: '取消' }));
   expect(generate).not.toHaveBeenCalled();
   fireEvent.click(retry);
@@ -138,4 +143,54 @@ test.each([
   expect(generate).toHaveBeenCalledWith('synthetic', { operationKey: expect.any(String) });
   await waitFor(() => expect(ui.getByRole('button', { name: '提交送审' })).toBeEnabled());
   expect(ui.queryByRole('button', { name: '重新生成结算草稿' })).not.toBeInTheDocument();
+});
+
+test('现场证据更新时先重封再用新凭证生成草稿，两个阶段都阻止旧草稿送审', async () => {
+  let stage: 'stale-seal' | 'stale-draft' | 'ready' = 'stale-seal';
+  const workbench = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
+    .mockImplementation(async () => envelope({
+      run: { statusCode: 'drafting' },
+      seal: { id: stage === 'stale-seal' ? 'seal-1' : 'seal-2', sealRevision: stage === 'stale-seal' ? 1 : 2 },
+      draft: {
+        id: stage === 'ready' ? 'draft-2' : 'draft-1',
+        version: stage === 'ready' ? 2 : 1,
+        statusCode: 'draft',
+        evidenceSealId: stage === 'ready' ? 'seal-2' : 'seal-1',
+      },
+      gaps: [
+        ...(stage === 'stale-seal' ? [{ gapCode: 'evidence_seal_stale', count: 1 }] : []),
+        ...(stage !== 'ready' ? [{ gapCode: 'draft_version_stale', count: 1 }] : []),
+      ],
+    }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({
+    draft: null, latestRevision: null, blockers: [],
+  }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([])));
+  const reseal = vi.spyOn(api.app, 'AppManagedActivitiesControllerEvidenceSeal').mockImplementation(async () => {
+    stage = 'stale-draft';
+    return envelope({ sealId: 'seal-2', sealRevision: 2 });
+  });
+  const generate = vi.spyOn(api.app, 'AppManagedActivitiesControllerGenerateSettlement').mockImplementation(async () => {
+    stage = 'ready';
+    return envelope({ outcome: 'draft', settlementVersionId: 'draft-2', settlementVersion: 2 });
+  });
+  const ui = mount(React.createElement(SettlementPage));
+  const readForReseal = await ui.findByRole('button', { name: '重新封场' });
+  const submit = ui.getByRole('button', { name: '提交送审' });
+  expect(submit).toBeDisabled();
+  expect(ui.queryByRole('button', { name: '重新生成结算草稿' })).not.toBeInTheDocument();
+  fireEvent.click(readForReseal);
+  const retryDraft = await ui.findByRole('button', { name: '重新生成结算草稿' });
+  expect(reseal).toHaveBeenCalledOnce();
+  expect(submit).toBeDisabled();
+  expect(ui.queryByRole('button', { name: '重新封场' })).not.toBeInTheDocument();
+  expect(generate).not.toHaveBeenCalled();
+
+  fireEvent.click(retryDraft);
+  const dialog = within(ui.getByRole('dialog', { name: '重新生成结算草稿' }));
+  expect(dialog.getByText(/使用最新封场凭证/)).toBeInTheDocument();
+  fireEvent.click(dialog.getByRole('button', { name: '确认重新生成' }));
+  await waitFor(() => expect(submit).toBeEnabled());
+  expect(generate).toHaveBeenCalledOnce();
+  expect(workbench.mock.calls.length).toBeGreaterThanOrEqual(3);
 });

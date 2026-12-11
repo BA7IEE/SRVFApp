@@ -7,7 +7,7 @@ export function TimePolicySummary({ policyName }: { policyName?: string }) {
 }
 
 export function TimePolicyPublishDialog({
-  open, busy, checking, error, revision, issueCodes, setupPath, onClose, onConfirm,
+  open, busy, checking, error, revision, issueCodes, setupPath, awaitingReceipt = false, onClose, onConfirm,
 }: {
   open: boolean;
   busy: boolean;
@@ -16,6 +16,7 @@ export function TimePolicyPublishDialog({
   revision: number | undefined;
   issueCodes?: string[];
   setupPath: string;
+  awaitingReceipt?: boolean;
   onClose: () => void;
   onConfirm: () => void;
 }) {
@@ -25,15 +26,21 @@ export function TimePolicyPublishDialog({
       onClose={onClose}
       title="提交发布审核"
       description={
-        <span className="space-y-2">
-          <span className="block">提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。</span>
-          <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath={setupPath} onClose={onClose} />
-        </span>
+        awaitingReceipt ? (
+          <span role="status">暂时无法确认提交结果。请先核对审核状态。</span>
+        ) : (
+          <span className="space-y-2">
+            <span className="block">提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。</span>
+            <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath={setupPath} onClose={onClose} />
+          </span>
+        )
       }
       footer={
         <>
           <Button variant="secondary" block onClick={onClose} disabled={busy}>取消</Button>
-          <Button block onClick={onConfirm} loading={busy} disabled={checking}>确认提交审核</Button>
+          <Button block onClick={onConfirm} loading={busy} disabled={checking && !awaitingReceipt}>
+            {awaitingReceipt ? '核对审核状态' : '确认提交审核'}
+          </Button>
         </>
       }
     />

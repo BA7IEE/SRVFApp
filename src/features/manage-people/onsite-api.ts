@@ -13,6 +13,7 @@ import type {
   AppManagedImportExecuteDto,
   AppManagedOfflinePackageDto,
   AppManagedOfflinePackageIssueReceiptDto,
+  AppManagedOfflinePackageListItemDto,
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
   AppManagedOnsiteLocationDto,
@@ -44,6 +45,8 @@ export const onsiteKeys = {
     [...onsiteKeys.rosters(activityId), sessionId] as const,
   checkIns: (activityId: string) => ['manage', 'onsite', activityId, 'check-ins'] as const,
   job: (activityId: string, jobId: string) => ['manage', 'onsite', activityId, 'job', jobId] as const,
+  offlinePackages: (activityId: string, sessionId: string) =>
+    ['manage', 'onsite', activityId, 'offline-packages', sessionId] as const,
   reviewItems: (activityId: string, sessionId: string, statusCode: string) =>
     ['manage', 'onsite', activityId, 'review-items', sessionId, statusCode] as const,
   preview: (activityId: string, previewId: string) =>
@@ -231,6 +234,18 @@ export function useJobFailures(jobId: string | null) {
     enabled: !!jobId,
     retry: false,
   });
+}
+
+/** 本人签发包的可恢复状态。令牌仍只在签发回执的当前表单里。 */
+export function useOwnOfflinePackages(activityId: string, sessionId: string, enabled: boolean) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  return useInfiniteList<AppManagedOfflinePackageListItemDto>(
+    [...onsiteKeys.offlinePackages(activityId, sessionId), accountId],
+    async (page) => (await api.app.AppManagedActivityOnsiteOperationsControllerListOwnOfflinePackages(
+      activityId, sessionId, { page, pageSize: LIST_PAGE_SIZE },
+    )).data,
+    enabled && !!accountId,
+  );
 }
 
 export function useOfflineReviewItems(
@@ -571,7 +586,6 @@ export function useCreateImportPreview(activityId: string, sessionId: string) {
       );
       return response.data;
     },
-    { successMessage: '预览已生成' },
   );
 }
 
@@ -599,17 +613,14 @@ export function useExecuteImportPreview(activityId: string) {
           previewHash,
         })
         .then((r) => r.data),
-    { successMessage: '导入已执行' },
+    { successMessage: '导入已提交' },
   );
 }
 
 // ───────────────────────── 演示数据（仅内置 Mock） ─────────────────────────
 //
 // 打卡记录只回服务段，真实更正另走场次事件投影，不从服务段推导事件 ID。
-// 后端契约里没有「离线包列表」「导入预览列表」的读接口：
-// - 报名列表没有场次与参与身份 ID，名单改走场次考勤接口；演示模式仍由本地数据提供；
-// - 离线包与导入预览只有按 ID 的单条读，签发 / 上传得到的 ID 离开页面就找不到。
-// 内置演示数据源下，由这里直接读演示库补齐这些选项；真实后端下这些动作不提供。
+// 演示模式由内置数据提供名单、离线包和导入预览；真实模式使用已授权的场次读面。
 
 export interface DemoParticipant {
   participationIdentityId: string;

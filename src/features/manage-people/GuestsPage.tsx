@@ -12,6 +12,7 @@ import { fmtDateTimeShort, fromDateTimeLocal, shortId, toDateTimeLocal } from '@
 import { useNow } from '@/lib/hooks';
 import { asText, toNullable } from '@/lib/nullable';
 import { useMe } from '@/auth/session';
+import { authBridge } from '@/api/auth-bridge';
 import type { Tone } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
@@ -33,6 +34,7 @@ import {
 } from '@/ui';
 import {
   useCreateInvitation,
+  type InvitationAttempt,
   useCreateVisitor,
   useInvitations,
   useManagedSessionPositions,
@@ -220,6 +222,9 @@ interface InvitationSheetProps {
   sessions: AppManagedActivitySessionDto[];
   sessionsError: boolean;
   members: AppRegistrationMemberOptionDto[];
+  knownInvitationIds: readonly string[];
+  unconfirmed: InvitationAttempt | null;
+  onUnconfirmedChange: (attempt: InvitationAttempt | null) => void;
 }
 
 /** 发出定向邀请：成员、场次、岗位、有效期。 */
@@ -230,6 +235,9 @@ function InvitationSheet({
   sessions,
   sessionsError,
   members,
+  knownInvitationIds,
+  unconfirmed,
+  onUnconfirmedChange,
 }: InvitationSheetProps) {
   const create = useCreateInvitation(activityId);
   const [query, setQuery] = useState('');
@@ -249,16 +257,31 @@ function InvitationSheet({
   const expiryIso = fromDateTimeLocal(expiresAt);
   const expiryInvalid = !expiryIso || Date.parse(expiryIso) <= now.getTime();
 
-  const submit = () => {
-    create.mutate(
-      {
+  const submit = async () => {
+    if (create.isPending) return;
+    const attempt = unconfirmed ?? {
+      activityId,
+      knownInvitationIds,
+      identityVersion: authBridge.getIdentityVersion(),
+      body: {
         memberId,
         sessionId: toNullable(sessionId || null),
         positionId: toNullable(sessionId && positionId ? positionId : null),
         expiresAt: expiryIso,
       },
-      { onSuccess: onClose },
-    );
+    };
+    try {
+      const result = await create.mutateAsync({ attempt, checkOnly: unconfirmed !== null });
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) return;
+      if (result === 'unknown') {
+        onUnconfirmedChange(attempt);
+        return;
+      }
+      onUnconfirmedChange(null);
+      onClose();
+    } catch {
+      // useAppMutation reports a definite rejection, or ignores a changed identity.
+    }
   };
 
   return (
@@ -266,7 +289,7 @@ function InvitationSheet({
       open={open}
       onClose={onClose}
       title="发出邀请"
-      description="受邀队员在有效期内确认后，按活动报名规则提交报名。"
+      description={unconfirmed ? '暂时无法确认邀请结果。请先核对邀请列表。' : '受邀队员在有效期内确认后，按活动报名规则提交报名。'}
       footer={
         <div className="flex gap-2">
           <Button variant="secondary" block onClick={onClose} disabled={create.isPending}>
@@ -275,16 +298,16 @@ function InvitationSheet({
           <Button
             variant="primary"
             block
-            onClick={submit}
+            onClick={() => void submit()}
             loading={create.isPending}
-            disabled={!memberId || expiryInvalid}
+            disabled={!unconfirmed && (!memberId || expiryInvalid)}
           >
-            发出邀请
+            {unconfirmed ? '核对邀请列表' : '发出邀请'}
           </Button>
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-4" hidden={!!unconfirmed}>
         <Field
           label="受邀队员"
           htmlFor="invitation-member"
@@ -424,6 +447,7 @@ export default function GuestsPage() {
   const [tab, setTab] = useState<'visitors' | 'invitations'>('visitors');
   const [visitorSheet, setVisitorSheet] = useState(false);
   const [invitationSheet, setInvitationSheet] = useState(false);
+  const [unconfirmedInvitation, setUnconfirmedInvitation] = useState<InvitationAttempt | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
 
@@ -608,6 +632,10 @@ export default function GuestsPage() {
           sessions={sessionList}
           sessionsError={sessions.isError}
           members={memberList}
+          knownInvitationIds={invitationItems.map((invitation) => invitation.invitationId)}
+          unconfirmed={unconfirmedInvitation?.activityId === activityId &&
+            unconfirmedInvitation.identityVersion === authBridge.getIdentityVersion() ? unconfirmedInvitation : null}
+          onUnconfirmedChange={setUnconfirmedInvitation}
         />
       )}
 

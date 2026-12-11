@@ -1,12 +1,15 @@
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { api } from '@/api/client';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
+import { isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityEndingNoticeDto,
   AppManagedActivityDetailDto,
-  UpdateAppManagedActivityDto,
+  PatchAppManagedActivityDto,
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
 import { fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
@@ -60,6 +63,7 @@ import { MapLocationPicker } from './MapLocationPicker';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
 import { ActivityImageInput, uploadActivityImage } from './activity-media';
 import {
+  manageKeys,
   useActivityTypeOptions,
   useCollaboratorOptions,
   useCommandKey,
@@ -129,8 +133,13 @@ type DialogState =
   | { kind: 'clear-gallery' }
   | { kind: 'remove-collaborator'; assignmentId: string; name: string };
 
+const DRAFT_EDIT_CONFLICT_CODES = [20032, 20255];
+
+function isDraftEditConflict(error: unknown): boolean {
+  return isApiError(error) && DRAFT_EDIT_CONFLICT_CODES.includes(error.code);
+}
+
 type Action =
-  | { kind: 'submit-review' }
   | { kind: 'withdraw-review' }
   | { kind: 'direct-publish' }
   | { kind: 'change-review'; proposal: ChangeProposal }
@@ -139,7 +148,7 @@ type Action =
   | { kind: 'archive'; reason: string }
   | { kind: 'unarchive'; reason: string }
   | { kind: 'delete' }
-  | { kind: 'edit'; patch: UpdateAppManagedActivityDto }
+  | { kind: 'edit'; patch: PatchAppManagedActivityDto }
   | { kind: 'clear-cover' }
   | { kind: 'clear-gallery' }
   | {
@@ -452,15 +461,17 @@ function BasicInfoCard({
 function EditForm({
   detail,
   busy,
+  conflict,
   onCancel,
   onSubmit,
 }: {
   detail: Detail;
   busy: boolean;
+  conflict: boolean;
   onCancel: () => void;
-  onSubmit: (patch: UpdateAppManagedActivityDto) => Promise<boolean>;
+  onSubmit: (patch: PatchAppManagedActivityDto) => Promise<boolean>;
 }) {
-  const { activity } = detail;
+  const [activity] = useState(detail.activity);
   const published = activity.statusCode === 'published';
   const activityTypes = useActivityTypeOptions(!published);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -493,6 +504,7 @@ function EditForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const submit = async () => {
+    if (conflict) return;
     const found: Record<string, string> = {};
     if (
       !published &&
@@ -525,14 +537,15 @@ function EditForm({
       found.capacity = '名额必须是大于 0 的整数';
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    const patch: UpdateAppManagedActivityDto = { description: description.trim() };
+    const patch: PatchAppManagedActivityDto = {};
+    if (published || description !== (activity.description ?? '')) patch.description = description.trim();
     if (!published) {
       if (title.trim() !== activity.title) patch.title = title.trim();
       if (activityTypeCode !== activity.activityTypeCode) patch.activityTypeCode = activityTypeCode;
-      patch.allocationModeCode = allocationModeCode;
+      if (allocationModeCode !== activity.allocationModeCode) patch.allocationModeCode = allocationModeCode;
       if (startChanged) patch.startAt = fromDateTimeLocal(startAt);
       if (endAt !== toDateTimeLocal(activity.endAt)) patch.endAt = fromDateTimeLocal(endAt);
-      patch.location = location.trim();
+      if (location.trim() !== activity.location) patch.location = location.trim();
       if (coordinates) {
         patch.locationLongitude = coordinates.longitude;
         patch.locationLatitude = coordinates.latitude;
@@ -541,15 +554,23 @@ function EditForm({
       if (registrationNotes !== (activity.registrationNotes ?? ''))
         patch.registrationNotes = registrationNotes.trim();
       if (content !== markdownBody(activity.content)) patch.content = markdownContent(content);
-      patch.genderRequirementCode = gender;
-      patch.defaultLocationRequired = defaultLocationRequired;
+      if (gender !== (activity.genderRequirementCode ?? 'any')) patch.genderRequirementCode = gender;
+      if (defaultLocationRequired !== (activity.defaultLocationRequired ?? false))
+        patch.defaultLocationRequired = defaultLocationRequired;
       if (defaultLocationRequired && numericRadius !== (activity.defaultCheckInRadiusMeters ?? null))
         patch.defaultCheckInRadiusMeters = numericRadius;
-      patch.capacity = capacity ? Number(capacity) : null;
-      patch.registrationModeCode = registrationModeCode;
-      patch.visibilityCode = visibilityCode;
-      patch.isPublicRegistration = registrationModeCode === 'open_apply';
-      patch.requiresInsurance = requiresInsurance;
+      if (capacity !== (activity.capacity ? String(activity.capacity) : ''))
+        patch.capacity = capacity ? Number(capacity) : null;
+      if (registrationModeCode !== (activity.registrationModeCode ?? 'open_apply'))
+        patch.registrationModeCode = registrationModeCode;
+      if (visibilityCode !== (activity.visibilityCode ?? 'internal'))
+        patch.visibilityCode = visibilityCode;
+      if (requiresInsurance !== activity.requiresInsurance) patch.requiresInsurance = requiresInsurance;
+      if (Object.keys(patch).length === 0) {
+        onCancel();
+        return;
+      }
+      patch.expectedUpdatedAt = activity.updatedAt;
     }
     if (await onSubmit(patch)) onCancel();
   };
@@ -678,7 +699,7 @@ function EditForm({
                   value={allocationModeCode}
                   onChange={(event) =>
                     setAllocationModeCode(
-                      event.target.value as NonNullable<UpdateAppManagedActivityDto['allocationModeCode']>,
+                      event.target.value as NonNullable<PatchAppManagedActivityDto['allocationModeCode']>,
                     )
                   }
                 >
@@ -696,7 +717,7 @@ function EditForm({
                 value={registrationModeCode}
                 onChange={(event) =>
                   setRegistrationModeCode(
-                    event.target.value as NonNullable<UpdateAppManagedActivityDto['registrationModeCode']>,
+                    event.target.value as NonNullable<PatchAppManagedActivityDto['registrationModeCode']>,
                   )
                 }
               >
@@ -713,7 +734,7 @@ function EditForm({
                 value={visibilityCode}
                 onChange={(event) =>
                   setVisibilityCode(
-                    event.target.value as NonNullable<UpdateAppManagedActivityDto['visibilityCode']>,
+                    event.target.value as NonNullable<PatchAppManagedActivityDto['visibilityCode']>,
                   )
                 }
               >
@@ -757,11 +778,16 @@ function EditForm({
           </>
         )}
       </div>
+      {conflict && (
+        <p role="alert" className="mt-5 text-sm text-danger-ink">
+          草稿已更新或正在审核，这次没有保存。你填写的内容仍在这里。请先复制要保留的文字，再关闭编辑查看最新状态。
+        </p>
+      )}
       <div className="mt-5 flex gap-2">
         <Button variant="secondary" block onClick={onCancel} disabled={busy}>
           取消
         </Button>
-        <Button block onClick={() => void submit()} disabled={uploadingImage} loading={busy}>
+        <Button block onClick={() => void submit()} disabled={uploadingImage || conflict} loading={busy}>
           保存
         </Button>
       </div>
@@ -837,10 +863,12 @@ function ReasonForm({
 
 function CandidatePicker({
   activityId,
+  forInitiator = false,
   value,
   onChange,
 }: {
   activityId: string;
+  forInitiator?: boolean;
   value: string;
   onChange: (memberId: string) => void;
 }) {
@@ -860,11 +888,11 @@ function CandidatePicker({
       {options.isPending ? (
         <SkeletonList rows={3} />
       ) : options.isError ? (
-        <p className="text-sm text-ink-2">读不到候选名单：只有活动负责人可以查询可协办人员。</p>
+        <p className="text-sm text-ink-2">{forInitiator ? '读不到可接手草稿的正式队员。请返回活动查看当前状态。' : '读不到候选名单：只有活动负责人可以查询可协办人员。'}</p>
       ) : options.data.length === 0 ? (
         <EmptyState
           title="没有符合条件的队员"
-          description="候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。"
+          description={forInitiator ? '候选人须是本活动组织内的其他有效正式队员。' : '候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。'}
           className="py-6"
         />
       ) : (
@@ -978,7 +1006,7 @@ function TransferForm({
 }) {
   const [memberId, setMemberId] = useState('');
   const [reason, setReason] = useState('');
-  const [retain, setRetain] = useState(true);
+  const [retain, setRetain] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
     if (!memberId) {
@@ -995,7 +1023,7 @@ function TransferForm({
   return (
     <>
       <div className="space-y-4">
-        <CandidatePicker activityId={activityId} value={memberId} onChange={setMemberId} />
+        <CandidatePicker activityId={activityId} forInitiator={roleLabel === '发起人'} value={memberId} onChange={setMemberId} />
         <Field label="移交原因" required htmlFor="transfer-reason" error={error}>
           <Textarea
             id="transfer-reason"
@@ -1031,20 +1059,18 @@ function ResponsibilitiesCard({
   meId,
   status,
   reviewPending,
-  canSeeCandidates,
   onOpen,
 }: {
   responsibilities: ReturnType<typeof useResponsibilities>;
   meId: string;
   status: string;
   reviewPending: boolean;
-  canSeeCandidates: boolean;
   onOpen: (dialog: DialogState) => void;
 }) {
   const data = responsibilities.data;
   const isInitiator = !!data?.initiator && data.initiator.id === meId;
   const isOwner = data?.owner?.memberId === meId;
-  const canTransferInitiator = isInitiator && status === 'draft' && !reviewPending && canSeeCandidates;
+  const canTransferInitiator = isInitiator && status === 'draft' && !reviewPending && (!data?.owner || isOwner);
   return (
     <Card className="space-y-3">
       <CardHeader
@@ -1149,9 +1175,6 @@ function ResponsibilitiesCard({
             <p className="text-sm text-ink-2">还没有协办人；负责人可以添加协办人来分担报名与考勤。</p>
           )}
           {data.legacyUnassigned && <p className="text-sm text-ink-2">这是历史活动，尚未指定负责人。</p>}
-          {isInitiator && status === 'draft' && !reviewPending && !canSeeCandidates && (
-            <p className="text-sm text-ink-2">移交发起人需要先由负责人指定候选名单。</p>
-          )}
         </>
       )}
     </Card>
@@ -1227,7 +1250,6 @@ function MediaCard({
           )}
         </div>
       )}
-      <p className="text-sm text-ink-2">App 端没有图片上传入口，需要更换图片时请在管理后台操作。</p>
     </Card>
   );
 }
@@ -1301,7 +1323,7 @@ function WorkbenchCard({
       : status === 'cancelled'
         ? { state: 'todo', note: '已取消的活动不能归档' }
         : status === 'draft'
-          ? { state: 'todo', note: '长期未处理的草稿才可归档' }
+          ? { state: 'todo', note: canArchive ? '长期未处理，可以归档' : '长期未处理的草稿才可归档' }
           : closed
             ? { state: 'todo', note: canArchive ? '已闭环，可以归档' : '归档等待期结束后由负责人归档' }
             : { state: 'todo', note: '结算闭环并过归档等待期后可归档' };
@@ -1368,6 +1390,13 @@ function WorkbenchCard({
   );
 }
 
+interface FirstReviewAttempt {
+  activityId: string;
+  previousRequestId: string | null;
+  operationKey: string;
+  identityVersion: number;
+}
+
 // ───────────────────────── 页面 ─────────────────────────
 
 export default function ManagedActivityPage() {
@@ -1382,6 +1411,10 @@ export default function ManagedActivityPage() {
   }));
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
+  const queryClient = useQueryClient();
+  const [unconfirmedReview, setUnconfirmedReview] = useState<FirstReviewAttempt | null>(null);
+  const recovery = unconfirmedReview?.activityId === activityId &&
+    unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
 
   const detail = useManagedActivity(activityId);
   const responsibilities = useResponsibilities(activityId);
@@ -1394,8 +1427,42 @@ export default function ManagedActivityPage() {
   const command = useAppMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
     onSuccess: () => void invalidate(),
+    onError: (error) => {
+      if (dialog.kind === 'edit' && isDraftEditConflict(error)) void detail.refetch();
+    },
   });
-  const busy = command.isPending;
+  const firstReview = useAppMutation({
+    mutationFn: async ({ attempt, checkOnly }: { attempt: FirstReviewAttempt; checkOnly: boolean }) => {
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      if (!checkOnly) {
+        try {
+          await api.app.AppManagedActivitiesControllerCreatePublishReview(attempt.activityId, {
+            operationKey: attempt.operationKey,
+            confirmation: true,
+          });
+          return 'submitted';
+        } catch (error) {
+          if (!isResultUnknown(error)) throw error;
+        }
+      }
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      try {
+        const { data: current } = await api.app.AppManagedActivitiesControllerDetail(attempt.activityId);
+        if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+        const review = current.publishReview;
+        const requestId = asText(review.latestRequestId);
+        if (current.activity.id !== attempt.activityId) return 'unknown';
+        queryClient.setQueryData(manageKeys.detail(attempt.activityId), current);
+        if (review.requestType === 'initial' && requestId && requestId !== attempt.previousRequestId && review.status) {
+          return 'observed';
+        }
+      } catch (error) {
+        if (error instanceof IdentityChangedError) throw error;
+      }
+      return 'unknown';
+    },
+  });
+  const busy = command.isPending || firstReview.isPending;
   const close = () => {
     setDialog({ kind: 'none' });
     if (search.has('changeReview')) {
@@ -1416,23 +1483,39 @@ export default function ManagedActivityPage() {
     }
   };
 
+  const submitFirstReview = async () => {
+    if (!activityId || !detail.data || busy) return;
+    const attempt = recovery ?? {
+      activityId,
+      previousRequestId: asText(detail.data.publishReview.latestRequestId),
+      operationKey: commandKey.next(`submit-review:${activityId}`),
+      identityVersion: authBridge.getIdentityVersion(),
+    };
+    try {
+      const outcome = await firstReview.mutateAsync({ attempt, checkOnly: recovery !== null });
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) return;
+      if (outcome === 'unknown') {
+        setUnconfirmedReview(attempt);
+        return;
+      }
+      setUnconfirmedReview(null);
+      commandKey.reset();
+      if (outcome === 'submitted') {
+        toast.success('已提交发布审核');
+        void invalidate();
+      } else {
+        toast.success('已核对发布审核状态');
+      }
+      close();
+    } catch {
+      // useAppMutation reports a definite rejection, or ignores a changed identity.
+    }
+  };
+
   const perform = async (action: Action): Promise<boolean> => {
     const id = activityId;
     if (!id) return false;
     switch (action.kind) {
-      case 'submit-review': {
-        const operationKey = commandKey.next(`submit-review:${id}`);
-        const ok = await run(
-          () =>
-            api.app.AppManagedActivitiesControllerCreatePublishReview(id, {
-              operationKey,
-              confirmation: true,
-            }),
-          '已提交发布审核',
-        );
-        if (ok) commandKey.reset();
-        return ok;
-      }
       case 'withdraw-review':
         return run(() => api.app.AppManagedActivitiesControllerWithdrawPublishReview(id), '已撤回审核');
       case 'direct-publish':
@@ -1556,10 +1639,12 @@ export default function ManagedActivityPage() {
 
   const clone = async () => {
     if (!activityId) return;
-    await run(async () => {
-      const result = await api.app.AppManagedActivitiesControllerClone(activityId, {});
+    const operationKey = commandKey.next(`clone:${activityId}`);
+    const ok = await run(async () => {
+      const result = await api.app.AppManagedActivitiesControllerClone(activityId, { operationKey });
       navigate(`/manage/activities/${result.data.activityId}`);
     }, '已克隆为新草稿');
+    if (ok) commandKey.reset();
   };
 
   if (!activityId) {
@@ -1604,6 +1689,13 @@ export default function ManagedActivityPage() {
 
   const data = detail.data;
   const activity = data.activity;
+  const displayBody = markdownBody(activity.content).replace(
+    /attachment:([a-z0-9]+)/giu,
+    (placeholder, id: string) => {
+      const url = activity.contentImageUrls?.[id];
+      return typeof url === 'string' ? url : placeholder;
+    },
+  );
   const ownerMemberId = responsibilities.data?.owner?.memberId ?? data.owner?.id;
   const isInitiator = !!data.initiator && data.initiator.id === meId;
   const isOwner = ownerMemberId === meId;
@@ -1629,12 +1721,13 @@ export default function ManagedActivityPage() {
   const organizationName = organizations.data?.find(
     (organization) => organization.organizationId === activity.organizationId,
   )?.name;
-  const canSeeCandidates = !!responsibilities.data?.owner && responsibilities.data.owner.memberId === meId;
   const canViewWorkbench = activity.statusCode === 'draft' ? isInitiator : isOwner;
   const canArchive =
-    isOwner &&
-    data.closure.status === 'closed' &&
-    ['published', 'completed', 'terminated'].includes(activity.statusCode);
+    activity.statusCode === 'draft'
+      ? isInitiator && data.staleDraft === true
+      : isOwner &&
+        data.closure.status === 'closed' &&
+        ['published', 'completed', 'terminated'].includes(activity.statusCode);
   const base = `/manage/activities/${activityId}`;
 
   return (
@@ -1662,7 +1755,10 @@ export default function ManagedActivityPage() {
           duty={duty}
           canEdit={canEdit}
           editHint={editHint}
-          onEdit={() => setDialog({ kind: 'edit' })}
+          onEdit={() => {
+            command.reset();
+            setDialog({ kind: 'edit' });
+          }}
         />
 
         <ResponsibilitiesCard
@@ -1670,7 +1766,6 @@ export default function ManagedActivityPage() {
           meId={meId}
           status={activity.statusCode}
           reviewPending={reviewPending}
-          canSeeCandidates={canSeeCandidates}
           onOpen={setDialog}
         />
 
@@ -1685,10 +1780,10 @@ export default function ManagedActivityPage() {
             toast.success('封面已保存');
           }}
         />
-        {markdownBody(activity.content) && (
+        {displayBody && (
           <Card className="space-y-3">
             <CardHeader title="详情正文" />
-            <ActivityMarkdown body={markdownBody(activity.content)} />
+            <ActivityMarkdown body={displayBody} />
           </Card>
         )}
         {canEdit && activity.statusCode === 'draft' && (
@@ -1731,7 +1826,8 @@ export default function ManagedActivityPage() {
         issueCodes={timePolicy.data?.issueCodes}
         setupPath={`${base}/setup`}
         busy={busy}
-        onConfirm={() => void perform({ kind: 'submit-review' }).then((ok) => ok && close())}
+        awaitingReceipt={recovery !== null}
+        onConfirm={() => void submitFirstReview()}
         onClose={close}
       />
       <ConfirmDialog
@@ -1805,6 +1901,7 @@ export default function ManagedActivityPage() {
           <EditForm
             detail={data}
             busy={busy}
+            conflict={isDraftEditConflict(command.error)}
             onCancel={close}
             onSubmit={(patch) => perform({ kind: 'edit', patch })}
           />

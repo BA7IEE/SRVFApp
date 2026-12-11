@@ -39,14 +39,11 @@ export function validatePreferences(
 /** 场次与岗位志愿：同一场次只出现一次，岗位只属于它所在的场次。 */
 export function PreferencePicker({
   sessions,
-  remaining,
   value,
   onChange,
   error,
 }: {
   sessions: AppActivityDetailSessionDto[];
-  /** 岗位 id → 余量。 */
-  remaining: Map<string, number | null>;
   value: PreferenceValue;
   onChange: (next: PreferenceValue) => void;
   error?: string | null;
@@ -94,7 +91,7 @@ export function PreferencePicker({
                           label={position.name}
                           description={remainingLabel(
                             asNumber(position.capacity),
-                            remaining.get(position.id),
+                            asNumber(position.remainingCapacity),
                           )}
                         />
                         <div className="mt-1.5 flex flex-wrap gap-1.5 pl-8">

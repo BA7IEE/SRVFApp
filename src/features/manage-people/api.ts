@@ -1,8 +1,10 @@
 import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import type {
   AppActivityAllocationBatchDto,
+  AppActivityInvitationDto,
   AppRegistrationMemberOptionDto,
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
@@ -18,6 +20,7 @@ import type {
 import { isResultUnknown } from '@/api/errors';
 import { withSignal } from '@/api/transport';
 import { useAppMutation, useInfiniteList } from '@/lib/query';
+import { asText } from '@/lib/nullable';
 import { toast } from '@/ui/Toast';
 
 /**
@@ -329,14 +332,60 @@ export function useInvitations(activityId: string | undefined, enabled = true) {
   );
 }
 
-/** 创建定向邀请。 */
+export interface InvitationAttempt {
+  activityId: string;
+  body: CreateAppManagedActivityInvitationDto;
+  knownInvitationIds: readonly string[];
+  identityVersion: number;
+}
+
+/** 创建定向邀请；响应丢失时核对邀请列表，不重新发送。 */
 export function useCreateInvitation(activityId: string) {
   const invalidate = useInvalidation(activityId);
+  const queryClient = useQueryClient();
   return useAppMutation({
-    mutationFn: (body: CreateAppManagedActivityInvitationDto) =>
-      api.app.AppManagedActivityGuestsControllerCreateInvitation(activityId, body).then((r) => r.data),
-    successMessage: '邀请已发出',
-    onSuccess: () => invalidate(),
+    mutationFn: async ({ attempt, checkOnly }: { attempt: InvitationAttempt; checkOnly: boolean }) => {
+      if (attempt.activityId !== activityId || attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      const { body, knownInvitationIds } = attempt;
+      if (!checkOnly) {
+        try {
+          await api.app.AppManagedActivityGuestsControllerCreateInvitation(activityId, body);
+          return 'submitted';
+        } catch (error) {
+          if (!isResultUnknown(error)) throw error;
+        }
+      }
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      try {
+        const { data } = await api.app.AppManagedActivityGuestsControllerListInvitations(activityId, {
+          page: 1,
+          pageSize: PAGE_SIZE,
+        });
+        if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+        const sessionId = asText(body.sessionId);
+        const positionId = asText(body.positionId);
+        const scope = positionId ? 'position' : sessionId ? 'session' : 'activity';
+        const items: AppActivityInvitationDto[] = data.items;
+        const found = items.filter((item) =>
+          item.activityId === activityId && item.memberId === body.memberId && item.scope === scope &&
+          asText(item.sessionId) === sessionId && asText(item.positionId) === positionId &&
+          item.expiresAt === body.expiresAt && !knownInvitationIds.includes(item.invitationId),
+        );
+        queryClient.setQueryData(managePeopleKeys.invitations(activityId), { pages: [data], pageParams: [1] });
+        if (found.length === 1) return 'observed';
+      } catch (error) {
+        if (error instanceof IdentityChangedError) throw error;
+      }
+      return 'unknown';
+    },
+    onSuccess: (result) => {
+      if (result === 'submitted') {
+        toast.success('邀请已发出');
+        invalidate();
+      } else if (result === 'observed') {
+        toast.success('已在邀请列表找到对应记录');
+      }
+    },
   });
 }
 

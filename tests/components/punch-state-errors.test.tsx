@@ -6,7 +6,7 @@ import ScanPunchPage from '@/features/activities/ScanPunchPage';
 
 const state = vi.hoisted(() => ({
   invalidate: vi.fn(),
-  probes: {} as Record<string, { isPending: boolean; error: unknown; data?: object }>,
+  probes: {} as Record<string, { isPending: boolean; error: unknown; data?: object; dataUpdatedAt?: number }>,
 }));
 
 vi.mock('@tanstack/react-query', () => ({
@@ -96,6 +96,36 @@ describe('场次考勤状态读取失败', () => {
     expect(screen.getByText('场次 a')).toBeInTheDocument();
     expect(screen.queryByText('场次 b')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '扫码考勤' })).toBeInTheDocument();
+  });
+
+  it.each(['closed', 'unavailable'])('已完成考勤不显示 %s 的操作提示', async (status) => {
+    const finished = {
+      ...ready,
+      dataUpdatedAt: Date.parse('2026-12-06T08:00:00Z'),
+      data: {
+        ...ready.data,
+        attendanceStatus: 'checked_out',
+        lastCheckInAt: '2026-12-06T07:00:00Z',
+        lastCheckOutAt: '2026-12-06T07:45:00Z',
+        actionAvailability: {
+          action: 'check_in',
+          status,
+          opensAt: '2026-12-06T07:00:00Z',
+          closesAt: '2026-12-06T07:45:00Z',
+          reason: status === 'closed' ? 'window_closed' : 'activity_unavailable',
+        },
+      },
+    };
+    state.probes = { a: finished, b: empty(noIdentity) };
+    mount();
+    expect(await screen.findByText('已签退')).toBeInTheDocument();
+    expect(screen.getByText('本次考勤已完成。')).toBeInTheDocument();
+    expect(screen.getByText('签到时间：')).toBeInTheDocument();
+    expect(screen.getByText('签退时间：')).toBeInTheDocument();
+    expect(screen.queryByText('当前无法考勤，请联系负责人。')).not.toBeInTheDocument();
+    expect(screen.queryByText(/时间已结束。如有疑问/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '刷新考勤状态' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看参与与工时记录' })).toBeInTheDocument();
   });
 
   it('所有场次均明确无身份时才显示无身份提示', async () => {

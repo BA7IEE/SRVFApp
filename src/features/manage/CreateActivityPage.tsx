@@ -1,5 +1,6 @@
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Copy, ListChecks, Plus, Trash2, Zap } from 'lucide-react';
 import { api } from '@/api/client';
@@ -10,7 +11,8 @@ import type {
   AppQuickActivityCreationDto,
   CreateAppManagedActivityDto,
 } from '@/api/generated/app/types';
-import { errorMessage, isApiError } from '@/api/errors';
+import { IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import { useMe } from '@/auth/session';
 import { markdownContent } from '@/features/activities/ActivityMarkdown';
 import { cn } from '@/lib/cn';
@@ -23,7 +25,9 @@ import {
   labelOf,
 } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
+import { createOperationKey } from '@/lib/operation-key';
 import { useAppMutation } from '@/lib/query';
+import { toast } from '@/ui/Toast';
 import {
   Button,
   Card,
@@ -51,6 +55,13 @@ import {
   useTimePolicyOptions,
 } from './api';
 import { TimePolicySummary } from './TimePolicyPublishWarning';
+import {
+  clearQuickDraftKey,
+  quickDraftStorageKey,
+  readQuickDraftKey,
+  readQuickDraftReceipt,
+  reserveQuickDraftKey,
+} from './quick-draft-recovery';
 import { MapLocationPicker } from './MapLocationPicker';
 import { RulesTab } from './ActivitySetupPage';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
@@ -525,7 +536,7 @@ function buildPayload(
   };
 }
 
-async function submitPayload(payload: Payload): Promise<string> {
+async function submitPayload(payload: Payload): Promise<string | null> {
   if (payload.mode === 'template') {
     return (await api.app.AppManagedActivityCreationControllerQuick(payload.body)).data.activity.activityId;
   }
@@ -537,7 +548,7 @@ async function submitPayload(payload: Payload): Promise<string> {
     return (await api.app.AppManagedActivityCreationControllerEmergency(payload.body)).data.activity
       .activityId;
   }
-  return (await api.app.AppManagedActivitiesControllerCreate(payload.body)).data.activity.id;
+  return asText((await api.app.AppManagedActivitiesControllerCreate(payload.body)).data?.activity?.id);
 }
 
 function SaveDraftMetrics({
@@ -925,6 +936,26 @@ export default function CreateActivityPage() {
   const [form, setForm] = useState<FormState>(initialForm);
   const [errors, setErrors] = useState<Errors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const createStorageKey = me?.userId && memberId ? quickDraftStorageKey(me.userId, memberId) : null;
+  const storedKey = useMemo(
+    () => (createStorageKey ? readQuickDraftKey(createStorageKey) : null),
+    [createStorageKey],
+  );
+  const [attemptOverride, setAttemptOverride] = useState<{
+    key: string;
+    operationKey: string | null;
+    metric?: AppActivityMetricSelectionInputDto;
+    qualification?: boolean;
+  } | null>(null);
+  const attempt = createStorageKey && attemptOverride?.key === createStorageKey ? attemptOverride : null;
+  const pendingKey = attempt ? attempt.operationKey : storedKey;
+  const receipt = useQuery({
+    queryKey: ['manage', 'quick-draft-receipt', createStorageKey, pendingKey],
+    queryFn: () => readQuickDraftReceipt(pendingKey!),
+    enabled: !!pendingKey,
+    retry: false,
+    gcTime: 0,
+  });
   const commandKey = useCommandKey();
   const [draft, setDraft] = useState<{
     id: string;
@@ -1027,22 +1058,72 @@ export default function CreateActivityPage() {
     });
   };
 
+  const openDraft = (
+    activityId: string,
+    metric: AppActivityMetricSelectionInputDto | undefined,
+    qualification: boolean,
+  ) => {
+    if (metric || qualification) setDraft({ id: activityId, metric, qualification });
+    else navigate(`/manage/activities/${activityId}`);
+  };
+  const clearAttempt = () => {
+    if (!createStorageKey || !pendingKey) return;
+    clearQuickDraftKey(createStorageKey, pendingKey);
+    setAttemptOverride({ key: createStorageKey, operationKey: null });
+  };
   const create = useAppMutation({
-    mutationFn: submitPayload,
-    successMessage: mode === 'emergency' ? '紧急呼叫已发出，草稿已创建' : '草稿已创建',
-    onSuccess: (activityId, payload) => {
-      commandKey.reset();
-      const metric = payload.mode === 'quick' ? payload.metricSelection : undefined;
-      const qualification =
-        (payload.mode === 'quick' || payload.mode === 'professional') &&
-        payload.body.allocationModeCode === 'qualification_rank';
-      if (metric || qualification) {
-        setDraft({ id: activityId, metric, qualification });
-      } else {
-        navigate(`/manage/activities/${activityId}`);
+    mutationFn: async (payload: Payload) => {
+      if (payload.mode !== 'quick' || !createStorageKey)
+        return { id: await submitPayload(payload), pending: null };
+      const operationKey = createOperationKey();
+      const reserved = await reserveQuickDraftKey(createStorageKey, operationKey);
+      if (reserved !== operationKey) return { id: null, pending: { operationKey: reserved } };
+      try {
+        const id = await submitPayload({ ...payload, body: { ...payload.body, operationKey } });
+        if (id) {
+          clearQuickDraftKey(createStorageKey, operationKey);
+          return { id, pending: null };
+        }
+      } catch (error) {
+        if (error instanceof IdentityChangedError) throw error;
+        const aborted = error instanceof Error && error.name === 'AbortError';
+        if (!aborted && !isResultUnknown(error) && !(isApiError(error) && error.status >= 500)) {
+          clearQuickDraftKey(createStorageKey, operationKey);
+          throw error;
+        }
       }
+      return { id: null, pending: {
+        operationKey,
+        metric: payload.metricSelection,
+        qualification: payload.body.allocationModeCode === 'qualification_rank',
+      } };
     },
-    onError: (error) => setSubmitError(errorMessage(error)),
+    onSuccess: ({ id, pending }, payload) => {
+      if (pending && createStorageKey) {
+        setAttemptOverride({ key: createStorageKey, ...pending });
+        return;
+      }
+      if (!id) return;
+      toast.success(payload.mode === 'emergency' ? '紧急呼叫已发出，草稿已创建' : '草稿已创建');
+      commandKey.reset();
+      openDraft(
+        id,
+        payload.mode === 'quick' ? payload.metricSelection : undefined,
+        (payload.mode === 'quick' || payload.mode === 'professional') &&
+          payload.body.allocationModeCode === 'qualification_rank',
+      );
+    },
+    onError: (error, payload) => {
+      if (payload.mode === 'template' && isApiError(error) && error.isForbidden) {
+        setSubmitError(
+          error.code === 30100
+            ? '无法用此模板创建活动。请管理员核对全局活动创建权限和所选组织的发起资格。'
+            : '无法用此模板创建活动。请管理员核对所选组织的发起资格，以及时长和贡献政策选择权限。',
+        );
+        return;
+      }
+      setSubmitError(errorMessage(error));
+    },
   });
 
   const validateCurrentStep = (index: number) => {
@@ -1067,6 +1148,7 @@ export default function CreateActivityPage() {
   };
 
   const submit = () => {
+    if (pendingKey || create.isPending) return;
     for (let index = 0; index < STEPS.length - 1; index += 1) {
       const found = validateCurrentStep(index);
       if (Object.keys(found).length > 0) {
@@ -1085,6 +1167,54 @@ export default function CreateActivityPage() {
     if (payload.mode !== 'quick') payload.body.operationKey = commandKey.next(JSON.stringify(payload.body));
     create.mutate(payload);
   };
+
+  if (pendingKey) {
+    const recoveredActivityId = receipt.data;
+    return (
+      <>
+        <TopBar title="核对活动草稿" back="/manage" />
+        <div className="space-y-4 px-4 py-4">
+          <Card>
+            <p role="status" className="text-sm text-ink-2">
+              {receipt.isFetching ? '正在核对上一次创建…'
+                : receipt.isError ? '暂时读不到上一次创建结果。'
+                : recoveredActivityId ? '草稿已创建，可以打开原草稿继续。'
+                : '暂时没查到创建回执。可以稍后再核对。'}
+            </p>
+            {recoveredActivityId && (
+              <Button
+                variant="primary" className="mt-3"
+                onClick={() => {
+                  clearAttempt();
+                  openDraft(recoveredActivityId, attempt?.metric, attempt?.qualification ?? false);
+                }}
+              >
+                打开草稿
+              </Button>
+            )}
+          </Card>
+          <Button variant="secondary" block disabled={receipt.isFetching}
+            onClick={() => void receipt.refetch()}>
+            重新核对
+          </Button>
+          <Link className={buttonClass('secondary', 'md')} to="/manage">查看我管理的活动</Link>
+          <Button
+            variant="ghost" block
+            onClick={() => {
+              clearAttempt();
+              setForm(initialForm());
+              setErrors({});
+              setSubmitError(null);
+              setMode('quick');
+              setStep(0);
+            }}
+          >
+            仍要另建活动
+          </Button>
+        </div>
+      </>
+    );
+  }
 
   if (draft) {
     return (
@@ -1203,6 +1333,11 @@ export default function CreateActivityPage() {
                         </option>
                       ))}
                     </Select>
+                    {form.templateVersionId && (
+                      <p className="text-sm text-ink-2">
+                        从模板创建需要全局活动创建权限和所选组织的发起资格。使用时长或贡献政策还需对应的选择权限。
+                      </p>
+                    )}
                     {templates.isError && (
                       <p className="text-sm text-danger-ink">
                         读不到模板列表：{errorMessage(templates.error)}

@@ -1333,6 +1333,7 @@ function correctionDetail(
     submittedAt: request.submittedAt,
     reviewedAt: toNullable(request.reviewedAt),
     requestTypeCode: request.requestTypeCode,
+    ...(fullDetail ? { participationIdentityId: request.participationIdentityId } : {}),
     requestedChangeJson: fullDetail ? request.requestedChangeJson : null,
     reason: fullDetail ? toNullable(request.reason) : null,
     attachmentIds: fullDetail ? request.attachmentIds : null,

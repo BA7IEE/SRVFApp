@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { isResultUnknown } from '@/api/errors';
 import { authBridge } from '@/api/auth-bridge';
 import { useInfiniteList } from '@/lib/query';
 import type {
@@ -202,6 +203,9 @@ export function useSubmitRegistration(activityId: string) {
       api.app.AppActivityRegistrationsControllerSubmit(activityId, body).then((response) => response.data),
     successMessage: '报名已提交',
     onSuccess: () => invalidate(),
+    onError: (error) => {
+      if (isResultUnknown(error)) void invalidate();
+    },
   });
 }
 
@@ -236,6 +240,9 @@ export function useAcceptInvitation() {
       api.app.AppMyActivityInvitationsControllerAccept(invitationId, body).then((response) => response.data),
     successMessage: '已接受邀请',
     onSuccess: () => invalidate(),
+    onError: (error) => {
+      if (isResultUnknown(error)) void invalidate();
+    },
   });
 }
 

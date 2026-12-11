@@ -1,30 +1,20 @@
 import { MapPin } from 'lucide-react';
-import type { AppActivityDetailSessionDto, AppActivityPositionDto } from '@/api/generated/app/types';
+import type { AppActivityDetailSessionDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { asNumber, asText } from '@/lib/nullable';
 import { ATTENDANCE_ROLE, GENDER_REQUIREMENT, labelOf } from '@/lib/labels';
 import { Card, Tag } from '@/ui';
 import { QualificationNotice } from './QualificationNotice';
 
-/** 岗位余量文案：余 N / 共 N / 已满 / 不限。 */
-export function remainingLabel(capacity: number | null, remaining: number | null | undefined): string {
+/** 已读到余量才显示剩余或满员。 */
+export function remainingLabel(capacity: number | null, remaining: number | null): string {
   if (capacity === null) return '不限名额';
-  if (remaining === null || remaining === undefined) return `名额 ${capacity} 人`;
+  if (remaining === null) return `上限 ${capacity} 人`;
   return remaining > 0 ? `余 ${remaining} / ${capacity} 人` : `已满 ${capacity} 人`;
 }
 
 /** 场次与岗位的只读清单：时间、地点、岗位余量、资格提示。 */
-export function SessionList({
-  sessions,
-  positions,
-}: {
-  sessions: AppActivityDetailSessionDto[];
-  /** 公开报名岗位接口的余量；没有时只显示名额上限。 */
-  positions?: AppActivityPositionDto[];
-}) {
-  const remaining = new Map(
-    positions?.map((position) => [position.activityPositionId, position.remainingCapacity ?? null]) ?? [],
-  );
+export function SessionList({ sessions }: { sessions: AppActivityDetailSessionDto[] }) {
   return (
     <div className="space-y-2.5">
       {sessions.map((session) => {
@@ -59,7 +49,7 @@ export function SessionList({
                       <div className="flex items-baseline justify-between gap-3">
                         <span className="text-sm font-medium text-ink">{position.name}</span>
                         <span className="shrink-0 text-sm text-ink-2 tabular">
-                          {remainingLabel(positionCapacity, remaining.get(position.id))}
+                          {remainingLabel(positionCapacity, asNumber(position.remainingCapacity))}
                         </span>
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

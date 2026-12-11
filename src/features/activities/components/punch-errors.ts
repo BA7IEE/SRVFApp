@@ -28,6 +28,7 @@ const NEXT_STEPS: Record<number, Omit<PunchErrorInfo, 'message'>> = {
   22062: { next: '还没有签到记录，请先签到。', refresh: true },
   22088: { next: '这次提交与之前的一次请求冲突，请重新扫码后再提交。', rescan: true },
   // 真实后端（srvf-nest-api attendances）
+  22076: { next: '请核对本场次的报名结果，或联系活动负责人。' },
   22084: { next: '请重新扫描现场负责人展示的二维码。', rescan: true },
   22085: { next: '请联系现场负责人重新获取二维码后再扫。', rescan: true },
   22086: { next: '请重新扫描正确的二维码。', rescan: true },

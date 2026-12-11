@@ -6,7 +6,6 @@ import type {
   AppManagedActivityCheckInDto,
   AppManagedOnsiteSessionDto,
   AppManagedAttendanceQrCredentialDto,
-  AppManagedOfflinePackageDto,
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
 } from '@/api/generated/app/types';
@@ -17,6 +16,16 @@ import { authBridge } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
 import { ONSITE_WRITE_CHANGED, hasOnsitePendingWrite, matchesEarlyReceiptTarget, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
 import {
+  discardImportPreview,
+  findImportJob,
+  finishImportPreview,
+  readImportRecovery,
+  rememberImportJob,
+  reserveImportPreview,
+  useImportJob,
+  useImportScope,
+} from './onsite-import-recovery';
+import {
   fmtDateTime,
   fmtDateTimeShort,
   fmtDistance,
@@ -25,7 +34,7 @@ import {
   shortId,
   toDateTimeLocal,
 } from '@/lib/format';
-import { useCopyToClipboard, useGeolocation } from '@/lib/hooks';
+import { useCopyToClipboard, useGeolocation, useNow } from '@/lib/hooks';
 import {
   BATCH_JOB_STATUS,
   OFFLINE_ANOMALY,
@@ -88,6 +97,7 @@ import {
   useImportPreview,
   useIntentKey,
   useIssueOfflinePackage,
+  useOwnOfflinePackages,
   useIssueQr,
   useJobFailures,
   useOfflineReviewItems,
@@ -248,6 +258,9 @@ function QrCard({
   activityId,
   action,
   credential,
+  activityStatusCode,
+  terminationCheckOutDeadline,
+  now,
   issuing,
   onIssue,
   onRevoke,
@@ -255,32 +268,46 @@ function QrCard({
   activityId: string;
   action: PunchAction;
   credential: AppManagedAttendanceQrCredentialDto | null;
+  activityStatusCode: string | undefined;
+  terminationCheckOutDeadline: string | null | undefined;
+  now: number;
   issuing: boolean;
   onIssue: () => void;
   onRevoke: () => void;
 }) {
   const active = credential?.statusCode === 'active';
-  const svg = useQrSvg(activityId, credential?.credentialId, active);
+  const terminated = activityStatusCode === 'terminated';
+  const canWrite = activityStatusCode === 'published';
+  const deadline = Math.min(
+    Date.parse(terminationCheckOutDeadline ?? ''),
+    Date.parse(credential?.validUntil ?? ''),
+  );
+  const hasDeadline = terminated && action === 'check_out' && Number.isFinite(deadline);
+  const expired = hasDeadline && now > deadline;
+  const canRender = active && (!terminated || (action === 'check_out' && !expired));
+  const svg = useQrSvg(activityId, credential?.credentialId, canRender);
   const title = action === 'check_in' ? '签到码' : '签退码';
+  const status = expired ? 'expired' : credential?.statusCode;
+  let subtitle = '还没有签发';
+  if (credential) {
+    subtitle = `第 ${credential.credentialVersion} 版`;
+    if (hasDeadline) {
+      subtitle += ` · 签退截止 ${fmtDateTime(new Date(deadline).toISOString())}`;
+    } else if (activityStatusCode && !terminated) {
+      subtitle += ` · 有效 ${fmtRange(credential.validFrom, credential.validUntil)}`;
+    }
+  }
 
   return (
     <Card>
       <CardHeader
         title={title}
-        subtitle={
-          credential
-            ? `第 ${credential.credentialVersion} 版 · 有效 ${fmtRange(credential.validFrom, credential.validUntil)}`
-            : '还没有签发'
-        }
-        action={
-          credential ? (
-            <StatusBadge tone={toneOf(QR_STATUS, credential.statusCode)}>
-              {labelOf(QR_STATUS, credential.statusCode)}
-            </StatusBadge>
-          ) : undefined
-        }
+        subtitle={subtitle}
+        action={status && (!terminated || status !== 'active' || hasDeadline) ? (
+          <StatusBadge tone={toneOf(QR_STATUS, status)}>{labelOf(QR_STATUS, status)}</StatusBadge>
+        ) : undefined}
       />
-      {active ? (
+      {canRender ? (
         <div className="mt-3 flex flex-col items-center">
           {svg.isPending ? (
             <Skeleton className="size-[220px] rounded-[12px]" />
@@ -295,29 +322,33 @@ function QrCard({
             <QrCode svg={svg.data} size={220} />
           ) : null}
           <p className="mt-2 text-center text-sm text-ink-3">
-            只在本场次时间窗内有效；请让队员当面扫码，不要转发。
+            {terminated ? '请让尚未签退的队员当面扫码，不要转发。' : '只在本场次时间窗内有效；请让队员当面扫码，不要转发。'}
           </p>
         </div>
       ) : (
         <p className="mt-3 text-sm text-ink-2">
-          {credential ? '这份二维码已经不能用了，队员扫码会收到失效提示。' : '签发后队员才能扫码打卡。'}
+          {terminated
+            ? action === 'check_in' ? '活动已提前终止，签到码停止使用。' : '当前没有可用的签退码。'
+            : credential ? '这份二维码已经不能用了，队员扫码会收到失效提示。' : '签发后队员才能扫码打卡。'}
         </p>
       )}
-      <div className="mt-3 flex gap-2">
-        <Button
-          className="flex-1"
-          variant={credential || action === 'check_out' ? 'secondary' : 'primary'}
-          loading={issuing}
-          onClick={onIssue}
-        >
-          {credential ? '重新签发' : `签发${title}`}
-        </Button>
-        {active && (
-          <Button variant="danger" onClick={onRevoke}>
-            作废
+      {canWrite && (
+        <div className="mt-3 flex gap-2">
+          <Button
+            className="flex-1"
+            variant={credential || action === 'check_out' ? 'secondary' : 'primary'}
+            loading={issuing}
+            onClick={onIssue}
+          >
+            {credential ? '重新签发' : `签发${title}`}
           </Button>
-        )}
-      </div>
+          {active && (
+            <Button variant="danger" onClick={onRevoke}>
+              作废
+            </Button>
+          )}
+        </div>
+      )}
     </Card>
   );
 }
@@ -406,7 +437,10 @@ function StaffScanCard({ activityId, session, demo }: TabProps) {
   );
 }
 
-function QrTab({ activityId, session, demo }: TabProps) {
+function QrTab({ activityId, session, demo, fallbackActivityStatus }: TabProps & { fallbackActivityStatus?: string }) {
+  const activityStatusCode = session.activityStatusCode ?? fallbackActivityStatus;
+  const canWrite = activityStatusCode === 'published';
+  const now = useNow(1_000).getTime();
   const credentials = useQrCredentials(activityId, session.sessionId);
   const issue = useIssueQr(activityId, session.sessionId);
   const revoke = useRevokeQr(activityId);
@@ -428,6 +462,7 @@ function QrTab({ activityId, session, demo }: TabProps) {
       .sort((a, b) => b.credentialVersion - a.credentialVersion)[0] ?? null;
 
   const runIssue = (action: 'check-in' | 'check-out') => {
+    if (!canWrite) return;
     setReissue(null);
     issue.mutate(
       { action, operationKey: issueKey.next({ action, sessionId: session.sessionId }) },
@@ -436,7 +471,7 @@ function QrTab({ activityId, session, demo }: TabProps) {
   };
 
   const submitRevoke = () => {
-    if (!revokeTarget) return;
+    if (!canWrite || !revokeTarget) return;
     const reason = revokeReason.trim();
     revoke.mutate(
       {
@@ -466,6 +501,9 @@ function QrTab({ activityId, session, demo }: TabProps) {
             activityId={activityId}
             action={action}
             credential={credential}
+            activityStatusCode={activityStatusCode}
+            terminationCheckOutDeadline={session.terminationCheckOutDeadline}
+            now={now}
             issuing={issue.isPending && issue.variables?.action === pathAction}
             onIssue={() =>
               credential?.statusCode === 'active' ? setReissue(pathAction) : runIssue(pathAction)
@@ -481,7 +519,7 @@ function QrTab({ activityId, session, demo }: TabProps) {
       <StaffScanCard activityId={activityId} session={session} demo={demo} />
 
       <ConfirmDialog
-        open={reissue !== null}
+        open={canWrite && reissue !== null}
         title="重新签发二维码"
         description="当前二维码会立即作废，扫到旧码的队员无法打卡。"
         confirmLabel="重新签发"
@@ -491,7 +529,7 @@ function QrTab({ activityId, session, demo }: TabProps) {
       />
 
       <Sheet
-        open={revokeTarget !== null}
+        open={canWrite && revokeTarget !== null}
         onClose={() => setRevokeTarget(null)}
         title="作废二维码"
         description="作废后队员扫码会收到失效提示，需要重新签发才能继续打卡。"
@@ -1020,7 +1058,9 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     try {
       const pending = readOnsitePendingWrite(scope);
       if (!pending) throw new Error('待确认记录已变化');
-      if (pending.kind === 'correction') {
+      if (pending.kind === 'import') {
+        setLookupMessage('本场次有待核对的 CSV 导入，请到「导入」查询同一批结果。');
+      } else if (pending.kind === 'correction') {
         setLookupMessage('本场次有待核对的考勤更正，请到「打卡记录」查询更正回执。');
       } else if (pending.kind === 'early') {
         const { data } = await api.app.AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt(activityId, session.sessionId, { eventKey: pending.operationKey });
@@ -1483,6 +1523,7 @@ interface PackageRow {
 }
 
 function OfflineTab({ activityId, session, demo }: TabProps) {
+  const real = useSettings((settings) => settings.source === 'real');
   const location = useOnsiteLocation(session);
   const issue = useIssueOfflinePackage(activityId, session.sessionId);
   const revoke = useRevokeOfflinePackage(activityId);
@@ -1490,7 +1531,6 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
   const revokeKey = useIntentKey();
   const [deviceId, setDeviceId] = useState('');
   const [issued, setIssued] = useState<{ packageId: string; token: string } | null>(null);
-  const [localPackages, setLocalPackages] = useState<AppManagedOfflinePackageDto[]>([]);
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [revokeTarget, setRevokeTarget] = useState<PackageRow | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
@@ -1520,6 +1560,8 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
   const resolveKey = useIntentKey();
   const review = useOfflineReviewItems(activityId, session.sessionId, reviewStatus);
   const reviewRows = flattenPages(review.data?.pages);
+  const packageQuery = useOwnOfflinePackages(activityId, session.sessionId, real);
+  const recoveredPackages = packageQuery.isError ? [] : flattenPages(packageQuery.data?.pages);
 
   const packages: PackageRow[] = demo.available
     ? demo.snapshot.packages
@@ -1533,7 +1575,7 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
           nextExpectedSequence: item.nextExpectedSequence,
           token: item.packageToken,
         }))
-    : localPackages.map((item) => ({
+    : recoveredPackages.map((item) => ({
         id: item.id,
         deviceId: item.deviceId,
         packageVersion: item.packageVersion,
@@ -1563,10 +1605,6 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
           issueKey.reset();
           setIssued({ packageId: receipt.package.id, token: receipt.packageToken });
           setTokens((current) => ({ ...current, [receipt.package.id]: receipt.packageToken }));
-          setLocalPackages((current) => [
-            receipt.package,
-            ...current.filter((item) => item.id !== receipt.package.id),
-          ]);
         },
       },
     );
@@ -1587,7 +1625,8 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
           setRevokeConfirm(false);
           setRevokeTarget(null);
           setRevokeReason('');
-          setLocalPackages((current) => current.map((item) => (item.id === result.id ? result : item)));
+          setIssued((current) => current?.packageId === result.id ? null : current);
+          setTokens((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== result.id)));
         },
       },
     );
@@ -1743,9 +1782,18 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
 
       <Card flush>
         <div className="p-4">
-          <CardHeader title="本场次离线包" subtitle={`${packages.length} 个`} />
+          <CardHeader title="本场次离线包" subtitle={demo.available ? `${packages.length} 个` : "本人签发"} />
         </div>
-        {packages.length === 0 ? (
+        {real && packageQuery.isError ? (
+          <div className="border-t border-hairline px-4 py-4">
+            <p className="text-sm text-danger-ink">离线包读取失败，请重试。</p>
+            <Button className="mt-2" size="sm" variant="secondary" onClick={() => void packageQuery.refetch()}>
+              重新读取
+            </Button>
+          </div>
+        ) : real && packageQuery.isPending ? (
+          <p className="border-t border-hairline px-4 py-4 text-sm text-ink-2">正在读取离线包…</p>
+        ) : packages.length === 0 ? (
           <p className="border-t border-hairline px-4 py-4 text-sm text-ink-2">还没有离线包。</p>
         ) : (
           <List className="rounded-none border-0 border-t border-hairline">
@@ -1754,6 +1802,9 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate text-base font-medium text-ink">{item.deviceId}</p>
+                    {real && (
+                      <p className="mt-0.5 break-all text-xs text-ink-2">包编号 <span>{item.id}</span></p>
+                    )}
                     <p className="mt-0.5 text-sm text-ink-2">
                       第 {item.packageVersion} 版 · 下一序号 {item.nextExpectedSequence} · 上传截止{' '}
                       {fmtDateTimeShort(item.uploadUntil)}
@@ -1780,13 +1831,23 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
             ))}
           </List>
         )}
+        {real && packageQuery.hasNextPage && !packageQuery.isError && (
+          <div className="px-4 pb-3">
+            <Button variant="secondary" size="sm" loading={packageQuery.isFetchingNextPage}
+              onClick={() => void packageQuery.fetchNextPage()}>
+              加载更多离线包
+            </Button>
+          </div>
+        )}
       </Card>
 
       <Card>
         <CardHeader title="上传离线事件" subtitle="离线设备恢复联网后，把攒下的打卡事件按顺序传回来" />
         {uploadable.length === 0 ? (
           <p className="mt-3 text-sm text-ink-2">
-            没有可上传的离线包：先签发一个，或等待复核的离线包处理完。
+            {packages.some((item) => item.statusCode === 'active' || item.statusCode === 'review_required')
+              ? '重新打开页面后可以查看和作废原包。上传事件所需的令牌只在签发时交付。'
+              : '没有可上传的离线包：先签发一个，或等待复核的离线包处理完。'}
           </p>
         ) : (
           <>
@@ -2076,37 +2137,134 @@ function ImportTab({
   const execute = useExecuteImportPreview(activityId);
   const createKey = useIntentKey();
   const executeKey = useIntentKey();
+  const recovery = useImportScope(activityId, session.sessionId);
   const [file, setFile] = useState<File | null>(null);
   const [reason, setReason] = useState('');
-  const [previewId, setPreviewId] = useState<string | null>(null);
+  const inputRevision = useRef(0);
+  const [selection, setSelection] = useState<{ jobId: string; inputRevision: number } | null>(null);
+  const [needsPreview, setNeedsPreview] = useState(false);
   const [executed, setExecuted] = useState<string[]>([]);
   const [receipt, setReceipt] = useState<AppManagedOnsiteBatchJobReceiptDto | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [lookupMessage, setLookupMessage] = useState('');
+  const submitting = useRef(false);
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const pendingImport = recovery.pending?.kind === 'import' ? recovery.pending : null;
+  const pendingPreviewKey = recovery.latest?.pendingPreviewKey;
+  const previewId = pendingPreviewKey ? null : selection?.jobId ??
+    (needsPreview ? null : pendingImport?.importPreviewId ?? recovery.latest?.previewId ?? null);
+  const knownJob = recovery.latest?.jobId;
+  const outcome = useImportJob(activityId, recovery.scope, knownJob);
   const preview = useImportPreview(activityId, previewId);
   const data = preview.data;
   const participants = demo.snapshot.participants;
+  const busy = create.isPending || execute.isPending || checking;
+  const inputsLocked = busy || recovery.pending !== null || !!pendingPreviewKey;
+  const locked = inputsLocked || !recovery.ready;
 
-  const submitPreview = () => {
-    if (!file) return;
+  const invalidatePreview = () => {
+    inputRevision.current += 1;
+    if (previewId !== null) {
+      setNeedsPreview(true);
+      if (recovery.scope) void discardImportPreview(recovery.scope, previewId).catch(() => {
+        if (active.current) setLookupMessage('上次预览暂不能清除，请重新打开页面核对。');
+      });
+    }
+    setSelection(null);
+    setReceipt(null);
+  };
+
+  const pickFile = (next: File) => {
+    if (inputsLocked) return;
+    invalidatePreview();
+    setFile(next);
+  };
+
+  const changeReason = (next: string) => {
+    if (inputsLocked) return;
+    if (next.trim() !== reason.trim()) invalidatePreview();
+    setReason(next);
+  };
+
+  const submitPreview = async () => {
     const trimmed = reason.trim();
-    create.mutate(
-      {
-        reason: trimmed,
-        file,
-        operationKey: createKey.next({
-          name: file.name,
-          size: file.size,
-          reason: trimmed,
-          sessionId: session.sessionId,
-        }),
-      },
-      {
-        onSuccess: (result) => {
-          createKey.reset();
-          setPreviewId(result.jobId);
-          setReceipt(null);
-        },
-      },
-    );
+    if (!file || !trimmed || locked || submitting.current) return;
+    const submittedRevision = inputRevision.current;
+    const version = authBridge.getIdentityVersion();
+    const operationKey = createKey.next({ inputRevision: submittedRevision, sessionId: session.sessionId });
+    const { scope } = recovery;
+    let reserved = false;
+    submitting.current = true;
+    setLookupMessage('');
+    try {
+      if (scope) {
+        reserved = await reserveImportPreview(scope, operationKey);
+        if (!reserved) return;
+        if (!active.current || authBridge.getIdentityVersion() !== version ||
+            submittedRevision !== inputRevision.current) {
+          await finishImportPreview(scope, operationKey);
+          return;
+        }
+      }
+      const result = await create.mutateAsync({ reason: trimmed, file, operationKey });
+      if (authBridge.getIdentityVersion() !== version) return;
+      if (reserved && ['pending', 'processing'].includes(result.statusCode)) return;
+      if (reserved && !(await finishImportPreview(scope, operationKey, result.jobId))) return;
+      if (!active.current || authBridge.getIdentityVersion() !== version) return;
+      createKey.reset();
+      setSelection({ jobId: result.jobId, inputRevision: submittedRevision });
+      setNeedsPreview(false);
+      setReceipt(null);
+      setLookupMessage('');
+    } catch (error) {
+      const path = `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${session.sessionId}/import-previews`;
+      if (reserved && isApiError(error) && error.path === path && error.method === 'POST' &&
+          typeof error.data === 'object' && error.data !== null && 'code' in error.data &&
+          error.data.code === error.code && error.code === 40000 && error.status === 400) {
+        await finishImportPreview(scope, operationKey).catch(() => {});
+        createKey.reset();
+      }
+      if (active.current && !isApiError(error)) setLookupMessage('浏览器暂时无法保存预览，请重新打开页面核对。');
+    } finally {
+      submitting.current = false;
+    }
+  };
+
+  const lookupPendingPreview = async () => {
+    if (!pendingPreviewKey || !recovery.scope || busy || submitting.current) return;
+    const { scope } = recovery;
+    const version = authBridge.getIdentityVersion();
+    const current = () => active.current && authBridge.getIdentityVersion() === version;
+    submitting.current = true;
+    setChecking(true);
+    setLookupMessage('');
+    try {
+      const { data: result } = await api.app.AppManagedActivityOnsiteOperationsControllerLookupImportPreview(
+        activityId, session.sessionId, { operationKey: pendingPreviewKey },
+      );
+      if (!current()) return;
+      if (result.status === 'unknown') {
+        setLookupMessage('暂时无法确认服务器是否收到这次预览，请稍后再查。');
+      } else if (result.jobStatus === 'pending' || result.jobStatus === 'processing') {
+        setLookupMessage('已找到这次预览，服务器尚未返回处理结果，请稍后再查。');
+      } else if (result.previewId && result.jobStatus &&
+          await finishImportPreview(scope, pendingPreviewKey, result.previewId) && current()) {
+        createKey.reset();
+        setSelection(null);
+        setNeedsPreview(false);
+        setReceipt(null);
+        setLookupMessage('已找到这次预览。请核对下面的结果。');
+      }
+    } catch {
+      if (current()) setLookupMessage('暂时无法读取这次预览，请稍后再查。');
+    } finally {
+      submitting.current = false;
+      if (current()) setChecking(false);
+    }
   };
 
   const fillSample = () => {
@@ -2115,36 +2273,106 @@ function ImportTab({
       toast.info('本场次没有未签到的队员', '示例文件里只有表头，换一个场次或先让队员签退。');
       return;
     }
-    setFile(new File([csv], 'attendance-import-demo.csv', { type: 'text/csv' }));
+    pickFile(new File([csv], 'attendance-import-demo.csv', { type: 'text/csv' }));
   };
 
-  const isExecuted =
-    !!data &&
-    (executed.includes(data.jobId) ||
-      (demo.snapshot.previews.find((item) => item.jobId === data.jobId)?.executed ?? false));
-  const canExecute =
-    !!data && data.statusCode === 'succeeded' && data.parserVersion === IMPORT_PARSER_VERSION && !isExecuted;
+  const isExecuted = !!data && (
+    (recovery.latest?.previewId === data.jobId && !!knownJob) ||
+    executed.includes(data.jobId) ||
+    (demo.snapshot.previews.find((item) => item.jobId === data.jobId)?.executed ?? false)
+  );
+  const canExecute = !!data &&
+    data.jobId === previewId &&
+    data.statusCode === 'succeeded' &&
+    data.parserVersion === IMPORT_PARSER_VERSION &&
+    !isExecuted;
 
-  const submitExecute = () => {
-    if (!data || !canExecute) return;
-    execute.mutate(
-      {
-        previewId: data.jobId,
-        fileDigest: data.fileDigest,
-        parserVersion: IMPORT_PARSER_VERSION,
-        previewHash: data.previewHash,
-        operationKey: executeKey.next({ previewId: data.jobId }),
-      },
-      {
-        onSuccess: (result) => {
-          executeKey.reset();
-          setExecuted((current) => [...current, data.jobId]);
-          setReceipt(result);
-        },
-      },
-    );
+  const completeImport = async (scope: string, trackedPreview: string, jobId: string, operationKey: string) => {
+    if (!(await rememberImportJob(scope, trackedPreview, jobId, operationKey))) return false;
+    await releaseOnsiteWrite(scope, operationKey);
+    return true;
   };
 
+  const lookupPendingImport = async () => {
+    if (!pendingImport?.importPreviewId || !recovery.scope || busy || submitting.current) return;
+    const trackedPreview = pendingImport.importPreviewId;
+    const { scope } = recovery;
+    const version = authBridge.getIdentityVersion();
+    submitting.current = true;
+    setChecking(true);
+    setLookupMessage('');
+    try {
+      const current = () => active.current && authBridge.getIdentityVersion() === version;
+      const result = await findImportJob(activityId, trackedPreview);
+      if (!current()) return;
+      if (result.kind === 'found') {
+        if (await completeImport(scope, trackedPreview, result.job.jobId, pendingImport.operationKey) && current()) {
+          setLookupMessage('已找到同一预览的导入批次，请查看导入结果。');
+        }
+      } else {
+        setLookupMessage(result.kind === 'ambiguous'
+          ? '同一预览已有多个导入批次，需由活动负责人核对。'
+          : '暂时查不到与本次预览对应的导入批次，请稍后再次核对。');
+      }
+    } catch {
+      if (active.current) setLookupMessage('暂时无法读取导入批次，请稍后再查。');
+    } finally {
+      submitting.current = false;
+      if (active.current) setChecking(false);
+    }
+  };
+
+  const submitExecute = async () => {
+    if (!data || !canExecute || locked || submitting.current || needsPreview ||
+        (selection && selection.inputRevision !== inputRevision.current)) return;
+    const operationKey = executeKey.next({ previewId: data.jobId });
+    const payload = {
+      previewId: data.jobId,
+      fileDigest: data.fileDigest,
+      parserVersion: IMPORT_PARSER_VERSION,
+      previewHash: data.previewHash,
+      operationKey,
+    };
+    const { scope } = recovery;
+    const version = authBridge.getIdentityVersion();
+    let reserved = false;
+    submitting.current = true;
+    setLookupMessage('');
+    try {
+      if (scope) {
+        reserved = await reserveOnsiteWrite(scope, 'import', operationKey, payload, undefined, data.jobId);
+        if (!reserved) return;
+        const latest = readImportRecovery(scope);
+        if (!active.current || authBridge.getIdentityVersion() !== version ||
+            latest?.previewId !== data.jobId || latest.jobId) {
+          await releaseOnsiteWrite(scope, operationKey);
+          return;
+        }
+      }
+      const result = await execute.mutateAsync(payload);
+      if (reserved) await completeImport(scope, data.jobId, result.jobId, operationKey);
+      if (!active.current || authBridge.getIdentityVersion() !== version) return;
+      executeKey.reset();
+      setExecuted((current) => [...current, data.jobId]);
+      setReceipt(result);
+    } catch (error) {
+      const path = `/api/app/v1/my/managed-activities/${activityId}/onsite/import-previews/${data.jobId}/execute`;
+      if (reserved && isApiError(error) && error.path === path && error.method === 'POST' &&
+          typeof error.data === 'object' && error.data !== null && 'code' in error.data &&
+          error.data.code === error.code && (
+            (error.code === 40000 && error.status === 400) || (error.code === 22100 && error.status === 409)
+          )) {
+        await releaseOnsiteWrite(scope, operationKey).catch(() => {});
+        if (active.current) invalidatePreview();
+      } else if (active.current && !isApiError(error)) {
+        setLookupMessage('本机操作状态暂时无法确认，请重新打开导入页核对。');
+      }
+    } finally {
+      submitting.current = false;
+    }
+  };
+
+  const displayedReceipt = outcome.data ?? receipt;
   const sessionLabel = (sessionId: string) => {
     const found = sessions.find((item) => item.sessionId === sessionId);
     return found ? `${found.code} · ${found.name}` : '未知场次';
@@ -2157,13 +2385,16 @@ function ImportTab({
         <div className="mt-3">
           <FilePicker
             accept=".csv,text/csv"
-            onPick={setFile}
+            onPick={pickFile}
+            disabled={inputsLocked}
             label={file ? file.name : '选择 CSV 文件'}
-            hint="表头：participationIdentityId,actionCode,occurredAt,longitude,latitude,accuracy"
           />
+          <p className="mt-1 break-all text-xs text-ink-3">
+            表头：participationIdentityId,actionCode,occurredAt,longitude,latitude,accuracy
+          </p>
         </div>
         {demo.available && (
-          <Button className="mt-2" size="sm" variant="ghost" onClick={fillSample}>
+          <Button className="mt-2" size="sm" variant="ghost" onClick={fillSample} disabled={inputsLocked}>
             填入示例 CSV（本场次未签到的队员）
           </Button>
         )}
@@ -2172,7 +2403,8 @@ function ImportTab({
             id="import-reason"
             rows={2}
             value={reason}
-            onChange={(event) => setReason(event.target.value)}
+            onChange={(event) => changeReason(event.target.value)}
+            disabled={inputsLocked}
             placeholder="例如：补录纸质签到表"
           />
         </Field>
@@ -2181,12 +2413,39 @@ function ImportTab({
           variant={canExecute ? 'secondary' : 'primary'}
           block
           loading={create.isPending}
-          disabled={!file || !reason.trim()}
-          onClick={submitPreview}
+          disabled={!file || !reason.trim() || locked}
+          onClick={() => void submitPreview()}
         >
           生成预览
         </Button>
+        {needsPreview && <p role="status" className="mt-2 text-sm text-ink-2">文件或导入原因已更改，请重新生成预览。</p>}
       </Card>
+
+      {pendingPreviewKey && (
+        <Card className="space-y-2">
+          <CardHeader title="上次生成预览待核对" />
+          <p className="text-sm text-ink-2">请查询这次上传的结果，再核对导入内容。</p>
+          <Button variant="secondary" loading={checking} disabled={busy} onClick={() => void lookupPendingPreview()}>
+            核对上次预览
+          </Button>
+        </Card>
+      )}
+      {pendingImport && (
+        <Card className="space-y-2">
+          <CardHeader title="上次导入待核对" subtitle={`预览 ${shortId(pendingImport.importPreviewId)}`} />
+          <p className="text-sm text-ink-2">请先读取本次批次结果，避免重复导入。</p>
+          <Button variant="secondary" loading={checking} disabled={busy} onClick={() => void lookupPendingImport()}>
+            核对上次导入
+          </Button>
+        </Card>
+      )}
+      {!recovery.ready && (
+        <p role="status" className="text-sm text-ink-2">暂时不能核对本机导入状态。若按钮持续不可用，请刷新页面或更换浏览器。</p>
+      )}
+      {lookupMessage && <p role="status" className="text-sm text-ink-2">{lookupMessage}</p>}
+      {recovery.pending && !pendingImport && (
+        <p role="status" className="text-sm text-ink-2">本场次还有其他现场操作待核对，处理后可继续导入。</p>
+      )}
 
       {previewId && (
         <Card>
@@ -2245,14 +2504,16 @@ function ImportTab({
                 </p>
               )}
               {isExecuted ? (
-                <p className="mt-3 text-sm text-ink-2">这份预览已经执行过，不能重复执行。</p>
+                <p className="mt-3 text-sm text-ink-2">这份预览已提交导入，请查看批次结果。</p>
               ) : canExecute ? (
-                <Button className="mt-3" block loading={execute.isPending} onClick={submitExecute}>
+                <Button className="mt-3" block loading={execute.isPending} disabled={locked} onClick={() => void submitExecute()}>
                   执行导入
                 </Button>
               ) : (
                 <p className="mt-3 text-sm text-ink-2">
-                  有不合格的行，预览不能执行。请修正文件后重新生成预览。
+                  {data.statusCode === 'failed' && data.total === 0 && data.items.total === 0
+                    ? '这次预览没有完成。请重新选择 CSV 文件，再生成预览。'
+                    : '有不合格的行，预览不能执行。请修正文件后重新生成预览。'}
                 </p>
               )}
             </>
@@ -2260,30 +2521,38 @@ function ImportTab({
         </Card>
       )}
 
-      {receipt && (
+      {knownJob && !displayedReceipt && (
+        <Card>
+          <CardHeader title="导入结果" subtitle={`任务 ${shortId(knownJob)}`} />
+          {outcome.isError ? (
+            <ErrorState title="导入批次暂时读不到" error={outcome.error} onRetry={() => void outcome.refetch()} />
+          ) : <Skeleton className="mt-3 h-12 w-full" />}
+        </Card>
+      )}
+      {displayedReceipt && (
         <Card>
           <CardHeader
             title="导入结果"
-            subtitle={`任务 ${shortId(receipt.jobId)}`}
+            subtitle={`任务 ${shortId(displayedReceipt.jobId)}`}
             action={
-              <StatusBadge tone={toneOf(BATCH_JOB_STATUS, receipt.statusCode)}>
-                {labelOf(BATCH_JOB_STATUS, receipt.statusCode)}
+              <StatusBadge tone={toneOf(BATCH_JOB_STATUS, displayedReceipt.statusCode)}>
+                {labelOf(BATCH_JOB_STATUS, displayedReceipt.statusCode)}
               </StatusBadge>
             }
           />
           <KeyValue
             className="mt-2"
             items={[
-              { label: '成功', value: receipt.succeeded },
-              { label: '失败', value: receipt.failed },
-              { label: '跳过', value: receipt.skipped },
+              { label: '成功', value: displayedReceipt.succeeded },
+              { label: '失败', value: displayedReceipt.failed },
+              { label: '跳过', value: displayedReceipt.skipped },
             ]}
           />
-          <JobFailureList jobId={receipt.jobId} failed={receipt.failed} />
+          <JobFailureList jobId={displayedReceipt.jobId} failed={displayedReceipt.failed} />
         </Card>
       )}
 
-      {demo.available && demo.snapshot.previews.length > 0 && (
+      {demo.available && !file && !reason.trim() && demo.snapshot.previews.length > 0 && (
         <Card flush>
           <div className="p-4">
             <CardHeader title="已有预览" subtitle="演示库里已生成的导入预览" />
@@ -2292,8 +2561,9 @@ function ImportTab({
             {demo.snapshot.previews.map((item) => (
               <ListRow
                 key={item.jobId}
-                onClick={() => {
-                  setPreviewId(item.jobId);
+                onClick={busy ? undefined : () => {
+                  setSelection({ jobId: item.jobId, inputRevision: inputRevision.current });
+                  setNeedsPreview(false);
                   setReceipt(null);
                 }}
                 title={`预览 ${shortId(item.jobId)}`}
@@ -2394,7 +2664,7 @@ export default function OnsitePage() {
             <div className="space-y-4 px-4">
               {visited.qr && (
                 <div key={`qr-${session.sessionId}`} className="space-y-4" hidden={tab !== 'qr'}>
-                  <QrTab activityId={activityId} session={session} demo={demo} />
+                  <QrTab activityId={activityId} session={session} demo={demo} fallbackActivityStatus={activity.data?.activity.statusCode} />
                 </div>
               )}
               {visited.records && (
@@ -2423,7 +2693,7 @@ export default function OnsitePage() {
                 </div>
               )}
               {visited.import && (
-                <div key={`import-${session.sessionId}`} className="space-y-4" hidden={tab !== 'import'}>
+                <div key={JSON.stringify(['import', source, accountId, authBridge.getIdentityVersion(), activityId, sessionId])} className="space-y-4" hidden={tab !== 'import'}>
                   <ImportTab activityId={activityId} session={session} sessions={sessions} demo={demo} />
                 </div>
               )}

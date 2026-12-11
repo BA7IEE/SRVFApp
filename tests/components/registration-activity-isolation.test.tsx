@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -54,6 +55,7 @@ const state = vi.hoisted(() => {
 });
 vi.mock('@/auth/session', () => ({ useMe: () => ({ userId: state.userId }) }));
 vi.mock('@/features/activities/api', () => ({
+  activityKeys: { insurance: (activityId: string) => ['activities', 'insurance', activityId] },
   useActivityDetail: (id: string) => ({
     isPending: false,
     isError: false,
@@ -103,7 +105,8 @@ function mount(path = '/activities/activity-1/register') {
     [{ path: '/activities/:activityId/register', element: <RegisterPage /> }],
     { initialEntries: [path] },
   );
-  render(<RouterProvider router={router} />);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
   return router;
 }
 

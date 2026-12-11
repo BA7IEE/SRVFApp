@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Search } from 'lucide-react';
+import { IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
 import { fmtDateTime, fmtDecimal, shortId } from '@/lib/format';
 import { useDebouncedValue } from '@/lib/hooks';
@@ -36,7 +38,6 @@ import {
 import {
   useCloseSettlement,
   useGenerateSettlement,
-  useResubmitSettlement,
   useSealEvidence,
   useSettlementItems,
   useSettlementVersion,
@@ -56,8 +57,28 @@ import {
 
 type ItemFilter = 'all' | 'pending' | 'present' | 'absent' | 'other';
 type ConfirmKind = 'submit' | 'resubmit' | 'close' | 'regenerate';
+type DraftIntent = {
+  kind: 'draft';
+  previousDraftId: string | undefined;
+  evidenceSealId?: string;
+  previousJobId?: string;
+};
+type SubmitIntent = {
+  kind: 'submit';
+  draftId: string;
+  expectedDraftVersion: number;
+  evidenceSealId: string;
+  previousSubmittedId: string | undefined;
+  returnedVersionId?: string;
+};
+type SettlementIntent = DraftIntent | SubmitIntent;
+type SettlementReadback = {
+  activityId: string;
+  intent: SettlementIntent;
+  state: 'checking' | 'unknown' | 'retry';
+};
 
-const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'draft_version_stale'];
+const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'evidence_seal_stale', 'draft_version_stale'];
 
 function statusSentence(status: string, hasDraft: boolean, returned: boolean): string {
   switch (status) {
@@ -340,19 +361,35 @@ export default function SettlementPage() {
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
   const [gate, setGate] = useState<AppSettlementCloseResponseDto | null>(null);
+  const [readback, setReadback] = useState<SettlementReadback | null>(null);
 
   const data = workbench.data;
   const run = data?.run;
   const status = run?.statusCode ?? 'not_started';
   const seal = data?.seal;
   const draft = data?.draft;
+  const generationJob = data?.draftGenerationJob;
+  const awaitingGeneratedDraft = generationJob?.statusCode === 'succeeded' &&
+    !!generationJob.settlementVersionId && draft?.id !== generationJob.settlementVersionId;
+  const generationInProgress = generationJob?.statusCode === 'pending' ||
+    generationJob?.statusCode === 'processing' || awaitingGeneratedDraft;
+  const generationProgressText = generationJob?.statusCode === 'pending'
+    ? '生成任务已排队'
+    : awaitingGeneratedDraft ? '草稿已生成，正在读取结果' : '正在生成结算草稿';
+  const generationFailed = ['failed', 'partial_failed', 'cancelled', 'dead'].includes(generationJob?.statusCode ?? '');
+  const pendingWrite = readback?.activityId === activityId ? readback : null;
   const submitted = data?.submitted;
   const posted = data?.posted;
   const closure = data?.closure;
   const returned = submitted?.statusCode === 'returned';
   const editable = status === 'drafting' && !!draft;
 
-  const itemsQuery = useSettlementItems(activityId, { q: debounced || undefined });
+  const itemsQuery = useSettlementItems(
+    activityId,
+    { q: debounced || undefined },
+    workbench.isSuccess && !generationInProgress,
+    draft?.id,
+  );
   const items = useMemo(() => flattenPages(itemsQuery.data?.pages), [itemsQuery.data]);
   const total = itemsQuery.data?.pages[0]?.total ?? 0;
   const canShowDraftTotal = !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
@@ -370,7 +407,6 @@ export default function SettlementPage() {
   const sealEvidence = useSealEvidence(activityId);
   const generate = useGenerateSettlement(activityId);
   const submit = useSubmitSettlement(activityId);
-  const resubmit = useResubmitSettlement(activityId);
   const close = useCloseSettlement(activityId);
 
   const gaps = data?.gaps ?? [];
@@ -384,15 +420,91 @@ export default function SettlementPage() {
   }, [items]);
   const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
   const canSubmit = editable && !!seal && blocking.length === 0;
-  const canRegenerate = editable && !!seal && blocking.some((gap) => gap.gapCode === 'missing_contribution_rule');
+  const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
+  const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
+  const canSeal = status === 'not_started' || status === 'drafting';
+  const preparationFailed = gaps.some((gap) => gap.gapCode === 'posting_preparation_failed');
+  const canRegenerate = editable && !!seal && !sealStale &&
+    (draftStale || preparationFailed || blocking.some((gap) => gap.gapCode === 'missing_contribution_rule'));
+  const regenerationReason = draftStale
+    ? '重新生成将使用最新封场凭证。'
+    : preparationFailed
+      ? '上次入账准备未完成，请先核对现场记录。'
+      : '请先确认贡献规则已补齐。';
   const canClose = status === 'posted' && !!posted && !!postingBatchId;
+
+  const checkSettlement = async (intent: SettlementIntent) => {
+    const checking: SettlementReadback = { activityId, intent, state: 'checking' };
+    setReadback(checking);
+    try {
+      const result = await workbench.refetch({ throwOnError: true });
+      const current = result.data;
+      if (!current) {
+        setReadback((pending) => pending === checking ? { ...checking, state: 'unknown' } : pending);
+        return;
+      }
+      if (intent.kind === 'draft') {
+        if (current.seal?.id !== intent.evidenceSealId || (current.draft && current.draft.id !== intent.previousDraftId)) {
+          generate.confirmDraft(intent);
+          setReadback((pending) => pending === checking ? null : pending);
+          return;
+        }
+        const job = current.draftGenerationJob;
+        if (job && (job.jobId !== intent.previousJobId || job.statusCode === 'pending' || job.statusCode === 'processing')) {
+          setReadback((pending) => pending === checking ? null : pending);
+          return;
+        }
+      } else if (
+        current.submitted?.id !== intent.previousSubmittedId || current.draft?.id !== intent.draftId ||
+        current.seal?.id !== intent.evidenceSealId || current.run?.statusCode !== 'drafting' ||
+        (intent.returnedVersionId && current.submitted?.statusCode !== 'returned')
+      ) {
+        submit.confirmSubmission(intent);
+        setReadback((pending) => pending === checking ? null : pending);
+        return;
+      }
+      setReadback((pending) => pending === checking ? { ...checking, state: 'retry' } : pending);
+    } catch {
+      setReadback((pending) => pending === checking ? { ...checking, state: 'unknown' } : pending);
+    }
+  };
+
+  const sendSettlement = (intent: SettlementIntent) => {
+    if (generate.isPending || submit.isPending) return;
+    const callbacks = {
+      onSuccess: () => {
+        setConfirm(null);
+        setReadback(null);
+      },
+      onError: (error: unknown) => {
+        if (error instanceof IdentityChangedError) return;
+        if (isResultUnknown(error) || (intent.kind === 'draft' && isApiError(error) && error.code === 20259)) {
+          setConfirm(null);
+          void checkSettlement(intent);
+          return;
+        }
+        setReadback(null);
+        toast.error(errorMessage(error));
+      },
+    };
+    if (intent.kind === 'draft') generate.mutate(intent, callbacks);
+    else submit.mutate(intent, callbacks);
+  };
+
+  const generateDraft = () => sendSettlement({
+    kind: 'draft', previousDraftId: draft?.id, evidenceSealId: seal?.id, previousJobId: generationJob?.jobId,
+  });
 
   const confirmSubmit = () => {
     if (!draft || !seal) return;
-    const vars = { expectedDraftVersion: draft.version, evidenceSealId: seal.id };
-    const done = { onSuccess: () => setConfirm(null) };
-    if (returned && submitted) resubmit.mutate({ ...vars, versionId: submitted.id }, done);
-    else submit.mutate(vars, done);
+    sendSettlement({
+      kind: 'submit',
+      draftId: draft.id,
+      expectedDraftVersion: draft.version,
+      evidenceSealId: seal.id,
+      previousSubmittedId: submitted?.id,
+      returnedVersionId: returned ? submitted?.id : undefined,
+    });
   };
   const confirmClose = () => {
     if (!posted || !postingBatchId) return;
@@ -425,7 +537,7 @@ export default function SettlementPage() {
       </div>
     );
   }
-  if (workbench.isError) {
+  if (workbench.isError && !data) {
     return (
       <div className="space-y-6">
         <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
@@ -436,6 +548,53 @@ export default function SettlementPage() {
               error={workbench.error}
               onRetry={() => void workbench.refetch()}
             />
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+
+  if (pendingWrite) {
+    const writing = generate.isPending || submit.isPending;
+    const copy = pendingWrite.intent.kind === 'submit'
+      ? { operation: '送审', unknown: '暂时无法确认是否已送审，请先查询当前状态。', retry: '当前草稿还未送审，可以用原请求重试。' }
+      : { operation: '草稿', unknown: '暂时无法确认草稿是否生成，请先查询当前状态。', retry: '还没查到新草稿，可以用原请求重试。' };
+    return (
+      <div className="space-y-6">
+        <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
+        <Section title={`${copy.operation}状态待核对`}>
+          <Card className="space-y-3">
+            <p className="text-sm text-ink-2" role="status">
+              {pendingWrite.state === 'retry' ? copy.retry : copy.unknown}
+            </p>
+            <Button variant="secondary" block loading={pendingWrite.state === 'checking'} disabled={writing}
+              onClick={() => void checkSettlement(pendingWrite.intent)}>
+              查询{copy.operation}状态
+            </Button>
+            {pendingWrite.state === 'retry' && (
+              <Button variant="secondary" block loading={writing}
+                onClick={() => sendSettlement(pendingWrite.intent)}>
+                用原请求重试
+              </Button>
+            )}
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+
+  if (generationInProgress) {
+    return (
+      <div className="space-y-6">
+        <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
+        <Section title="草稿生成进度">
+          <Card className="space-y-3">
+            <p className="text-sm text-ink-2" role="status">
+              {generationProgressText}
+            </p>
+            <Button variant="secondary" block loading={workbench.isFetching} onClick={() => void workbench.refetch()}>
+              刷新生成进度
+            </Button>
           </Card>
         </Section>
       </div>
@@ -462,6 +621,7 @@ export default function SettlementPage() {
             {closure && <Tag>关账第 {closure.revision} 版</Tag>}
           </div>
           <p className="text-sm text-ink-2">{statusSentence(status, !!draft, returned)}</p>
+          {generationFailed && <p className="text-sm text-ink-2">上次生成任务未完成，请核对后重新生成。</p>}
 
           {draft && items.length > 0 && (
             <HeroFigure
@@ -472,23 +632,24 @@ export default function SettlementPage() {
             />
           )}
 
-          {!seal && (
+          {(!seal || (canSeal && sealStale)) && (
             <Button
               variant="primary"
               block
               onClick={() => sealEvidence.mutate()}
+              disabled={workbench.isFetching}
               loading={sealEvidence.isPending}
             >
-              封场
+              {seal ? '重新封场' : '封场'}
             </Button>
           )}
-          {seal && !draft && (status === 'not_started' || status === 'drafting') && (
-            <Button variant="primary" block onClick={() => generate.mutate()} loading={generate.isPending}>
+          {seal && !sealStale && !draft && canSeal && (
+            <Button variant="primary" block onClick={generateDraft} loading={generate.isPending}>
               生成结算草稿
             </Button>
           )}
           {canRegenerate && (
-            <Button variant="secondary" block onClick={() => setConfirm('regenerate')} loading={generate.isPending}>
+            <Button variant="secondary" block onClick={() => setConfirm('regenerate')} disabled={workbench.isFetching} loading={generate.isPending}>
               重新生成结算草稿
             </Button>
           )}
@@ -611,7 +772,9 @@ export default function SettlementPage() {
 
       <Section
         title="逐人结果"
-        hint={draft ? `草稿 v${draft.version}，共 ${total} 人次` : '生成草稿后在这里逐人认定'}
+        hint={draft
+          ? `草稿 v${draft.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
+          : '生成草稿后在这里逐人认定'}
         action={
           editable ? (
             <Link to={`/manage/activities/${activityId}/time-settlement`} className="font-medium text-navy">
@@ -708,11 +871,12 @@ export default function SettlementPage() {
       <ConfirmDialog
         open={confirm === 'regenerate' && canRegenerate}
         title="重新生成结算草稿"
-        description="请先确认贡献规则已补齐。重新生成将按现有考勤和贡献规则计算，若生成新版，会替换当前未送审草稿及其人工调整，旧草稿记录仍然保留。"
+        description={regenerationReason +
+          '重新生成将按现有考勤和贡献规则计算，若生成新版，会替换当前未送审草稿及其人工调整，旧草稿记录仍然保留。'}
         confirmLabel="确认重新生成"
         danger
         loading={generate.isPending}
-        onConfirm={() => generate.mutate(undefined, { onSuccess: () => setConfirm(null) })}
+        onConfirm={generateDraft}
         onCancel={() => setConfirm(null)}
       />
 
@@ -727,7 +891,7 @@ export default function SettlementPage() {
           </>
         }
         confirmLabel={confirm === 'resubmit' ? '重新提交送审' : '提交送审'}
-        loading={submit.isPending || resubmit.isPending}
+        loading={submit.isPending}
         onConfirm={confirmSubmit}
         onCancel={() => setConfirm(null)}
       />

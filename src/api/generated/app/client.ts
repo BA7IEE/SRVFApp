@@ -2,7 +2,7 @@
 // surface: App 小程序
 // contractVersion: 0.72.0
 // generatorVersion: 1.0.0
-// inputDigest: sha256:1a5f7496fc595c863f8395647c9c71ed89a863ab132565b2b5de3c54713ced9f
+// inputDigest: sha256:c78b1c86befc5b2237fc9b456cd7dd5b0a5229c3d5f06c5dc7f982a83b2ea0af
 //
 // ⚠️ 本文件**只有类型与调用签名**:不含 baseURL、不含令牌、不含任何鉴权逻辑。
 //    登录态怎么带、令牌怎么刷新,由消费方在注入的 Fetcher 里自理
@@ -180,18 +180,22 @@ import type {
   AppManagedBulkPunchSelectionDto,
   AppManagedCorrectionReceiptDto,
   AppManagedCorrectionReceiptQueryDto,
+  AppManagedDraftCreationReceiptDto,
   AppManagedImageUploadDto,
   AppManagedImageUploadReceiptDto,
   AppManagedImportExecuteDto,
   AppManagedImportPreviewDto,
   AppManagedImportPreviewItemDto,
   AppManagedImportPreviewItemPageDto,
+  AppManagedImportPreviewLookupDto,
+  AppManagedImportPreviewReceiptQueryDto,
   AppManagedMemberSummaryDto,
   AppManagedMyResponsibilityDto,
   AppManagedOfflineOperationDto,
   AppManagedOfflinePackageDto,
   AppManagedOfflinePackageIssueDto,
   AppManagedOfflinePackageIssueReceiptDto,
+  AppManagedOfflinePackageListItemDto,
   AppManagedOfflineReviewItemDto,
   AppManagedOfflineUploadDto,
   AppManagedOnsiteBatchJobReceiptDto,
@@ -267,6 +271,7 @@ import type {
   AppSettlementCloseGapDto,
   AppSettlementCloseResponseDto,
   AppSettlementClosureSummaryDto,
+  AppSettlementDraftGenerationJobDto,
   AppSettlementGapDto,
   AppSettlementGenerateCommandDto,
   AppSettlementGenerateResponseDto,
@@ -290,6 +295,8 @@ import type {
   AppSubmitActivityTimeCorrectionDto,
   AppSubmitTimeSettlementDto,
   AppTeamJoinApplicationDto,
+  AppTeamJoinCurrentApplicationDto,
+  AppTeamJoinOrganizationLabelDto,
   AppTerminatedCheckoutDto,
   AppTerminatedCheckoutSessionDto,
   AppTimeCorrectionCategoryDto,
@@ -385,6 +392,7 @@ import type {
   NotificationReadListItemDto,
   NotificationUnreadCountDto,
   PageResultDto,
+  PatchAppManagedActivityDto,
   PrepareAppManagedActivityAllocationBatchDto,
   PutAppManagedActivityQualificationRulesDto,
   PutAppManagedRegistrationFormDto,
@@ -543,8 +551,8 @@ export function createAppClient(fetcher: Fetcher) {
       return fetcher<AppTeamJoinApplicationDto>({ method: "POST", path: "/api/app/v1/me/team-join/applications", body });
     },
     /** 查本人当前入队进度(状态 / 各 gate 实况 / 实时贡献值 / 候选部门;无申请→404) [auth] */
-    TeamJoinApplicationsAppControllerCurrent(): Promise<ApiEnvelope<AppTeamJoinApplicationDto>> {
-      return fetcher<AppTeamJoinApplicationDto>({ method: "GET", path: "/api/app/v1/me/team-join/applications/current" });
+    TeamJoinApplicationsAppControllerCurrent(): Promise<ApiEnvelope<AppTeamJoinCurrentApplicationDto>> {
+      return fetcher<AppTeamJoinCurrentApplicationDto>({ method: "GET", path: "/api/app/v1/me/team-join/applications/current" });
     },
     /** 改候选目标部门(仅本人 + joining 态;每个 org 须存在+ACTIVE、属于本轮开放清单且不超过轮上限) [auth] */
     TeamJoinApplicationsAppControllerUpdateTargets(id: string, body: UpdateAppTeamJoinTargetsDto): Promise<ApiEnvelope<AppTeamJoinApplicationDto>> {
@@ -642,6 +650,10 @@ export function createAppClient(fetcher: Fetcher) {
     AppManagedActivityControlPlaneControllerStatus(): Promise<ApiEnvelope<AppActivityControlPlaneStatusDto>> {
       return fetcher<AppActivityControlPlaneStatusDto>({ method: "GET", path: "/api/app/v1/my/managed-activities/control-plane/status" });
     },
+    /** 读取当前账号的普通草稿创建回执 [auth] */
+    AppManagedActivitiesControllerGetDraftCreationReceipt(query: { "operationKey": string }): Promise<ApiEnvelope<AppManagedDraftCreationReceiptDto>> {
+      return fetcher<AppManagedDraftCreationReceiptDto>({ method: "GET", path: "/api/app/v1/my/managed-activities/draft-creation-receipt", query });
+    },
     /** App 创建紧急草稿并冻结呼叫受众（不正式发布） [auth] */
     AppManagedActivityCreationControllerEmergency(body: AppEmergencyActivityCreationDto): Promise<ApiEnvelope<AppActivityCreationResultDto>> {
       return fetcher<AppActivityCreationResultDto>({ method: "POST", path: "/api/app/v1/my/managed-activities/emergency", body });
@@ -679,7 +691,7 @@ export function createAppClient(fetcher: Fetcher) {
       return fetcher<AppManagedActivityDetailDto>({ method: "GET", path: `/api/app/v1/my/managed-activities/${activityId}` });
     },
     /** App 发起人修改 draft 活动 [auth] */
-    AppManagedActivitiesControllerUpdate(activityId: string, body: UpdateAppManagedActivityDto): Promise<ApiEnvelope<AppManagedActivityDetailDto>> {
+    AppManagedActivitiesControllerUpdate(activityId: string, body: PatchAppManagedActivityDto): Promise<ApiEnvelope<AppManagedActivityDetailDto>> {
       return fetcher<AppManagedActivityDetailDto>({ method: "PATCH", path: `/api/app/v1/my/managed-activities/${activityId}`, body });
     },
     /** App 发起人删除无参与数据的 draft 活动 [auth] */
@@ -718,7 +730,7 @@ export function createAppClient(fetcher: Fetcher) {
     AppManagedActivityAttendancesControllerListCheckIns(activityId: string, query?: { "page"?: number; "pageSize"?: number }): Promise<ApiEnvelope<PageResultDto & { "items": AppManagedActivityCheckInDto[] }>> {
       return fetcher<PageResultDto & { "items": AppManagedActivityCheckInDto[] }>({ method: "GET", path: `/api/app/v1/my/managed-activities/${activityId}/check-ins`, query });
     },
-    /** App 发起人/负责人仅复制活动配置为新 draft [auth] */
+    /** App 发起人/负责人复制活动配置与正文图片为新草稿 [auth] */
     AppManagedActivitiesControllerClone(activityId: string, body: AppManagedActivityCloneCommandDto): Promise<ApiEnvelope<AppManagedActivityCloneResultDto>> {
       return fetcher<AppManagedActivityCloneResultDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/clone`, body });
     },
@@ -870,9 +882,17 @@ export function createAppClient(fetcher: Fetcher) {
     AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt(activityId: string, sessionId: string, body: EarlyDepartureCloseReceiptQueryDto): Promise<ApiEnvelope<EarlyDepartureCloseReceiptLookupDto>> {
       return fetcher<EarlyDepartureCloseReceiptLookupDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/early-departure-close-receipt`, body });
     },
+    /** 按防重键只读查询本人导入预览回执；unknown 不代表未提交 [auth] */
+    AppManagedActivityOnsiteOperationsControllerLookupImportPreview(activityId: string, sessionId: string, body: AppManagedImportPreviewReceiptQueryDto): Promise<ApiEnvelope<AppManagedImportPreviewLookupDto>> {
+      return fetcher<AppManagedImportPreviewLookupDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/import-preview-receipt`, body });
+    },
     /** 考勤责任人上传并冻结 CSV 现场导入预览 [auth] */
     AppManagedActivityOnsiteOperationsControllerCreateImportPreview(activityId: string, sessionId: string): Promise<ApiEnvelope<AppManagedOnsiteBatchJobReceiptDto>> {
       return fetcher<AppManagedOnsiteBatchJobReceiptDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/import-previews` });
+    },
+    /** 读取本人有权管理场次中自己签发的离线包状态；不返回令牌或摘要 [auth] */
+    AppManagedActivityOnsiteOperationsControllerListOwnOfflinePackages(activityId: string, sessionId: string, query?: { "page"?: number; "pageSize"?: number }): Promise<ApiEnvelope<PageResultDto & { "items": AppManagedOfflinePackageListItemDto[] }>> {
+      return fetcher<PageResultDto & { "items": AppManagedOfflinePackageListItemDto[] }>({ method: "GET", path: `/api/app/v1/my/managed-activities/${activityId}/onsite/sessions/${sessionId}/offline-packages`, query });
     },
     /** 签发冻结名单与规则的现场离线考勤包 [auth] */
     AppManagedActivityOnsiteOperationsControllerIssueOfflinePackage(activityId: string, sessionId: string, body: AppManagedOfflinePackageIssueDto): Promise<ApiEnvelope<AppManagedOfflinePackageIssueReceiptDto>> {
