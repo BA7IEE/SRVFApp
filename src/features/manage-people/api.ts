@@ -294,27 +294,13 @@ export function useReopenRegistration(activityId: string, onReviewed?: ReviewedH
 /** 批量通过 / 拒绝：逐条独立处理，结果里带成功与失败清单。 */
 export function useBulkReviewRegistrations(activityId: string, action: 'approve' | 'reject') {
   const invalidate = useInvalidation(activityId);
-  const verb = action === 'approve' ? '通过' : '拒绝';
   return useAppMutation({
     mutationFn: ({ ids, reviewNote }: { ids: string[]; reviewNote?: string }) =>
       (action === 'approve'
         ? api.app.AppManagedActivityRegistrationsControllerBulkApprove(activityId, { ids, reviewNote })
         : api.app.AppManagedActivityRegistrationsControllerBulkReject(activityId, { ids, reviewNote })
       ).then((r) => r.data),
-    onSuccess: (result) => {
-      if (result.failed.length === 0) {
-        toast.success(`已${verb} ${result.succeeded.length} 条报名`);
-      } else {
-        const first = result.failed[0];
-        toast.error(
-          `已${verb} ${result.succeeded.length} 条，${result.failed.length} 条未处理`,
-          result.failed.length === 1
-            ? `${first.message}（${first.code}）`
-            : `首条未处理原因：${first.message}（${first.code}）`,
-        );
-      }
-      invalidate();
-    },
+    onSuccess: () => invalidate(),
   });
 }
 

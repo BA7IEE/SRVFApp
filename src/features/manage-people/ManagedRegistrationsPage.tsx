@@ -49,6 +49,12 @@ interface ReviewNote {
   cancelReason: string | null;
 }
 
+interface BulkReviewReceipt {
+  activityId: string;
+  action: '通过' | '拒绝';
+  rows: { id: string; name: string; problem: string | null }[];
+}
+
 const NOTE_MAX = 500;
 
 /** 哪些状态可以做哪些动作（与后端状态机一致）。 */
@@ -149,6 +155,9 @@ export default function ManagedRegistrationsPage() {
   const [notes, setNotes] = useState<Record<string, ReviewNote>>({});
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [reason, setReason] = useState('');
+  const [bulkReceipt, setBulkReceipt] = useState<BulkReviewReceipt | null>(null);
+  const receipt = bulkReceipt?.activityId === activityId ? bulkReceipt : null;
+  const receiptSuccessCount = receipt?.rows.filter((row) => row.problem === null).length ?? 0;
 
   const list = useManagedRegistrations(activityId, status || undefined);
   const counts = useRegistrationCounts(activityId);
@@ -235,27 +244,33 @@ export default function ManagedRegistrationsPage() {
         reopen.mutate(dialog.registrationId, done);
         break;
       case 'bulk-approve':
-        bulkApprove.mutate(
-          { ids: approvableIds, reviewNote: text },
-          {
-            onSuccess: () => {
-              setSelected([]);
-              closeDialog();
-            },
+      case 'bulk-reject': {
+        const isApprove = dialog.kind === 'bulk-approve';
+        const ids = isApprove ? approvableIds : rejectableIds;
+        const submitted = selectedItems
+          .filter((item) => ids.includes(item.registrationId))
+          .map((item) => ({ id: item.registrationId, name: memberName(item) }));
+        const mutation = isApprove ? bulkApprove : bulkReject;
+        mutation.mutate({ ids, reviewNote: text }, {
+          onSuccess: (result) => {
+            const succeeded = new Set(result.succeeded);
+            const failed = new Map(result.failed.map((item) => [item.id, item.message]));
+            setBulkReceipt({
+              activityId,
+              action: isApprove ? '通过' : '拒绝',
+              rows: submitted.map((item) => ({
+                ...item,
+                problem: succeeded.has(item.id)
+                  ? null
+                  : failed.get(item.id) ?? '未收到这条报名的处理结果，请刷新名单核对。',
+              })),
+            });
+            setSelected([]);
+            closeDialog();
           },
-        );
+        });
         break;
-      case 'bulk-reject':
-        bulkReject.mutate(
-          { ids: rejectableIds, reviewNote: text },
-          {
-            onSuccess: () => {
-              setSelected([]);
-              closeDialog();
-            },
-          },
-        );
-        break;
+      }
     }
   };
 
@@ -300,7 +315,7 @@ export default function ManagedRegistrationsPage() {
       </div>
 
       <div
-        className="no-scrollbar mt-4 -mx-4 flex gap-2 overflow-x-auto px-4"
+        className="no-scrollbar mt-4 flex gap-2 overflow-x-auto px-4"
         role="group"
         aria-label="按报名状态筛选"
       >
@@ -629,6 +644,29 @@ export default function ManagedRegistrationsPage() {
         onConfirm={confirm}
         onCancel={closeDialog}
       />
+      {receipt && (
+        <Modal
+          open
+          title={`批量${receipt.action}结果`}
+          description={`已${receipt.action} ${receiptSuccessCount} 条，${receipt.rows.length - receiptSuccessCount} 条未处理`}
+          onClose={() => setBulkReceipt(null)}
+          footer={<Button block onClick={() => setBulkReceipt(null)}>知道了</Button>}
+        >
+          <ul className="divide-y divide-hairline">
+            {receipt.rows.map((row) => (
+              <li key={row.id} className="space-y-1 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 break-words font-medium">{row.name}</span>
+                  <StatusBadge tone={row.problem === null ? 'ok' : 'danger'}>
+                    {row.problem === null ? `已${receipt.action}` : '未处理'}
+                  </StatusBadge>
+                </div>
+                {row.problem !== null && <p className="text-sm text-danger-ink">{row.problem}</p>}
+              </li>
+            ))}
+          </ul>
+        </Modal>
+      )}
     </div>
   );
 }
