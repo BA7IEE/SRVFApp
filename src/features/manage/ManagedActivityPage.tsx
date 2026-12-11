@@ -1484,6 +1484,7 @@ export default function ManagedActivityPage() {
   });
   const busy = command.isPending || firstReview.isPending;
   const close = () => {
+    if (dialog.kind === 'change-review') command.reset();
     setDialog({ kind: 'none' });
     if (search.has('changeReview')) {
       const next = new URLSearchParams(search);
@@ -1944,6 +1945,8 @@ export default function ManagedActivityPage() {
             detail={data}
             busy={busy}
             canUploadImage={isInitiator}
+            reviewExpired={isApiError(command.error) && command.error.code === 20022}
+            onRefresh={() => void invalidate().then(close)}
             onCancel={close}
             onSubmit={(proposal) => perform({ kind: 'change-review', proposal })}
           />

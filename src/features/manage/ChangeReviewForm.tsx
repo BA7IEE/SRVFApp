@@ -14,7 +14,8 @@ import { Button, Checkbox, ErrorState, Field, SkeletonList, Textarea } from '@/u
 import { PositionSheet, SessionSheet } from './ActivitySetupPage';
 import { useSetupSessions, useSetupSessionPositions } from './setup-api';
 
-export type ChangeProposal = Pick<ChangeReviewDto, 'activityPatch' | 'sessions' | 'positions'>;
+export type ChangeProposal = Pick<ChangeReviewDto, 'activityPatch' | 'sessions' | 'positions'> &
+  Required<Pick<ChangeReviewDto, 'expectedWorkflowRevision'>>;
 type Session = ChangeReviewSessionCreateDto & { sessionId: string };
 type Position = ChangeReviewSessionPositionCreateDto & { positionId: string };
 type Edit<T> = { value: T; original?: T; cancelled?: boolean };
@@ -25,6 +26,8 @@ type Props = {
   detail: AppManagedActivityDetailDto;
   busy: boolean;
   canUploadImage?: boolean;
+  reviewExpired: boolean;
+  onRefresh: () => void;
   onCancel: () => void;
   onSubmit: (proposal: ChangeProposal) => Promise<boolean>;
 };
@@ -142,6 +145,8 @@ function ProposalEditor({
   positions,
   busy,
   canUploadImage = false,
+  reviewExpired,
+  onRefresh,
   onCancel,
   onSubmit,
 }: Props & {
@@ -149,6 +154,7 @@ function ProposalEditor({
   positions: Position[];
 }) {
   const { activity } = detail;
+  const [expectedWorkflowRevision] = useState(activity.workflowRevision);
   const [description, setDescription] = useState(activity.description ?? '');
   const savedBody = markdownBody(activity.content);
   const [content, setContent] = useState(savedBody);
@@ -170,6 +176,7 @@ function ProposalEditor({
   currentPositions.push(...Object.values(positionEdits).filter((edit) => !edit.original));
 
   const proposal: ChangeProposal = {
+    expectedWorkflowRevision,
     activityPatch: {},
     sessions: { create: [], update: [], cancel: [] },
     positions: { create: [], update: [], cancel: [] },
@@ -201,6 +208,16 @@ function ProposalEditor({
     content !== savedBody ||
     Object.values(proposal.sessions).some((items) => items.length) ||
     Object.values(proposal.positions).some((items) => items.length);
+
+  if (reviewExpired || activity.workflowRevision !== expectedWorkflowRevision) {
+    return (
+      <ErrorState
+        title="活动已更新"
+        description="重新加载后，请核对最新活动内容再提交变更。"
+        onRetry={onRefresh}
+      />
+    );
+  }
 
   const closeEditor = () => setEditor(undefined);
   if (editor?.kind === 'session') {

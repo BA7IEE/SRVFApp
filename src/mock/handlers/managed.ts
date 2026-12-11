@@ -1186,6 +1186,12 @@ function submitChange(
   if (!isOwner(activity, member.id)) throw fail.forbidden();
   if (activity.statusCode !== 'published') throw fail.conflict('活动当前状态不允许此操作', 20030);
   const run = () => {
+    if (
+      keyBody?.expectedWorkflowRevision !== undefined &&
+      keyBody.expectedWorkflowRevision !== activity.workflowRevision
+    ) {
+      throw fail.conflict('活动审核快照无效或已过期', 20022);
+    }
     if (activity.publishReview?.status === 'pending') throw fail.conflict('活动已有待处理的发布审核', 20032);
     const next = readCore(patch);
     if (next.organizationId && next.organizationId !== activity.organizationId)

@@ -50,6 +50,7 @@ const detail = {
     startAt,
     endAt,
     location: '合成地点',
+    workflowRevision: 7,
     defaultLocationRequired: false,
   },
 } as AppManagedActivityDetailDto;
@@ -58,6 +59,7 @@ function show(
   onSubmit: (proposal: ChangeProposal) => Promise<boolean>,
   onCancel = vi.fn(),
   canUploadImage = false,
+  { reviewExpired = false, onRefresh = vi.fn() } = {},
 ) {
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -65,6 +67,8 @@ function show(
         detail={detail}
         busy={false}
         canUploadImage={canUploadImage}
+        reviewExpired={reviewExpired}
+        onRefresh={onRefresh}
         onCancel={onCancel}
         onSubmit={onSubmit}
       />
@@ -81,6 +85,17 @@ function fill(label: string, value: string) {
 }
 
 describe('已发布活动结构变更', () => {
+  it('活动版本已过期时要求重读，原表单不再提交', () => {
+    const submit = vi.fn(async () => true);
+    const refresh = vi.fn();
+    show(submit, vi.fn(), false, { reviewExpired: true, onRefresh: refresh });
+    expect(screen.getByRole('alert')).toHaveTextContent('活动已更新');
+    expect(screen.queryByRole('button', { name: '提交审核' })).not.toBeInTheDocument();
+    click('重新加载');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('把正文图片作为审核提案中的附件占位符，重新确认后才提交', async () => {
     let confirmUpload: (attachmentId: string) => void = () => {};
     const upload = vi.spyOn(activityMedia, 'uploadActivityImage').mockImplementation(
@@ -111,6 +126,7 @@ describe('已发布活动结构变更', () => {
       fireEvent.click(screen.getByRole('checkbox'));
       click('提交审核');
       expect(submit).toHaveBeenCalledExactlyOnceWith({
+        expectedWorkflowRevision: 7,
         activityPatch: {
           content: { format: 'markdown', body: '# 修订正文\n\n![](attachment:att-synthetic)' },
         },
@@ -149,6 +165,7 @@ describe('已发布活动结构变更', () => {
     click('提交审核');
     click('提交审核');
     expect(submit).toHaveBeenCalledExactlyOnceWith({
+      expectedWorkflowRevision: 7,
       activityPatch: {},
       sessions: { create: [], update: [{ sessionId: session.sessionId, name: '新场次名' }], cancel: [] },
       positions: {
@@ -181,6 +198,7 @@ describe('已发布活动结构变更', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     click('提交审核');
     expect(submit).toHaveBeenCalledExactlyOnceWith({
+      expectedWorkflowRevision: 7,
       activityPatch: {},
       sessions: {
         create: [],

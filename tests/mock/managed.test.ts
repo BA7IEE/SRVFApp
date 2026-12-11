@@ -722,6 +722,28 @@ describe('生命周期', () => {
     await expectCode(call('POST', `${BASE}/act-07/reviews/withdraw`), 20004);
   });
 
+  it('变更审核拒绝过期活动版本，当前版本仍可提交', async () => {
+    await login('chenlan');
+    const detail = (await call('GET', `${BASE}/act-02`)).data as Detail;
+    const revision = detail.activity.workflowRevision;
+    const body = {
+      operationKey: 'op-change-stale-version',
+      confirmation: true,
+      activityPatch: { title: '刷新后核对的活动名称' },
+      sessions: { create: [], update: [], cancel: [] },
+      positions: { create: [], update: [], cancel: [] },
+    };
+    await expectCode(
+      call('POST', `${BASE}/act-02/change-reviews`, { ...body, expectedWorkflowRevision: revision + 1 }),
+      20022,
+    );
+    const fresh = await call('POST', `${BASE}/act-02/change-reviews`, {
+      ...body,
+      expectedWorkflowRevision: revision,
+    });
+    expect(fresh.data).toMatchObject({ requestType: 'change', status: 'pending', baseRevision: revision });
+  });
+
   it('变更审核：负责人提交提案，批准前不改活动', async () => {
     await login('chenlan');
     const body = {
