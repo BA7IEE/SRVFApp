@@ -1,37 +1,45 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Button, IconButton } from './Button';
 
-let bodyLocks = 0;
+const openOverlays = new Set<() => void>();
 let previousBodyOverflow = '';
 
-function useLockBody(open: boolean): void {
-  useEffect(() => {
-    if (!open) return;
-    const body = document.body;
-    if (bodyLocks === 0) {
-      previousBodyOverflow = body.style.overflow;
-      body.style.overflow = 'hidden';
-    }
-    bodyLocks += 1;
-    return () => {
-      bodyLocks -= 1;
-      if (bodyLocks === 0) body.style.overflow = previousBodyOverflow;
-    };
-  }, [open]);
+function handleEscape(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.repeat) return;
+  const closeTop = Array.from(openOverlays).at(-1);
+  if (!closeTop) return;
+
+  event.preventDefault();
+  closeTop();
 }
 
-function useEscape(open: boolean, onClose: () => void): void {
+function useOverlay(open: boolean, onClose: () => void): void {
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+    const close = () => closeRef.current();
+    if (openOverlays.size === 0) {
+      previousBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      window.addEventListener('keydown', handleEscape);
+    }
+    openOverlays.add(close);
+
+    return () => {
+      openOverlays.delete(close);
+      if (openOverlays.size === 0) {
+        window.removeEventListener('keydown', handleEscape);
+        document.body.style.overflow = previousBodyOverflow;
+      }
     };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [open, onClose]);
+  }, [open]);
 }
 
 /** 底部抽屉：表单、筛选、补充说明。 */
@@ -52,8 +60,7 @@ export function Sheet({
   footer?: ReactNode;
   className?: string;
 }) {
-  useLockBody(open);
-  useEscape(open, onClose);
+  useOverlay(open, onClose);
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
@@ -103,8 +110,7 @@ export function Modal({
   footer?: ReactNode;
   className?: string;
 }) {
-  useLockBody(open);
-  useEscape(open, onClose);
+  useOverlay(open, onClose);
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
