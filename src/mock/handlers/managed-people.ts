@@ -226,11 +226,26 @@ function toRegistrationListItem(
   const position = registration.positionId
     ? db.positions.find((candidate) => candidate.id === registration.positionId)
     : undefined;
+  const participations = db.participations.filter((candidate) =>
+    candidate.registrationId === registration.id && candidate.activityId === registration.activityId &&
+    candidate.memberId === registration.memberId,
+  );
+  const sessionResults = participations.length === 0 ? undefined : db.sessions
+    .filter((session) => session.activityId === registration.activityId && !session.deletedAt)
+    .sort((left, right) => left.sortOrder - right.sortOrder || left.id.localeCompare(right.id))
+    .flatMap((session) => {
+      const assigned = participations.find((candidate) => candidate.sessionId === session.id && candidate.statusCode === 'active');
+      if (!assigned) return [];
+      const placed = db.positions.find((candidate) => candidate.id === assigned.positionId &&
+        candidate.activityId === registration.activityId && candidate.sessionId === session.id && !candidate.deletedAt);
+      return [{ sessionId: session.id, sessionName: session.name, statusCode: 'allocated' as const, positionName: placed?.name ?? null }];
+    });
   return {
     registrationId: registration.id,
     activityId: registration.activityId,
     // 契约里该字段不可空：无岗位 / 未落位时给占位，activityPositionId 为空串表示「未落位」。
     activityPosition: { activityPositionId: position?.id ?? '', name: position?.name ?? '未分配岗位' },
+    ...(sessionResults === undefined ? {} : { sessionResults }),
     member: {
       id: registration.memberId,
       memberNo: member?.memberNo ?? null,

@@ -72,8 +72,21 @@ function memberName(item: AppManagedRegistrationListItemDto): string {
   return item.member.label ?? item.member.realName ?? item.member.memberNo ?? '未知队员';
 }
 
+const SESSION_RESULT_LABELS = {
+  allocated: '已录取',
+  waitlisted: '候补',
+  unallocated: '未录取',
+};
+
 function placedLabel(item: AppManagedRegistrationListItemDto): string {
-  return item.activityPosition?.activityPositionId ? item.activityPosition.name : '未落位';
+  if (item.sessionResults === undefined) {
+    return item.activityPosition?.activityPositionId ? item.activityPosition.name : '未落位';
+  }
+  const allocated = item.sessionResults.filter((session) => session.statusCode === 'allocated');
+  if (allocated.length === 0) return '未落位';
+  if (allocated.length > 1) return `已录取 ${allocated.length} 场`;
+  const position = allocated[0].positionName;
+  return position ? `已录取 · ${position}` : '已录取';
 }
 
 interface ReasonDialogProps {
@@ -457,7 +470,19 @@ export default function ManagedRegistrationsPage() {
                             },
                             { label: '姓名', value: item.member.realName ?? '—' },
                             { label: '外号', value: item.member.nickname ?? '—' },
-                            { label: '落位岗位', value: placedLabel(item) },
+                            {
+                              label: item.sessionResults === undefined ? '落位岗位' : '场次录取结果',
+                              value: item.sessionResults?.length ? (
+                                <ul className="space-y-1">
+                                  {item.sessionResults.map((session) => (
+                                    <li key={session.sessionId}>
+                                      <span>{session.sessionName} · {SESSION_RESULT_LABELS[session.statusCode]}</span>
+                                      {session.positionName && <span className="block text-sm text-ink-2">{session.positionName}</span>}
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : placedLabel(item),
+                            },
                             {
                               label: '报名时间',
                               value: <span className="tabular">{fmtDateTimeShort(item.registeredAt)}</span>,
