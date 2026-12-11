@@ -71,6 +71,52 @@ test('settlement overview labels a loaded page as subtotal', async () => {
   expect(read).toHaveBeenCalledTimes(1);
 });
 
+test.each([1, 2])('settlement retries only the failed result page (%s)', async (failedPage) => {
+  const workingDraft = { id: 'draft-1', version: 1, statusCode: 'draft' };
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({
+    run: { statusCode: 'drafting' }, seal: { id: 'seal-1', sealRevision: 1 },
+    draft: workingDraft, submitted: null, posted: null, closure: null, gaps: [],
+  }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({
+    run: { statusCode: 'drafting' }, draft, latestRevision: null, blockers: [],
+  }));
+  const firstPage = Array.from({ length: 50 }, (_, index) => ({
+    ...settlementItem, identityId: `person-${index}`, member: { label: `第 ${index + 1} 位队员` },
+  }));
+  const last = { ...settlementItem, identityId: 'person-50', member: { label: '第 51 位队员' } };
+  let failed = false;
+  const read = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockImplementation(async (_, query) => {
+    const number = query?.page ?? 1;
+    if (number === failedPage && !failed) {
+      failed = true;
+      throw new Error('分页连接暂不可用');
+    }
+    const items = number === 1 ? firstPage : [last];
+    return envelope({ ...page(items, 51), page: number });
+  });
+
+  const ui = mount(React.createElement(SettlementPage));
+  if (failedPage === 2) {
+    await ui.findByText('第 1 位队员');
+    fireEvent.click(ui.getByRole('button', { name: '加载更多' }));
+  }
+  const failure = failedPage === 2 ? '更多逐人结果加载失败' : '逐人结果加载失败';
+  const error = await ui.findByText(failure, { exact: true });
+  if (failedPage === 2) {
+    expect(ui.getByText('第 1 位队员')).toBeInTheDocument();
+    expect(ui.getByText('已加载人次时长小计')).toBeInTheDocument();
+  }
+  fireEvent.click(within(error.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: '重新加载' }));
+  if (failedPage === 1) {
+    await ui.findByText('第 1 位队员');
+    fireEvent.click(ui.getByRole('button', { name: '加载更多' }));
+  }
+  expect(await ui.findByText('第 51 位队员')).toBeInTheDocument();
+  expect(ui.getAllByText('第 1 位队员')).toHaveLength(1);
+  expect(ui.getByText('草稿认定服务时长').parentElement?.textContent).toContain('51小时');
+  expect(read.mock.calls.map(([, query]) => query?.page)).toEqual(failedPage === 2 ? [1, 2, 2] : [1, 1, 2]);
+});
+
 test('the organizer can refresh settlement through both backend review stages and posting', async () => {
   const submitted = { id: 'submitted-1', version: 1, statusCode: 'submitted' };
   const posted = { ...submitted, statusCode: 'posted' };

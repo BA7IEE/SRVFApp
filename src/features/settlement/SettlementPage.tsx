@@ -804,7 +804,7 @@ export default function SettlementPage() {
 
           {itemsQuery.isPending ? (
             <SkeletonList rows={5} />
-          ) : itemsQuery.isError ? (
+          ) : itemsQuery.isError && !itemsQuery.isFetchNextPageError ? (
             <Card>
               <ErrorState
                 title="逐人结果加载失败"
@@ -838,13 +838,22 @@ export default function SettlementPage() {
                   />
                 ))}
               </List>
-              <LoadMore
-                loading={itemsQuery.isFetchingNextPage}
-                hasMore={itemsQuery.hasNextPage}
-                onClick={() => void itemsQuery.fetchNextPage()}
-                endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
-              />
+              {!itemsQuery.isFetchNextPageError && (
+                <LoadMore
+                  loading={itemsQuery.isFetchingNextPage}
+                  hasMore={itemsQuery.hasNextPage}
+                  onClick={() => void itemsQuery.fetchNextPage()}
+                  endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
+                />
+              )}
             </>
+          )}
+          {itemsQuery.isFetchNextPageError && (
+            <ErrorState
+              title="更多逐人结果加载失败"
+              error={itemsQuery.error}
+              onRetry={() => void itemsQuery.fetchNextPage()}
+            />
           )}
         </div>
       </Section>
