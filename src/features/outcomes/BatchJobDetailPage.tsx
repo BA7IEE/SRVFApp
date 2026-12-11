@@ -38,6 +38,17 @@ const ITEM_FILTERS = [
 
 type ItemFilter = (typeof ITEM_FILTERS)[number]['value'];
 
+function jobItemTitle(jobType: string, key: string) {
+  const pattern =
+    jobType === 'import_preview'
+      ? /^line:([1-9][0-9]{0,8})$/
+      : jobType === 'import_execute'
+        ? /^preview:[^:]+:line:([1-9][0-9]{0,8})$/
+        : undefined;
+  const line = pattern?.exec(key)?.[1];
+  return line ? `第 ${line} 行` : key;
+}
+
 /** 单个批任务：进度、逐项结果，以及「重试失败项 / 取消」两个人工动作。 */
 export default function BatchJobDetailPage() {
   const { jobId = '' } = useParams();
@@ -220,7 +231,7 @@ export default function BatchJobDetailPage() {
                   return (
                     <ListRow
                       key={item.itemId}
-                      title={item.itemKey}
+                      title={jobItemTitle(data.jobTypeCode, item.itemKey)}
                       subtitle={
                         <>
                           <span className="block">已尝试 {item.attempts} 次</span>
