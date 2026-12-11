@@ -218,7 +218,7 @@ export default function ManageHomePage() {
           </Card>
           <SkeletonList rows={4} />
         </div>
-      ) : source.isError ? (
+      ) : source.isError && !source.data ? (
         <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
       ) : tab === 'all' && items.length === 0 && !source.hasNextPage ? (
         <EmptyState title="还没有管理的活动" description="创建第一个活动，或等负责人把你加为协办。" />
@@ -234,6 +234,17 @@ export default function ManageHomePage() {
                   caption="按最近更新排序；已归档的活动在「已归档」里。"
                 />
               </Card>
+            </div>
+          )}
+
+          {source.isError && !source.isFetchNextPageError && (
+            <div className="px-4">
+              <ErrorState
+                title="活动列表暂未更新"
+                description="已显示的活动可以继续查看。"
+                error={source.error}
+                onRetry={() => void source.refetch()}
+              />
             </div>
           )}
 
@@ -285,7 +296,19 @@ export default function ManageHomePage() {
             </div>
           )}
 
-          {(source.hasNextPage || source.isFetchingNextPage) && (
+          {source.isFetchNextPageError ? (
+            <div className="space-y-2 px-4 pb-4" role="alert">
+              <p className="text-sm text-ink-2">下一页活动暂未加载，已显示的活动可以继续查看。</p>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={source.isFetchingNextPage}
+                onClick={() => void source.fetchNextPage()}
+              >
+                重试加载更多
+              </Button>
+            </div>
+          ) : (source.hasNextPage || source.isFetchingNextPage) && (
             <div className="px-4">
               <LoadMore
                 loading={source.isFetchingNextPage}

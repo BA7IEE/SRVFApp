@@ -35,10 +35,12 @@ const detail = (status: string) => ({
 function renderPage(
   activeItems: AppManagedActivityListItemDto[],
   archivedItems: AppManagedActivityListItemDto[],
+  firstActiveTotal = activeItems.length,
 ) {
   requests.list.mockImplementation(async ({ statusCode }) => {
     const items = statusCode === 'archived' ? archivedItems : activeItems;
-    return { data: { items, page: 1, pageSize: 20, total: items.length } };
+    const total = statusCode === 'archived' ? items.length : firstActiveTotal;
+    return { data: { items, page: 1, pageSize: 20, total } };
   });
   requests.control.mockResolvedValue({ data: { creationAvailability: 'enabled' } });
   requests.detail.mockResolvedValue(detail('draft'));
@@ -67,7 +69,7 @@ it('普通列表为空时仍可查看归档，再切回普通列表', async () =
   selectTab('已归档');
   expect(await screen.findByRole('link', { name: /合成归档活动/ })).toHaveAttribute(
     'href',
-    '/manage/activities/archive-1',
+    '/manage/activities/archive-1?listStatus=archived',
   );
   selectTab('全部');
   expect(screen.getByText('还没有管理的活动')).toBeInTheDocument();
@@ -119,4 +121,21 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
   selectTab('草稿');
   expect(screen.queryByRole('link', { name: /合成活动甲/ })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: /合成活动乙/ })).toBeInTheDocument();
+});
+
+it('下一页失败仍显示已加载的活动，重试只请求失败页', async () => {
+  const another = { ...draft, activityId: 'draft-2', title: '合成活动乙' };
+  renderPage([draft], [], 21);
+  const first = await screen.findByRole('link', { name: /合成活动甲/ });
+  requests.list.mockRejectedValueOnce(new Error('synthetic next page failure'));
+  fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+  expect(await screen.findByText('下一页活动暂未加载，已显示的活动可以继续查看。')).toBeVisible();
+  expect(first).toBeVisible();
+  expect(screen.queryByText('读不到你管理的活动')).not.toBeInTheDocument();
+  requests.list.mockResolvedValueOnce({ data: { items: [another], page: 2, pageSize: 20, total: 21 } });
+  fireEvent.click(screen.getByRole('button', { name: '重试加载更多' }));
+  expect(await screen.findByRole('link', { name: /合成活动乙/ })).toBeVisible();
+  expect(first).toBeVisible();
+  expect(screen.queryByRole('button', { name: '重试加载更多' })).not.toBeInTheDocument();
+  expect(requests.list.mock.calls.map(([input]) => input.page)).toEqual([1, 2, 2]);
 });
