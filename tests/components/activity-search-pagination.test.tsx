@@ -65,13 +65,13 @@ describe('活动搜索的分页', () => {
   it('我的活动已完结且报名通过时提供独立的评价入口', async () => {
     render(<MemoryRouter initialEntries={['/activities?tab=mine']}><ActivitiesPage /></MemoryRouter>);
     const detail = screen.getByRole('link', { name: /培训活动/ });
-    const feedback = screen.getByRole('link', { name: '评价活动', exact: true });
+    const feedback = screen.getByRole('link', { name: /^评价活动$/ });
     expect(detail).toHaveAttribute('href', '/activities/activity-1');
     expect(feedback).toHaveAttribute('href', '/my/activities/activity-1/feedback');
     expect(detail).not.toContainElement(feedback);
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
     expect(await screen.findByRole('link', { name: /救援演练/ })).toBeInTheDocument();
-    expect(screen.getAllByRole('link', { name: '评价活动', exact: true })).toHaveLength(1);
+    expect(screen.getAllByRole('link', { name: /^评价活动$/ })).toHaveLength(1);
   });
 
   it('加载下一页失败时保留已显示活动，可重试并继续加载', async () => {
