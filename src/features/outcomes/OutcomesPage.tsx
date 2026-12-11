@@ -417,6 +417,11 @@ export default function OutcomesPage() {
   const status = report.data?.activityStatusCode ?? '';
   const requirement = report.data?.metricRequirementCode ?? 'unconfigured';
   const isCorrection = !!formal;
+  const canCorrect = report.isSuccess && report.data.actions?.canCorrect === true;
+  const canConfirm = report.isSuccess && report.data.actions?.canConfirm === true;
+  const correctionUnavailable = report.data?.actions
+    ? '当前无法更正正式成果，请核对活动状态和你的成果更正权限。'
+    : '暂时无法核实本活动的成果更正权限。';
 
   const entry = useOutcomeEntryContext(requirement === 'required' && !isCorrection ? activityId : undefined);
   const correctionSource = latestDetail.data;
@@ -490,7 +495,7 @@ export default function OutcomesPage() {
   })();
 
   const submitEditor = (values: AppActivityOutcomeValueInputDto[]) => {
-    if (!editorAnchor || editorStale) return;
+    if (!editorAnchor || editorStale || (isCorrection && !canCorrect)) return;
     const base = {
       operationKey: editorOp.key,
       metricSetVersionId: editorAnchor.metricSetVersionId,
@@ -515,7 +520,7 @@ export default function OutcomesPage() {
   };
 
   const submitConfirm = () => {
-    if (!draft || !latest) return;
+    if (!canConfirm || blocked || !draft || !latest) return;
     confirmOutcome.mutate({
       operationKey: confirmOp.key,
       expectedLatestRevision: latest.revision,
@@ -528,7 +533,7 @@ export default function OutcomesPage() {
   };
 
   const submitCancel = () => {
-    if (!latest) return;
+    if (!canCorrect || !latest) return;
     cancelCorrection.mutate({
       operationKey: cancelOp.key,
       expectedLatestRevision: latest.revision,
@@ -578,7 +583,8 @@ export default function OutcomesPage() {
   }
 
   const pointer = selection.data?.metricSetPointer ?? null;
-  const canEdit = requirement === 'required' && !!currentAnchor && definitions.length > 0;
+  const canEdit = requirement === 'required' && !!currentAnchor && definitions.length > 0
+    && (!isCorrection || canCorrect);
   const entryDenied = isApiError(entry.error) && (entry.error.isForbidden || entry.error.isNotFound);
 
   return (
@@ -652,19 +658,29 @@ export default function OutcomesPage() {
                 {blocked && (
                   <p className="mt-3 rounded-control bg-surface-2 px-3 py-2 text-sm text-ink-2">{blocked}</p>
                 )}
+                {isCorrection && !canCorrect && (
+                  <p className="mt-3 text-sm text-ink-2">{correctionUnavailable}</p>
+                )}
+                {!blocked && !canConfirm && (
+                  <p className="mt-3 text-sm text-ink-2">当前无法确认成果，请核对你的成果确认权限。</p>
+                )}
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <Button variant="primary" onClick={() => setConfirmOpen(true)} disabled={!!blocked}>
-                    {isCorrection ? '确认更正' : '确认成果'}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    icon={<PencilLine size={16} />}
-                    onClick={openEditor}
-                    disabled={!canEdit}
-                  >
-                    {isCorrection ? '修改更正' : '重新录入'}
-                  </Button>
-                  {isCorrection && (
+                  {canConfirm && (
+                    <Button variant="primary" onClick={() => setConfirmOpen(true)} disabled={!!blocked}>
+                      {isCorrection ? '确认更正' : '确认成果'}
+                    </Button>
+                  )}
+                  {(!isCorrection || canCorrect) && (
+                    <Button
+                      variant="secondary"
+                      icon={<PencilLine size={16} />}
+                      onClick={openEditor}
+                      disabled={!canEdit}
+                    >
+                      {isCorrection ? '修改更正' : '重新录入'}
+                    </Button>
+                  )}
+                  {isCorrection && canCorrect && (
                     <Button variant="danger" onClick={() => setCancelOpen(true)}>
                       取消更正
                     </Button>
@@ -681,7 +697,9 @@ export default function OutcomesPage() {
                     ? isCorrection
                       ? '需要修正正式成果时，发起一份更正草稿。'
                       : '把指标取值录入成草稿，确认后成为正式成果。'
-                    : entry.isPending && !isCorrection
+                    : isCorrection && !canCorrect
+                      ? correctionUnavailable
+                      : entry.isPending && !isCorrection
                       ? '正在读取本活动选择的指标。'
                       : entryDenied
                         ? '当前无法录入。请核对活动的指标设置和你的成果录入权限。'
@@ -774,7 +792,7 @@ export default function OutcomesPage() {
         </Section>
       </div>
 
-      {editorAnchor && (
+      {editorAnchor && (!isCorrection || canCorrect) && (
         <OutcomeEditor
           title={isCorrection ? '修改更正' : draft ? '重新录入' : '录入草稿'}
           description={
@@ -794,7 +812,7 @@ export default function OutcomesPage() {
       )}
 
       <ConfirmDialog
-        open={confirmOpen}
+        open={confirmOpen && canConfirm}
         title={isCorrection ? '确认更正' : '确认成果'}
         description={
           isCorrection
@@ -808,7 +826,7 @@ export default function OutcomesPage() {
       />
 
       <ConfirmDialog
-        open={cancelOpen}
+        open={cancelOpen && canCorrect}
         title="取消更正"
         description={`第 ${latest?.revision ?? 0} 版更正草稿会作废并留在历史里，正式成果保持不变。`}
         confirmLabel="取消更正"

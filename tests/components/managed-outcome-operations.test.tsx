@@ -198,3 +198,31 @@ it('计算遇到版本冲突时重新读取，不自动提交，下一次使用�
   expect(await screen.findByRole('button', { name: /第 2 版 ·/ })).toBeTruthy();
   expect(getDb().outcomes[activityId].candidates).toHaveLength(2);
 });
+
+
+it.each([false, undefined])('保留正式成果读取，缺少更正许可时不给更正入口（%s）', async (permission) => {
+  const original = await api.app.AppManagedActivitiesControllerGetOutcomeReport('act-06');
+  expect(original.data.currentConfirmed?.revision).toBe(2);
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue({
+    ...original,
+    data: { ...original.data, actions: permission === undefined ? undefined : { canCorrect: permission, canConfirm: true } },
+  });
+  mount('/manage/activities/act-06/outcomes');
+  expect(await screen.findByText(permission === false ? /当前无法更正正式成果/ : /暂时无法核实本活动的成果更正权限/)).toBeTruthy();
+  expect(screen.getByText('正式成果')).toBeTruthy();
+  expect(screen.queryByRole('button', {name: '发起更正'})).toBeNull();
+});
+
+it('成果更正与确认分别取服务端许可，有权可以打开带旧证据的更正编辑', async () => {
+  const original = await api.app.AppManagedActivitiesControllerGetOutcomeReport('act-06');
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue({
+    ...original,
+    data: { ...original.data, actions: { canCorrect: true, canConfirm: false } },
+  });
+  mount('/manage/activities/act-06/outcomes');
+  fireEvent.click(await screen.findByRole('button', {name: '发起更正'}));
+  const sheet = await screen.findByRole('dialog', {name: '修改更正'});
+  expect(within(sheet).getByRole('button', {name: '保存更正草稿'})).toBeTruthy();
+  expect(within(sheet).getAllByText(/证据 [12] 份/).length).toBeGreaterThan(0);
+  expect(screen.queryByRole('button', {name: '确认更正'})).toBeNull();
+});

@@ -7,6 +7,7 @@ import type {
   AppActivityOutcomeDetailDto,
   AppActivityOutcomeEntryContextDto,
   AppActivityOutcomeFinalizationResultDto,
+  AppActivityOutcomeReportDetailDto,
   AppActivityOutcomeReportDto,
   AppActivityOutcomeResultDto,
   AppActivityOutcomeSummaryDto,
@@ -1212,9 +1213,15 @@ export const outcomeRoutes: RouteDef[] = [
   ),
 
   // ───────── 成果报告 ─────────
-  route('GET', `${PREFIX}/outcome-report`, (ctx): AppActivityOutcomeReportDto => {
+  route('GET', `${PREFIX}/outcome-report`, (ctx): AppActivityOutcomeReportDetailDto => {
     const activity = requireOutcomeAccess(ctx, ctx.params.activityId);
-    return toReport(ctx.db, activity, stateOf(ctx.db, activity.id));
+    const report = toReport(ctx.db, activity, stateOf(ctx.db, activity.id));
+    const canConfirm = report.metricRequirementCode === 'required'
+      && (activity.statusCode === 'completed' || activity.statusCode === 'terminated');
+    return {
+      ...report,
+      actions: { canCorrect: canConfirm && report.currentConfirmed !== null, canConfirm },
+    };
   }),
 
   route('POST', '/api/app/v1/my/managed-activities/outcome-reports/query', (ctx) => {
