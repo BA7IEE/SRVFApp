@@ -1,7 +1,8 @@
 import { useNavigate, useParams } from 'react-router-dom';
 import { BellOff } from 'lucide-react';
 import type { NotificationReadDetailDto } from '@/api/generated/app/types';
-import { isApiError } from '@/api/errors';
+import { IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage, isApiError } from '@/api/errors';
 import { fmtDateTime, fmtRelative } from '@/lib/format';
 import { NOTIFICATION_TYPE, labelOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
@@ -51,6 +52,10 @@ export default function NotificationDetailPage() {
   const detail = useNotificationDetail(notificationId);
   const markRead = useMarkNotificationRead();
   const data = detail.data;
+  const markReadError =
+    markRead.isError && markRead.variables === notificationId && !(markRead.error instanceof IdentityChangedError)
+      ? errorMessage(markRead.error)
+      : null;
 
   const notFound = detail.isError && isApiError(detail.error) && detail.error.isNotFound;
 
@@ -88,9 +93,16 @@ export default function NotificationDetailPage() {
           <>
             <NotificationBody data={data} />
             {!data.read && (
-              <Button className="mt-4" loading={markRead.isPending} onClick={() => markRead.mutate(data.id)}>
-                标为已读
-              </Button>
+              <>
+                <Button className="mt-4" loading={markRead.isPending} onClick={() => markRead.mutate(data.id)}>
+                  标为已读
+                </Button>
+                {markReadError && (
+                  <p role="alert" className="mt-2 text-sm text-warn-ink">
+                    {markReadError}
+                  </p>
+                )}
+              </>
             )}
           </>
         ) : null}

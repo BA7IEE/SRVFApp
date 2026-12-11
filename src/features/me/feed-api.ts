@@ -40,6 +40,7 @@ export function useMarkNotificationRead() {
   return useAppMutation({
     mutationFn: (id: string) =>
       api.app.NotificationAppControllerMarkRead(id).then((response) => response.data),
+    showErrorToast: false,
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
