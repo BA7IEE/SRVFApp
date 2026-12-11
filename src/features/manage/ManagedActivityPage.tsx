@@ -77,6 +77,7 @@ import {
 import { useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
 import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
+import { managedActivityFilterSearch, readManagedActivityFilter } from './managed-activity-filter';
 
 type Detail = AppManagedActivityDetailDto;
 
@@ -1406,6 +1407,7 @@ export default function ManagedActivityPage() {
   const meId = asText(me?.memberId) ?? '';
   const now = useNow(60_000);
   const [search, setSearch] = useSearchParams();
+  const listBack = `/manage${managedActivityFilterSearch(readManagedActivityFilter(search))}`;
   const [dialog, setDialog] = useState<DialogState>(() => ({
     kind: search.get('changeReview') === '1' ? 'change-review' : 'none',
   }));
@@ -1650,7 +1652,7 @@ export default function ManagedActivityPage() {
   if (!activityId) {
     return (
       <div>
-        <TopBar title="活动详情" back="/manage" />
+        <TopBar title="活动详情" back={listBack} />
         <div className="px-4 pt-4">
           <EmptyState title="没有指定活动" description="从活动管理列表进入一个活动。" />
         </div>
@@ -1661,7 +1663,7 @@ export default function ManagedActivityPage() {
   if (detail.isPending) {
     return (
       <div>
-        <TopBar title="活动详情" back="/manage" />
+        <TopBar title="活动详情" back={listBack} />
         <div className="space-y-4 px-4 pt-4">
           <Skeleton className="h-44 rounded-card" />
           <SkeletonList rows={4} />
@@ -1674,7 +1676,7 @@ export default function ManagedActivityPage() {
   if (detail.isError || !detail.data) {
     return (
       <div>
-        <TopBar title="活动详情" back="/manage" />
+        <TopBar title="活动详情" back={listBack} />
         <div className="px-4 pt-4">
           <ErrorState
             title="读不到这个活动"
@@ -1732,7 +1734,7 @@ export default function ManagedActivityPage() {
 
   return (
     <div className="pb-8">
-      <TopBar title={activity.title} back="/manage" />
+      <TopBar title={activity.title} back={listBack} />
       <div className="space-y-4 px-4 pt-4">
         <OverviewCard detail={data} registrations={registrations} passed={passed} />
 

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQueries } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import type { AppManagedActivityDetailDto, AppManagedActivityListItemDto } from '@/api/generated/app/types';
@@ -31,17 +31,12 @@ import {
   useManagedActivities,
 } from './api';
 
-const TABS = [
-  { value: 'all', label: '全部' },
-  { value: 'draft', label: '草稿' },
-  { value: 'review', label: '待审核' },
-  { value: 'published', label: '已发布' },
-  { value: 'ended', label: '已结束' },
-  { value: 'cancelled', label: '已取消' },
-  { value: 'archived', label: '已归档' },
-] as const;
-
-type Tab = (typeof TABS)[number]['value'];
+import {
+  MANAGED_ACTIVITY_FILTERS,
+  managedActivityFilterSearch,
+  readManagedActivityFilter,
+  type ManagedActivityFilter,
+} from './managed-activity-filter';
 
 const RELATIONSHIP: Record<AppManagedActivityListItemDto['relationship'], string> = {
   initiator: '发起人',
@@ -54,7 +49,7 @@ const RELATIONSHIP: Record<AppManagedActivityListItemDto['relationship'], string
  * 提前终止的活动同样算已结束。已取消的活动归「已取消」。
  */
 function inTab(
-  tab: Tab,
+  tab: ManagedActivityFilter,
   item: AppManagedActivityListItemDto,
   closureStatus: string | undefined,
   now: Date,
@@ -81,16 +76,18 @@ function ManagedActivityCard({
   item,
   detail,
   detailPending,
+  listSearch,
 }: {
   item: AppManagedActivityListItemDto;
   detail: AppManagedActivityDetailDto | undefined;
   detailPending: boolean;
+  listSearch: string;
 }) {
   const closureStatus = detail?.closure.status;
   const waitlisted = detail?.counts.waitlistedRegistrations ?? 0;
   return (
     <Link
-      to={`/manage/activities/${item.activityId}`}
+      to={{ pathname: `/manage/activities/${item.activityId}`, search: listSearch }}
       className="block rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2"
     >
       {detail?.activity?.coverImageUrl && (
@@ -142,7 +139,9 @@ function ManagedActivityCard({
 }
 
 export default function ManageHomePage() {
-  const [tab, setTab] = useState<Tab>('all');
+  const [search, setSearch] = useSearchParams();
+  const tab = readManagedActivityFilter(search);
+  const listSearch = managedActivityFilterSearch(tab);
   const now = useNow(60_000);
   const controlPlane = useControlPlane();
   const active = useManagedActivities();
@@ -166,7 +165,7 @@ export default function ManageHomePage() {
   const closurePending = reviewCandidates.some(({ query }) => query.isPending);
   const closureIncomplete = closurePending || (needsClosure && failedDetails.length > 0);
   const creationAvailability = controlPlane.data?.creationAvailability;
-  const tabLabel = TABS.find((entry) => entry.value === tab)?.label ?? '';
+  const tabLabel = MANAGED_ACTIVITY_FILTERS.find((entry) => entry.value === tab)?.label ?? '';
 
   return (
     <div className="space-y-5">
@@ -198,8 +197,12 @@ export default function ManageHomePage() {
       )}
 
       <div className="no-scrollbar flex gap-2 overflow-x-auto px-4" role="group" aria-label="按状态筛选">
-        {TABS.map((entry) => (
-          <Chip key={entry.value} selected={entry.value === tab} onClick={() => setTab(entry.value)}>
+        {MANAGED_ACTIVITY_FILTERS.map((entry) => (
+          <Chip
+            key={entry.value}
+            selected={entry.value === tab}
+            onClick={() => setSearch(managedActivityFilterSearch(entry.value), { replace: true })}
+          >
             {entry.label}
           </Chip>
         ))}
@@ -276,6 +279,7 @@ export default function ManageHomePage() {
                   item={item}
                   detail={detail}
                   detailPending={query.isPending}
+                  listSearch={listSearch}
                 />
               ))}
             </div>
