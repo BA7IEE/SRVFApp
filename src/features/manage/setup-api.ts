@@ -179,7 +179,7 @@ export function useTimePolicySelection(activityId: string | undefined) {
   });
 }
 
-export function useContributionPolicySelection(activityId: string | undefined) {
+export function useContributionPolicySelection(activityId: string | undefined, fresh = false) {
   return useQuery({
     queryKey: setupKeys.contributionPolicy(activityId ?? ''),
     queryFn: async ({ signal }) =>
@@ -190,6 +190,7 @@ export function useContributionPolicySelection(activityId: string | undefined) {
         }),
       ).then((response) => response.data as AppActivityContributionPolicySelectionResponseDto),
     enabled: !!activityId,
+    ...(fresh ? { staleTime: 0, retry: false } : {}),
   });
 }
 

@@ -74,7 +74,7 @@ import {
   useRegistrationCount,
   useResponsibilities,
 } from './api';
-import { useTimePolicyReadiness } from './setup-api';
+import { useContributionPolicySelection, useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
 import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
 import { managedActivityFilterSearch, readManagedActivityFilter } from './managed-activity-filter';
@@ -1425,6 +1425,16 @@ export default function ManagedActivityPage() {
   const registrations = useRegistrationCount(activityId);
   const passed = useRegistrationCount(activityId, 'pass');
   const timePolicy = useTimePolicyReadiness(dialog.kind === 'submit-review' ? activityId : undefined);
+  const reviewActivityId = dialog.kind === 'submit-review' && !recovery ? activityId : undefined;
+  const contributionPolicy = useContributionPolicySelection(reviewActivityId, true);
+  let contributionReview: 'checking' | 'unknown' | 'position-override' | undefined;
+  if (contributionPolicy.isFetching) {
+    contributionReview = 'checking';
+  } else if (!contributionPolicy.data || contributionPolicy.isError || contributionPolicy.data.activityId !== reviewActivityId) {
+    contributionReview = 'unknown';
+  } else if (contributionPolicy.data.resolved.some((entry) => entry.sourceLayerCode === 'position')) {
+    contributionReview = 'position-override';
+  }
 
   const command = useAppMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
@@ -1487,6 +1497,7 @@ export default function ManagedActivityPage() {
 
   const submitFirstReview = async () => {
     if (!activityId || !detail.data || busy) return;
+    if (!recovery && (contributionReview === 'checking' || contributionReview === 'position-override')) return;
     const attempt = recovery ?? {
       activityId,
       previousRequestId: asText(detail.data.publishReview.latestRequestId),
@@ -1826,7 +1837,8 @@ export default function ManagedActivityPage() {
         error={timePolicy.isError}
         revision={timePolicy.data?.revision}
         issueCodes={timePolicy.data?.issueCodes}
-        setupPath={`${base}/setup`}
+        contributionReview={contributionReview}
+        setupPath={`${base}/setup${contributionReview === 'position-override' ? '?tab=policy' : ''}`}
         busy={busy}
         awaitingReceipt={recovery !== null}
         onConfirm={() => void submitFirstReview()}

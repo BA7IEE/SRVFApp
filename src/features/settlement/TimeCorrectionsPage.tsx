@@ -401,16 +401,17 @@ export default function TimeCorrectionsPage() {
   const settlement = useSettlementWorkbench(activityId);
   const timeWorkbench = useTimeSettlementWorkbench(activityId);
 
+  const workbenchUnavailable = settlement.isPending || settlement.isError;
   const isOwner = activity.data?.myResponsibility?.responsibilityType === 'owner';
-  const baseVersionId = settlement.data?.posted?.id ?? '';
+  const baseVersionId = workbenchUnavailable ? '' : (settlement.data?.posted?.id ?? '');
   const runStatus = settlement.data?.run?.statusCode ?? 'not_started';
   const canCreate = runStatus === 'posted' || runStatus === 'closed' || runStatus === 'correction_open';
   const backgroundDisabled = settlement.data?.gaps?.some(
     (gap) => gap.gapCode === 'human_correction_background_disabled',
   ) === true;
-  const queryBackgroundJobs = !!settlement.data && !backgroundDisabled;
+  const queryBackgroundJobs = !workbenchUnavailable && !!settlement.data && !backgroundDisabled;
 
-  const listEnabled = isOwner || !!baseVersionId;
+  const listEnabled = !workbenchUnavailable && (isOwner || !!baseVersionId);
   const list = useTimeCorrections(activityId, isOwner ? '' : baseVersionId, listEnabled);
   const requests = useMemo(() => flattenPages(list.data?.pages), [list.data]);
 
@@ -576,6 +577,29 @@ export default function TimeCorrectionsPage() {
     };
   }, [selected]);
 
+  if (workbenchUnavailable) {
+    const forbidden = isApiError(settlement.error) && settlement.error.isForbidden;
+    return (
+      <div className="space-y-6 pb-8">
+        <TopBar title="时长更正" back={`/manage/activities/${activityId}`} />
+        <Section title="当前状态">
+          <Card>
+            {settlement.isPending ? (
+              <SkeletonList rows={1} />
+            ) : (
+              <ErrorState
+                title={forbidden ? '没有权限读取结算状态' : '暂时读不到结算状态'}
+                description={forbidden ? '如需查看，请联系管理员核对权限。' : undefined}
+                error={settlement.error}
+                onRetry={forbidden ? undefined : () => void settlement.refetch()}
+              />
+            )}
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 pb-8">
       <TopBar title="时长更正" back={`/manage/activities/${activityId}`} />
@@ -585,8 +609,10 @@ export default function TimeCorrectionsPage() {
           <p className="text-sm text-ink-2">
             {canCreate
               ? '更正会冲销已入账的分类时长并补记新金额，生成新的已入账版本；旧关账随之失效，需要重新关账。'
-              : baseVersionId && runStatus === 'posting'
-                ? '活动已有入账记录，当前更正还在处理中。'
+              : baseVersionId
+                ? runStatus === 'posting'
+                  ? '活动已有入账记录，当前更正还在处理中。'
+                  : '活动已有入账记录，当前状态不能发起更正。'
                 : '活动还没有已入账的结算版本，现在不能发起更正。'}
           </p>
           {canCreate && (

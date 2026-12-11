@@ -12,15 +12,27 @@ afterEach(() => { cleanup(); for (const c of clients) c.clear(); clients.length 
 const envelope = (data: unknown) => ({ code: 0, data, message: 'ok' }) as never;
 const page = (items: unknown[], total = items.length, size = 50, number = 1) => ({ items, total, page: number, pageSize: size });
 const hash = 'a'.repeat(64);
+const noPostedVersion = { run: { statusCode: 'not_started' }, posted: null };
+const noPostedVersionText = '活动还没有已入账的结算版本，现在不能发起更正。';
 function roots(count: number) { return Array.from({ length: count }, (_, i) => ({
   id: `root-${String(i).padStart(3, '0')}`, bucketId: `bucket-${i}`, participationIdentityId: `person-${i}`,
   categoryCode: 'volunteer_service', recognizedSeconds: 3600,
 })); }
-function prepare(rootRows: ReturnType<typeof roots>, correctionRows: unknown[] = [], correctionTotal = 0, reviewRequest?: Record<string, unknown>, fault?: 'error' | 'drift') {
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ myResponsibility: { responsibilityType: 'owner' } }));
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({ run: { statusCode: 'posted' }, posted: { id: 'version-1' } }));
+function prepare(
+  rootRows: ReturnType<typeof roots>, correctionRows: unknown[] = [], correctionTotal = 0,
+  reviewRequest?: Record<string, unknown>, fault?: 'error' | 'drift',
+  workbenchError?: ApiError,
+) {
+  const myResponsibility = workbenchError?.isForbidden ? null : { responsibilityType: 'owner' };
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ myResponsibility }));
+  const workbench = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(
+    envelope(workbenchError ? noPostedVersion : { run: { statusCode: 'posted' }, posted: { id: 'version-1' } }),
+  );
+  if (workbenchError?.isForbidden) workbench.mockRejectedValue(workbenchError);
+  else if (workbenchError) workbench.mockRejectedValueOnce(workbenchError);
   vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({ latestRevision: { settlementVersionId: 'version-1', timeRevisionId: 'time-1' } }));
-  vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerList').mockResolvedValue(envelope(page(reviewRequest ? [reviewRequest] : [])));
+  const requests = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerList')
+    .mockResolvedValue(envelope(page(reviewRequest ? [reviewRequest] : [])));
   if (reviewRequest) vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerDetail').mockResolvedValue(envelope(reviewRequest));
   vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerList').mockResolvedValue(envelope(page([])));
   vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page(rootRows.slice(0, 50).map((r) => ({ identityId: r.participationIdentityId, member: { label: r.participationIdentityId }, session: { name: 'synthetic session' } })), rootRows.length)));
@@ -45,7 +57,7 @@ function prepare(rootRows: ReturnType<typeof roots>, correctionRows: unknown[] =
   const ui = render(React.createElement(QueryClientProvider, { client: c },
     React.createElement(MemoryRouter, { initialEntries: ['/manage/activities/synthetic/corrections'] },
       React.createElement(Routes, null, React.createElement(Route, { path: '/manage/activities/:activityId/corrections', element: React.createElement(TimeCorrectionsPage) })))));
-  return { ui, ledger, report, submit };
+  return { ui, ledger, report, submit, workbench, requests };
 }
 async function submitFirstEdit(ui: ReturnType<typeof render>) {
   const button = await ui.findByRole('button', { name: '发起更正' });
@@ -131,4 +143,34 @@ test.each(['error', 'drift'] as const)('incomplete or mixed-version pages block 
   expect(await ui.findByText(/无法核对完整账本/)).toBeVisible();
   expect(ui.getByRole('button', { name: '发起更正' })).toBeDisabled();
   expect(submit).not.toHaveBeenCalled();
+});
+
+test('a denied workbench shows the permission failure without claiming that no version was posted', async () => {
+  const forbidden = new ApiError({ code: 30100, status: 403, message: '无权执行此操作' });
+  const { ui, requests, ledger, report } = prepare([], [], 0, undefined, undefined, forbidden);
+
+  const alert = within(await ui.findByRole('alert'));
+  expect(alert.getByText('没有权限读取结算状态')).toBeDefined();
+  expect(alert.queryByRole('button', { name: '重新加载' })).toBeNull();
+  expect(ui.queryByText(noPostedVersionText)).toBeNull();
+  expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
+  expect(requests).not.toHaveBeenCalled();
+  expect(ledger).not.toHaveBeenCalled();
+  expect(report).not.toHaveBeenCalled();
+});
+
+test('a temporary workbench failure shows a retry and only a successful null version shows the empty state', async () => {
+  const unavailable = new ApiError({ code: 50300, status: 503, message: '服务暂时不可用' });
+  const { ui, workbench, requests } = prepare([], [], 0, undefined, undefined, unavailable);
+
+  const alert = within(await ui.findByRole('alert'));
+  expect(alert.getByText('暂时读不到结算状态')).toBeDefined();
+  expect(ui.queryByText(noPostedVersionText)).toBeNull();
+  expect(requests).not.toHaveBeenCalled();
+
+  fireEvent.click(alert.getByRole('button', { name: '重新加载' }));
+  expect(await ui.findByText(noPostedVersionText)).toBeDefined();
+  expect(ui.queryByRole('alert')).toBeNull();
+  expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
+  expect(workbench).toHaveBeenCalledTimes(2);
 });
