@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, test, vi } from 'vitest';
 import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
 import OutcomesPage from '@/features/outcomes/OutcomesPage';
 
 let client: QueryClient;
@@ -24,7 +25,9 @@ test('outcome edit preserves the immutable metric ID and existing evidence', asy
   vi.spyOn(api.app, 'AppManagedActivityOutcomeFinalizationsControllerGet').mockResolvedValue(envelope(null));
   vi.spyOn(api.app, 'AppManagedActivityMetricsControllerGet').mockResolvedValue(envelope({ metricSetName: 'synthetic set', metricSetPointer: { id: detail.metricSetVersionId }, selectable: true }));
   vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerList').mockResolvedValue(envelope({ items: [detail], total: 1, page: 1, pageSize: 20 }));
-  vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerGet').mockResolvedValue(envelope(detail));
+  let releaseDetail: () => void = () => undefined;
+  const pendingDetail = new Promise<never>((resolve) => { releaseDetail = () => resolve(envelope(detail)); });
+  vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerGet').mockReturnValue(pendingDetail);
   vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerEntryContext').mockResolvedValue(envelope({
     metricSetVersionId: detail.metricSetVersionId,
     metricSetDefinitionHash: detail.metricSetDefinitionHash,
@@ -37,6 +40,9 @@ test('outcome edit preserves the immutable metric ID and existing evidence', asy
   const ui = render(React.createElement(QueryClientProvider, { client },
     React.createElement(MemoryRouter, { initialEntries: ['/manage/activities/synthetic/outcomes'] },
       React.createElement(Routes, null, React.createElement(Route, { path: '/manage/activities/:activityId/outcomes', element: React.createElement(OutcomesPage) })))));
+  await ui.findByText('还没有草稿');
+  expect(ui.queryByRole('button', { name: '录入草稿' })).not.toBeInTheDocument();
+  releaseDetail();
   fireEvent.click(await ui.findByRole('button', { name: '重新录入' }));
   const sheet = within(ui.getByRole('dialog', { name: '重新录入' }));
   const input = sheet.getByLabelText(/synthetic rescued people（人）/) as HTMLInputElement;
@@ -46,6 +52,40 @@ test('outcome edit preserves the immutable metric ID and existing evidence', asy
   await waitFor(() => expect(record).toHaveBeenCalledTimes(1));
   const values = record.mock.calls[0][1].values;
   expect(values[0]).toEqual({ metricDefinitionId: metricId, value: 13, evidenceAttachmentIds: [evidenceId] });
+});
+
+test('a completed outcome can be confirmed by a current owner without record permission', async () => {
+  const metricId = 'scope-confirm-metric';
+  const evidenceId = 'scope-confirm-evidence';
+  const definition = { schemaVersion: 1, code: 'completed', version: 1, name: '合成成果',
+    configuration: { kindCode: 'boolean', unit: null } };
+  const detail = { outcomeRevisionId: 'scope-confirm-draft', activityId: 'synthetic', revision: 1,
+    metricSetVersionId: 'scope-confirm-set', metricSetDefinitionHash: 'a'.repeat(64), statusCode: 'draft',
+    priorRevisionId: null, createdAt: '2026-12-06T01:00:00Z', values: [{ valueRevisionId: 'scope-confirm-value',
+      metricDefinitionId: metricId, definition, value: false, sourceCode: 'manual', evidence: [{ attachmentId: evidenceId, sortOrder: 0 }] }] };
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { title: 'synthetic activity' } }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue(envelope({ activityStatusCode: 'completed', metricRequirementCode: 'required', metricSelectionRevision: 1 }));
+  vi.spyOn(api.app, 'AppManagedActivityOutcomeFinalizationsControllerGet').mockResolvedValue(envelope(null));
+  vi.spyOn(api.app, 'AppManagedActivityMetricsControllerGet').mockResolvedValue(envelope({ metricSetName: 'synthetic set' }));
+  vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerList').mockResolvedValue(envelope({ items: [detail], total: 1, page: 1, pageSize: 20 }));
+  vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerGet').mockResolvedValue(envelope(detail));
+  vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerEntryContext').mockRejectedValue(new ApiError({
+    status: 404, code: 20188, message: '没有录入授权',
+  }));
+  vi.spyOn(api.app, 'AppManagedActivityMetricCandidatesControllerList').mockResolvedValue(envelope({ calculationStatus: 'read_only', candidates: [], rules: [] }));
+  const confirm = vi.spyOn(api.app, 'AppManagedActivityOutcomeFinalizationsControllerConfirm').mockResolvedValue(envelope({}));
+  client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const ui = render(React.createElement(QueryClientProvider, { client },
+    React.createElement(MemoryRouter, { initialEntries: ['/manage/activities/synthetic/outcomes'] },
+      React.createElement(Routes, null, React.createElement(Route, { path: '/manage/activities/:activityId/outcomes', element: React.createElement(OutcomesPage) })))));
+  expect(await ui.findByRole('button', { name: '重新录入' })).toBeDisabled();
+  fireEvent.click(ui.getByRole('button', { name: '确认成果' }));
+  const dialog = within(ui.getByRole('dialog', { name: '确认成果' }));
+  fireEvent.click(dialog.getByRole('button', { name: '确认成果' }));
+  await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  expect(confirm.mock.calls[0][1].values).toEqual([
+    { metricDefinitionId: metricId, sourceKind: 'manual', sourceValueId: 'scope-confirm-value', evidenceAttachmentIds: [evidenceId] },
+  ]);
 });
 
 test('first outcome draft uses the selected set and preserves false, zero and exact decimal values', async () => {

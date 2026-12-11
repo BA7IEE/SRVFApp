@@ -431,6 +431,7 @@ export default function OutcomesPage() {
         }
       : null
     : entry.isSuccess && !history.isPending && !history.isError &&
+      (latest?.statusCode !== 'draft' || !!draft) &&
       entry.data.expectedRevision === (latest?.revision ?? 0)
       ? entry.data
       : null;
@@ -478,8 +479,7 @@ export default function OutcomesPage() {
   const blocked = (() => {
     if (!draft) return null;
     if (!FINALIZABLE.has(status)) return '活动完结或终止后才能确认成果。';
-    if (!isCorrection) {
-      if (!currentAnchor || !entry.data) return '请刷新并核对当前指标和成果草稿后重试。';
+    if (!isCorrection && currentAnchor && entry.data) {
       const entered = new Set(draft.values.map((value) => value.metricDefinitionId));
       const required = entry.data.definitions.filter((item) => item.required && !entered.has(item.metricDefinitionId));
       if (required.length > 0) return `请先填写必填指标「${required.map((item) => item.definition.name).join('」「')}」。`;
