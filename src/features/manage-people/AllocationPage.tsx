@@ -4,7 +4,9 @@ import { Dices, ListChecks } from 'lucide-react';
 import type {
   AppActivityAllocationBatchDto,
   AppActivityAllocationCandidateDto,
+  AppActivityDetailDto,
 } from '@/api/generated/app/types';
+import { useActivityDetail } from '@/features/activities/api';
 import { fmtDateTimeShort, fmtDecimal, shortId } from '@/lib/format';
 import { ALLOCATION_MODE, labelOf, type Tone } from '@/lib/labels';
 import { useOperationKey } from '@/lib/operation-key';
@@ -187,13 +189,16 @@ function OnsiteForm({
   sessions,
   sessionsError,
   members,
+  phase,
 }: {
   activityId: string;
   sessions: { sessionId: string; name: string }[];
   sessionsError: boolean;
   members: { id: string; label: string }[];
+  phase: AppActivityDetailDto['phase'] | undefined;
 }) {
   const onsite = useCreateOnsiteParticipation(activityId);
+  const ended = phase === 'ended';
   const operationKey = useOperationKey();
   const [memberId, setMemberId] = useState('');
   const [sessionId, setSessionId] = useState('');
@@ -212,7 +217,13 @@ function OnsiteForm({
   return (
     <Card>
       <CardHeader title="现场补录" subtitle="给到场但没有报名记录的队员补录参与，直接占用名额。" />
-      <div className="mt-3 space-y-3">
+      {ended && (
+        <p role="status" className="mt-3 text-sm text-ink-2">活动已结束，不能再补录参与。</p>
+      )}
+      {phase === undefined && (
+        <p className="mt-3 text-sm text-ink-2">活动结束后不能补录。提交时会核对活动状态。</p>
+      )}
+      <fieldset className="mt-3 min-w-0 space-y-3" disabled={ended}>
         <Field label="队员" htmlFor="onsite-member" required hint="只列出到场者或活动组织成员（最多 100 人）">
           <Select
             id="onsite-member"
@@ -314,7 +325,7 @@ function OnsiteForm({
         >
           补录参与
         </Button>
-      </div>
+      </fieldset>
       {onsite.isSuccess && receipt && (
         <div className="mt-3 rounded-control bg-ok-tint px-3">
           <KeyValue
@@ -343,6 +354,14 @@ function OnsiteForm({
 export default function AllocationPage() {
   const { activityId = '' } = useParams();
   const activity = useManagedActivity(activityId);
+  const published = activity.data?.activity.statusCode === 'published';
+  const memberActivity = useActivityDetail(published ? activityId : undefined);
+  // Both reads must agree on the current end time. A hidden activity can still use the server write guard.
+  const onsitePhase = memberActivity.isSuccess && published &&
+    memberActivity.data.statusCode === 'published' &&
+    memberActivity.data.endAt === activity.data?.activity.endAt
+    ? memberActivity.data.phase
+    : undefined;
   const sessions = useManagedSessions(activityId);
   const members = useMemberOptions(activityId);
   const mode = activity.data?.activity.allocationModeCode;
@@ -636,6 +655,7 @@ export default function AllocationPage() {
           sessions={sessionList}
           sessionsError={sessions.isError}
           members={(members.data ?? []).map((member) => ({ id: member.id, label: member.label }))}
+          phase={onsitePhase}
         />
       </Section>
 
