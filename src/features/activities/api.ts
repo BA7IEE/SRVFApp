@@ -270,7 +270,7 @@ export function useActivityFeedback(activityId: string | undefined, enabled = tr
         (r) => r.data,
       ),
     enabled: enabled && !!activityId,
-    // 活动未结束 / 没有评价资格是明确的 404，不需要重试。
+    // 完结和资格由服务端判定，不为尚未完结自动重试。
     retry: false,
   });
 }

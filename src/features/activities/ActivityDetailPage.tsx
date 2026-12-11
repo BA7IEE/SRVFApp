@@ -65,23 +65,32 @@ function FeedbackEntry({
   canSubmit,
   windowClosesAt,
   rating,
+  eligibilityCorrected,
+  now,
 }: {
   activityId: string;
   canSubmit: boolean;
   windowClosesAt: string;
   rating: number | null;
+  eligibilityCorrected: boolean;
+  now: Date;
 }) {
+  const windowClosed = !canSubmit && Date.parse(windowClosesAt) < now.getTime();
+  const action = canSubmit ? (rating !== null ? '修改评价' : '评价这次活动') : '查看评价';
   return (
     <Section title="活动评价">
       <Card>
         <p className="text-sm text-ink-2">
-          {canSubmit
-            ? `评价窗口开放到 ${fmtDateTime(windowClosesAt)}。`
-            : `评价窗口已于 ${fmtDateTime(windowClosesAt)} 关闭。`}
+          {windowClosed
+            ? `评价窗口已于 ${fmtDateTime(windowClosesAt)} 关闭。`
+            : `评价窗口开放到 ${fmtDateTime(windowClosesAt)}。`}
           {rating !== null && ` 你给出的评分是 ${rating} 分。`}
         </p>
+        {eligibilityCorrected && (
+          <p className="mt-2 text-sm text-ink-2">结算更正后，你已不具备评价资格。</p>
+        )}
         <ButtonLink to={`/my/activities/${activityId}/feedback`} variant="secondary" block className="mt-3">
-          {rating !== null ? '修改评价' : '评价这次活动'}
+          {action}
         </ButtonLink>
       </Card>
     </Section>
@@ -195,6 +204,8 @@ export default function ActivityDetailPage() {
                 canSubmit={feedback.data.canSubmit}
                 windowClosesAt={feedback.data.windowClosesAt}
                 rating={existingFeedback?.rating ?? null}
+                eligibilityCorrected={existingFeedback?.eligibilityCorrected ?? false}
+                now={now}
               />
             )}
           </div>
@@ -471,6 +482,8 @@ export default function ActivityDetailPage() {
             canSubmit={feedback.data.canSubmit}
             windowClosesAt={feedback.data.windowClosesAt}
             rating={existingFeedback?.rating ?? null}
+            eligibilityCorrected={existingFeedback?.eligibilityCorrected ?? false}
+            now={now}
           />
         )}
       </div>
