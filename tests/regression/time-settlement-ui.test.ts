@@ -98,3 +98,44 @@ test('the organizer can refresh settlement through both backend review stages an
   expect(workbench).toHaveBeenCalledTimes(4);
   expect(submission).not.toHaveBeenCalled();
 });
+
+test.each([
+  { stage: 'drafting', gapCode: 'missing_contribution_rule', recoverable: true },
+  { stage: 'drafting', gapCode: 'pending_result', recoverable: false },
+  { stage: 'pending_first_review', gapCode: 'missing_contribution_rule', recoverable: false },
+] as const)('settlement regeneration is gated by draft status and its missing rule ($stage, $gapCode)', async ({ stage, gapCode, recoverable }) => {
+  const workingDraft = { id: 'draft-1', version: 1, statusCode: 'draft' };
+  const setup = { run: { statusCode: stage }, seal: { id: 'seal-1', sealRevision: 1 },
+    draft: workingDraft, submitted: null, posted: null, closure: null };
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
+    .mockResolvedValueOnce(envelope({ ...setup, gaps: [{ gapCode, count: 1 }] }))
+    .mockResolvedValue(envelope({ ...setup, draft: { ...workingDraft, id: 'draft-2', version: 2 }, gaps: [] }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({
+    draft: null, latestRevision: null, blockers: [],
+  }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+  const generate = vi.spyOn(api.app, 'AppManagedActivitiesControllerGenerateSettlement').mockResolvedValue(envelope({
+    outcome: 'draft', settlementVersionId: 'draft-2', settlementVersion: 2,
+  }));
+  const ui = mount(React.createElement(SettlementPage));
+  await ui.findByText('synthetic member');
+  if (!recoverable) {
+    expect(ui.queryByRole('button', { name: '重新生成结算草稿' })).not.toBeInTheDocument();
+    expect(generate).not.toHaveBeenCalled();
+    return;
+  }
+
+  const retry = ui.getByRole('button', { name: '重新生成结算草稿' });
+  fireEvent.click(retry);
+  let confirmation = within(ui.getByRole('dialog', { name: '重新生成结算草稿' }));
+  expect(confirmation.getByText(/替换当前未送审草稿及其人工调整/)).toBeInTheDocument();
+  fireEvent.click(confirmation.getByRole('button', { name: '取消' }));
+  expect(generate).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  confirmation = within(ui.getByRole('dialog', { name: '重新生成结算草稿' }));
+  fireEvent.click(confirmation.getByRole('button', { name: '确认重新生成' }));
+  await waitFor(() => expect(generate).toHaveBeenCalledOnce());
+  expect(generate).toHaveBeenCalledWith('synthetic', { operationKey: expect.any(String) });
+  await waitFor(() => expect(ui.getByRole('button', { name: '提交送审' })).toBeEnabled());
+  expect(ui.queryByRole('button', { name: '重新生成结算草稿' })).not.toBeInTheDocument();
+});

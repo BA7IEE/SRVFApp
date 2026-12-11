@@ -55,7 +55,7 @@ import {
 } from './dict';
 
 type ItemFilter = 'all' | 'pending' | 'present' | 'absent' | 'other';
-type ConfirmKind = 'submit' | 'resubmit' | 'close';
+type ConfirmKind = 'submit' | 'resubmit' | 'close' | 'regenerate';
 
 const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'draft_version_stale'];
 
@@ -384,6 +384,7 @@ export default function SettlementPage() {
   }, [items]);
   const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
   const canSubmit = editable && !!seal && blocking.length === 0;
+  const canRegenerate = editable && !!seal && blocking.some((gap) => gap.gapCode === 'missing_contribution_rule');
   const canClose = status === 'posted' && !!posted && !!postingBatchId;
 
   const confirmSubmit = () => {
@@ -484,6 +485,11 @@ export default function SettlementPage() {
           {seal && !draft && (status === 'not_started' || status === 'drafting') && (
             <Button variant="primary" block onClick={() => generate.mutate()} loading={generate.isPending}>
               生成结算草稿
+            </Button>
+          )}
+          {canRegenerate && (
+            <Button variant="secondary" block onClick={() => setConfirm('regenerate')} loading={generate.isPending}>
+              重新生成结算草稿
             </Button>
           )}
           {editable && (
@@ -697,6 +703,17 @@ export default function SettlementPage() {
         open={!!editing}
         onClose={() => setEditing(null)}
         activityId={activityId}
+      />
+
+      <ConfirmDialog
+        open={confirm === 'regenerate' && canRegenerate}
+        title="重新生成结算草稿"
+        description="请先确认贡献规则已补齐。重新生成将按现有考勤和贡献规则计算，若生成新版，会替换当前未送审草稿及其人工调整，旧草稿记录仍然保留。"
+        confirmLabel="确认重新生成"
+        danger
+        loading={generate.isPending}
+        onConfirm={() => generate.mutate(undefined, { onSuccess: () => setConfirm(null) })}
+        onCancel={() => setConfirm(null)}
       />
 
       <ConfirmDialog
