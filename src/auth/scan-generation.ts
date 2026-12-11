@@ -1,7 +1,7 @@
 import { getSettings } from '@/api/settings';
 import { readGeneration } from './generation';
 
-const tokenGenerationKey = 'srvf.auth.token-generation';
+export const tokenGenerationKey = 'srvf.auth.token-generation';
 
 export class ScanIdentityChangedError extends Error {
   constructor() { super('登录状态已变化，请重新进入。'); }
@@ -22,6 +22,10 @@ export function advanceTokenScanGeneration(): string {
 export function readTokenScanGeneration(): string | undefined {
   const { source, sessionMode } = getSettings();
   if (source !== 'real' || sessionMode !== 'token') return undefined;
+  return readStoredTokenGeneration();
+}
+
+export function readStoredTokenGeneration(): string {
   return 'token:' + (localStorage.getItem(tokenGenerationKey) ?? '');
 }
 

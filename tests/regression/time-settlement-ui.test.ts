@@ -1,0 +1,72 @@
+import React from 'react';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, expect, test, vi } from 'vitest';
+import { api } from '@/api/client';
+import TimeSettlementPage from '@/features/settlement/TimeSettlementPage';
+import SettlementPage from '@/features/settlement/SettlementPage';
+
+const clients: QueryClient[] = [];
+afterEach(() => { cleanup(); for (const client of clients) client.clear(); clients.length = 0; vi.restoreAllMocks(); });
+const envelope = (data: unknown) => ({ code: 0, data, message: 'ok' }) as never;
+const page = (items: unknown[], total = items.length, pageSize = 50) => ({ items, total, page: 1, pageSize });
+function mount(component: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  clients.push(client);
+  return render(React.createElement(QueryClientProvider, { client },
+    React.createElement(MemoryRouter, { initialEntries: ['/manage/activities/synthetic/settlement'] },
+      React.createElement(Routes, null, React.createElement(Route, { path: '/manage/activities/:activityId/settlement', element: component })))));
+}
+const source = { sourceSegmentId: 'source-1', participationIdentityId: 'person-1', resultCode: 'valid',
+  checkInAt: '2026-12-06T01:00:12.345Z', checkOutAt: '2026-12-06T02:00:34.567Z',
+  blockerCode: 'allocation_required', allocationRevisionId: null, allocationRevision: 0 };
+const draft = { settlementVersionId: 'draft-1', version: 1, sealCurrent: true, evidenceSealId: 'seal-1',
+  evidenceRevision: 1, populationRevision: 1, workflowRevision: 1 };
+const settlementItem = { identityId: 'person-1', member: { label: 'synthetic member' }, session: { name: 'synthetic session' },
+  decisionCode: 'determined', resultCode: 'present', recognizedServiceHours: 1, recognizedContributionPoints: 2 };
+
+test('manual allocation retains exact source seconds and milliseconds', async () => {
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({ run: { statusCode: 'drafting' }, draft, latestRevision: null, blockers: [{ code: 'allocation_required', count: 1 }] }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerSources').mockResolvedValue(envelope(page([source])));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+  const allocate = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerAllocate').mockResolvedValue(envelope({}));
+  const ui = mount(React.createElement(TimeSettlementPage));
+  fireEvent.click(await ui.findByRole('button', { name: /synthetic member.*待认定/ }));
+  const sheet = within(ui.getByRole('dialog', { name: '时长认定' }));
+  fireEvent.change(sheet.getByLabelText(/调整原因/), { target: { value: 'synthetic normal adjustment' } });
+  fireEvent.click(sheet.getByRole('button', { name: '保存手工认定' }));
+  await waitFor(() => expect(allocate).toHaveBeenCalledTimes(1));
+  const body = allocate.mock.calls[0][1];
+  expect(body.recognitionModeCode).toBe('manual');
+  expect(body.slices?.[0].startAt).toBe(source.checkInAt);
+  expect(body.slices?.[0].endAt).toBe(source.checkOutAt);
+});
+
+test('classified time chart tooltip converts seconds to hours', async () => {
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({ run: { statusCode: 'posted' }, draft: null,
+    latestRevision: { timeRevisionId: 'time-1', settlementVersionId: 'version-1', kindCode: 'submitted', revision: 1, bucketCount: 1, sourceCount: 1, createdAt: '2026-12-06T03:00:00Z' }, blockers: [] }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerBuckets').mockResolvedValue(envelope(page([{ bucketId: 'bucket-1', participationIdentityId: 'person-1', categoryCode: 'volunteer_service', recognizedSeconds: 3600, calculatedSeconds: 3600 }], 1, 100)));
+  const ui = mount(React.createElement(TimeSettlementPage));
+  const tips = await ui.findAllByTitle('志愿服务 1 小时');
+  expect(tips.length).toBe(2);
+  expect(ui.getByText('已认定分类时长').parentElement?.textContent).toContain('1小时');
+});
+
+test('settlement overview labels a loaded page as subtotal', async () => {
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({ run: { statusCode: 'drafting' }, seal: { id: 'seal-1', sealRevision: 1 }, draft: { id: 'draft-1', version: 1, statusCode: 'draft' }, submitted: null, posted: null, closure: null, gaps: [] }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({ run: { statusCode: 'drafting' }, draft, latestRevision: null, blockers: [] }));
+  const items = Array.from({ length: 50 }, (_, index) => ({ ...settlementItem, identityId: `person-${index}` }));
+  const read = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page(items, 100, 50)));
+  const ui = mount(React.createElement(SettlementPage));
+  const label = await ui.findByText('已加载人次时长小计');
+  expect(label.parentElement?.textContent).toContain('50小时');
+  expect(label.parentElement?.textContent).toContain('已认定 50 人次');
+  expect(label.parentElement?.textContent).toContain('贡献分小计 100');
+  expect(label.parentElement?.textContent).toContain('已加载 50 / 100 人次');
+  expect(ui.queryByText('草稿认定服务时长')).toBeNull();
+  expect(ui.getByText('草稿 v1，共 100 人次')).toBeTruthy();
+  expect(ui.getByRole('button', { name: /加载更多/ })).toBeTruthy();
+  expect(read).toHaveBeenCalledTimes(1);
+});

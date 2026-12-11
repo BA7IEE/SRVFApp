@@ -48,6 +48,7 @@ import {
 } from './api';
 
 type Definition = AppActivityOutcomeValueDto['definition'];
+type EditableMetric = Pick<AppActivityOutcomeValueDto, 'metricDefinitionId' | 'definition'>;
 
 const SOURCE_LABEL: Record<string, string> = {
   manual: '人工填报',
@@ -139,7 +140,7 @@ interface EditorProps {
   title: string;
   description: string;
   submitLabel: string;
-  definitions: Definition[];
+  definitions: EditableMetric[];
   initial: Record<string, string>;
   evidenceFor: (metricDefinitionId: string) => string[];
   loading: boolean;
@@ -172,16 +173,16 @@ function OutcomeEditor({
     setAttempted(true);
     const nextErrors: Record<string, string> = {};
     const payload: AppActivityOutcomeValueInputDto[] = [];
-    for (const definition of definitions) {
-      const parsed = parseInput(definition, values[definition.code] ?? '');
+    for (const { metricDefinitionId, definition } of definitions) {
+      const parsed = parseInput(definition, values[metricDefinitionId] ?? '');
       if ('error' in parsed) {
-        nextErrors[definition.code] = parsed.error;
+        nextErrors[metricDefinitionId] = parsed.error;
         continue;
       }
       payload.push({
-        metricDefinitionId: definition.code,
+        metricDefinitionId,
         value: parsed.value,
-        evidenceAttachmentIds: evidenceFor(definition.code),
+        evidenceAttachmentIds: evidenceFor(metricDefinitionId),
       });
     }
     setErrors(nextErrors);
@@ -207,14 +208,14 @@ function OutcomeEditor({
       }
     >
       <div className="space-y-4">
-        {definitions.map((definition) => {
-          const id = `metric-${definition.code}`;
+        {definitions.map(({ metricDefinitionId, definition }) => {
+          const id = `metric-${metricDefinitionId}`;
           const config = definition.configuration;
-          const value = values[definition.code] ?? '';
-          const error = attempted ? errors[definition.code] : undefined;
+          const value = values[metricDefinitionId] ?? '';
+          const error = attempted ? errors[metricDefinitionId] : undefined;
           return (
             <Field
-              key={definition.code}
+              key={metricDefinitionId}
               label={unitOf(definition) ? `${definition.name}（${unitOf(definition)}）` : definition.name}
               htmlFor={id}
               error={error || undefined}
@@ -231,7 +232,7 @@ function OutcomeEditor({
                   id={id}
                   value={value}
                   invalid={!!error}
-                  onChange={(event) => change(definition.code, event.target.value)}
+                  onChange={(event) => change(metricDefinitionId, event.target.value)}
                 >
                   <option value="">请选择</option>
                   <option value="true">是</option>
@@ -242,7 +243,7 @@ function OutcomeEditor({
                   id={id}
                   value={value}
                   invalid={!!error}
-                  onChange={(event) => change(definition.code, event.target.value)}
+                  onChange={(event) => change(metricDefinitionId, event.target.value)}
                 >
                   <option value="">请选择</option>
                   {config.options.map((option) => (
@@ -258,7 +259,7 @@ function OutcomeEditor({
                   invalid={!!error}
                   inputMode={config.kindCode === 'non_negative_integer' ? 'numeric' : 'decimal'}
                   placeholder={config.kindCode === 'non_negative_integer' ? '非负整数' : '非负数'}
-                  onChange={(event) => change(definition.code, event.target.value)}
+                  onChange={(event) => change(metricDefinitionId, event.target.value)}
                 />
               )}
             </Field>
@@ -360,8 +361,10 @@ export default function OutcomesPage() {
   // 指标定义随成果版本下发：取最新一版里的定义，作为录入 / 更正的表单结构。
   const definitions = useMemo(() => {
     const source = draft ?? latestDetail.data ?? formal;
-    const seen = new Map<string, Definition>();
-    for (const value of source?.values ?? []) seen.set(value.metricDefinitionId, value.definition);
+    const seen = new Map<string, EditableMetric>();
+    for (const { metricDefinitionId, definition } of source?.values ?? []) {
+      seen.set(metricDefinitionId, { metricDefinitionId, definition });
+    }
     return [...seen.values()];
   }, [draft, latestDetail.data, formal]);
 

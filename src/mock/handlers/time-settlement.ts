@@ -1620,8 +1620,9 @@ function correctionLedger(
 ): AppTimeCorrectionReportDto {
   const state = syncRun(ctx.db, activity);
   const report = state.correctionLedgers[settlementVersionId];
-  if (!report) throw fail.conflict('该结算版本没有更正账本', CODE.timeLedgerReferenceUnavailable);
-  const ordered = [...report.entries].sort(
+  if (!report) throw fail.notFound('该结算版本没有更正账本', CODE.timeLedgerReferenceUnavailable);
+  if (!report.manifestEntries) throw fail.conflict('该模拟更正账本缺少清单明细', CODE.timeLedgerReferenceUnavailable);
+  const ordered = [...report.manifestEntries].sort(
     (left, right) =>
       left.participationIdentityId.localeCompare(right.participationIdentityId) ||
       left.categoryCode.localeCompare(right.categoryCode) ||
@@ -1629,10 +1630,10 @@ function correctionLedger(
       left.id.localeCompare(right.id),
   );
   const page = pageOf(ordered, ctx.query);
-  const reversalSecondsTotal = report.entries
+  const reversalSecondsTotal = ordered
     .filter((entry) => entry.entryTypeCode === 'reversal')
     .reduce((total, entry) => total + entry.secondsDelta, 0);
-  const replacementSecondsTotal = report.entries
+  const replacementSecondsTotal = ordered
     .filter((entry) => entry.entryTypeCode === 'credit')
     .reduce((total, entry) => total + entry.secondsDelta, 0);
   return {
@@ -1648,10 +1649,10 @@ function correctionLedger(
     replacementSecondsTotal: String(replacementSecondsTotal),
     netSecondsDelta: String(reversalSecondsTotal + replacementSecondsTotal),
     categories: TIME_CATEGORIES.map((categoryCode) => {
-      const reversal = report.entries
+      const reversal = ordered
         .filter((entry) => entry.categoryCode === categoryCode && entry.entryTypeCode === 'reversal')
         .reduce((total, entry) => total + entry.secondsDelta, 0);
-      const replacement = report.entries
+      const replacement = ordered
         .filter((entry) => entry.categoryCode === categoryCode && entry.entryTypeCode === 'credit')
         .reduce((total, entry) => total + entry.secondsDelta, 0);
       return {

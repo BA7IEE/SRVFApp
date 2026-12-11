@@ -261,6 +261,19 @@ function seedClosedTime(db: MockDb): void {
       secondsDelta: 32400,
     },
   ];
+  const manifestEntries: MockTimeCorrectionEntry[] = rootEntries.flatMap((rootEntry) =>
+    (['reversal', 'credit'] as const).map((entryTypeCode) => ({
+      id: `${manifestId}:${rootEntry.id}:${entryTypeCode}`,
+      rootEntryId: rootEntry.id,
+      reversesCorrectionEntryId: null,
+      participationIdentityId: rootEntry.participationIdentityId,
+      categoryCode: rootEntry.categoryCode,
+      entryTypeCode,
+      secondsDelta: entryTypeCode === 'reversal'
+        ? -rootEntry.recognizedSeconds
+        : rootEntry.id === appliedEntry.id ? 32400 : rootEntry.recognizedSeconds,
+    })),
+  );
   const report = {
     manifestId,
     postingBatchId: 'pb-06-3',
@@ -268,7 +281,8 @@ function seedClosedTime(db: MockDb): void {
     baseSettlementVersionId: postedVersion.id,
     rootManifestId,
     predecessorManifestId: null,
-    contentHash: correctionReportHash(manifestId, own),
+    contentHash: correctionReportHash(manifestId, manifestEntries),
+    manifestEntries,
     entries: own,
     createdAt: at(-18, 11, 30),
   };

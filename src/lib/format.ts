@@ -146,9 +146,9 @@ export function shortId(value?: string | null, head = 8, tail = 4): string {
 }
 
 /** datetime-local 输入值（北京时间） */
-export function toDateTimeLocal(iso?: string | null): string {
+export function toDateTimeLocal(iso?: string | null, precision: 'minute' | 'millisecond' = 'minute'): string {
   if (!iso) return '';
-  return bj(iso).format('YYYY-MM-DDTHH:mm');
+  return bj(iso).format(precision === 'millisecond' ? 'YYYY-MM-DDTHH:mm:ss.SSS' : 'YYYY-MM-DDTHH:mm');
 }
 
 /** datetime-local 输入值（北京时间）→ ISO */

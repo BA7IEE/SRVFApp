@@ -297,12 +297,14 @@ describe('结算种子', () => {
       netSecondsDelta: string;
       reversalSecondsTotal: string;
       replacementSecondsTotal: string;
-      resultPage: { items: { entryTypeCode: string; secondsDelta: number }[] };
+      resultPage: { total: number };
     };
     expect(report.netSecondsDelta).toBe('-3600');
-    expect(report.reversalSecondsTotal).toBe('-36000');
-    expect(report.replacementSecondsTotal).toBe('32400');
-    expect(report.resultPage.items).toHaveLength(2);
+    expect(report.reversalSecondsTotal).toBe('-360420');
+    expect(report.replacementSecondsTotal).toBe('356820');
+    expect(report.resultPage.total).toBe(20);
+    const postedChanges = db.timeSettlement['act-06']?.correctionLedgers['sv-06-3']?.entries;
+    expect(postedChanges?.map((entry) => entry.secondsDelta)).toEqual([-36000, 32400]);
   });
 });
 
@@ -716,9 +718,12 @@ describe('时长更正', () => {
       netSecondsDelta: string;
       resultPage: { total: number };
     };
-    // 累计链：m-05 的一对（−3600）+ m-13 的一对（−480）。
-    expect(report.resultPage.total).toBe(4);
-    expect(report.netSecondsDelta).toBe('-4080');
+    expect(report.resultPage.total).toBe(20);
+    expect(report.netSecondsDelta).toBe('-480');
+    // 个人账本仍按两次更正累计，历史包含两笔各一对冲销/补记。
+    const postedChanges = db.timeSettlement['act-06']?.correctionLedgers[committed.settlementVersionId]?.entries;
+    expect(postedChanges).toHaveLength(4);
+    expect(postedChanges?.reduce((sum, entry) => sum + entry.secondsDelta, 0)).toBe(-4080);
 
     // 另一张已退回的申请还开着：结算已回到「已入账」，重新提交被状态闸门拦下。
     const returned = getDb().timeCorrections.find((request) => request.requestId === 'tc-06-003');

@@ -617,7 +617,10 @@ export interface MockTimeCorrectionReport {
   rootManifestId: string;
   predecessorManifestId: string | null;
   contentHash: string;
+  /** In-memory posting history for the member ledger and its accumulated proofs. */
   entries: MockTimeCorrectionEntry[];
+  /** Exact rows in the current manifest, including unchanged root entries. */
+  manifestEntries?: MockTimeCorrectionEntry[];
   createdAt: string;
 }
 

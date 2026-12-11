@@ -4,13 +4,21 @@ import { X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Button, IconButton } from './Button';
 
+let bodyLocks = 0;
+let previousBodyOverflow = '';
+
 function useLockBody(open: boolean): void {
   useEffect(() => {
     if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const body = document.body;
+    if (bodyLocks === 0) {
+      previousBodyOverflow = body.style.overflow;
+      body.style.overflow = 'hidden';
+    }
+    bodyLocks += 1;
     return () => {
-      document.body.style.overflow = previous;
+      bodyLocks -= 1;
+      if (bodyLocks === 0) body.style.overflow = previousBodyOverflow;
     };
   }, [open]);
 }

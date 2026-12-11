@@ -1803,6 +1803,27 @@ function FieldSheet({
   );
 }
 
+function useSetupDraft<T>(server: T[]) {
+  const revision = JSON.stringify(server);
+  const [local, setLocal] = useState<{ revision: string; drafts: T[] } | null>(null);
+  const drafts = local?.drafts ?? server;
+  const dirty = JSON.stringify(drafts) !== revision;
+  return {
+    drafts,
+    dirty,
+    conflict: local !== null && local.revision !== revision && dirty,
+    preserve: () => setLocal((previous) => previous ?? { revision, drafts: server }),
+    release: () => setLocal((previous) =>
+      previous && JSON.stringify(previous.drafts) !== previous.revision ? previous : null),
+    update: (change: (drafts: T[]) => T[]) =>
+      setLocal((previous) => ({
+        revision: previous?.revision ?? revision,
+        drafts: change(previous?.drafts ?? server),
+      })),
+    clear: () => setLocal(null),
+  };
+}
+
 function FormEditor({
   activityId,
   form,
@@ -1813,13 +1834,22 @@ function FormEditor({
   canEdit: boolean;
 }) {
   const invalidate = useInvalidateSetup();
-  const initial = (form?.fields ?? []).map(toFieldDraft);
-  const [drafts, setDrafts] = useState<FieldDraft[]>(initial);
-  const [editing, setEditing] = useState<{ index: number; draft: FieldDraft } | null>(null);
-  const [deleting, setDeleting] = useState<number | null>(null);
+  const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
+    useSetupDraft((form?.fields ?? []).map(toFieldDraft));
+  const [editing, changeEditing] = useState<{ index: number; draft: FieldDraft } | null>(null);
+  const [deleting, changeDeleting] = useState<number | null>(null);
+  const setEditing = (next: typeof editing) => {
+    if (next) preserve();
+    else release();
+    changeEditing(next);
+  };
+  const setDeleting = (next: number | null) => {
+    if (next !== null) preserve();
+    else release();
+    changeDeleting(next);
+  };
   const [error, setError] = useState<string | null>(null);
 
-  const dirty = JSON.stringify(drafts) !== JSON.stringify(initial);
   const governedCount = drafts.filter((draft) => draft.governed).length;
   const mixed = governedCount > 0 && governedCount < drafts.length;
   const requiredCount = drafts.filter((draft) => draft.required).length;
@@ -1832,8 +1862,9 @@ function FormEditor({
         })
       ).data,
     successMessage: '报名表已保存',
-    onSuccess: () => {
-      void invalidate();
+    onSuccess: async () => {
+      await invalidate();
+      clearDraft();
     },
   });
 
@@ -1861,6 +1892,7 @@ function FormEditor({
   };
 
   const submit = () => {
+    if (conflict) return;
     if (drafts.length === 0) {
       setError('报名表至少需要一个字段');
       return;
@@ -1887,6 +1919,11 @@ function FormEditor({
 
   return (
     <div className="space-y-6">
+      {conflict && (
+        <p role="alert" className="px-4 text-sm text-warn-ink">
+          服务器上的报名表已更新，你的修改已保留。核对后可用「放弃修改」重新载入最新版本。
+        </p>
+      )}
       <div className="px-4">
         <Card>
           <HeroFigure
@@ -2040,13 +2077,15 @@ function FormEditor({
             block
             disabled={!dirty || save.isPending}
             onClick={() => {
-              setDrafts(initial);
+              clearDraft();
+              setEditing(null);
+              setDeleting(null);
               setError(null);
             }}
           >
             放弃修改
           </Button>
-          <Button variant="primary" block loading={save.isPending} disabled={!dirty} onClick={submit}>
+          <Button variant="primary" block loading={save.isPending} disabled={!dirty || conflict} onClick={submit}>
             保存报名表
           </Button>
         </div>
@@ -2080,11 +2119,11 @@ function FormEditor({
 function FormTab({ activityId, canEdit }: { activityId: string; canEdit: boolean }) {
   const form = useRegistrationForm(activityId);
   if (form.isPending) return <SkeletonList rows={4} />;
-  if (form.isError)
+  if (form.isError && form.data === undefined)
     return <ErrorState title="报名表单加载失败" error={form.error} onRetry={() => void form.refetch()} />;
   return (
     <FormEditor
-      key={`${activityId}:${form.dataUpdatedAt}`}
+      key={activityId}
       activityId={activityId}
       form={form.data ?? null}
       canEdit={canEdit}
@@ -2140,9 +2179,9 @@ function parseStandards(value: string): string[] {
     .filter((item) => item.length > 0);
 }
 
-function toRuleDraft(rule: Rule): RuleDraft {
+function toRuleDraft(rule: Rule, id: string): RuleDraft {
   return {
-    id: nextRuleId(),
+    id,
     ruleTypeCode: rule.ruleTypeCode,
     enforcementCode: rule.enforcementCode,
     codes: rule.codes ?? [],
@@ -2175,7 +2214,8 @@ function toRuleSetDraft(set: RuleSet): RuleSetDraft {
     sessionId: set.scope.sessionId,
     positionId: set.scope.positionId,
     version: set.version,
-    rules: set.rules.map(toRuleDraft),
+    rules: set.rules.map((rule, index) => toRuleDraft(rule,
+      `stored:${set.scope.sessionId ?? ''}:${set.scope.positionId ?? ''}:${index}`)),
   };
 }
 
@@ -2602,18 +2642,32 @@ function RulesEditor({
   canEdit: boolean;
 }) {
   const invalidate = useInvalidateSetup();
-  const initial = ruleSets.map(toRuleSetDraft);
-  const [drafts, setDrafts] = useState<RuleSetDraft[]>(initial);
-  const [editingRule, setEditingRule] = useState<{
+  const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
+    useSetupDraft(ruleSets.map(toRuleSetDraft));
+  const [editingRule, changeEditingRule] = useState<{
     setIndex: number;
     ruleIndex: number;
     draft: RuleDraft;
   } | null>(null);
-  const [deletingSet, setDeletingSet] = useState<number | null>(null);
-  const [addingSet, setAddingSet] = useState(false);
+  const [deletingSet, changeDeletingSet] = useState<number | null>(null);
+  const [addingSet, changeAddingSet] = useState(false);
+  const setEditingRule = (next: typeof editingRule) => {
+    if (next) preserve();
+    else release();
+    changeEditingRule(next);
+  };
+  const setDeletingSet = (next: number | null) => {
+    if (next !== null) preserve();
+    else release();
+    changeDeletingSet(next);
+  };
+  const setAddingSet = (next: boolean) => {
+    if (next) preserve();
+    else release();
+    changeAddingSet(next);
+  };
   const [error, setError] = useState<string | null>(null);
 
-  const dirty = JSON.stringify(drafts) !== JSON.stringify(initial);
   const ruleCount = drafts.reduce((sum, set) => sum + set.rules.length, 0);
   const blockCount = drafts.reduce(
     (sum, set) => sum + set.rules.filter((rule) => rule.enforcementCode === 'block').length,
@@ -2633,8 +2687,9 @@ function RulesEditor({
       ).data;
     },
     successMessage: '资格规则已保存',
-    onSuccess: () => {
-      void invalidate();
+    onSuccess: async () => {
+      await invalidate();
+      clearDraft();
     },
   });
 
@@ -2663,6 +2718,7 @@ function RulesEditor({
   };
 
   const submit = () => {
+    if (conflict) return;
     for (const set of drafts) {
       if (set.rules.length === 0) continue;
       for (const rule of set.rules) {
@@ -2681,6 +2737,11 @@ function RulesEditor({
 
   return (
     <div className="space-y-6">
+      {conflict && (
+        <p role="alert" className="px-4 text-sm text-warn-ink">
+          服务器上的资格规则已更新，你的修改已保留。核对后可用「放弃修改」重新载入最新版本。
+        </p>
+      )}
       <div className="px-4">
         <Card>
           <HeroFigure
@@ -2845,13 +2906,16 @@ function RulesEditor({
             block
             disabled={!dirty || save.isPending}
             onClick={() => {
-              setDrafts(initial);
+              clearDraft();
+              setEditingRule(null);
+              setDeletingSet(null);
+              setAddingSet(false);
               setError(null);
             }}
           >
             放弃修改
           </Button>
-          <Button variant="primary" block loading={save.isPending} disabled={!dirty} onClick={submit}>
+          <Button variant="primary" block loading={save.isPending} disabled={!dirty || conflict} onClick={submit}>
             保存资格规则
           </Button>
         </div>
@@ -2903,7 +2967,7 @@ export function RulesTab({ activityId, canEdit }: { activityId: string; canEdit:
 
   if (rules.isPending || sessions.isPending || positionResults.some((result) => result.isPending))
     return <SkeletonList rows={4} />;
-  if (rules.isError)
+  if (rules.isError && rules.data === undefined)
     return <ErrorState title="资格规则加载失败" error={rules.error} onRetry={() => void rules.refetch()} />;
 
   const sessionPositions: Record<string, SessionPosition[]> = {};
@@ -2913,7 +2977,7 @@ export function RulesTab({ activityId, canEdit }: { activityId: string; canEdit:
 
   return (
     <RulesEditor
-      key={`${activityId}:${rules.dataUpdatedAt}`}
+      key={activityId}
       activityId={activityId}
       ruleSets={rules.data?.ruleSets ?? []}
       sessions={sessionList}

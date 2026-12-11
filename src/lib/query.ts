@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useMutation, type QueryKey, type UseMutationOptions } from '@tanstack/react-query';
 import { errorMessage } from '@/api/errors';
+import { IdentityChangedError } from '@/api/auth-bridge';
 import { withSignal } from '@/api/transport';
 import type { PageResult } from '@/api/generated/shared/types';
 import { toast } from '@/ui/Toast';
@@ -40,6 +41,7 @@ export function useAppMutation<TData, TVars>(options: AppMutationOptions<TData, 
       void onSuccess?.(data, variables, onMutateResult, context);
     },
     onError: (error, variables, onMutateResult, context) => {
+      if (error instanceof IdentityChangedError) return;
       toast.error(errorMessage(error), errorHint);
       void onError?.(error, variables, onMutateResult, context);
     },

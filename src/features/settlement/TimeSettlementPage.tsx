@@ -125,8 +125,8 @@ function AllocationSheet({
     setSlices([
       {
         categoryCode: 'volunteer_service',
-        start: toDateTimeLocal(source.checkInAt),
-        end: toDateTimeLocal(source.checkOutAt),
+        start: toDateTimeLocal(source.checkInAt, 'millisecond'),
+        end: toDateTimeLocal(source.checkOutAt, 'millisecond'),
       },
     ]);
     setReason('');
@@ -143,16 +143,20 @@ function AllocationSheet({
     expectedPopulationRevision: draft.populationRevision ?? 0,
     expectedWorkflowRevision: draft.workflowRevision ?? 0,
   };
-  const sourceStart = toDateTimeLocal(source.checkInAt);
-  const sourceEnd = toDateTimeLocal(source.checkOutAt);
-  const sliceError = slices.find(
-    (slice) =>
-      !slice.start ||
-      !slice.end ||
-      slice.start >= slice.end ||
-      slice.start < sourceStart ||
-      slice.end > sourceEnd,
-  );
+  const sourceStart = toDateTimeLocal(source.checkInAt, 'millisecond');
+  const sourceEnd = toDateTimeLocal(source.checkOutAt, 'millisecond');
+  const allocationSlices = slices.map((slice) => ({
+    categoryCode: slice.categoryCode,
+    startAt: fromDateTimeLocal(slice.start),
+    endAt: fromDateTimeLocal(slice.end),
+  }));
+  const sliceError = allocationSlices.some((slice, index) => {
+    const start = Date.parse(slice.startAt);
+    const end = Date.parse(slice.endAt);
+    return !Number.isFinite(start) || !Number.isFinite(end) || start >= end ||
+      start < Date.parse(source.checkInAt) || !source.checkOutAt || end > Date.parse(source.checkOutAt) ||
+      (index > 0 && start < Date.parse(allocationSlices[index - 1].endAt));
+  });
   const reasonError = reason.trim().length === 0 ? '请写明手工调整的原因' : undefined;
   const done = {
     onSuccess: () => {
@@ -227,7 +231,7 @@ function AllocationSheet({
             </Button>
           </div>
           <p className="text-sm text-ink-2">
-            把这条服务段按时间段拆开，每段归到一个分类；时间要在服务段范围内且首尾相接。
+            把这条服务段按时间段拆开，每段归到一个分类；时间要在服务段范围内，各段不得重叠。
           </p>
           {slices.map((slice, index) => (
             <Card key={index} className="space-y-3 bg-surface-2">
@@ -263,6 +267,7 @@ function AllocationSheet({
                   <Input
                     id={`slice-start-${index}`}
                     type="datetime-local"
+                    step="0.001"
                     value={slice.start}
                     onChange={(event) => updateSlice(index, { start: event.target.value })}
                   />
@@ -271,6 +276,7 @@ function AllocationSheet({
                   <Input
                     id={`slice-end-${index}`}
                     type="datetime-local"
+                    step="0.001"
                     value={slice.end}
                     onChange={(event) => updateSlice(index, { end: event.target.value })}
                   />
@@ -279,7 +285,7 @@ function AllocationSheet({
             </Card>
           ))}
           {sliceError && (
-            <p className="text-sm text-danger-ink">每一段的开始要早于结束，并且落在服务段的时间范围内。</p>
+            <p className="text-sm text-danger-ink">请按时间顺序填写范围内的片段，保持每段的开始早于结束、各段不重叠。</p>
           )}
           <Field label="调整原因" htmlFor="slice-reason" required error={reasonError}>
             <Textarea
@@ -302,11 +308,7 @@ function AllocationSheet({
                   recognitionModeCode: 'manual',
                   evidenceAttachmentIds: [],
                   manualReason: reason.trim(),
-                  slices: slices.map((slice) => ({
-                    categoryCode: slice.categoryCode,
-                    startAt: fromDateTimeLocal(slice.start),
-                    endAt: fromDateTimeLocal(slice.end),
-                  })),
+                  slices: allocationSlices,
                 },
                 done,
               )
@@ -691,6 +693,8 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
       : undefined;
   const bucketsQuery = useTimeBuckets(activityId, latest?.timeRevisionId);
   const buckets = useMemo(() => flattenPages(bucketsQuery.data?.pages), [bucketsQuery.data]);
+  const bucketTotal = bucketsQuery.data?.pages[0]?.total ?? latest?.bucketCount ?? 0;
+  const canShowBucketTotal = bucketsQuery.isSuccess && !bucketsQuery.hasNextPage && buckets.length === bucketTotal;
 
   const allocateAll = useAllocateAllTime(activityId, (done, total) => setProgress({ done, total }));
   const prepare = usePrepareTimeSettlement(activityId);
@@ -832,10 +836,10 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
 
           {latest && buckets.length > 0 && (
             <HeroFigure
-              label="已认定分类时长"
-              value={fmtDecimal(recognizedTotal / 3600)}
+              label={canShowBucketTotal ? '已认定分类时长' : '已加载分类时长小计'}
+              value={fmtHoursFromSeconds(recognizedTotal)}
               unit="小时"
-              caption={`修订 r${latest.revision} · ${latest.bucketCount} 个桶 · ${latest.sourceCount} 条来源`}
+              caption={`修订 r${latest.revision} · ${canShowBucketTotal ? `${bucketTotal} 个桶` : `已加载 ${buckets.length} / ${bucketTotal} 个桶`} · ${latest.sourceCount} 条来源`}
             />
           )}
 
@@ -1049,7 +1053,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               <SegmentedBar
                 segments={categorySegments(byCategory)}
                 variant="tall"
-                formatValue={(value) => `${fmtDecimal(value)} 小时`}
+                formatValue={(value) => `${fmtHoursFromSeconds(value)} 小时`}
                 ariaLabel="分类时长构成"
               />
             </Card>
@@ -1067,12 +1071,14 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
                   <SegmentedBar
                     className="mt-2"
                     segments={categorySegments(row)}
-                    formatValue={(value) => `${fmtDecimal(value)} 小时`}
+                    formatValue={(value) => `${fmtHoursFromSeconds(value)} 小时`}
                     ariaLabel={`${identityInfo.get(identityId)?.label ?? identityId} 的分类时长`}
                   />
                 </div>
               ))}
             </List>
+            <LoadMore loading={bucketsQuery.isFetchingNextPage} hasMore={bucketsQuery.hasNextPage}
+              onClick={() => void bucketsQuery.fetchNextPage()} endLabel={`共 ${bucketTotal} 个桶`} />
           </div>
         )}
       </Section>

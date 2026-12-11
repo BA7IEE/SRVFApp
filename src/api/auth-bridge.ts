@@ -2,6 +2,12 @@
  * 传输层与鉴权之间的桥：access token 只放内存，刷新逻辑由会话层注入。
  * 这样 transport 不依赖 session store，session store 也不依赖具体 transport。
  */
+export class IdentityChangedError extends Error {
+  constructor(message = '登录状态已变化，请重新进入。') {
+    super(message);
+  }
+}
+
 let accessToken: string | null = null;
 let refreshHandler: (() => Promise<boolean>) | null = null;
 let unauthorizedHandler: (() => void) | null = null;

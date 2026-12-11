@@ -71,6 +71,7 @@ const H5_ORIGIN_PATH = /^\/api\/auth\/v1\/h5\//;
 /** 面向用户的错误文案：优先用服务端中文 message，网络错误与已知错误码给固定说法。 */
 export function errorMessage(error: unknown): string {
   if (isApiError(error)) {
+    if (isResultUnknown(error)) return '操作结果暂时无法确认，请先核对业务状态。';
     if (error.isNetwork) return '网络连接失败，请检查网络后重试';
     if (error.code === 40300 && H5_ORIGIN_PATH.test(error.path)) {
       return '当前页面来源不被服务端接受（需同源 HTTPS）';
@@ -83,5 +84,6 @@ export function errorMessage(error: unknown): string {
 
 /** 写操作失败且未收到回执：结果未知，提示用户核对状态而不是重试。 */
 export function isResultUnknown(error: unknown): boolean {
-  return isApiError(error) && error.isNetwork && error.method !== 'GET';
+  return isApiError(error) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(error.method) &&
+    (error.isNetwork || (error.code === -2 && error.status >= 200 && error.status < 300));
 }

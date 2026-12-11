@@ -1,0 +1,134 @@
+import React from 'react';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, expect, test, vi } from 'vitest';
+import { ApiError } from '@/api/errors';
+import { api } from '@/api/client';
+import TimeCorrectionsPage from '@/features/settlement/TimeCorrectionsPage';
+
+const clients: QueryClient[] = [];
+afterEach(() => { cleanup(); for (const c of clients) c.clear(); clients.length = 0; vi.restoreAllMocks(); });
+const envelope = (data: unknown) => ({ code: 0, data, message: 'ok' }) as never;
+const page = (items: unknown[], total = items.length, size = 50, number = 1) => ({ items, total, page: number, pageSize: size });
+const hash = 'a'.repeat(64);
+function roots(count: number) { return Array.from({ length: count }, (_, i) => ({
+  id: `root-${String(i).padStart(3, '0')}`, bucketId: `bucket-${i}`, participationIdentityId: `person-${i}`,
+  categoryCode: 'volunteer_service', recognizedSeconds: 3600,
+})); }
+function prepare(rootRows: ReturnType<typeof roots>, correctionRows: unknown[] = [], correctionTotal = 0, reviewRequest?: Record<string, unknown>, fault?: 'error' | 'drift') {
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ myResponsibility: { responsibilityType: 'owner' } }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({ run: { statusCode: 'posted' }, posted: { id: 'version-1' } }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({ latestRevision: { settlementVersionId: 'version-1', timeRevisionId: 'time-1' } }));
+  vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerList').mockResolvedValue(envelope(page(reviewRequest ? [reviewRequest] : [])));
+  if (reviewRequest) vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerDetail').mockResolvedValue(envelope(reviewRequest));
+  vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerList').mockResolvedValue(envelope(page([])));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page(rootRows.slice(0, 50).map((r) => ({ identityId: r.participationIdentityId, member: { label: r.participationIdentityId }, session: { name: 'synthetic session' } })), rootRows.length)));
+  const ledger = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerLedger')
+    .mockImplementation(async (_activity, _revision, query) => {
+      const n = query?.page ?? 1;
+      if (n === 2 && fault === 'error') throw new Error('second page interrupted');
+      return envelope({ contentHash: n === 2 && fault === 'drift' ? 'b'.repeat(64) : hash,
+        timeRevisionId: 'time-1', manifestId: 'root-manifest', entryCount: rootRows.length,
+        resultPage: page(rootRows.slice((n - 1) * 100, n * 100), rootRows.length, 100, n) });
+    });
+  const report = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerCorrectionLedger')
+    .mockImplementation(async (_activity, _version, query) => {
+      if (!correctionTotal) throw new ApiError({ code: 20230, status: 404, message: 'root only' });
+      const n = query?.page ?? 1;
+      return envelope({ contentHash: hash, settlementVersionId: 'version-1', rootManifestId: 'root-manifest',
+        resultPage: page(correctionRows.slice((n - 1) * 100, n * 100), correctionTotal, 100, n) });
+    });
+  const submit = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerSubmit').mockImplementation(() => new Promise(() => {}));
+  const c = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  clients.push(c);
+  const ui = render(React.createElement(QueryClientProvider, { client: c },
+    React.createElement(MemoryRouter, { initialEntries: ['/manage/activities/synthetic/corrections'] },
+      React.createElement(Routes, null, React.createElement(Route, { path: '/manage/activities/:activityId/corrections', element: React.createElement(TimeCorrectionsPage) })))));
+  return { ui, ledger, report, submit };
+}
+async function submitFirstEdit(ui: ReturnType<typeof render>) {
+  const button = await ui.findByRole('button', { name: '发起更正' });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+  const sheet = within(ui.getByRole('dialog', { name: '发起时长更正' }));
+  fireEvent.change(sheet.getAllByLabelText('认定时长（分钟）')[0], { target: { value: '20' } });
+  fireEvent.change(sheet.getByLabelText(/变更说明/), { target: { value: '正常更正第一人的现场记录' } });
+  fireEvent.change(sheet.getByLabelText(/申请理由/), { target: { value: '现场记录已核对' } });
+  fireEvent.click(sheet.getByRole('button', { name: '提交更正申请' }));
+  return sheet;
+}
+
+test('101 root rows produce a complete 101-row correction request', async () => {
+  const { ui, ledger, report, submit } = prepare(roots(101));
+  const sheet = await submitFirstEdit(ui);
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  const body = submit.mock.calls[0][1];
+  const change = body.requestedChangeJson as { timeCorrection: { items: { rootEntryId: string }[] } };
+  expect(sheet.getAllByLabelText('认定时长（分钟）')).toHaveLength(101);
+  expect(change.timeCorrection.items).toHaveLength(101);
+  expect(change.timeCorrection.items.some((x) => x.rootEntryId === 'root-100')).toBe(true);
+  expect(ledger).toHaveBeenCalledTimes(2);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(ui.queryByRole('button', { name: /加载更多/ })).toBeNull();
+});
+
+test('a 120-entry correction report preserves each of the 59 unedited effective amounts', async () => {
+  const rowSet = roots(60);
+  const fullReport = rowSet.flatMap((root) => [
+    { id: `${root.id}-reversal`, rootEntryId: root.id, entryTypeCode: 'reversal', secondsDelta: -3600 },
+    { id: `${root.id}-credit`, rootEntryId: root.id, entryTypeCode: 'credit', secondsDelta: 1800 },
+  ]);
+  const { ui, ledger, report, submit } = prepare(rowSet, fullReport, 120);
+  const sheet = await submitFirstEdit(ui);
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  const body = submit.mock.calls[0][1];
+  const change = body.requestedChangeJson as { timeCorrection: { items: { rootEntryId: string; recognizedSeconds: number }[] } };
+  expect(sheet.getAllByLabelText('认定时长（分钟）')).toHaveLength(60);
+  expect(change.timeCorrection.items).toHaveLength(60);
+  expect(change.timeCorrection.items.find((x) => x.rootEntryId === 'root-049')?.recognizedSeconds).toBe(1800);
+  expect(change.timeCorrection.items.find((x) => x.rootEntryId === 'root-059')?.recognizedSeconds).toBe(1800);
+  expect(fullReport.find((x) => x.id === 'root-059-credit')?.secondsDelta).toBe(1800);
+  expect(ledger).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledTimes(2);
+  expect(change.timeCorrection.items.filter((row) => row.recognizedSeconds === 1800)).toHaveLength(59);
+});
+
+// Independent root reviewer: check the same ordinary request as seen by its reviewer.
+// This exercises the real page's difference display, without approving or applying a request.
+test('review surfaces all differences against the complete effective report', async () => {
+  const rowSet = roots(60);
+  const fullReport = rowSet.flatMap((root) => [
+    { id: `${root.id}-reversal`, rootEntryId: root.id, entryTypeCode: 'reversal', secondsDelta: -3600 },
+    { id: `${root.id}-credit`, rootEntryId: root.id, entryTypeCode: 'credit', secondsDelta: 1800 },
+  ]);
+  const requestedItems = rowSet.map((root, index) => ({
+    rootEntryId: root.id,
+    recognizedSeconds: index === 0 ? 1200 : index < 50 ? 1800 : 3600,
+  }));
+  const request = {
+    requestId: 'review-audit-0001', requestTypeCode: 'time', statusCode: 'pending',
+    requestVersion: 1, baseSettlementVersionId: 'version-1', submittedAt: '2026-12-01T00:00:00.000Z',
+    evidenceStatusCode: 'frozen', reason: '核对第一人现场记录',
+    requestedChangeJson: { schemaVersion: 2, results: [], segments: [], timeCorrection: {
+      baseSettlementVersionId: 'version-1', baseTimeLedgerHash: hash, reason: '只更正第一人', items: requestedItems,
+    } },
+  };
+  const { ui } = prepare(rowSet, fullReport, 120, request);
+  fireEvent.click(await ui.findByText(/review-a/));
+  const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
+  await detail.findAllByText(/当前 0.5 小时/);
+  expect(detail.getAllByText(/当前 .* 小时 → 申请/)).toHaveLength(11);
+  expect(detail.getAllByText(/当前 0.5 小时 → 申请 1 小时/)).toHaveLength(10);
+  expect(detail.getByRole('button', { name: '通过' })).toBeDefined();
+  expect(requestedItems.filter((x) => x.recognizedSeconds === 3600)).toHaveLength(10);
+  expect(fullReport.filter((x) => x.entryTypeCode === 'credit').every((x) => x.secondsDelta === 1800)).toBe(true);
+});
+
+test.each(['error', 'drift'] as const)('incomplete or mixed-version pages block mutation: %s', async (fault) => {
+  const { ui, ledger, submit } = prepare(roots(101), [], 0, undefined, fault);
+  await waitFor(() => expect(ledger).toHaveBeenCalledTimes(2));
+  expect(await ui.findByText(/无法核对完整账本/)).toBeVisible();
+  expect(ui.getByRole('button', { name: '发起更正' })).toBeDisabled();
+  expect(submit).not.toHaveBeenCalled();
+});

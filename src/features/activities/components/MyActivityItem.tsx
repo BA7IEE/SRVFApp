@@ -46,7 +46,7 @@ export function MyActivityItem({ item }: { item: AppMyActivityListItemDto }) {
               <ButtonLink to="/ledger" variant="primary" size="sm" block>
                 查看参与与工时记录
               </ButtonLink>
-              <ButtonLink to={`/activities/${item.activityId}/feedback`} variant="secondary" size="sm" block>
+              <ButtonLink to={`/my/activities/${item.activityId}/feedback`} variant="secondary" size="sm" block>
                 评价活动
               </ButtonLink>
             </>

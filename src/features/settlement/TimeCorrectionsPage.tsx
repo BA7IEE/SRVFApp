@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { isApiError } from '@/api/errors';
 import type {
@@ -132,6 +132,29 @@ function inferTarget(changeSet: Record<string, unknown> | null, entries: RootEnt
   return identities.size === 1 ? [...identities][0]! : null;
 }
 
+function useReadRemainingPages({ hasNextPage, isFetching, isError, fetchNextPage }: {
+  hasNextPage: boolean;
+  isFetching: boolean;
+  isError: boolean;
+  fetchNextPage: () => Promise<unknown>;
+}) {
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [hasNextPage, isFetching, isError, fetchNextPage]);
+}
+
+function completeSnapshot<T extends { id: string }, R extends { contentHash: string }>(
+  pages: { report: R; page: number; pageSize: number; total: number; items: T[] }[] | undefined,
+) {
+  const first = pages?.[0];
+  if (!first || !/^[a-f0-9]{64}$/.test(first.report.contentHash)) return null;
+  if (pages.some((page, index) => page.page !== index + 1 || page.pageSize !== first.pageSize ||
+      page.total !== first.total || page.report.contentHash !== first.report.contentHash)) return null;
+  const rows = flattenPages(pages);
+  if (rows.length !== first.total || new Set(rows.map((row) => row.id)).size !== first.total) return null;
+  return { head: first.report, rows };
+}
+
 /** 发起 / 重新提交更正申请的表单。 */
 function CorrectionFormSheet({
   open,
@@ -143,6 +166,7 @@ function CorrectionFormSheet({
   entries,
   identityOptions,
   initial,
+  available,
   pending,
   submitLabel,
   onSubmit,
@@ -156,6 +180,7 @@ function CorrectionFormSheet({
   entries: RootEntry[];
   identityOptions: IdentityOption[];
   initial: FormInitial | null;
+  available: boolean;
   pending: boolean;
   submitLabel: string;
   onSubmit: (vars: {
@@ -226,14 +251,15 @@ function CorrectionFormSheet({
             variant="primary"
             block
             loading={pending}
-            disabled={invalid}
-            onClick={() =>
+            disabled={invalid || !available}
+            onClick={() => {
+              if (!available) return;
               onSubmit({
                 participationIdentityId: target === '' ? null : target,
                 requestedChangeJson: changeSetOf(baseVersionId, baseHash, changeReason, entries, seconds),
                 reason: reason.trim(),
-              })
-            }
+              });
+            }}
           >
             {submitLabel}
           </Button>
@@ -241,6 +267,7 @@ function CorrectionFormSheet({
       }
     >
       <div className="space-y-4">
+        {!available && <p role="alert" className="text-sm text-warn-ink">账本正在核对或版本已更新。请关闭表单，确认最新账本后重新打开。</p>}
         <Field label="更正目标" htmlFor="correction-target" hint="同一目标只能有一张处理中的申请">
           <Select id="correction-target" value={target} onChange={(event) => setTarget(event.target.value)}>
             <option value="">整场活动</option>
@@ -401,6 +428,9 @@ export default function TimeCorrectionsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [resubmitting, setResubmitting] = useState(false);
+  const [formBaseline, setFormBaseline] = useState<{
+    baseVersionId: string; baseHash: string; entries: RootEntry[]; initial: FormInitial | null;
+  } | null>(null);
   const [note, setNote] = useState('');
   const [confirmCommit, setConfirmCommit] = useState(false);
   const [applications, setApplications] = useState<Record<string, CorrectionApplication>>({});
@@ -412,29 +442,50 @@ export default function TimeCorrectionsPage() {
 
   // 更正要基于已入账版本的时长根分录；更正账本里记着已经生效过的调整。
   const latestRevision = timeWorkbench.data?.latestRevision ?? null;
-  const rootRevisionId =
-    latestRevision && latestRevision.settlementVersionId === baseVersionId
-      ? latestRevision.timeRevisionId
-      : undefined;
+  const rootRevisionId = baseVersionId ? latestRevision?.timeRevisionId : undefined;
   const ledger = useTimeLedger(activityId, rootRevisionId);
   const report = useCorrectionLedger(activityId, baseVersionId || undefined);
-  const entries = useMemo<RootEntry[]>(() => {
-    const roots = flattenPages(ledger.data?.pages);
-    const effective = new Map(roots.map((entry) => [entry.id, entry.recognizedSeconds]));
-    for (const entry of flattenPages(report.data?.pages)) {
-      if (entry.entryTypeCode === 'credit') effective.set(entry.rootEntryId, entry.secondsDelta);
+  useReadRemainingPages(ledger);
+  useReadRemainingPages(report);
+
+  const { entries, baseHash } = useMemo(() => {
+    const root = ledger.isSuccess && !ledger.hasNextPage ? completeSnapshot(ledger.data?.pages) : null;
+    const corrections = report.isSuccess && !report.hasNextPage ? completeSnapshot(report.data?.pages) : null;
+    const absent = report.data === undefined && isApiError(report.error) &&
+      report.error.status === 404 && report.error.code === 20230;
+    const empty = { entries: [] as RootEntry[], baseHash: '' };
+    if (!root || root.head.timeRevisionId !== rootRevisionId || root.head.entryCount !== root.rows.length) return empty;
+    // The root ledger is sufficient for the first correction only. A corrected version must
+    // explicitly refer to this exact root, and its complete report must include every replacement.
+    if (!corrections && (!absent || latestRevision?.settlementVersionId !== baseVersionId)) return empty;
+    if (corrections && (corrections.head.settlementVersionId !== baseVersionId ||
+        corrections.head.rootManifestId !== root.head.manifestId)) return empty;
+    const effective = new Map(root.rows.map((entry) => [entry.id, entry.recognizedSeconds]));
+    if (corrections) {
+      const credits = corrections.rows.filter((row) => row.entryTypeCode === 'credit');
+      if (credits.length !== root.rows.length || new Set(credits.map((row) => row.rootEntryId)).size !== root.rows.length ||
+          credits.some((row) => !effective.has(row.rootEntryId))) return empty;
+      for (const row of credits) effective.set(row.rootEntryId, row.secondsDelta);
     }
-    return roots.map((entry) => ({
-      id: entry.id,
-      identityId: entry.participationIdentityId,
-      categoryCode: entry.categoryCode,
-      effectiveSeconds: effective.get(entry.id) ?? entry.recognizedSeconds,
-    }));
-  }, [ledger.data, report.data]);
-  const baseHash =
-    report.data?.pages[0]?.report.contentHash ?? ledger.data?.pages[0]?.report.contentHash ?? '';
-  const rootsReady = entries.length > 0 && baseHash.length === 64;
-  const rootsLoading = (!!rootRevisionId && ledger.isPending) || (!!baseVersionId && report.isPending);
+    return {
+      entries: root.rows.map((row): RootEntry => ({
+        id: row.id, identityId: row.participationIdentityId, categoryCode: row.categoryCode,
+        effectiveSeconds: effective.get(row.id) ?? row.recognizedSeconds,
+      })),
+      baseHash: corrections?.head.contentHash ?? root.head.contentHash,
+    };
+  }, [ledger.isSuccess, ledger.hasNextPage, ledger.data, report.isSuccess, report.hasNextPage,
+    report.data, report.error, rootRevisionId, latestRevision?.settlementVersionId, baseVersionId]);
+  const rootsLoading = (!!rootRevisionId && (ledger.isPending || ledger.isFetching || (ledger.hasNextPage && !ledger.isError))) ||
+    (!!baseVersionId && (report.isPending || report.isFetching || (report.hasNextPage && !report.isError))) ||
+    settlement.isFetching || timeWorkbench.isFetching;
+  const rootsReady = !rootsLoading && entries.length > 0;
+  const canSubmitForm = rootsReady && formBaseline?.baseVersionId === baseVersionId &&
+    formBaseline.baseHash === baseHash;
+  const rereadLedger = () => {
+    void Promise.all([settlement.refetch(), timeWorkbench.refetch(),
+      ...(rootRevisionId ? [ledger.refetch()] : []), ...(baseVersionId ? [report.refetch()] : [])]);
+  };
 
   const itemsQuery = useSettlementItems(activityId, {});
   const identityOptions = useMemo<IdentityOption[]>(
@@ -484,6 +535,16 @@ export default function TimeCorrectionsPage() {
   const jobLinks = flattenPages(jobs.data?.pages);
   const jobsForbidden = isApiError(jobs.error) && [401, 403].includes(jobs.error.status);
   const selectedStatus = selected?.statusCode ?? '';
+  const reviewChange = selected?.requestedChangeJson?.timeCorrection as
+    { baseTimeLedgerHash?: unknown; items?: unknown } | undefined;
+  const reviewRows = Array.isArray(reviewChange?.items) ? reviewChange.items as Array<{
+    rootEntryId?: unknown; recognizedSeconds?: unknown;
+  } | null> : [];
+  const reviewIds = new Set(reviewRows.map((row) => row?.rootEntryId));
+  const canReviewFullChange = rootsReady && selected?.baseSettlementVersionId === baseVersionId &&
+    reviewChange?.baseTimeLedgerHash === baseHash && reviewRows.length === entries.length &&
+    reviewIds.size === entries.length && entries.every((entry) => reviewIds.has(entry.id)) &&
+    reviewRows.every((row) => typeof row?.recognizedSeconds === 'number');
   const openDetail = (requestId: string) => {
     setSelectedId(requestId);
     setNote('');
@@ -533,16 +594,21 @@ export default function TimeCorrectionsPage() {
               : '活动还没有已入账的结算版本，现在不能发起更正。'}
           </p>
           {canCreate && (
-            <Button variant="primary" block onClick={() => setCreating(true)} disabled={!rootsReady}>
+            <Button variant="primary" block disabled={!rootsReady} onClick={() => {
+              if (!rootsReady) return;
+              setFormBaseline({ baseVersionId, baseHash, entries, initial: null });
+              setCreating(true);
+            }}>
               发起更正
             </Button>
           )}
           {canCreate && !rootsReady && (
-            <p className="text-sm text-ink-2">
-              {rootsLoading
-                ? '正在读取已入账版本的时长分录'
-                : '读不到已入账版本的时长分录，暂时不能发起更正。'}
-            </p>
+            <div className="space-y-2">
+              <p className="text-sm text-ink-2">{rootsLoading
+                ? '正在读取已入账版本的完整时长分录'
+                : '无法核对完整账本，暂时不能提交更正或通过审核。'}</p>
+              {!rootsLoading && <Button variant="secondary" onClick={rereadLedger}>重新读取账本</Button>}
+            </div>
           )}
         </Card>
       </Section>
@@ -640,11 +706,12 @@ export default function TimeCorrectionsPage() {
         onClose={() => setCreating(false)}
         title="发起时长更正"
         description={baseVersionId ? `基于已入账版本 ${shortId(baseVersionId, 8, 4)}` : ''}
-        baseVersionId={baseVersionId}
-        baseHash={baseHash}
-        entries={entries}
+        baseVersionId={formBaseline?.baseVersionId ?? ''}
+        baseHash={formBaseline?.baseHash ?? ''}
+        entries={formBaseline?.entries ?? []}
         identityOptions={identityOptions}
         initial={null}
+        available={canSubmitForm}
         pending={submit.isPending}
         submitLabel="提交更正申请"
         onSubmit={(vars) =>
@@ -667,11 +734,12 @@ export default function TimeCorrectionsPage() {
           onClose={() => setResubmitting(false)}
           title="重新提交更正"
           description="原申请会作废，生成一张新的待审申请"
-          baseVersionId={baseVersionId}
-          baseHash={baseHash}
-          entries={entries}
+          baseVersionId={formBaseline?.baseVersionId ?? ''}
+          baseHash={formBaseline?.baseHash ?? ''}
+          entries={formBaseline?.entries ?? []}
           identityOptions={identityOptions}
-          initial={resubmitInitial}
+          initial={formBaseline?.initial ?? null}
+          available={canSubmitForm}
           pending={resubmit.isPending}
           submitLabel="重新提交"
           onSubmit={(vars) =>
@@ -746,6 +814,8 @@ export default function TimeCorrectionsPage() {
                   )}
                   {rootsLoading ? (
                     <SkeletonList rows={2} />
+                  ) : !canReviewFullChange ? (
+                    <Card><p className="text-sm text-ink-2">无法与当前完整账本核对这份申请，暂不可通过。</p></Card>
                   ) : changedRows.length === 0 ? (
                     <Card>
                       <p className="text-sm text-ink-2">与当前有效金额没有差别。</p>
@@ -823,6 +893,7 @@ export default function TimeCorrectionsPage() {
                         action === 'approve' ? 'primary' : action === 'return' ? 'secondary' : 'danger'
                       }
                       loading={review.isPending}
+                      disabled={action === 'approve' && !canReviewFullChange}
                       onClick={() =>
                         review.mutate(
                           {
@@ -851,7 +922,11 @@ export default function TimeCorrectionsPage() {
             )}
 
             {selectedStatus === 'returned' && (
-              <Button variant="primary" block onClick={() => setResubmitting(true)} disabled={!rootsReady}>
+              <Button variant="primary" block disabled={!rootsReady} onClick={() => {
+                if (!rootsReady) return;
+                setFormBaseline({ baseVersionId, baseHash, entries, initial: resubmitInitial });
+                setResubmitting(true);
+              }}>
                 重新提交
               </Button>
             )}

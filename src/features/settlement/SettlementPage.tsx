@@ -355,6 +355,7 @@ export default function SettlementPage() {
   const itemsQuery = useSettlementItems(activityId, { q: debounced || undefined });
   const items = useMemo(() => flattenPages(itemsQuery.data?.pages), [itemsQuery.data]);
   const total = itemsQuery.data?.pages[0]?.total ?? 0;
+  const canShowDraftTotal = !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
   const version = useSettlementVersion(activityId, versionId ?? undefined, !!versionId);
 
   // 关账要带账本批次号：已入账版本的分类时长账本报告里带着它。
@@ -463,10 +464,10 @@ export default function SettlementPage() {
 
           {draft && items.length > 0 && (
             <HeroFigure
-              label="草稿认定服务时长"
+              label={canShowDraftTotal ? '草稿认定服务时长' : debounced ? '已加载搜索人次时长小计' : '已加载人次时长小计'}
               value={fmtDecimal(counts.hours)}
               unit="小时"
-              caption={`已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · 贡献分合计 ${fmtDecimal(counts.points)}`}
+              caption={`${canShowDraftTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `}已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · 贡献分${canShowDraftTotal ? '合计' : '小计'} ${fmtDecimal(counts.points)}`}
             />
           )}
 

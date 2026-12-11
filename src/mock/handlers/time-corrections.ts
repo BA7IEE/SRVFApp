@@ -139,6 +139,7 @@ interface ParsedTimeCorrection {
 interface ParsedChangeSet {
   schemaVersion: 2;
   results: ParsedResult[];
+  segments: [];
   timeCorrection: ParsedTimeCorrection;
 }
 
@@ -152,6 +153,7 @@ export function parseChangeSet(raw: unknown): ParsedChangeSet {
   return {
     schemaVersion: 2,
     results: parseResults(raw.results),
+    segments: [],
     timeCorrection: parseTimeCorrection(raw.timeCorrection),
   };
 }
@@ -960,6 +962,7 @@ function applyCommit(
     manifestId: string;
     anchor: TimeCorrectionAnchor;
     own: MockTimeCorrectionEntry[];
+    manifestEntries: MockTimeCorrectionEntry[];
   } | null = null;
   if (time && revision && revision.manifestId) {
     // 按基础版本重算一遍更正分录（后端 `assertComplete` 同样只依据根清单与前序补记）。
@@ -971,6 +974,7 @@ function applyCommit(
       manifestId,
       anchor,
       own: built.entries.filter((entry) => built.changedRootIds.has(entry.rootEntryId)),
+      manifestEntries: built.entries,
     };
   }
   const committedAt = ctx.now.toISOString();
@@ -1002,7 +1006,8 @@ function applyCommit(
       baseSettlementVersionId: request.baseSettlementVersionId,
       rootManifestId: correction.anchor.rootManifestId,
       predecessorManifestId: correction.anchor.predecessor?.manifestId ?? null,
-      contentHash: correctionReportHash(correction.manifestId, correction.own),
+      contentHash: correctionReportHash(correction.manifestId, correction.manifestEntries),
+      manifestEntries: correction.manifestEntries,
       entries: [...(correction.anchor.predecessor?.entries ?? []), ...correction.own],
       createdAt: committedAt,
     };
