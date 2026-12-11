@@ -210,7 +210,9 @@ it.each([false, undefined])('保留正式成果读取，缺少更正许可时不
   mount('/manage/activities/act-06/outcomes');
   expect(await screen.findByText(permission === false ? /当前无法更正正式成果/ : /暂时无法核实本活动的成果更正权限/)).toBeTruthy();
   expect(screen.getByText('正式成果')).toBeTruthy();
-  expect(screen.queryByRole('button', {name: '发起更正'})).toBeNull();
+  expect(screen.getByText('可否更正成果').parentElement?.textContent).toContain('暂不可用');
+  expect(screen.queryByText('可否继续录入')).toBeNull();
+  expect(screen.queryByRole('button', { name: '发起更正' })).toBeNull();
 });
 
 it('成果更正与确认分别取服务端许可，有权可以打开带旧证据的更正编辑', async () => {

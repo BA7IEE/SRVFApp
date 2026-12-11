@@ -739,10 +739,12 @@ export default function OutcomesPage() {
                 },
                 { label: '指标集', value: selection.data?.metricSetName ?? (pointer ? pointer.code : '—') },
                 { label: '选择修订号', value: report.data.metricSelectionRevision },
-                {
-                  label: '可否继续录入',
-                  value: selection.data ? (selection.data.selectable ? '可以' : '暂不可用') : '—',
-                },
+                isCorrection
+                  ? { label: '可否更正成果', value: canEdit ? '可以' : '暂不可用' }
+                  : {
+                      label: '可否继续录入',
+                      value: selection.data ? (selection.data.selectable ? '可以' : '暂不可用') : '—',
+                    },
               ]}
             />
             <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
