@@ -196,12 +196,13 @@ export function useCancelMyRegistration() {
 // ───────────────────────── 报名主链 ─────────────────────────
 
 /** 提交报名（canonical 主链，带 operationKey）。 */
-export function useSubmitRegistration(activityId: string) {
+export function useSubmitRegistration(activityId: string, { showErrorToast = true } = {}) {
   const invalidate = useActivityInvalidation();
   return useAppMutation({
     mutationFn: (body: AppActivityRegistrationCommandDto) =>
       api.app.AppActivityRegistrationsControllerSubmit(activityId, body).then((response) => response.data),
     successMessage: '报名已提交',
+    showErrorToast,
     onSuccess: () => invalidate(),
     onError: (error) => {
       if (isResultUnknown(error)) void invalidate();
@@ -233,9 +234,10 @@ export function useUploadRegistrationFile(activityId: string) {
 // ───────────────────────── 邀请 ─────────────────────────
 
 /** 接受邀请并提交报名。 */
-export function useAcceptInvitation() {
+export function useAcceptInvitation({ showErrorToast = true } = {}) {
   const invalidate = useActivityInvalidation();
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ invitationId, body }: { invitationId: string; body: AppActivityRegistrationCommandDto }) =>
       api.app.AppMyActivityInvitationsControllerAccept(invitationId, body).then((response) => response.data),
     successMessage: '已接受邀请',
@@ -309,6 +311,7 @@ type PunchCommand = AppActivityPunchDto & { checkIdentity?: () => boolean };
 export function usePunch(activityId: string, sessionId: string) {
   const invalidate = useActivityInvalidation();
   const checkIn = useAppMutation({
+    showErrorToast: false,
     mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
       withRequestIdentity(checkIdentity, () =>
         api.app.AppActivityPunchesControllerCheckIn(activityId, sessionId, body).then((response) => response.data),
@@ -316,6 +319,7 @@ export function usePunch(activityId: string, sessionId: string) {
     onSuccess: () => invalidate(),
   });
   const checkOut = useAppMutation({
+    showErrorToast: false,
     mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
       withRequestIdentity(checkIdentity, () =>
         api.app.AppActivityPunchesControllerCheckOut(activityId, sessionId, body).then((response) => response.data),

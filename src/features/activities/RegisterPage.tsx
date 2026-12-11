@@ -13,7 +13,6 @@ import { useNow } from '@/lib/hooks';
 import { asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
 import { useMe } from '@/auth/session';
-import { toast } from '@/ui/Toast';
 import InsurancesPage from '@/features/ledger/InsurancesPage';
 import { Button, ButtonLink, Card, ErrorState, Section, Skeleton, TopBar } from '@/ui';
 import {
@@ -72,8 +71,8 @@ function RegisterForm({
 }) {
   const navigate = useNavigate();
   const insurance = useRegistrationInsurance(activityId, activity.requiresInsurance);
-  const submit = useSubmitRegistration(activityId);
-  const accept = useAcceptInvitation();
+  const submit = useSubmitRegistration(activityId, { showErrorToast: false });
+  const accept = useAcceptInvitation({ showErrorToast: false });
   const { key, rotate } = useOperationKey();
 
   const [values, setValues] = useState<FormValues>({});
@@ -126,7 +125,6 @@ function RegisterForm({
     setErrors(nextErrors);
     setPreferenceError(preferenceIssue);
     if (preferenceIssue || Object.keys(nextErrors).length > 0) {
-      toast.error('还有必填项没有完成', '已标出需要补充的地方。');
       const target = preferenceIssue ? preferencesRef.current : formRef.current;
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
@@ -157,6 +155,13 @@ function RegisterForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6 pt-4">
+      {(preferenceError || Object.keys(errors).length > 0) && (
+        <RegistrationErrorBanner info={{
+          section: 'form',
+          message: '还有必填项没有完成',
+          next: '已标出需要补充的地方。',
+        }} />
+      )}
       {failure?.section === 'page' && (
         <Section>
           <RegistrationErrorBanner info={failure} />

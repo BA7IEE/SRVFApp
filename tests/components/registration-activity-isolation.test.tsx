@@ -133,6 +133,7 @@ it('必填校验后显示最近的选文件错误，并支持重试、移除和�
 
   submit();
   expect(screen.getByText(missing)).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('还有必填项没有完成');
   pick(new File(['abc'], '附件.txt', { type: 'text/plain' }));
   expect(screen.getByText(formatError)).toBeInTheDocument();
   expect(screen.queryByText(missing)).not.toBeInTheDocument();
@@ -161,6 +162,7 @@ it('必填校验后显示最近的选文件错误，并支持重试、移除和�
   pick(new File(['abc'], '替换.pdf', { type: 'application/pdf' }));
   await screen.findByText('替换.pdf');
   submit();
+  expect(screen.queryByText('还有必填项没有完成')).not.toBeInTheDocument();
   expect(state.submit).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       answers: expect.arrayContaining([{ fieldCode: 'proof', uploadSessionId: 'replacement' }]),
