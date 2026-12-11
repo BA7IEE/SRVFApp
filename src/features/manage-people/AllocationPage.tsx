@@ -366,6 +366,7 @@ export default function AllocationPage() {
   const members = useMemberOptions(activityId);
   const mode = activity.data?.activity.allocationModeCode;
   const deferred = mode === 'qualification_rank' || mode === 'lottery';
+  const hasRegistrationDeadline = Boolean(activity.data?.activity.registrationDeadline);
   const directory = useRegistrationDirectory(activityId, deferred);
 
   const [pickedSessionId, setPickedSessionId] = useState('');
@@ -519,12 +520,17 @@ export default function AllocationPage() {
                 <Field label="分配方式" hint="由活动设置决定">
                   <p className="text-base text-ink">{labelOf(ALLOCATION_MODE, mode)}</p>
                 </Field>
+                {!hasRegistrationDeadline && (
+                  <p role="status" className="text-sm text-ink-2">
+                    请先设置报名截止时间。报名截止后才能冻结候选。
+                  </p>
+                )}
                 <Button
                   variant={preparingOpen ? 'secondary' : 'primary'}
                   block
                   icon={<Dices size={18} />}
                   loading={prepare.isPending}
-                  disabled={!sessionId}
+                  disabled={!sessionId || !hasRegistrationDeadline}
                   onClick={() =>
                     prepare.mutate(
                       { operationKey: prepareKey.key, sessionId, positionId: positionId || null },

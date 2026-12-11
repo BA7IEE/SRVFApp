@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { AppActivityDetailDto } from '@/api/generated/app/types';
+import type { AppActivityDetailDto, AppManagedActivityProjectionDto } from '@/api/generated/app/types';
 import AllocationPage from '@/features/manage-people/AllocationPage';
 
 const { state, mutate } = vi.hoisted(() => ({
@@ -10,6 +10,8 @@ const { state, mutate } = vi.hoisted(() => ({
     publishedEnd: '2026-12-12T10:00:00.000Z',
     managedEnd: '2026-12-12T10:00:00.000Z',
     canRead: true,
+    allocationModeCode: 'first_come' as AppManagedActivityProjectionDto['allocationModeCode'],
+    registrationDeadline: null as string | null,
   },
   mutate: vi.fn(),
 }));
@@ -32,7 +34,8 @@ vi.mock('@/features/manage-people/api', () => ({
       activity: {
         statusCode: 'published',
         title: '合成活动',
-        allocationModeCode: 'first_come',
+        allocationModeCode: state.allocationModeCode,
+        registrationDeadline: state.registrationDeadline,
         endAt: state.managedEnd,
       },
     },
@@ -71,6 +74,8 @@ afterEach(() => {
     publishedEnd: '2026-12-12T10:00:00.000Z',
     managedEnd: '2026-12-12T10:00:00.000Z',
     canRead: true,
+    allocationModeCode: 'first_come' as AppManagedActivityProjectionDto['allocationModeCode'],
+    registrationDeadline: null as string | null,
   });
 });
 
@@ -100,4 +105,20 @@ it.each(['missing', 'different end'] as const)('活动详情不可见或改期�
   fillForm();
   expect(screen.getByText('活动结束后不能补录。提交时会核对活动状态。')).toBeVisible();
   expect(screen.getByRole('button', { name: '补录参与' })).toBeEnabled();
+});
+
+it.each(['lottery', 'qualification_rank'] as const)('有场次但没有报名截止时，%s 说明原因并禁用冻结', (mode) => {
+  state.allocationModeCode = mode;
+  mount();
+  expect(screen.getByText('请先设置报名截止时间。报名截止后才能冻结候选。')).toBeVisible();
+  expect(screen.getByRole('button', { name: '冻结候选' })).toBeDisabled();
+});
+
+it('已有报名截止时保持服务端判定，页面不依赖设备时钟阻止冻结', () => {
+  vi.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
+  state.allocationModeCode = 'lottery';
+  state.registrationDeadline = '2026-12-12T09:00:00.000Z';
+  mount();
+  expect(screen.queryByText('请先设置报名截止时间。报名截止后才能冻结候选。')).toBeNull();
+  expect(screen.getByRole('button', { name: '冻结候选' })).toBeEnabled();
 });
