@@ -1,8 +1,9 @@
+import { useState } from 'react';
 import { expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { AppActivityDetailSessionDto, AppActivityDetailSessionPositionDto } from '@/api/generated/app/types';
 import { toNullable } from '@/lib/nullable';
-import { PreferencePicker } from '@/features/activities/components/PreferencePicker';
+import { buildPreferences, PreferencePicker, type PreferenceValue } from '@/features/activities/components/PreferencePicker';
 import { SessionList } from '@/features/activities/components/SessionList';
 
 const passed: AppActivityDetailSessionDto['qualification'] = { resultCode: 'pass', unmetRules: [] };
@@ -56,4 +57,47 @@ it('报名匹配场次岗位本身，同名岗位余量不同且满员仍可选�
   expect(screen.getByText('上限 3 人')).toBeInTheDocument();
   fireEvent.click(within(room).getByRole('checkbox'));
   expect(change).toHaveBeenCalledWith({ morning: [], evening: ['second'] });
+});
+
+
+it('同一场显示真实志愿名次，重勾后更新顺序且不选入资格不符的岗位', () => {
+  const barred = {
+    ...position('barred', '受限岗位', 2, 2),
+    qualification: { resultCode: 'fail' as const, unmetRules: [] },
+  };
+  const choices = [session('same', '同一场', [
+    position('consult', '咨询岗位', 2, 2),
+    position('guide', '引导岗位', 3, 3),
+    barred,
+  ])];
+  const submitted = vi.fn();
+  function Preview() {
+    const [prefs, setPrefs] = useState<PreferenceValue>({ same: [] });
+    return (
+      <>
+        <PreferencePicker sessions={choices} value={prefs} onChange={setPrefs} />
+        <button type="button" onClick={() => submitted(buildPreferences(choices, prefs))}>核对志愿</button>
+      </>
+    );
+  }
+  render(<Preview />);
+  expect(screen.getByText(/同一场次按勾选顺序/)).toBeVisible();
+  const consult = screen.getByRole('checkbox', { name: /咨询岗位/ });
+  const guide = screen.getByRole('checkbox', { name: /引导岗位/ });
+  const blocked = screen.getByRole('checkbox', { name: /受限岗位/ });
+
+  fireEvent.click(consult);
+  fireEvent.click(guide);
+  expect(consult).toHaveAccessibleName(/第 1 志愿/);
+  expect(guide).toHaveAccessibleName(/第 2 志愿/);
+  expect(blocked).toBeDisabled();
+  expect(blocked).not.toHaveAccessibleName(/志愿/);
+
+  fireEvent.click(consult);
+  expect(guide).toHaveAccessibleName(/第 1 志愿/);
+  expect(consult).not.toHaveAccessibleName(/志愿/);
+  fireEvent.click(consult);
+  expect(consult).toHaveAccessibleName(/第 2 志愿/);
+  fireEvent.click(screen.getByRole('button', { name: '核对志愿' }));
+  expect(submitted).toHaveBeenCalledWith([{ sessionId: 'same', positionIds: ['guide', 'consult'] }]);
 });

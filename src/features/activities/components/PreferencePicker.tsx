@@ -66,8 +66,12 @@ export function PreferencePicker({
   return (
     <Field error={error ?? undefined}>
       <div className="space-y-2.5">
+        {sessions.some((session) => session.positions.length > 1 && value[session.id] !== undefined) && (
+          <p className="text-sm text-ink-2">同一场次按勾选顺序记录志愿。取消后重新勾选，岗位会排到最后。</p>
+        )}
         {sessions.map((session) => {
           const joined = value[session.id] !== undefined;
+          const selectedPositions = value[session.id] ?? [];
           return (
             <Card key={session.id} className={joined ? 'border-hairline-strong' : undefined}>
               <Checkbox
@@ -82,13 +86,21 @@ export function PreferencePicker({
                   {session.positions.map((position) => {
                     const blocked = position.qualification.resultCode === 'fail';
                     const gender = asText(position.genderRequirementCode);
+                    const preferenceIndex = selectedPositions.indexOf(position.id);
                     return (
                       <div key={position.id}>
                         <Checkbox
-                          checked={(value[session.id] ?? []).includes(position.id)}
+                          checked={preferenceIndex >= 0}
                           disabled={blocked}
                           onChange={(checked) => togglePosition(session.id, position.id, checked)}
-                          label={position.name}
+                          label={
+                            <>
+                              {position.name}
+                              {session.positions.length > 1 && preferenceIndex >= 0 && (
+                                <Tag className="ml-2">第 {preferenceIndex + 1} 志愿</Tag>
+                              )}
+                            </>
+                          }
                           description={remainingLabel(
                             asNumber(position.capacity),
                             asNumber(position.remainingCapacity),
