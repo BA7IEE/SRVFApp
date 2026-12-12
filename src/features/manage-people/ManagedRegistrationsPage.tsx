@@ -1,3 +1,4 @@
+import { RegistrationAnswers } from './RegistrationAnswers';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
@@ -894,6 +895,9 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
                           </div>
                         )}
                       </div>
+                    )}
+                    {expanded && source === 'real' && (
+                      <RegistrationAnswers accountId={accountId} activityId={activityId} registrationId={id} refreshedAt={list.dataUpdatedAt} />
                     )}
                     {expanded && source === 'real' && (
                       <RegistrationAttachments key={activityId + ':' + id} registrationId={id} activityId={activityId} />
