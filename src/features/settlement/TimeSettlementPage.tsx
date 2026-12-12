@@ -696,7 +696,10 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
   const bucketTotal = bucketsQuery.data?.pages[0]?.total ?? latest?.bucketCount ?? 0;
   const canShowBucketTotal = bucketsQuery.isSuccess && !bucketsQuery.hasNextPage && buckets.length === bucketTotal;
 
-  const allocateAll = useAllocateAllTime(activityId, (done, total) => setProgress({ done, total }));
+  const allocateAll = useAllocateAllTime(activityId, (done, total) => {
+    setDirty(true);
+    setProgress({ done, total });
+  });
   const prepare = usePrepareTimeSettlement(activityId);
   const submit = useSubmitTimeSettlement(activityId);
 
@@ -746,31 +749,20 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
   const recognizedTotal = Object.values(byCategory).reduce((sum, value) => sum + value, 0);
 
   const runAllocateAll = () => {
-    if (!draft || !allocateReady || todoSources.length === 0) return;
+    if (!draft || !allocateReady || allocationRequired === 0 || allocateAll.isPending) return;
     setSourceWarning(false);
-    setProgress({ done: 0, total: todoSources.length });
+    setProgress(null);
     allocateAll.mutate(
-      todoSources.map((source) => ({
+      {
         expectedDraftVersion: draft.version,
         expectedEvidenceSealId: draft.evidenceSealId ?? '',
-        sourceSegmentId: source.sourceSegmentId,
-        expectedRevision: source.allocationRevision,
         expectedEvidenceRevision: draft.evidenceRevision ?? 0,
         expectedPopulationRevision: draft.populationRevision ?? 0,
         expectedWorkflowRevision: draft.workflowRevision ?? 0,
-        recognitionModeCode: 'automatic' as const,
-        evidenceAttachmentIds: [],
-      })),
+        expectedPendingCount: allocationRequired,
+      },
       {
-        onSuccess: () => {
-          setDirty(true);
-          setProgress(null);
-        },
-        onError: (error) => {
-          setDirty(true);
-          setProgress(null);
-          setSourceWarning(isApiError(error) && error.code === 20222);
-        },
+        onError: (error) => setSourceWarning(isApiError(error) && error.code === 20222),
       },
     );
   };
@@ -866,12 +858,20 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               block
               onClick={runAllocateAll}
               loading={allocateAll.isPending}
-              disabled={todoSources.length === 0}
             >
-              {progress
-                ? `自动认定中 ${progress.done} / ${progress.total}`
+              {allocateAll.isPending
+                ? progress
+                  ? `自动认定中 ${progress.done} / ${progress.total}`
+                  : '正在读取全部服务段'
                 : `一键自动认定 ${allocationRequired} 条服务段`}
             </Button>
+          )}
+          {allocateAll.isError && (
+            <p role="status" className="text-sm text-warn-ink">
+              {progress
+                ? `已确认 ${progress.done} / ${progress.total} 条服务段认定成功。请核对剩余服务段后再继续。`
+                : '无法读齐服务段，本次未开始认定。'}
+            </p>
           )}
           {showPrepare && draft && (
             <Button

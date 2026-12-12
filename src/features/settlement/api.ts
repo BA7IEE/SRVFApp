@@ -203,15 +203,15 @@ export function useTimeSettlementWorkbench(activityId: string | undefined, enabl
 export function useTimeSources(activityId: string | undefined, enabled = true) {
   return useInfiniteList<AppTimeSettlementSourceDto>(
     settlementKeys.timeSources(activityId ?? ''),
-    (page: number) =>
-      api.app
-        .AppManagedActivityTimeSettlementControllerSources(activityId ?? '', {
-          page,
-          pageSize: LIST_PAGE_SIZE,
-        })
-        .then((response) => response.data),
+    (page) => readTimeSourcesPage(activityId ?? '', page),
     !!activityId && enabled,
   );
+}
+
+function readTimeSourcesPage(activityId: string, page: number) {
+  return api.app
+    .AppManagedActivityTimeSettlementControllerSources(activityId, { page, pageSize: LIST_PAGE_SIZE })
+    .then((response) => response.data);
 }
 
 export function useTimeAllocation(activityId: string, allocationRevisionId: string) {
@@ -610,27 +610,63 @@ export function useAllocateTime(activityId: string | undefined) {
   });
 }
 
-/**
- * 一键自动认定：按顺序逐条提交，每条一个幂等键；中途失败就停下，已完成的保留。
- * onProgress 用来在按钮上显示进度。
- */
+type AllocateAllVars = Pick<
+  AllocateVars,
+  | 'expectedDraftVersion'
+  | 'expectedEvidenceSealId'
+  | 'expectedEvidenceRevision'
+  | 'expectedPopulationRevision'
+  | 'expectedWorkflowRevision'
+> & { expectedPendingCount: number };
+
+/** 读齐服务段后逐条认定。首次写入前核对目标数量，每条沿用自己的幂等键。 */
 export function useAllocateAllTime(
   activityId: string | undefined,
   onProgress?: (done: number, total: number) => void,
 ) {
   const { next, reset } = useIntentKeys();
   const invalidate = useInvalidateSettlement();
-  return useAppMutation<number, AllocateVars[]>({
-    mutationFn: async (items) => {
+  return useAppMutation<number, AllocateAllVars>({
+    mutationFn: async ({ expectedPendingCount, ...proof }) => {
+      const id = activityId ?? '';
+      const first = await readTimeSourcesPage(id, 1);
+      const changedMessage = '服务段已有变化，请核对最新列表后再试。';
+      if (first.page !== 1 || first.pageSize <= 0) throw new Error(changedMessage);
+
+      const rows = [...first.items];
+      const pageCount = Math.ceil(first.total / first.pageSize);
+      for (let page = 2; page <= pageCount; page += 1) {
+        const result = await readTimeSourcesPage(id, page);
+        if (result.page !== page || result.pageSize !== first.pageSize || result.total !== first.total) {
+          throw new Error(changedMessage);
+        }
+        rows.push(...result.items);
+      }
+      const targets = rows.filter((row) => row.blockerCode === 'allocation_required');
+      if (rows.length !== first.total ||
+          new Set(rows.map((row) => row.sourceSegmentId)).size !== first.total ||
+          targets.length !== expectedPendingCount) {
+        throw new Error(changedMessage);
+      }
+
       let done = 0;
-      for (const vars of items) {
-        await api.app.AppManagedActivityTimeSettlementControllerAllocate(activityId ?? '', {
+      onProgress?.(done, targets.length);
+      for (const source of targets) {
+        const vars: AllocateVars = {
+          ...proof,
+          sourceSegmentId: source.sourceSegmentId,
+          expectedRevision: source.allocationRevision,
+          recognitionModeCode: 'automatic',
+          evidenceAttachmentIds: [],
+        };
+        const intent = allocateIntent(vars);
+        await api.app.AppManagedActivityTimeSettlementControllerAllocate(id, {
           ...vars,
-          operationKey: next(allocateIntent(vars)),
+          operationKey: next(intent),
         });
-        reset(allocateIntent(vars));
+        reset(intent);
         done += 1;
-        onProgress?.(done, items.length);
+        onProgress?.(done, targets.length);
       }
       return done;
     },

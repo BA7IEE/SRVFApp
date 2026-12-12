@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, test, vi } from 'vitest';
 import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
+import { toast } from '@/ui/Toast';
 import TimeSettlementPage from '@/features/settlement/TimeSettlementPage';
 import SettlementPage from '@/features/settlement/SettlementPage';
 
@@ -239,4 +241,84 @@ test('现场证据更新时先重封再用新凭证生成草稿，两个阶段�
   await waitFor(() => expect(submit).toBeEnabled());
   expect(generate).toHaveBeenCalledOnce();
   expect(workbench.mock.calls.length).toBeGreaterThanOrEqual(3);
+});
+
+function autoAllocation(count: number, fault?: 'page' | 'write') {
+  const sources = Array.from({ length: count }, (_, index) => ({
+    ...source, sourceSegmentId: `auto-source-${index+1}`,
+  }));
+  const committed = new Set<string>();
+  let interrupted = false;
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockImplementation(async () => {
+    const remaining = count - committed.size;
+    return envelope({ run: { statusCode: 'drafting' }, draft, latestRevision: null,
+      blockers: remaining ? [{ code: 'allocation_required', count: remaining }] : [] });
+  });
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+  const read = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerSources').mockImplementation(async (_, query) => {
+    const number = query?.page ?? 1;
+    if (fault === 'page' && number === 2 && !interrupted) {
+      interrupted = true;
+      throw new Error('后页暂时无法读取');
+    }
+    const items = sources.slice((number-1)*50, number*50).map((row) =>
+      committed.has(row.sourceSegmentId)
+        ? { ...row, blockerCode: null, allocationRevision: 1, allocationRevisionId: `allocation-${row.sourceSegmentId}` }
+        : row);
+    return envelope({ ...page(items, count), page: number });
+  });
+  const allocate = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerAllocate').mockImplementation(async (_, body) => {
+    if (fault === 'write' && body.sourceSegmentId === 'auto-source-2' && !interrupted) {
+      interrupted = true;
+      throw new ApiError({ code: -1, status: 0, method: 'POST', message: '连接中断' });
+    }
+    expect(committed.has(body.sourceSegmentId)).toBe(false);
+    committed.add(body.sourceSegmentId);
+    return envelope({});
+  });
+  const success = vi.spyOn(toast, 'success').mockImplementation(() => {});
+  return { ui: mount(React.createElement(TimeSettlementPage)), read, allocate, committed, success };
+}
+
+test('auto recognition gathers all source pages before its first allocation', async () => {
+  const { ui, read, allocate, committed, success } = autoAllocation(51);
+  const button = await ui.findByRole('button', { name: '一键自动认定 51 条服务段' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(allocate).toHaveBeenCalledTimes(51));
+  const secondPageCall = read.mock.calls.findIndex(([, query]) => query?.page === 2);
+  expect(secondPageCall).toBeGreaterThanOrEqual(0);
+  expect(read.mock.invocationCallOrder[secondPageCall]).toBeLessThan(allocate.mock.invocationCallOrder[0]);
+  expect(allocate.mock.calls[50][1].sourceSegmentId).toBe('auto-source-51');
+  expect(committed.size).toBe(51);
+  expect(success).toHaveBeenCalledWith('全部服务段已自动认定');
+});
+
+test('unavailable later source page prevents all automatic writes', async () => {
+  const { ui, allocate, success } = autoAllocation(51, 'page');
+  const button = await ui.findByRole('button', { name: '一键自动认定 51 条服务段' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await ui.findByText('无法读齐服务段，本次未开始认定。')).toBeVisible();
+  expect(allocate).not.toHaveBeenCalled();
+  expect(success).not.toHaveBeenCalled();
+  fireEvent.click(ui.getByRole('button', { name: '一键自动认定 51 条服务段' }));
+  await waitFor(() => expect(allocate).toHaveBeenCalledTimes(51));
+});
+
+test('an interrupted allocation reports confirmed progress and retry skips what is already saved', async () => {
+  const { ui, allocate, success } = autoAllocation(3, 'write');
+  const button = await ui.findByRole('button', { name: '一键自动认定 3 条服务段' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await ui.findByText('已确认 1 / 3 条服务段认定成功。请核对剩余服务段后再继续。')).toBeVisible();
+  expect(allocate).toHaveBeenCalledTimes(2);
+  expect(success).not.toHaveBeenCalled();
+  const retry = ui.getByRole('button', { name: '一键自动认定 2 条服务段' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(allocate).toHaveBeenCalledTimes(4));
+  const bodies = allocate.mock.calls.map(([, body]) => body);
+  expect(bodies.map((body) => body.sourceSegmentId)).toEqual(['auto-source-1','auto-source-2','auto-source-2','auto-source-3']);
+  expect(bodies[1].operationKey).toBe(bodies[2].operationKey);
 });
