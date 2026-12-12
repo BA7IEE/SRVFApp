@@ -181,9 +181,14 @@ describe('权威窗口与扫码', () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
     testState.setAvailability(availability('closed', undefined, '2026-12-06T07:59:00Z'));
     render(page());
-    expect(await screen.findByText(/签到时间已结束/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+    const completion = await screen.findByText('本次考勤已完成。', { exact: true });
+    expect(completion).toBeInTheDocument();
+    expect(completion.parentElement).toHaveTextContent('已签退');
     expect(screen.getByRole('link', { name: '查看参与与工时记录' })).toHaveAttribute('href', '/ledger');
+    expect(screen.queryByRole('button', { name: /^扫码(?:签到|签退|考勤)$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '刷新考勤状态' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/签到时间已结束/)).not.toBeInTheDocument();
+    expect(screen.queryByText('当前无法考勤，请联系负责人。')).not.toBeInTheDocument();
     expect(screen.queryByText('请扫描现场负责人展示的签到二维码。')).not.toBeInTheDocument();
     expect(testState.mutate).not.toHaveBeenCalled();
   });
