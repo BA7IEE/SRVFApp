@@ -142,6 +142,7 @@ export function ConfirmDialog({
   loading = false,
   onConfirm,
   onCancel,
+  onStopWaiting,
 }: {
   open: boolean;
   title: string;
@@ -152,6 +153,7 @@ export function ConfirmDialog({
   loading?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  onStopWaiting?: () => void;
 }) {
   return (
     <Modal
@@ -161,8 +163,8 @@ export function ConfirmDialog({
       description={description}
       footer={
         <>
-          <Button variant="secondary" block onClick={onCancel} disabled={loading}>
-            {cancelLabel}
+          <Button variant="secondary" block onClick={loading && onStopWaiting ? onStopWaiting : onCancel} disabled={loading && !onStopWaiting}>
+            {loading && onStopWaiting ? '停止等待并核对状态' : cancelLabel}
           </Button>
           <Button variant={danger ? 'danger' : 'primary'} block onClick={onConfirm} loading={loading}>
             {confirmLabel}

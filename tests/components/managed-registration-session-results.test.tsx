@@ -7,6 +7,7 @@ import ManagedRegistrationsPage from '@/features/manage-people/ManagedRegistrati
 
 const fixture = vi.hoisted(() => ({ rows: [] as AppManagedRegistrationListItemDto[] }));
 
+vi.mock('@/auth/session', () => ({ useSession: (select: (s: { me: { userId: string } }) => unknown) => select({ me: { userId: 'test-owner' } }) }));
 vi.mock('@/api/settings', () => ({
   useSettings: (read: (data: { source: string }) => string) => read({ source: 'real' }),
 }));

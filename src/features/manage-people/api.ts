@@ -230,14 +230,15 @@ export function useRegistrationDirectory(activityId: string | undefined, enabled
 type ReviewedHandler = (registration: AppManagedRegistrationDto) => void;
 
 /** 通过报名。 */
-export function useApproveRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useApproveRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ registrationId, reviewNote }: { registrationId: string; reviewNote?: string }) =>
       api.app
         .AppManagedActivityRegistrationsControllerApprove(activityId, registrationId, { reviewNote })
         .then((r) => r.data),
-    successMessage: '报名已通过',
+    successMessage: showSuccessToast ? '报名已通过' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();
@@ -246,14 +247,15 @@ export function useApproveRegistration(activityId: string, onReviewed?: Reviewed
 }
 
 /** 拒绝报名（必须给理由）。 */
-export function useRejectRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useRejectRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ registrationId, reviewNote }: { registrationId: string; reviewNote: string }) =>
       api.app
         .AppManagedActivityRegistrationsControllerReject(activityId, registrationId, { reviewNote })
         .then((r) => r.data),
-    successMessage: '报名已拒绝',
+    successMessage: showSuccessToast ? '报名已拒绝' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();
@@ -262,14 +264,15 @@ export function useRejectRegistration(activityId: string, onReviewed?: ReviewedH
 }
 
 /** 代取消报名。 */
-export function useCancelRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useCancelRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ registrationId, cancelReason }: { registrationId: string; cancelReason?: string }) =>
       api.app
         .AppManagedActivityRegistrationsControllerCancel(activityId, registrationId, { cancelReason })
         .then((r) => r.data),
-    successMessage: '报名已取消',
+    successMessage: showSuccessToast ? '报名已取消' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();
@@ -278,12 +281,13 @@ export function useCancelRegistration(activityId: string, onReviewed?: ReviewedH
 }
 
 /** 把已拒绝的报名重开为待审。 */
-export function useReopenRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useReopenRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: (registrationId: string) =>
       api.app.AppManagedActivityRegistrationsControllerReopen(activityId, registrationId).then((r) => r.data),
-    successMessage: '已重开为待审',
+    successMessage: showSuccessToast ? '已重开为待审' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();

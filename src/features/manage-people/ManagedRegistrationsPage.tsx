@@ -1,6 +1,11 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { useSettings } from '@/api/settings';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
+import { useSession } from '@/auth/session';
+import { REVIEW_PENDING_CHANGED, clearPendingReview, finishPendingRequest, hasActivePendingRequest, readPendingReview, readReviewRejection, rememberConfirmedReview, rememberReviewRejection, reservePendingReview, reviewPendingKey, type PendingReview } from './review-pending';
 import { RegistrationAttachments } from '@/features/activities/RegistrationAttachments';
 import { ChevronDown, ClipboardList } from 'lucide-react';
 import type { AppManagedRegistrationDto, AppManagedRegistrationListItemDto } from '@/api/generated/app/types';
@@ -27,9 +32,11 @@ import {
   StatusBadge,
   Textarea,
   TopBar,
+  toast,
 } from '@/ui';
 import {
   REGISTRATION_STATUS_CODES,
+  managePeopleKeys,
   useApproveRegistration,
   useBulkReviewRegistrations,
   useCancelRegistration,
@@ -43,6 +50,20 @@ import {
 type DialogState =
   | { kind: 'approve' | 'reject' | 'cancel' | 'reopen'; registrationId: string }
   | { kind: 'bulk-approve' | 'bulk-reject' };
+
+type SingleReviewAction = 'approve' | 'reject' | 'cancel' | 'reopen';
+/** 仅认可 B57 已核对且与当前请求完全对应的事务拒绝。 */
+function isKnownRejection(error: unknown, activityId: string, registrationId: string, action: SingleReviewAction): boolean {
+  if (!isApiError(error) || error.method !== (action === 'reopen' ? 'POST' : 'PATCH')) return false;
+  if (error.path !== `/api/app/v1/my/managed-activities/${activityId}/registrations/${registrationId}/${action}`) return false;
+  const body = error.data;
+  if (!body || typeof body !== 'object' || !('code' in body) || body.code !== error.code) return false;
+  if (error.status === 404) return error.code === 20001 || error.code === 21001 || (action === 'approve' && error.code === 15001);
+  if (error.status !== 409) return false;
+  if (error.code === 21030) return true;
+  if (action === 'approve') return [20124, 20126, 17030, 26030, 21038, 21040, 21041, 21032].includes(error.code);
+  return action === 'cancel' && error.code === 21033;
+}
 
 interface ReviewNote {
   reviewNote: string | null;
@@ -67,6 +88,7 @@ const ACTIONS: Record<string, { approve?: boolean; reject?: boolean; cancel?: bo
 };
 
 const SELECTABLE = new Set(['pending', 'waitlisted']);
+const REVIEW_ACTION_LABELS: Record<string, string> = { approve: '通过报名', reject: '拒绝报名', cancel: '取消报名', reopen: '重开为待审' };
 
 function memberName(item: AppManagedRegistrationListItemDto): string {
   return item.member.label ?? item.member.realName ?? item.member.memberNo ?? '未知队员';
@@ -103,6 +125,7 @@ interface ReasonDialogProps {
   onChange: (value: string) => void;
   onConfirm: () => void;
   onCancel: () => void;
+  onStopWaiting?: () => void;
 }
 
 /** 需要写明理由或后果的二次确认：破坏性动作在这里落确认。 */
@@ -120,6 +143,7 @@ function ReasonDialog({
   onChange,
   onConfirm,
   onCancel,
+  onStopWaiting,
 }: ReasonDialogProps) {
   return (
     <Modal
@@ -129,8 +153,8 @@ function ReasonDialog({
       description={description}
       footer={
         <>
-          <Button variant="secondary" block onClick={onCancel} disabled={loading}>
-            返回
+          <Button variant="secondary" block onClick={loading && onStopWaiting ? onStopWaiting : onCancel} disabled={loading && !onStopWaiting}>
+            {loading && onStopWaiting ? '停止等待并核对状态' : '返回'}
           </Button>
           <Button
             variant={danger ? 'danger' : 'primary'}
@@ -157,9 +181,53 @@ function ReasonDialog({
   );
 }
 
+interface RecoveryScope {
+  activityId: string;
+  identityVersion: number;
+  intent: number;
+}
+
 export default function ManagedRegistrationsPage() {
   const { activityId = '' } = useParams();
+  const accountId = useSession((session) => session.me?.userId ?? '');
+  return <ManagedRegistrationsActivity key={`${activityId}:${accountId}`} activityId={activityId} />;
+}
+
+function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
   const source = useSettings((settings) => settings.source);
+  const baseUrl = useSettings((settings) => settings.baseUrl);
+  const accountId = useSession((session) => session.me?.userId ?? '');
+  const pendingKey = accountId ? reviewPendingKey(source, baseUrl, accountId, activityId) : '';
+  const queryClient = useQueryClient();
+  const mounted = useRef(false);
+  const intent = useRef(0);
+  const singleRequest = useRef<RecoveryScope | null>(null);
+  const stoppedRequest = useRef<{ original: RecoveryScope; recovery: RecoveryScope } | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; intent.current += 1; };
+  }, []);
+  const isCurrent = (scope: RecoveryScope) => mounted.current && scope.activityId === activityId &&
+    scope.intent === intent.current && scope.identityVersion === authBridge.getIdentityVersion();
+  const [singleRequestState, setSingleRequestState] = useState<RecoveryScope | null>(null);
+  const requestPendingHere = singleRequestState?.activityId === activityId &&
+    singleRequestState.identityVersion === authBridge.getIdentityVersion();
+  const [storedReview, setStoredReview] = useState<{ key: string; record: PendingReview | null; failed: boolean; notice?: string }>({ key: '', record: null, failed: true });
+  useEffect(() => {
+    const read = () => {
+      if (!pendingKey) { setStoredReview({ key: '', record: null, failed: true }); return; }
+      try { setStoredReview({ key: pendingKey, record: readPendingReview(pendingKey), failed: false, notice: readReviewRejection(pendingKey) }); }
+      catch { setStoredReview({ key: pendingKey, record: null, failed: true }); }
+    };
+    read();
+    window.addEventListener(REVIEW_PENDING_CHANGED, read);
+    window.addEventListener('storage', read);
+    return () => { window.removeEventListener(REVIEW_PENDING_CHANGED, read); window.removeEventListener('storage', read); };
+  }, [pendingKey]);
+  const unknownHere = storedReview.key !== pendingKey || storedReview.failed || storedReview.record !== null;
+  const [showUnknownConfirmation, setShowUnknownConfirmation] = useState(false);
+  const [confirmedRetrying, setConfirmedRetrying] = useState(false);
+  const [confirmedRetryFailed, setConfirmedRetryFailed] = useState(false);
   const [status, setStatus] = useState<RegistrationStatusCode | ''>('');
   const [keyword, setKeyword] = useState('');
   const debouncedKeyword = useDebouncedValue(keyword);
@@ -169,11 +237,28 @@ export default function ManagedRegistrationsPage() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [reason, setReason] = useState('');
   const [bulkReceipt, setBulkReceipt] = useState<BulkReviewReceipt | null>(null);
+  const [conflictRecovery, setConflictRecovery] = useState<(RecoveryScope & {
+    phase: 'refreshing' | 'failed' | 'ready'; cause: 'conflict' | 'unknown' | 'settled'; receiptId?: string;
+  }) | null>(null);
+  const recovery = conflictRecovery?.activityId === activityId &&
+    conflictRecovery.identityVersion === authBridge.getIdentityVersion() ? conflictRecovery.phase : null;
   const receipt = bulkReceipt?.activityId === activityId ? bulkReceipt : null;
   const receiptSuccessCount = receipt?.rows.filter((row) => row.problem === null).length ?? 0;
 
   const list = useManagedRegistrations(activityId, status || undefined);
   const counts = useRegistrationCounts(activityId);
+  const refetchList = list.refetch;
+  const refetchCounts = counts.refetch;
+  const [unknownSnapshot, setUnknownSnapshot] = useState('');
+  const snapshotKey = storedReview.record ? `${pendingKey}:${storedReview.record.id}:${status}` : '';
+  useEffect(() => {
+    if (!snapshotKey || requestPendingHere || storedReview.record?.confirmed) return;
+    let active = true;
+    void Promise.all([refetchList(), refetchCounts()]).then(() => {
+      if (active) setUnknownSnapshot(snapshotKey);
+    }).catch(() => { if (active) setUnknownSnapshot(snapshotKey); });
+    return () => { active = false; };
+  }, [snapshotKey, requestPendingHere, storedReview.record?.confirmed, refetchList, refetchCounts]);
   const remember = useCallback((registration: AppManagedRegistrationDto) => {
     setNotes((previous) => ({
       ...previous,
@@ -183,10 +268,10 @@ export default function ManagedRegistrationsPage() {
       },
     }));
   }, []);
-  const approve = useApproveRegistration(activityId, remember);
-  const reject = useRejectRegistration(activityId, remember);
-  const cancel = useCancelRegistration(activityId, remember);
-  const reopen = useReopenRegistration(activityId, remember);
+  const approve = useApproveRegistration(activityId, undefined, false, false);
+  const reject = useRejectRegistration(activityId, undefined, false, false);
+  const cancel = useCancelRegistration(activityId, undefined, false, false);
+  const reopen = useReopenRegistration(activityId, undefined, false, false);
   const bulkApprove = useBulkReviewRegistrations(activityId, 'approve');
   const bulkReject = useBulkReviewRegistrations(activityId, 'reject');
 
@@ -219,42 +304,243 @@ export default function ManagedRegistrationsPage() {
     );
   };
 
+  const hasCurrentSingleRequest = () => singleRequest.current !== null && isCurrent(singleRequest.current);
   const openDialog = (next: DialogState) => {
+    if (hasCurrentSingleRequest() || unknownHere) return;
+    intent.current += 1;
+    setConflictRecovery(null);
     setReason('');
     setDialog(next);
   };
   const closeDialog = () => {
+    intent.current += 1;
     setDialog(null);
     setReason('');
   };
 
+  const dismissDialog = () => {
+    if (!hasCurrentSingleRequest()) closeDialog();
+  };
+
   const pending =
     dialog?.kind === 'bulk-approve' ? bulkApprove : dialog?.kind === 'bulk-reject' ? bulkReject : null;
-  const singleLoading =
-    dialog?.kind === 'approve'
-      ? approve.isPending
-      : dialog?.kind === 'reject'
-        ? reject.isPending
-        : dialog?.kind === 'cancel'
-          ? cancel.isPending
-          : false;
+  const singleLoading = requestPendingHere &&
+    (dialog?.kind === 'approve' || dialog?.kind === 'reject' || dialog?.kind === 'cancel');
+  const reopenLoading = requestPendingHere && dialog?.kind === 'reopen';
+
+  const refreshAfterConflict = async (scope: RecoveryScope, cause: 'conflict' | 'unknown' | 'settled' = 'conflict', receiptId?: string) => {
+    if (!isCurrent(scope)) return;
+    setConflictRecovery({ ...scope, cause, receiptId, phase: 'refreshing' });
+    // 其他筛选的旧缓存不能在下次读取完成前展示；当前筛选由下方重读。
+    const currentStatus = status || 'all';
+    queryClient.removeQueries({
+      queryKey: [...managePeopleKeys.root(scope.activityId), 'registrations'],
+      predicate: (query) => query.queryKey[4] !== currentStatus,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: managePeopleKeys.registrations(scope.activityId, status || undefined),
+      exact: true, refetchType: 'none',
+    });
+    try {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registrations'], type: 'active' }),
+        queryClient.cancelQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registration-counts'], type: 'active' }),
+      ]);
+      if (!isCurrent(scope)) return;
+      const [latestList, latestCounts] = await Promise.all([list.refetch(), counts.refetch()]);
+      if (!isCurrent(scope)) return;
+      const failed = latestList.isError || latestCounts.isError;
+      if (!failed) {
+        try {
+          const current = readPendingReview(pendingKey);
+          if (receiptId && current?.id === receiptId && current.confirmed) clearPendingReview(pendingKey, current.id);
+        } catch { setConflictRecovery({ ...scope, cause, receiptId, phase: 'failed' }); return; }
+      }
+      setConflictRecovery({ ...scope, cause, receiptId, phase: failed ? 'failed' : 'ready' });
+    } catch {
+      if (isCurrent(scope)) setConflictRecovery({ ...scope, cause, receiptId, phase: 'failed' });
+    }
+  };
+
+  const retryConfirmed = async () => {
+    const current = storedReview.record;
+    if (!current?.confirmed || storedReview.key !== pendingKey || confirmedRetrying) return;
+    const scope: RecoveryScope = { activityId, identityVersion: authBridge.getIdentityVersion(), intent: intent.current };
+    setConfirmedRetrying(true);
+    setConfirmedRetryFailed(false);
+    try {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registrations'], type: 'active' }),
+        queryClient.cancelQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registration-counts'], type: 'active' }),
+      ]);
+      if (!isCurrent(scope)) return;
+      const [latestList, latestCounts] = await Promise.all([list.refetch(), counts.refetch()]);
+      if (!isCurrent(scope)) return;
+      if (latestList.isError || latestCounts.isError) { setConfirmedRetryFailed(true); return; }
+      const latest = readPendingReview(pendingKey);
+      if (latest?.id !== current.id || !latest.confirmed) { setConfirmedRetryFailed(true); return; }
+      clearPendingReview(pendingKey, current.id);
+      setConflictRecovery(null);
+    } catch {
+      if (isCurrent(scope)) setConfirmedRetryFailed(true);
+    } finally {
+      if (isCurrent(scope)) setConfirmedRetrying(false);
+    }
+  };
+
+  const stopWaiting = () => {
+    const original = singleRequest.current;
+    if (!original || !isCurrent(original)) return;
+    closeDialog();
+    const recovery = { ...original, intent: intent.current };
+    stoppedRequest.current = { original, recovery };
+    singleRequest.current = null;
+    setSingleRequestState(null);
+    setSelected([]);
+    setExpandedId(null);
+    void refreshAfterConflict(recovery, 'unknown');
+  };
 
   const confirm = () => {
-    if (!dialog) return;
+    if (!dialog || hasCurrentSingleRequest() || unknownHere) return;
+    const isSingle = 'registrationId' in dialog;
+    let reservation: PendingReview | undefined;
+    if (isSingle) {
+      try {
+        reservation = { id: crypto.randomUUID(), registrationId: dialog.registrationId, action: dialog.kind, startedAt: new Date().toISOString() };
+        if (!pendingKey || !reservePendingReview(pendingKey, reservation)) {
+          toast.error('存在待核对的操作，请先核实结果。');
+          return;
+        }
+      } catch {
+        toast.error('无法保存待核对记录，暂不能提交。');
+        return;
+      }
+    }
+    const scope: RecoveryScope = { activityId, identityVersion: authBridge.getIdentityVersion(), intent: intent.current };
     const text = reason.trim() || undefined;
-    const done = { onSuccess: closeDialog };
+    const conflictedId = 'registrationId' in dialog ? dialog.registrationId : null;
+    const singleAction = 'registrationId' in dialog ? dialog.kind : null;
+    const knownRejection = (error: unknown) => conflictedId !== null && singleAction !== null &&
+      isKnownRejection(error, activityId, conflictedId, singleAction);
+    if ('registrationId' in dialog) {
+      singleRequest.current = scope;
+      setSingleRequestState(scope);
+    }
+    const done = {
+      onSuccess: (registration: AppManagedRegistrationDto) => {
+        const stopped = stoppedRequest.current;
+        if (stopped?.original === scope) {
+          stoppedRequest.current = null;
+          if (isCurrent(stopped.recovery)) {
+            void refreshAfterConflict(stopped.recovery, 'settled', reservation?.id);
+          }
+          return;
+        }
+        if (singleRequest.current === scope) singleRequest.current = null;
+        setSingleRequestState((current) => current === scope ? null : current);
+        if (isCurrent(scope)) {
+          remember(registration);
+          toast.success(({ approve: '报名已通过', reject: '报名已拒绝', cancel: '报名已取消', reopen: '已重开为待审' } as const)[dialog.kind as 'approve' | 'reject' | 'cancel' | 'reopen']);
+          closeDialog();
+        }
+      },
+      onError: (error: unknown) => {
+        const stopped = stoppedRequest.current;
+        if (stopped?.original === scope) {
+          if (isCurrent(stopped.recovery) && knownRejection(error)) {
+            stoppedRequest.current = null;
+            toast.error(errorMessage(error));
+            void refreshAfterConflict(stopped.recovery, 'settled', reservation?.id);
+          }
+          return;
+        }
+        if (isCurrent(scope) && !(error instanceof IdentityChangedError) &&
+            (isResultUnknown(error) || !knownRejection(error))) {
+          stopWaiting();
+          return;
+        }
+        if (singleRequest.current === scope) singleRequest.current = null;
+        setSingleRequestState((current) => current === scope ? null : current);
+        if (!isCurrent(scope) || error instanceof IdentityChangedError) return;
+        toast.error(errorMessage(error));
+        if (!knownRejection(error) || !isApiError(error)) return;
+        if (error.code !== 21030) {
+          try { if (readPendingReview(pendingKey)?.confirmed) closeDialog(); } catch { /* 保存异常时保持可见错误。 */ }
+          return;
+        }
+        closeDialog();
+        setSelected([]);
+        setExpandedId(null);
+        if (conflictedId)
+          setNotes((previous) => {
+            const next = { ...previous };
+            delete next[conflictedId];
+            return next;
+          });
+        void refreshAfterConflict({ ...scope, intent: intent.current }, 'conflict', reservation?.id);
+      },
+    };
+    const settleReservation = async (confirmed: boolean) => {
+      if (!reservation) return;
+      if (confirmed && scope.identityVersion === authBridge.getIdentityVersion()) {
+        const activeLists = queryClient.getQueryCache().findAll({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registrations'], type: 'active' });
+        const activeCounts = queryClient.getQueryCache().findAll({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registration-counts'], type: 'active' });
+        if (activeLists.length === 0 || activeCounts.length === 0) confirmed = false;
+        // 先取消旧读取，排除早于回执开始的请求，再验证两组查询确实各自成功更新。
+        queryClient.removeQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registrations'], type: 'inactive' });
+        try {
+          await Promise.all([
+            queryClient.cancelQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registrations'], type: 'active' }),
+            queryClient.cancelQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registration-counts'], type: 'active' }),
+          ]);
+          const before = [...activeLists, ...activeCounts].map((query) => query.state.dataUpdateCount);
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registrations'], refetchType: 'active' }, { throwOnError: true }),
+            queryClient.invalidateQueries({ queryKey: [...managePeopleKeys.root(scope.activityId), 'registration-counts'], refetchType: 'active' }, { throwOnError: true }),
+          ]);
+          if ([...activeLists, ...activeCounts].some((query, index) =>
+            query.getObserversCount() === 0 || query.state.status !== 'success' || query.state.dataUpdateCount <= before[index])) confirmed = false;
+        } catch { confirmed = false; }
+      }
+      if (scope.identityVersion !== authBridge.getIdentityVersion()) confirmed = false;
+      finishPendingRequest(reservation.id);
+      if (confirmed) {
+        try { clearPendingReview(pendingKey, reservation.id); } catch { /* 保持待核对，不猜测已清除。 */ }
+      }
+    };
+    const settleSuccess = async (registration: AppManagedRegistrationDto) => {
+      if (reservation && registration.registrationId === reservation.registrationId && registration.activityId === activityId) {
+        try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'success' }); } catch { /* 进程内继续保留回执，无法持久化不猜测。 */ }
+      } else {
+        await settleReservation(false);
+        if (mounted.current && isCurrent(scope)) stopWaiting();
+        return;
+      }
+      await settleReservation(true);
+      if (mounted.current) done.onSuccess(registration);
+    };
+    const settleError = async (error: unknown) => {
+      if (reservation && knownRejection(error) && isApiError(error)) {
+        try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'rejected', code: error.code, message: errorMessage(error) }); } catch { /* 回执仍保留在进程内。 */ }
+      }
+      if (!mounted.current && knownRejection(error)) rememberReviewRejection(pendingKey, errorMessage(error));
+      // 只把业务契约中的 409/21030 当作本次冲突回执；其他失败保守保留待核对。
+      await settleReservation(knownRejection(error));
+      if (mounted.current) done.onError(error);
+    };
     switch (dialog.kind) {
       case 'approve':
-        approve.mutate({ registrationId: dialog.registrationId, reviewNote: text }, done);
+        void approve.mutateAsync({ registrationId: dialog.registrationId, reviewNote: text }).then(settleSuccess, settleError);
         break;
       case 'reject':
-        reject.mutate({ registrationId: dialog.registrationId, reviewNote: reason.trim() }, done);
+        void reject.mutateAsync({ registrationId: dialog.registrationId, reviewNote: reason.trim() }).then(settleSuccess, settleError);
         break;
       case 'cancel':
-        cancel.mutate({ registrationId: dialog.registrationId, cancelReason: text }, done);
+        void cancel.mutateAsync({ registrationId: dialog.registrationId, cancelReason: text }).then(settleSuccess, settleError);
         break;
       case 'reopen':
-        reopen.mutate(dialog.registrationId, done);
+        void reopen.mutateAsync(dialog.registrationId).then(settleSuccess, settleError);
         break;
       case 'bulk-approve':
       case 'bulk-reject': {
@@ -296,10 +582,68 @@ export default function ManagedRegistrationsPage() {
     ? REGISTRATION_STATUS_CODES.reduce((sum, code) => sum + counts.data[code], 0)
     : null;
 
+  if (recovery === 'refreshing' || recovery === 'failed') {
+    return (
+      <div className="pb-20">
+        <TopBar title="报名与审核" back={`/manage/activities/${activityId}`} />
+        <div className="px-4 pt-3">
+          <Card>
+            <p role="alert" className="text-sm text-ink-2">
+              {recovery === 'refreshing'
+                ? (conflictRecovery?.cause === 'unknown' ? '操作结果未知，正在读取当前名单和统计；请勿重复操作。' : '正在重新读取名单和统计。')
+                : (conflictRecovery?.cause === 'unknown' ? '操作结果未知，暂时无法读取名单，请重试，勿重复操作。' : '暂时无法读取最新名单，请重试。')}
+            </p>
+            {recovery === 'failed' && (
+              <Button variant="secondary" size="sm" onClick={() => { if (conflictRecovery) void refreshAfterConflict(conflictRecovery, conflictRecovery.cause, conflictRecovery.receiptId); }}>
+                重新读取
+              </Button>
+            )}
+          </Card>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="pb-20">
       <TopBar title="报名与审核" back={`/manage/activities/${activityId}`} />
 
+      {storedReview.key === pendingKey && storedReview.notice && (
+        <p role="status" className="px-4 pt-3 text-sm text-ink-2">上次报名操作未通过：{storedReview.notice}</p>
+      )}
+      {unknownHere && !requestPendingHere && (
+        <div role="status" className="px-4 pt-3 text-sm text-ink-2">
+          {storedReview.record?.confirmed ? (
+            <>
+              <p>{storedReview.record.confirmed.kind === 'success' ? '操作已成功' : `操作未通过：${storedReview.record.confirmed.message}`}，请重新读取名单和统计后继续。</p>
+              {confirmedRetryFailed && <p>名单或统计暂时无法读取，请重试。</p>}
+              <Button variant="secondary" size="sm" onClick={() => void retryConfirmed()} loading={confirmedRetrying}>重新读取名单和统计</Button>
+            </>
+          ) : <p>操作结果未知，可能仍在处理。请联系维护者核实这次操作已结束，再决定后续处理；不要重复审核。</p>}
+          {storedReview.record && <p>待核对报名：{storedReview.record.registrationId}；操作：{REVIEW_ACTION_LABELS[storedReview.record.action] ?? '报名审核'}；提交时间：{fmtDateTimeShort(storedReview.record.startedAt)}</p>}
+          {storedReview.record && !storedReview.record.confirmed && !hasActivePendingRequest(storedReview.record.id) && (
+            <Button variant="secondary" size="sm" onClick={() => setShowUnknownConfirmation(true)}>维护者已核实</Button>
+          )}
+        </div>
+      )}
+      <ConfirmDialog
+        open={showUnknownConfirmation}
+        title="确认解除待核对状态"
+        description="只有维护者已核实原请求已经结束时才能继续。仅查看报名当前状态不能证明请求结束；无法确认时请选择取消。"
+        confirmLabel="已核实原请求结束"
+        onCancel={() => setShowUnknownConfirmation(false)}
+        onConfirm={() => {
+          const record = storedReview.record;
+          if (!record || hasActivePendingRequest(record.id)) return;
+          try { clearPendingReview(pendingKey, record.id); setShowUnknownConfirmation(false); }
+          catch { toast.error('无法保存核对结果，请稍后重试。'); }
+        }}
+      />
+      {recovery === 'ready' && conflictRecovery?.cause !== 'unknown' && (
+        <p role="status" className="px-4 pt-3 text-sm text-ink-2">
+          {conflictRecovery?.cause === 'settled' ? '请求已返回，名单和统计已更新，请核对。' : '报名状态已变化，名单和统计已更新，请核对。'}
+        </p>
+      )}
       <div className="px-4 pt-3">
         <Card>
           {counts.isPending ? (
@@ -334,7 +678,9 @@ export default function ManagedRegistrationsPage() {
       >
         <Chip
           selected={!status}
+          disabled={singleLoading || reopenLoading || confirmedRetrying}
           onClick={() => {
+            if (hasCurrentSingleRequest()) return;
             setStatus('');
             setSelected([]);
           }}
@@ -345,8 +691,10 @@ export default function ManagedRegistrationsPage() {
           <Chip
             key={code}
             selected={status === code}
+            disabled={singleLoading || reopenLoading || confirmedRetrying}
             count={counts.data?.[code]}
             onClick={() => {
+              if (hasCurrentSingleRequest()) return;
               setStatus(code);
               setSelected([]);
             }}
@@ -369,7 +717,7 @@ export default function ManagedRegistrationsPage() {
       </div>
 
       <div className="mt-3 px-4">
-        {list.isPending ? (
+        {list.isPending || (unknownHere && snapshotKey !== '' && unknownSnapshot !== snapshotKey) ? (
           <SkeletonList rows={5} />
         ) : list.isError ? (
           <ErrorState error={list.error} onRetry={() => void list.refetch()} />
@@ -412,7 +760,7 @@ export default function ManagedRegistrationsPage() {
                 const id = item.registrationId;
                 const expanded = expandedId === id;
                 const actions = ACTIONS[item.statusCode] ?? {};
-                const selectable = SELECTABLE.has(item.statusCode);
+                const selectable = !unknownHere && SELECTABLE.has(item.statusCode);
                 const checked = selected.includes(id);
                 const note = notes[id];
                 return (
@@ -505,7 +853,7 @@ export default function ManagedRegistrationsPage() {
                             ...(note?.cancelReason ? [{ label: '取消原因', value: note.cancelReason }] : []),
                           ]}
                         />
-                        {(actions.approve || actions.reject || actions.cancel || actions.reopen) && (
+                        {!unknownHere && (actions.approve || actions.reject || actions.cancel || actions.reopen) && (
                           <div className="flex flex-wrap gap-2 border-t border-hairline py-3">
                             {actions.approve && (
                               <Button
@@ -605,7 +953,8 @@ export default function ManagedRegistrationsPage() {
         value={reason}
         onChange={setReason}
         onConfirm={confirm}
-        onCancel={closeDialog}
+        onCancel={dismissDialog}
+        onStopWaiting={stopWaiting}
       />
       <ReasonDialog
         open={dialog?.kind === 'reject'}
@@ -619,7 +968,8 @@ export default function ManagedRegistrationsPage() {
         value={reason}
         onChange={setReason}
         onConfirm={confirm}
-        onCancel={closeDialog}
+        onCancel={dismissDialog}
+        onStopWaiting={stopWaiting}
       />
       <ReasonDialog
         open={dialog?.kind === 'cancel'}
@@ -632,16 +982,18 @@ export default function ManagedRegistrationsPage() {
         value={reason}
         onChange={setReason}
         onConfirm={confirm}
-        onCancel={closeDialog}
+        onCancel={dismissDialog}
+        onStopWaiting={stopWaiting}
       />
       <ConfirmDialog
         open={dialog?.kind === 'reopen'}
         title="重开为待审"
         description={`${dialogName} 的报名会回到待审核，原拒绝理由会被清除，需要重新审核。`}
         confirmLabel="重开为待审"
-        loading={reopen.isPending}
+        loading={reopenLoading}
         onConfirm={confirm}
-        onCancel={closeDialog}
+        onCancel={dismissDialog}
+        onStopWaiting={stopWaiting}
       />
       <ReasonDialog
         open={dialog?.kind === 'bulk-approve'}
