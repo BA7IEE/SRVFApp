@@ -1070,19 +1070,35 @@ describe('页面走通整条流程', () => {
     page.unmount();
     await call('POST', '/api/auth/v1/logout');
     await login('chenlan');
-    const unavailable = vi
+    const workbench = vi
       .spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
-      .mockRejectedValue(new ApiError({ status: 403, code: 30100, message: '没有权限' }));
+      .mockRejectedValueOnce(new ApiError({ status: 403, code: 30100, message: '没有权限' }));
+    const applications = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerList');
+    const jobs = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerList');
+    const detail = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerDetail');
     try {
+      const denied = renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+      expect(await screen.findByText('没有权限读取结算状态')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /更正申请 · tc-06-002/ })).not.toBeInTheDocument();
+      expect(applications).not.toHaveBeenCalled();
+      expect(jobs).not.toHaveBeenCalled();
+      expect(detail).not.toHaveBeenCalled();
+      expect(request()?.job?.jobId).toBe(originalJobId);
+      denied.unmount();
+
       renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
-      expect(await screen.findByText('现在看不了更正申请')).toBeInTheDocument();
       fireEvent.click(await screen.findByRole('button', { name: /更正申请 · tc-06-002/ }));
-      expect(await screen.findByText('后台生效任务')).toBeInTheDocument();
+      const restored = await screen.findByRole('dialog', { name: '后台更正进度' });
+      expect(await within(restored).findByText('后台生效任务')).toBeInTheDocument();
+      expect(detail).toHaveBeenCalledWith('act-06', 'tc-06-002', originalJobId);
+      expect(screen.queryByRole('button', { name: '后台生效' })).not.toBeInTheDocument();
+      expect(request()?.job?.jobId).toBe(originalJobId);
     } finally {
-      unavailable.mockRestore();
+      workbench.mockRestore();
+      applications.mockRestore();
+      jobs.mockRestore();
+      detail.mockRestore();
     }
-    expect(screen.queryByRole('button', { name: '后台生效' })).not.toBeInTheDocument();
-    expect(request()?.job?.jobId).toBe(originalJobId);
   });
 
   it('时长更正：从页面审核 → 准备 → 生效', async () => {
