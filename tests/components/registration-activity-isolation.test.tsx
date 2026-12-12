@@ -45,6 +45,7 @@ const state = vi.hoisted(() => {
   };
   return {
     activity,
+    registration: null as { myRegistrationId: string; myRegistrationStatusCode: string } | null,
     submit: vi.fn(),
     accept: vi.fn(),
     create: vi.fn(),
@@ -61,7 +62,7 @@ vi.mock('@/features/activities/api', () => ({
     isError: false,
     data: { ...state.activity, title: id },
   }),
-  useMyActivity: () => ({ data: null }),
+  useMyActivity: () => ({ data: state.registration }),
   useActivityPositions: () => ({ data: [] }),
   useRegistrationInsurance: () => ({ data: { eligible: false } }),
   useSubmitRegistration: () => ({ mutate: state.submit }),
@@ -88,7 +89,11 @@ vi.mock('@/features/ledger/InsurancesPage', () => ({
   ),
 }));
 
+const pendingInvitation = { ...state.activity.myInvitations[0] };
+
 beforeEach(() => {
+  state.activity.myInvitations = [{ ...pendingInvitation }];
+  state.registration = null;
   state.submit.mockReset();
   state.accept.mockReset();
   state.insuranceSave.mockReset();
@@ -299,6 +304,37 @@ describe('报名期间查看保险', () => {
     expect(screen.getByLabelText(/上午场次/)).toBeChecked();
     expect(screen.getByLabelText(/现场岗位/)).toBeChecked();
     expect(router.state.location.search).toBe('?invitation=invitation-1');
+    expect(state.accept).not.toHaveBeenCalled();
+    router.dispose();
+  });
+});
+
+
+describe('受邀报名的回读状态', () => {
+  const invitationUrl = '/activities/activity-1/register?invitation=invitation-1';
+
+  it('已接受的邀请即使超过原有效期也显示已接受和本人报名入口', async () => {
+    state.activity.myInvitations[0] = { ...pendingInvitation, status: 'accepted', expiresAt: '2000-01-01T00:00:00Z' };
+    state.registration = { myRegistrationId: 'existing-registration', myRegistrationStatusCode: 'pass' };
+    const router = mount(invitationUrl);
+    expect(await screen.findByText('邀请已接受')).toBeVisible();
+    expect(screen.getByRole('link', { name: '查看报名' })).toHaveAttribute('href', '/my/registrations/existing-registration');
+    expect(screen.queryByText('邀请已失效')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '接受邀请并提交报名' })).not.toBeInTheDocument();
+    expect(state.accept).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
+  it.each([
+    ['已撤回', [{ ...pendingInvitation, status: 'revoked' }]],
+    ['未接受且已过期', [{ ...pendingInvitation, expiresAt: '2000-01-01T00:00:00Z' }]],
+    ['未返回该邀请', []],
+  ])('%s 的邀请依然不可接受', async (_, invitations) => {
+    state.activity.myInvitations = invitations;
+    const router = mount(invitationUrl);
+    expect(await screen.findByText('邀请已失效')).toBeVisible();
+    expect(screen.queryByText('邀请已接受')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '接受邀请并提交报名' })).not.toBeInTheDocument();
     expect(state.accept).not.toHaveBeenCalled();
     router.dispose();
   });

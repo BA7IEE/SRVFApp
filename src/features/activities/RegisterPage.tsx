@@ -334,13 +334,15 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
   const closedReason =
     deadline && Date.parse(deadline) <= now.getTime() ? '报名已截止。' : '这个活动现在不接受自助报名。';
 
-  const blocked = invitationExpired
-    ? { title: '邀请已失效', description: '这次邀请已过期或已被处理，如需参加请联系活动负责人。' }
-    : !invitationId && myStatus === 'pass'
-      ? { title: '你已报名通过', description: '不需要重复报名。' }
-      : !invitationId && !activity.publicRegistrationOpen
-        ? { title: '当前不能报名', description: closedReason }
-        : null;
+  const blocked = invitation?.status === 'accepted'
+    ? { title: '邀请已接受', description: '可查看你在这场活动的报名状态。' }
+    : invitationExpired
+      ? { title: '邀请已失效', description: '这次邀请已过期或已被处理，如需参加请联系活动负责人。' }
+      : !invitationId && myStatus === 'pass'
+        ? { title: '你已报名通过', description: '不需要重复报名。' }
+        : !invitationId && !activity.publicRegistrationOpen
+          ? { title: '当前不能报名', description: closedReason }
+          : null;
 
   if (blocked) {
     return (
