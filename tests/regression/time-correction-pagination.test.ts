@@ -174,3 +174,34 @@ test('a temporary workbench failure shows a retry and only a successful null ver
   expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
   expect(workbench).toHaveBeenCalledTimes(2);
 });
+
+test.each(['applied', 'pending'] as const)('an old correction baseline is shown according to request state %s', async (statusCode) => {
+  const [root] = roots(1);
+  const request = {
+    requestId: 'history-old-baseline', requestTypeCode: 'time', statusCode,
+    requestVersion: 1, baseSettlementVersionId: 'version-previous', submittedAt: '2026-12-01T00:00:00.000Z',
+    evidenceStatusCode: 'frozen', reason: '原申请说明',
+    requestedChangeJson: { schemaVersion: 2, results: [], segments: [], timeCorrection: {
+      baseSettlementVersionId: 'version-previous', baseTimeLedgerHash: hash, reason: '核对分类时长',
+      items: [{ rootEntryId: root.id, recognizedSeconds: 1800 }],
+    } },
+  };
+  const review = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerReview');
+  const { ui } = prepare([root], [], 0, request);
+  const create = await ui.findByRole('button', { name: '发起更正' });
+  await waitFor(() => expect(create).toBeEnabled());
+  fireEvent.click(await ui.findByText(/history-/));
+  const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
+  expect(await detail.findByText('原申请说明')).toBeVisible();
+  if (statusCode === 'applied') {
+    expect(detail.getByText('已生效', { exact: true })).toBeVisible();
+    expect(detail.queryByText(/暂不可通过/)).toBeNull();
+    expect(detail.getByText('这是已生效的历史申请。可在「活动结算」查看当前入账版本。')).toBeVisible();
+    expect(detail.queryByRole('button', { name: '通过' })).toBeNull();
+  } else {
+    expect(detail.getByText(/当前已入账版本已经变化/)).toBeVisible();
+    expect(detail.getByText(/暂不可通过/)).toBeVisible();
+    expect(detail.getByRole('button', { name: '通过' })).toBeDisabled();
+  }
+  expect(review).not.toHaveBeenCalled();
+});

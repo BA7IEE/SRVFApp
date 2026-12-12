@@ -830,13 +830,23 @@ export default function TimeCorrectionsPage() {
               <>
                 <div>
                   <h3 className="mb-2 text-md font-semibold text-ink">变更内容</h3>
-                  {selected.baseSettlementVersionId !== baseVersionId && (
+                  {selectedStatus !== 'applied' && selected.baseSettlementVersionId !== baseVersionId && (
                     <p className="mb-2 text-sm text-ink-2">这张申请基于旧版本，当前已入账版本已经变化。</p>
                   )}
-                  {rootsLoading ? (
+                  {selectedStatus === 'applied' ? (
+                    <Card>
+                      <p className="text-sm text-ink-2">这是已生效的历史申请。可在「活动结算」查看当前入账版本。</p>
+                    </Card>
+                  ) : rootsLoading ? (
                     <SkeletonList rows={2} />
                   ) : !canReviewFullChange ? (
-                    <Card><p className="text-sm text-ink-2">无法与当前完整账本核对这份申请，暂不可通过。</p></Card>
+                    <Card>
+                      <p className="text-sm text-ink-2">
+                        {selectedStatus === 'pending'
+                          ? '无法与当前完整账本核对这份申请，暂不可通过。'
+                          : '当前账本无法核对原申请的变更。'}
+                      </p>
+                    </Card>
                   ) : changedRows.length === 0 ? (
                     <Card>
                       <p className="text-sm text-ink-2">与当前有效金额没有差别。</p>
