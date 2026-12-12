@@ -281,6 +281,8 @@ export const SETTLEMENT_VERSION_STATUS: Dict = {
   draft: d('草稿', 'neutral'),
   submitted: d('待审核', 'warn'),
   returned: d('已退回', 'danger'),
+  approved: d('审核通过', 'ok'),
+  voided: d('已作废', 'neutral'),
   posted: d('已入账', 'ok'),
   superseded: d('已被替代', 'neutral'),
 };
