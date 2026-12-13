@@ -29,8 +29,10 @@ import type { MockDb } from '@/mock/types';
 
 /**
  * 管理端·现场作业的查询键、读 hook 与写命令。
- * 键统一以 ['manage', 'onsite', activityId, …] 开头，写成功后刷新本活动下的全部现场缓存。
+ * 键统一以 ['manage', 'onsite', activityId, …] 开头，写成功后核对本活动的现场数据。
  */
+
+const QR_IMAGE_KEY = 'qr-svg';
 
 export const onsiteKeys = {
   all: ['manage', 'onsite'] as const,
@@ -40,7 +42,7 @@ export const onsiteKeys = {
     ['manage', 'onsite', activityId, 'positions', sessionId] as const,
   qr: (activityId: string, sessionId: string) => ['manage', 'onsite', activityId, 'qr', sessionId] as const,
   qrSvg: (activityId: string, credentialId: string) =>
-    ['manage', 'onsite', activityId, 'qr-svg', credentialId] as const,
+    ['manage', 'onsite', activityId, QR_IMAGE_KEY, credentialId] as const,
   rosters: (activityId: string) => ['manage', 'onsite', activityId, 'roster'] as const,
   roster: (activityId: string, sessionId: string) =>
     [...onsiteKeys.rosters(activityId), sessionId] as const,
@@ -346,15 +348,20 @@ type DemoListener = () => void;
 const demoListeners = new Set<DemoListener>();
 
 /** 写成功后刷新本活动的现场缓存，并通知演示数据重读。 */
-export function useOnsiteRefresh(activityId: string) {
+export function useOnsiteRefresh(activityId: string, changesQr = false) {
   const queryClient = useQueryClient();
   return useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: onsiteKeys.activity(activityId) });
+    // 重签、作废后先读凭证列表。只有列表确认的新凭证才需要取图。
+    void queryClient.invalidateQueries({
+      queryKey: onsiteKeys.activity(activityId),
+      predicate: ({ queryKey }) => !changesQr || queryKey[3] !== QR_IMAGE_KEY,
+    });
     for (const listener of demoListeners) listener();
-  }, [activityId, queryClient]);
+  }, [activityId, changesQr, queryClient]);
 }
 
 interface CommandOptions<TData> {
+  changesQr?: boolean;
   successMessage?: string;
   onSuccess?: (data: TData) => void;
   onError?: (error: unknown) => void;
@@ -365,7 +372,7 @@ function useOnsiteCommand<TData, TVars>(
   run: (vars: TVars) => Promise<TData>,
   options: CommandOptions<TData> = {},
 ) {
-  const refresh = useOnsiteRefresh(activityId);
+  const refresh = useOnsiteRefresh(activityId, options.changesQr);
   return useAppMutation({
     mutationFn: run,
     successMessage: options.successMessage,
@@ -388,6 +395,7 @@ export function useIssueQr(activityId: string, sessionId: string) {
         .AppManagedActivityAttendanceQrControllerIssue(activityId, sessionId, action, { operationKey })
         .then((r) => r.data as AppManagedAttendanceQrCredentialDto),
     {
+      changesQr: true,
       onSuccess: ({ actionCode, credentialVersion }) => {
         const label = actionCode === 'check_in' ? '签到码' : '签退码';
         toast.success(label + (credentialVersion > 1 ? '已重新签发' : '已签发'));
@@ -411,7 +419,7 @@ export function useRevokeQr(activityId: string) {
       api.app
         .AppManagedActivityAttendanceQrControllerRevoke(activityId, credentialId, { operationKey, reason })
         .then((r) => r.data as AppManagedAttendanceQrCredentialDto),
-    { successMessage: '二维码已作废' },
+    { changesQr: true, successMessage: '二维码已作废' },
   );
 }
 

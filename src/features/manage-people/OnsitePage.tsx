@@ -321,6 +321,7 @@ function QrCard({
           ) : svg.isError ? (
             <ErrorState
               title="二维码读取失败"
+              description={isResultUnknown(svg.error) ? '请检查网络后重新加载，无需重新签发。' : undefined}
               error={svg.error}
               onRetry={() => void svg.refetch()}
               className="py-6"
@@ -534,6 +535,28 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus, activityEndA
     <>
       {(['check_in', 'check_out'] as const).map((action) => {
         const credential = latest(action);
+        // 回执能确定旧码已失效。新码能否展示仍以当前场次的凭证列表为准。
+        const superseded = credential?.statusCode === 'active' && (
+          (issue.data?.sessionId === session.sessionId && issue.data.actionCode === action &&
+            issue.data.credentialVersion > credential.credentialVersion) ||
+          revoke.data?.credentialId === credential.credentialId
+        );
+        if (superseded) {
+          return (
+            <Card key={action}>
+              <CardHeader title={action === 'check_in' ? '签到码' : '签退码'} />
+              {credentials.isFetching ? (
+                <p className="py-6 text-center text-sm text-ink-2" role="status">正在更新二维码…</p>
+              ) : (
+                <ErrorState
+                  title="二维码状态尚未更新"
+                  description="请重新加载，核对最新状态。"
+                  onRetry={() => void credentials.refetch()}
+                />
+              )}
+            </Card>
+          );
+        }
         const pathAction = action === 'check_in' ? 'check-in' : 'check-out';
         return (
           <QrCard

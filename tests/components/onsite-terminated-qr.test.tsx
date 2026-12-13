@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
 import type { AppManagedAttendanceQrCredentialDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
@@ -290,4 +291,104 @@ it.each([
   expect(issue).toHaveBeenCalledTimes(1);
   expect(issue.mock.calls[0][2]).toBe(actionCode === 'check_in' ? 'check-in' : 'check-out');
   expect(notify).toHaveBeenCalledWith(message);
+});
+
+it.each(['重新签发', '作废'] as const)('%s后等待凭证列表更新时不重取已失效的图，另一张仍然可用', async (action) => {
+  const svg = showQr({ state: 'published' });
+  await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2));
+  const list = vi.mocked(api.app.AppManagedActivityAttendanceQrControllerList);
+  const [keep, prior] = (await list.mock.results[0].value).data as AppManagedAttendanceQrCredentialDto[];
+  const next: AppManagedAttendanceQrCredentialDto = action === '作废'
+    ? { ...prior, statusCode: 'revoked', revokedAt: current }
+    : { ...prior, credentialId: 'next-out', credentialVersion: 2 };
+  const issue = vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerIssue').mockResolvedValue(success(next));
+  const revoke = vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerRevoke').mockResolvedValue(success(next));
+  const latest = success([keep, next]);
+  let finish!: (response: typeof latest) => void;
+  list.mockReturnValueOnce(new Promise<typeof latest>((resolve) => { finish = resolve; }));
+  svg.mockClear();
+  fireEvent.click(screen.getAllByRole('button', { name: action })[1]);
+  if (action === '作废') {
+    const sheet = await screen.findByRole('dialog', { name: '作废二维码' });
+    fireEvent.change(within(sheet).getByRole('textbox'), { target: { value: '更换' } });
+    fireEvent.click(within(sheet).getByRole('button', { name: '作废二维码' }));
+    const dialog = await screen.findByRole('dialog', { name: '确认作废二维码' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认作废' }));
+  } else {
+    const dialog = await screen.findByRole('dialog', { name: '重新签发二维码' });
+    fireEvent.click(within(dialog).getByRole('button', { name: action }));
+  }
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  expect(issue).toHaveBeenCalledTimes(action === '重新签发' ? 1 : 0);
+  expect(revoke).toHaveBeenCalledTimes(action === '作废' ? 1 : 0);
+  expect(svg).not.toHaveBeenCalledWith(expect.stringContaining('/check_out/render'));
+  await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(1));
+  expect(screen.getAllByText('有效')).toHaveLength(1);
+  await act(async () => { finish(latest); });
+  if (action === '重新签发') {
+    expect(await screen.findByText(/第 2 版/)).toBeVisible();
+    await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2));
+    expect(svg).toHaveBeenCalledWith(expect.stringContaining('/next-out/render'));
+  } else {
+    expect(await screen.findByText('已作废')).toBeVisible();
+    expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(1);
+  }
+  expect(svg).not.toHaveBeenCalledWith(expect.stringContaining('/check_out/render'));
+});
+
+it('现场取图断网提示重新加载，不能当成签发结果不明', async () => {
+  const svg = showQr({ state: 'terminated', deadline: current });
+  expect(await screen.findByRole('img', { name: '二维码' })).toBeVisible();
+  svg.mockRejectedValueOnce(new ApiError({ code: -1, status: 0, method: 'POST', message: '断网' }));
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+  expect(await screen.findByText('二维码读取失败')).toBeVisible();
+  expect(screen.queryByText(/操作结果暂时无法确认/)).not.toBeInTheDocument();
+  expect(screen.getByText('请检查网络后重新加载，无需重新签发。')).toBeVisible();
+  expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+  expect(await screen.findByRole('img', { name: '二维码' })).toBeVisible();
+  expect(svg).toHaveBeenCalledTimes(3);
+});
+
+it('重签后列表迟到，重新加载只更新状态，不再次签发', async () => {
+  const svg = showQr({ state: 'published' });
+  await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2));
+  const list = vi.mocked(api.app.AppManagedActivityAttendanceQrControllerList);
+  const [prior, keep] = (await list.mock.results[0].value).data as AppManagedAttendanceQrCredentialDto[];
+  const next = { ...prior, credentialId: 'next-in', credentialVersion: 2 };
+  const issue = vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerIssue').mockResolvedValue(success(next));
+  svg.mockClear();
+  fireEvent.click(screen.getAllByRole('button', { name: '重新签发' })[0]);
+  const dialog = await screen.findByRole('dialog', { name: '重新签发二维码' });
+  fireEvent.click(within(dialog).getByRole('button', { name: '重新签发' }));
+  expect(await screen.findByText('二维码状态尚未更新')).toBeVisible();
+  expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(1);
+  expect(svg).not.toHaveBeenCalled();
+  list.mockResolvedValue(success([next, keep]));
+  fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+  expect(await screen.findByText(/第 2 版/)).toBeVisible();
+  await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2));
+  expect(svg).toHaveBeenCalledTimes(1);
+  expect(svg).toHaveBeenCalledWith(expect.stringContaining('/next-in/render'));
+  expect(issue).toHaveBeenCalledTimes(1);
+});
+
+it('取图收到明确拒绝时保留服务端说明', async () => {
+  const svg = showQr({ state: 'terminated', deadline: current });
+  expect(await screen.findByRole('img', { name: '二维码' })).toBeVisible();
+  svg.mockRejectedValueOnce(new ApiError({ code: 40300, status: 403, method: 'POST', message: '当前无法查看现场凭证' }));
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+  expect(await screen.findByText('当前无法查看现场凭证')).toBeVisible();
+  expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
+});
+
+it('真正的签发回执丢失仍提示先核实，不自动重发', async () => {
+  const notify = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
+  const issue = vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerIssue')
+    .mockRejectedValueOnce(new ApiError({ code: -1, status: 0, method: 'POST', message: '断网' }));
+  showQr({ state: 'published', existing: false });
+  fireEvent.click(await screen.findByRole('button', { name: '签发签到码' }));
+  await waitFor(() => expect(notify).toHaveBeenCalledWith('没有收到回执', expect.stringContaining('请刷新核对')));
+  expect(issue).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
 });
