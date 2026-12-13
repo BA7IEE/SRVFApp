@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { manageKeys } from '@/features/manage/api';
+import { setupKeys, useInvalidateSetup } from '@/features/manage/setup-api';
 import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
@@ -134,4 +136,32 @@ it.each([
   show('act-04');
   expect((await screen.findAllByText(label))[0]).toBeVisible();
   expect(screen.queryByText('活动结算闭环后进行')).toBeNull();
+});
+
+it('报名表和资格条件保存后重读当前详情与管理列表，其他活动不变', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
+  const id = 'act-07';
+  const changed = [setupKeys.form(id), setupKeys.rules(id), manageKeys.detail(id), manageKeys.list()];
+  const other = manageKeys.detail('act-02');
+  for (const key of [...changed, other]) client.setQueryData(key, { staleDraft: true });
+  const { result } = renderHook(() => useInvalidateSetup(id), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  await result.current();
+  for (const key of changed) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+});
+
+it('终止前讲明通知范围和签退时限，未确认不提交', async () => {
+  const item = getDb().activities.find(a => a.id === 'act-02')!;
+  item.startAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  const send = vi.spyOn(api.app, 'AppManagedActivitiesControllerTerminate');
+  show(item.id);
+  fireEvent.click(await screen.findByRole('button', { name: '终止活动' }));
+  expect(await screen.findByText(/未结束场次.*30 分钟/)).toBeVisible();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '场地临时关闭' } });
+  fireEvent.click(screen.getByRole('button', { name: '确认终止活动' }));
+  expect(await screen.findByText('请先勾选确认')).toBeVisible();
+  expect(screen.getByText(/通知.*相关人员/)).toBeVisible();
+  expect(send).not.toHaveBeenCalled();
 });

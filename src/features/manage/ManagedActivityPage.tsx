@@ -2122,12 +2122,13 @@ export default function ManagedActivityPage() {
         open={dialog.kind === 'terminate'}
         onClose={close}
         title="终止活动"
-        description="终止后活动立即结束，未结束场次的签到码作废；这个操作不能撤销。"
+        description="活动将立即终止，无法撤销。未结束场次停止签到，已在场队员还有 30 分钟签退。"
       >
         {dialog.kind === 'terminate' && (
           <ReasonForm
             label="终止原因"
-            placeholder="例如：现场安全风险"
+            placeholder="例如：场地临时关闭。请勿填写个人隐私。"
+            acknowledge="确认终止，并通过站内信将原因通知相关人员"
             reasonRequired
             confirmLabel="确认终止活动"
             danger

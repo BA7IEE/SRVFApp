@@ -410,7 +410,7 @@ export function SessionSheet({
   onStage?: (input: ChangeReviewSessionCreateDto) => void;
 }) {
   const id = useId();
-  const invalidate = useInvalidateSetup();
+  const invalidate = useInvalidateSetup(activityId);
   const [initialForm] = useState(() => (session ? sessionFormOf(session) : defaultSessionForm(activity)));
   const [form, setForm] = useState(initialForm);
   const [error, setError] = useState<string | null>(null);
@@ -737,7 +737,7 @@ export function PositionSheet({
   onStage?: (input: PositionInput) => void;
 }) {
   const id = useId();
-  const invalidate = useInvalidateSetup();
+  const invalidate = useInvalidateSetup(activityId);
   const leaders = useLeaderOptions(activityId);
   const [initialForm] = useState(() => positionFormOf(position, session));
   const [form, setForm] = useState(initialForm);
@@ -1011,7 +1011,7 @@ function StructureTab({
   canEdit: boolean;
   canEditActivityPositions: boolean;
 }) {
-  const invalidate = useInvalidateSetup();
+  const invalidate = useInvalidateSetup(activityId);
   const sessions = useSetupSessions(activityId);
   const positions = useSetupPositions(activityId);
   const sessionList = sessions.data ?? [];
@@ -1854,7 +1854,7 @@ function FormEditor({
   form: AppManagedRegistrationFormDto | null;
   canEdit: boolean;
 }) {
-  const invalidate = useInvalidateSetup();
+  const invalidate = useInvalidateSetup(activityId);
   const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
     useSetupDraft((form?.fields ?? []).map(toFieldDraft));
   const [editing, changeEditing] = useState<{ index: number; draft: FieldDraft } | null>(null);
@@ -2665,7 +2665,7 @@ function RulesEditor({
   organizations: AppActivityInitiationOrganizationOptionDto[];
   canEdit: boolean;
 }) {
-  const invalidate = useInvalidateSetup();
+  const invalidate = useInvalidateSetup(activityId);
   const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
     useSetupDraft(ruleSets.map(toRuleSetDraft));
   const [editingRule, changeEditingRule] = useState<{
@@ -3154,7 +3154,7 @@ function PolicyScopeSheet({
   onClose: () => void;
 }) {
   const id = useId();
-  const invalidate = useInvalidateSetup();
+  const invalidate = useInvalidateSetup(activityId);
   const commandKey = useSetupCommandKey();
   const allowInherit = !(kind === 'contribution' && target.layerCode === 'activity');
   const [mode, setMode] = useState<'inherit' | 'explicit'>(
