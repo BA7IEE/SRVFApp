@@ -1182,3 +1182,94 @@ describe('independent slow refresh review', () => {
     vi.useRealTimers();
   });
 });
+
+describe('弱网打卡后的本人状态核对', () => {
+  const storageKey = 'srvf-punch-pending:test:optional';
+  const page = () => (
+    <MemoryRouter initialEntries={['/activities/test/scan']}>
+      <Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes>
+    </MemoryRouter>
+  );
+  const entered = {
+    isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out',
+    lastCheckInAt: '2026-12-06T08:00:03Z', checkInAt: '2026-12-06T08:00:03Z',
+    serverTime: '2026-12-06T08:00:04Z',
+  };
+  const checkedInAt = '2026-12-06T07:20:00Z';
+  const exited = {
+    isPresent: false, attendanceStatus: 'checked_out', nextAllowedAction: 'check_in',
+    lastCheckInAt: checkedInAt, checkInAt: null, lastCheckOutAt: '2026-12-06T08:00:03Z',
+    lastEndedAt: '2026-12-06T08:00:03Z', serverTime: '2026-12-06T08:00:04Z',
+  };
+  function reply(change: Record<string, unknown>) {
+    testState.probe.data = Object.defineProperty(
+      Object.assign({ ...testState.probe.data }, change), 'actionAvailability', availabilityDescriptor,
+    );
+    testState.probe.dataUpdatedAt = Date.parse(testState.probe.data.serverTime);
+    testState.now = testState.probe.data.serverTime;
+  }
+  async function interrupt(direction: '签到' | '签退', status = 0, code = -1) {
+    advanceTokenScanGeneration();
+    if (direction === '签退') {
+      reply({ ...entered, serverTime: '2026-12-06T08:00:00Z', lastCheckInAt: checkedInAt, checkInAt: checkedInAt });
+    }
+    testState.mutate.mockRejectedValueOnce(new ApiError({
+      code, status, method: 'POST', message: '打卡响应中断',
+      path: '/api/app/v1/activities/test/sessions/optional/punches/' + (direction === '签到' ? 'check-in' : 'check-out'),
+    }));
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码' + direction }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    await screen.findByText('未能确认打卡结果');
+    expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
+    expect(sessionStorage.getItem(storageKey)).toBeTruthy();
+    expect(sessionStorage.getItem(storageKey)).not.toContain('synthetic-qr');
+    expect(sessionStorage.getItem(storageKey)).not.toContain('test-user');
+    return view;
+  }
+
+  it.each(['签到', '签退'] as const)('%s已实际发生，核对新状态后清除旧提示，仅允许下一动作', async (direction) => {
+    const view = await interrupt(direction);
+    fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
+    reply(direction === '签到' ? entered : exited);
+    view.rerender(page());
+    await waitFor(() => expect(sessionStorage.getItem(storageKey)).toBeNull());
+    expect(screen.queryByText(/未能确认打卡结果|结果尚未确认/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: direction === '签到' ? '扫码签退' : '扫码签到' })).toBeEnabled();
+    expect(screen.queryByText(direction + '已记录')).not.toBeInTheDocument();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('断网重进后核对同一登录和场次，其他场次的暂存不受影响', async () => {
+    const other = 'srvf-punch-pending:test:required';
+    sessionStorage.setItem(other, 'different-intent');
+    const view = await interrupt('签到');
+    view.unmount();
+    reply(entered);
+    render(page());
+    await waitFor(() => expect(sessionStorage.getItem(storageKey)).toBeNull());
+    expect(screen.getByRole('button', { name: '扫码签退' })).toBeEnabled();
+    expect(sessionStorage.getItem(other)).toBe('different-intent');
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['尚未入账', '旧签到时间', '场次状态矛盾', '新登录', '新请求', '其他业务冲突', '不同签到段'])(
+    '%s不能判作本次已有新记录，不自动重发', async (scenario) => {
+      const conflict = scenario === '其他业务冲突';
+      const previous = scenario === '不同签到段';
+      const view = await interrupt(previous ? '签退' : '签到', conflict ? 409 : 0, conflict ? 22088 : -1);
+      if (scenario === '新登录') advanceTokenScanGeneration();
+      if (scenario === '新请求') sessionStorage.setItem(storageKey, 'other-intent');
+      const marker = sessionStorage.getItem(storageKey);
+      if (scenario === '尚未入账') reply({ serverTime: entered.serverTime });
+      else if (scenario === '旧签到时间') reply({ ...entered, checkInAt: checkedInAt, lastCheckInAt: checkedInAt });
+      else if (scenario === '场次状态矛盾') reply({ ...entered, isPresent: false });
+      else if (previous) reply({ ...exited, lastCheckInAt: '2026-12-06T07:25:00Z' });
+      else reply(entered);
+      await act(async () => { view.rerender(page()); });
+      expect(sessionStorage.getItem(storageKey)).toBe(marker);
+      expect(screen.getByText('未能确认打卡结果')).toBeInTheDocument();
+      expect(testState.mutate).toHaveBeenCalledOnce();
+    },
+  );
+});

@@ -11,7 +11,7 @@ import type {
 import { isApiError } from '@/api/errors';
 import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
-import { matchesTokenScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
+import { matchesTokenScanGeneration, readScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { useSettings } from '@/api/settings';
 import { bj, fmtDateTime, fmtRange } from '@/lib/format';
 import { useGeolocation, useNow, type GeoPosition } from '@/lib/hooks';
@@ -72,7 +72,7 @@ function availablePunchTime(value: unknown): string | null {
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? bj(value).format('YYYY-MM-DD HH:mm:ss') : null;
 }
 
-// 不保存二维码或账号信息。请求一旦发出，在收到明确回执前保留标记，
+// 不保存二维码或账号信息。请求一旦发出，收到明确回执或核对实际状态前保留标记，
 // 避免刷新、切换账号或重新进入页面后把未知结果当成新的一次扫码。
 function pendingKey(activityId: string, sessionId: string) {
   return `srvf-punch-pending:${activityId}:${sessionId}`;
@@ -95,11 +95,50 @@ function claimPending(key: string, marker: string) {
 }
 function clearPending(key: string, marker: string) {
   try {
-    if (sessionStorage.getItem(key) !== marker) return;
+    if (sessionStorage.getItem(key) !== marker) return false;
     sessionStorage.removeItem(key);
     window.dispatchEvent(new CustomEvent('srvf-punch-settled', { detail: key }));
+    return true;
   } catch {
-    /* 结果无法安全确认时继续阻止提交 */
+    return false;
+  }
+}
+
+// 仅网络中断可凭同一次登录、同场次、更新的事实恢复下一动作。
+// 登录代次是随机标记，不能用于认证。不补写、不推断本次请求拿到了成功回执。
+function rememberInterrupted(key: string, marker: string, generation: string | undefined, before: AppActivityPunchStateDto) {
+  if (!generation || !/^(active|token):[0-9a-f-]{36}$/i.test(generation)) return;
+  try {
+    if (sessionStorage.getItem(key) !== marker) return;
+    sessionStorage.setItem(key, JSON.stringify({
+      marker, generation, action: before.nextAllowedAction, observed: Date.parse(before.serverTime),
+      start: before.checkInAt ?? null,
+    }));
+  } catch {
+    // 原标记仍阻止重扫。
+  }
+}
+
+function matchingTransition(key: string, state: AppActivityPunchStateDto) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw || !isVerifiedState(state)) return;
+    const prior: unknown = JSON.parse(raw);
+    if (!prior || typeof prior !== 'object' || !('marker' in prior) || typeof prior.marker !== 'string' ||
+        !('generation' in prior) || typeof prior.generation !== 'string' || !prior.generation ||
+        !('observed' in prior) || typeof prior.observed !== 'number' || !('action' in prior)) return;
+    let at: number;
+    if (prior.action === 'check_in' && state.attendanceStatus === 'present' &&
+        state.lastCheckInAt && state.lastCheckInAt === state.checkInAt) {
+      at = Date.parse(state.lastCheckInAt);
+    } else if (prior.action === 'check_out' && state.attendanceStatus === 'checked_out' &&
+        'start' in prior && state.lastCheckInAt && prior.start === state.lastCheckInAt &&
+        state.lastCheckOutAt && state.lastCheckOutAt === state.lastEndedAt) {
+      at = Date.parse(state.lastCheckOutAt);
+    } else return;
+    if (at > prior.observed && at <= Date.parse(state.serverTime)) return { raw, generation: prior.generation };
+  } catch {
+    // 无法读取或只有原始请求标记时继续拦截。
   }
 }
 
@@ -229,6 +268,21 @@ function PunchPanel({
       window.removeEventListener('srvf-punch-settled', onSettled);
     };
   }, [pendingId]);
+
+  useEffect(() => {
+    if (!resultUnknown) return;
+    const match = matchingTransition(pendingId, state);
+    if (!match) return;
+    const identity = authBridge.getIdentityVersion();
+    let stale = false;
+    void readScanGeneration().then((current) => {
+      if (stale || identity !== authBridge.getIdentityVersion() || current !== match.generation) return;
+      if (!clearPending(pendingId, match.raw)) return;
+      setIntent(null);
+      setFailure(null);
+    }).catch(() => { /* 未核对登录代次时保留标记 */ });
+    return () => { stale = true; };
+  }, [pendingId, resultUnknown, state]);
 
   const position = geoPosition ?? demoPosition;
   const action = terminated ? 'check_out' : state.nextAllowedAction;
@@ -389,6 +443,7 @@ function PunchPanel({
       });
       return;
     }
+    const generation = readScanGeneration().catch(() => undefined);
     void mutation.mutateAsync(intent.tokenGeneration === undefined ? body : { ...body, checkIdentity: sameIdentity }).then(
       (data) => {
         clearPending(pendingId, intent.key);
@@ -401,7 +456,7 @@ function PunchPanel({
         setReceipt(session.id, data);
         setIntent(null);
       },
-      (error: unknown) => {
+      async (error: unknown) => {
         if (error instanceof ScanIdentityChangedError) {
           clearPending(pendingId, intent.key);
           if (mounted.current) {
@@ -432,6 +487,11 @@ function PunchPanel({
         }
         const unknown = !isDefiniteRejection(error, endpoint);
         if (!unknown) clearPending(pendingId, intent.key);
+        if (unknown && isApiError(error) && error.method === 'POST' && error.path === endpoint &&
+            (error.isNetwork || (error.status === 201 && error.code === -2))) {
+          const atSend = await generation;
+          if (sameIdentity()) rememberInterrupted(pendingId, intent.key, atSend, state);
+        }
         if (!mounted.current) return;
         if (!unknown && isApiError(error) && (error.code === 22090 || error.code === 22091)) {
           setPositionLocationRequired(true);
@@ -462,6 +522,7 @@ function PunchPanel({
     queryClient,
     refreshState,
     resultUnknown,
+    state,
     stateConflict,
     terminatedBlocked,
     windowBlocked,
