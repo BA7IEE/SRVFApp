@@ -313,13 +313,14 @@ export function withOperationKey<T>(
   key: unknown,
   intent: unknown,
   run: () => T,
+  conflictCode = 21003,
 ): T {
   if (typeof key !== 'string' || key.length === 0) throw fail.badRequest('operationKey 必填');
   const id = `${scope}:${key}`;
   const fingerprint = JSON.stringify(intent ?? null);
   const existing = ctx.db.opKeys[id];
   if (existing) {
-    if (existing.fingerprint !== fingerprint) throw fail.conflict('该操作键已用于其他请求', 21003);
+    if (existing.fingerprint !== fingerprint) throw fail.conflict('该操作键已用于其他请求', conflictCode);
     return existing.result as T;
   }
   const result = run();

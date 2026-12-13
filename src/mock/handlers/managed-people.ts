@@ -1010,7 +1010,7 @@ export const managedPeopleRoutes: RouteDef[] = [
   }),
 
   route('POST', `${PREFIX}/visitors`, (ctx) => {
-    const { activity } = managedActivity(ctx);
+    const { activity, member } = managedActivity(ctx);
     const sessionId = optionalString(ctx.body, 'sessionId');
     if (!sessionId) throw fail.badRequest('请选择场次');
     const name = optionalString(ctx.body, 'name');
@@ -1024,20 +1024,39 @@ export const managedPeopleRoutes: RouteDef[] = [
         candidate.id === sessionId && candidate.activityId === activity.id && !candidate.deletedAt,
     );
     if (!session) throw fail.badRequest('所选场次无效');
-    if (invitedByMemberId && !findMember(ctx.db, invitedByMemberId)) throw fail.notFound('队员不存在', 15001);
-
-    const visitor: MockVisitor = {
-      visitorId: ctx.id('vis'),
-      activityId: activity.id,
-      sessionId,
-      name,
-      organization,
-      invitedByMemberId,
-      note,
-      createdAt: ctx.now.toISOString(),
-    };
-    ctx.db.visitors.push(visitor);
-    return toVisitorDto(visitor);
+    const key = ctx.body.operationKey;
+    if (typeof key !== 'string' || !key.trim() || key.length > 128) throw fail.badRequest('请重新登记');
+    const confirmed = ctx.body.confirmDuplicate;
+    if (confirmed != null && typeof confirmed !== 'boolean') throw fail.badRequest('请核实访客');
+    return withOperationKey(
+      ctx,
+      `visitor-create:${activity.id}:${member.id}`,
+      key,
+      { sessionId, name, organization, invitedByMemberId, note },
+      () => {
+        if (invitedByMemberId && !findMember(ctx.db, invitedByMemberId)) throw fail.notFound('队员不存在', 15001);
+        if (
+          confirmed !== true &&
+          ctx.db.visitors.some((row) =>
+            row.activityId === activity.id && row.sessionId === sessionId &&
+            row.name === name && row.organization === organization,
+          )
+        ) throw fail.conflict('本场已有同名、同单位的访客，请核实是否为另一人', 21042);
+        const visitor: MockVisitor = {
+          visitorId: ctx.id('vis'),
+          activityId: activity.id,
+          sessionId,
+          name,
+          organization,
+          invitedByMemberId,
+          note,
+          createdAt: ctx.now.toISOString(),
+        };
+        ctx.db.visitors.push(visitor);
+        return toVisitorDto(visitor);
+      },
+      21043,
+    );
   }),
 
   // ── 分配批次 ──

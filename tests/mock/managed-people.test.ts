@@ -457,6 +457,7 @@ describe('访客', () => {
     await login('chenlan');
     const created = (
       await call('POST', `${PREFIX}/act-02/visitors`, {
+        operationKey: 'new-guest-0',
         sessionId: 's-02b',
         name: '吴越',
         organization: '青禾社区服务中心',
@@ -482,16 +483,36 @@ describe('访客', () => {
     };
     expect(list.total).toBe(3);
     expect(list.items[0].visitorId).toBe(created.visitorId);
-    await expectCode(call('POST', `${PREFIX}/act-02/visitors`, { sessionId: 's-01a', name: '越界' }), 40000);
-    await expectCode(call('POST', `${PREFIX}/act-02/visitors`, { sessionId: 's-02a', name: '' }), 40000);
+    await expectCode(call('POST', `${PREFIX}/act-02/visitors`, { operationKey: 'new-guest-1', sessionId: 's-01a', name: '越界' }), 40000);
+    await expectCode(call('POST', `${PREFIX}/act-02/visitors`, { operationKey: 'new-guest-2', sessionId: 's-02a', name: '' }), 40000);
     await expectCode(
       call('POST', `${PREFIX}/act-02/visitors`, {
+        operationKey: 'new-guest-3',
         sessionId: 's-02a',
         name: '无邀请人',
         invitedByMemberId: 'm-99',
       }),
       15001,
     );
+  });
+
+  it('访客重复提醒后可核实继续，已成功的重试只返回原记录', async () => {
+    await login('chenlan');
+    const path = `${PREFIX}/act-02/visitors`;
+    const body = { sessionId: 's-02b', name: '同名访客', operationKey: 'first' };
+    const first = (await call('POST', path, body)).data;
+    expect((await call('POST', path, body)).data).toEqual(first);
+    await expectCode(call('POST', path, { ...body, name: '其他访客' }), 21043);
+    await expectCode(call('POST', path, { ...body, operationKey: ' ' }), 40000);
+    const duplicate = { ...body, organization: '  ', operationKey: 'second' };
+    await expectCode(call('POST', path, duplicate), 21042);
+    const verified = { ...duplicate, confirmDuplicate: true };
+    const second = (await call('POST', path, verified)).data;
+    expect(second).not.toEqual(first);
+    expect((await call('POST', path, verified)).data).toEqual(second);
+    await call('POST', path, { ...body, organization: '另一单位', operationKey: 'third' });
+    await call('POST', path, { ...body, sessionId: 's-02a', operationKey: 'fourth' });
+    expect((await call('GET', path)).data).toMatchObject({ total: 6 });
   });
 });
 

@@ -410,7 +410,9 @@ export function useCreateVisitor(activityId: string) {
   return useAppMutation({
     mutationFn: (body: CreateAppManagedActivityVisitorDto) =>
       api.app.AppManagedActivityGuestsControllerCreateVisitor(activityId, body).then((r) => r.data),
-    successMessage: '访客已登记',
+    networkMode: 'always',
+    retry: false,
+    showErrorToast: false,
     onSuccess: () => invalidate(),
   });
 }
