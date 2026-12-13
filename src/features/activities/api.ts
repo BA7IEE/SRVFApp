@@ -219,6 +219,7 @@ export function useSubmitRegistration(activityId: string, { showErrorToast = tru
 /** 创建一次性报名附件上传会话；token 仅本次返回，只留在内存里。 */
 export function useCreateUploadSession(activityId: string) {
   return useAppMutation({
+    showErrorToast: false, // 附件题内展示错误，重选时随字段清除。
     mutationFn: () =>
       api.app.AppRegistrationUploadSessionsControllerCreate(activityId).then((response) => response.data),
   });
@@ -227,6 +228,7 @@ export function useCreateUploadSession(activityId: string) {
 /** 经后端中转上传一个附件（multipart）。 */
 export function useUploadRegistrationFile(activityId: string) {
   return useAppMutation({
+    showErrorToast: false, // 附件题内展示错误，重选时随字段清除。
     mutationFn: async ({ sessionId, token, file }: { sessionId: string; token: string; file: File }) => {
       const form = new FormData();
       form.set('token', token);

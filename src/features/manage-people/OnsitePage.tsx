@@ -354,12 +354,12 @@ function QrCard({
   );
 }
 
-function StaffScanCard({ activityId, session, demo }: TabProps) {
+function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & { checkoutOnly: boolean }) {
   const scan = useStaffScan(activityId, session.sessionId);
   const key = useIntentKey();
   const location = useOnsiteLocation(session);
   const credential = useDemoMemberCredential();
-  const [action, setAction] = useState<PunchAction>('check_in');
+  const [action, setAction] = useState<PunchAction>(checkoutOnly ? 'check_out' : 'check_in');
   const [open, setOpen] = useState(false);
 
   const submit = (memberCredential: string) => {
@@ -386,14 +386,19 @@ function StaffScanCard({ activityId, session, demo }: TabProps) {
 
   return (
     <Card>
-      <CardHeader title="工作人员扫码" subtitle="队员出示成员凭证，由你代为完成签到或签退" />
-      <Segmented
-        className="mt-3"
-        ariaLabel="扫码动作"
-        options={ACTION_OPTIONS}
-        value={action}
-        onChange={setAction}
+      <CardHeader
+        title="工作人员扫码"
+        subtitle={checkoutOnly ? '活动已终止，仅可扫码签退。' : '队员出示成员凭证，由你代为完成签到或签退'}
       />
+      {!checkoutOnly && (
+        <Segmented
+          className="mt-3"
+          ariaLabel="扫码动作"
+          options={ACTION_OPTIONS}
+          value={action}
+          onChange={setAction}
+        />
+      )}
       <LocationLine location={location} />
       <Button
         className="mt-3"
@@ -443,13 +448,19 @@ function StaffScanCard({ activityId, session, demo }: TabProps) {
   );
 }
 
-function QrTab({ activityId, session, demo, fallbackActivityStatus, visible }: TabProps & {
+function QrTab({ activityId, session, demo, fallbackActivityStatus, activityEndAt, visible }: TabProps & {
+  activityEndAt?: string;
   fallbackActivityStatus?: string;
   visible: boolean;
 }) {
   const activityStatusCode = session.activityStatusCode ?? fallbackActivityStatus;
   const canWrite = activityStatusCode === 'published';
   const now = useNow(1_000).getTime();
+  const terminated = activityStatusCode === 'terminated';
+  // 工作人员扫的是队员凭证，不依赖现场展示码的有效期。
+  const staffExpired = terminated && (
+    now > Date.parse(session.terminationCheckOutDeadline ?? '') || now > Date.parse(activityEndAt ?? '')
+  );
   const credentials = useQrCredentials(activityId, session.sessionId, visible);
   const issue = useIssueQr(activityId, session.sessionId);
   const revoke = useRevokeQr(activityId);
@@ -533,7 +544,19 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus, visible }: T
           />
         );
       })}
-      <StaffScanCard activityId={activityId} session={session} demo={demo} />
+      {staffExpired ? (
+        <Card>
+          <CardHeader title="工作人员扫码" subtitle="已过签退时间，工作人员扫码已结束。" />
+        </Card>
+      ) : (
+        <StaffScanCard
+          key={terminated ? 'checkout-only' : 'normal'}
+          activityId={activityId}
+          session={session}
+          demo={demo}
+          checkoutOnly={terminated}
+        />
+      )}
 
       <ConfirmDialog
         open={stillCurrent(reissue)}
@@ -2710,7 +2733,7 @@ export default function OnsitePage() {
               {visited.qr && (
                 <div key={`qr-${session.sessionId}`} className="space-y-4" hidden={tab !== 'qr'}>
                   {!sessionsQuery.isError && (
-                    <QrTab activityId={activityId} session={session} demo={demo} visible={tab === 'qr'} fallbackActivityStatus={activity.data?.activity.statusCode} />
+                    <QrTab activityId={activityId} session={session} demo={demo} visible={tab === 'qr'} fallbackActivityStatus={activity.data?.activity.statusCode} activityEndAt={activity.data?.activity.endAt} />
                   )}
                 </div>
               )}

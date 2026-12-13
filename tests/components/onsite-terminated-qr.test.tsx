@@ -161,3 +161,24 @@ it('旧页保持打开时同步其他窗口重签与提前终止，不沿用上�
   expect(screen.queryByRole('button', { name: '重新签发' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '作废' })).not.toBeInTheDocument();
 });
+
+it('活动提前终止后，工作人员只能扫码签退，实际截止一刻仍可用', async () => {
+  showQr({ state: 'terminated', deadline: '2026-12-12T01:10:00+08:00' });
+  expect(await screen.findByRole('button', { name: '扫队员凭证' })).toBeEnabled();
+  expect(screen.queryByRole('radiogroup', { name: '扫码动作' })).not.toBeInTheDocument();
+  expect(screen.getByText(/仅可扫码签退/)).toBeVisible();
+});
+
+it('提前终止的实际签退截止后，工作人员不再能打开成员扫码器', async () => {
+  showQr({ state: 'terminated', deadline: '2026-12-12T01:09:59+08:00' });
+  expect(await screen.findByText('当前没有可用的签退码。')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '扫队员凭证' })).not.toBeInTheDocument();
+  expect(screen.getByText(/工作人员扫码已结束/)).toBeVisible();
+});
+
+it('正常活动仍可在工作人员扫码中切换为签退', async () => {
+  showQr({ state: 'published' });
+  expect(await screen.findByRole('radio', { name: '签到' })).toHaveAttribute('aria-checked', 'true');
+  fireEvent.click(screen.getByRole('radio', { name: '签退' }));
+  expect(screen.getByRole('radio', { name: '签退' })).toHaveAttribute('aria-checked', 'true');
+});

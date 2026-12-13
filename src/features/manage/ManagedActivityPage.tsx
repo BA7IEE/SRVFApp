@@ -414,6 +414,7 @@ function BasicInfoCard({
   organizationName,
   duty,
   canEdit,
+  refreshingDraft,
   editHint,
   onEdit,
 }: {
@@ -421,6 +422,7 @@ function BasicInfoCard({
   organizationName?: string;
   duty: string;
   canEdit: boolean;
+  refreshingDraft: boolean;
   editHint?: string;
   onEdit: () => void;
 }) {
@@ -445,10 +447,10 @@ function BasicInfoCard({
     <Card className="space-y-3">
       <CardHeader
         title="基本信息"
-        subtitle={editHint}
+        subtitle={canEdit && refreshingDraft ? '正在更新草稿，请稍后编辑' : editHint}
         action={
           canEdit ? (
-            <Button variant="secondary" size="sm" icon={<Pencil size={15} />} onClick={onEdit}>
+            <Button variant="secondary" size="sm" icon={<Pencil size={15} />} loading={refreshingDraft} onClick={onEdit}>
               编辑
             </Button>
           ) : undefined
@@ -1873,6 +1875,7 @@ export default function ManagedActivityPage() {
           organizationName={organizationName}
           duty={duty}
           canEdit={canEdit}
+          refreshingDraft={activity.statusCode === 'draft' && detail.fetchStatus !== 'idle'}
           editHint={editHint}
           onEdit={() => {
             command.reset();

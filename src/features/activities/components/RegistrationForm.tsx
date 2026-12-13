@@ -5,7 +5,7 @@ import type {
   AppRegistrationFormFieldDto,
   AppRegistrationUploadAttachmentDto,
 } from '@/api/generated/app/types';
-import { isApiError, errorMessage } from '@/api/errors';
+import { isApiError, isResultUnknown, errorMessage } from '@/api/errors';
 import { fmtBytes } from '@/lib/format';
 import { Checkbox, Field, FilePicker, IconButton, Input, Radio, Textarea } from '@/ui';
 import { useCreateUploadSession, useUploadRegistrationFile } from '../api';
@@ -199,7 +199,11 @@ function FileField({
           size: attachment.size,
         });
     } catch (uploadError) {
-      if (mounted.current) setFailure(errorMessage(uploadError));
+      if (mounted.current) {
+        setFailure(isResultUnknown(uploadError)
+          ? '未收到附件上传结果，请重新选择文件。'
+          : errorMessage(uploadError));
+      }
     } finally {
       if (mounted.current) setBusy(false);
     }

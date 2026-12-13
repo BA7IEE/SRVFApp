@@ -63,3 +63,44 @@ it.each(['retry', 'discard'])('基本信息保存失败后，%s 清除本次错�
   expect(screen.queryByText(message)).toBeNull();
   expect(screen.getByText(other)).toBeVisible();
 });
+
+it('保存设置后回到草稿，详情刷新完成前不能用旧版本打开编辑', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/manage/activities/act-07']}>
+        <Routes>
+          <Route path="/manage/activities/:activityId" element={<ManagedActivityPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const edit = await screen.findByRole('button', { name: '编辑' });
+  expect(edit).toBeEnabled();
+  const read = api.app.AppManagedActivitiesControllerDetail.bind(api.app);
+  const next = await read('act-07');
+  expect(next.data.activity.statusCode).toBe('draft');
+  const text = '变更后的活动说明';
+  const version = '2026-12-13T18:28:18.682Z';
+  next.data.activity = { ...next.data.activity, description: text, updatedAt: version };
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => { finish = resolve; });
+  const detail = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockImplementationOnce(async () => {
+    await gate;
+    return next;
+  });
+  const refresh = client.invalidateQueries({ queryKey: ['manage', 'activity', 'act-07'] });
+  await waitFor(() => expect(detail).toHaveBeenCalledOnce());
+  try {
+    await waitFor(() => expect(edit).toBeDisabled());
+    fireEvent.click(edit);
+    expect(screen.queryByRole('dialog', { name: '编辑基本信息' })).toBeNull();
+  } finally {
+    finish();
+    await refresh;
+  }
+  await waitFor(() => expect(edit).toBeEnabled());
+  fireEvent.click(edit);
+  const panel = within(await screen.findByRole('dialog', { name: '编辑基本信息' }));
+  expect(panel.getByLabelText(/活动说明/)).toHaveValue(text);
+});
