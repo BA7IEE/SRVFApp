@@ -987,7 +987,7 @@ function applyCommit(
   // 旧关账失效：活动不再有生效的闭环（后端清空关账指针；演示库只有一格关账记录）。
   state.closure = null;
   state.run.currentClosureRevision = null;
-  activity.closureStatus = 'attendance-final-review';
+  activity.closureStatus = 'published';
   activity.nextAction = '重新关账';
   application.committedAt = committedAt;
   request.statusCode = 'applied';

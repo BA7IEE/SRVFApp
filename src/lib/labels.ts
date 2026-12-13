@@ -292,10 +292,6 @@ export const CLOSURE_STATUS: Dict = {
   'publish-review-pending': d('发布审核中', 'warn'),
   published: d('已发布', 'ok'),
   cancelled: d('已取消', 'neutral'),
-  'waiting-attendance-declaration': d('待声明考勤完成', 'warn'),
-  'attendance-first-review': d('考勤初审中', 'warn'),
-  'attendance-returned': d('考勤已退回', 'danger'),
-  'attendance-final-review': d('考勤终审中', 'warn'),
   closed: d('已闭环', 'ok'),
   archived: d('已归档', 'neutral'),
 };

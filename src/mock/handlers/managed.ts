@@ -82,13 +82,6 @@ const VISIBILITY_CODES = ['internal', 'invitation'] as const;
 const GENDER_CODES = ['any', 'male', 'female'];
 const PLACE_VISIBILITY_CODES = ['public', 'accepted', 'staff', 'command'] as const;
 const ARCHIVABLE_STATUSES = ['draft', 'published', 'completed', 'terminated'];
-/** 演示库里已有的考勤审核阶段：生命周期写入时保留，不被后端的简化策略覆盖。 */
-const ATTENDANCE_CLOSURE_STATUSES = new Set([
-  'waiting-attendance-declaration',
-  'attendance-first-review',
-  'attendance-returned',
-  'attendance-final-review',
-]);
 /** 已发布活动可直改的展示字段（后端 PUBLISHED_ACTIVITY_DISPLAY_FIELDS）。 */
 const PUBLISHED_DISPLAY_FIELDS = ['description', 'registrationNotes'];
 const EMERGENCY_FOLLOW_UP_CODES = [
@@ -436,7 +429,7 @@ function firstSessionStart(db: MockDb, activity: MockActivity): string {
   return sortBy(sessions, (session) => session.startAt)[0]?.startAt ?? activity.startAt;
 }
 
-/** 责任闭环状态：照后端 ActivityClosurePolicy；考勤审核阶段沿用演示库已有取值。 */
+/** 责任闭环状态：照后端 ActivityClosurePolicy。 */
 function syncClosure(db: MockDb, activity: MockActivity, now: Date): void {
   const reviewStatus = activity.publishReview?.status ?? null;
   if (activity.statusCode === 'draft') {
@@ -460,8 +453,8 @@ function syncClosure(db: MockDb, activity: MockActivity, now: Date): void {
     return;
   }
   const ended = Date.parse(activity.endAt) < now.getTime();
-  if (!ATTENDANCE_CLOSURE_STATUSES.has(activity.closureStatus)) activity.closureStatus = 'published';
-  activity.nextAction = activity.nextAction ?? (ended ? '处理活动结算' : null);
+  activity.closureStatus = 'published';
+  activity.nextAction = ended ? '处理活动结算' : null;
 }
 
 function activeAssignments(db: MockDb, activityId: string): MockCollaborator[] {
@@ -507,11 +500,7 @@ function toProjection(activity: MockActivity): AppManagedActivityProjectionDto {
 function settledArchiveReadiness(
   db: MockDb, activity: MockActivity, now: Date,
 ): NonNullable<AppManagedActivityDetailDto['settledArchiveReadiness']> {
-  const closedAt =
-    db.settlement[activity.id]?.closure?.closedAt ??
-    (activity.closureStatus === 'closed'
-      ? (activity.attendanceDeclaredCompleteAt ?? activity.endAt)
-      : null);
+  const closedAt = db.settlement[activity.id]?.closure?.closedAt;
   if (!closedAt) return 'not_closed';
   return now.getTime() < Date.parse(closedAt) + activity.archiveWaitingDays * DAY_MS
     ? 'waiting'
@@ -561,7 +550,6 @@ function toDetail(
       ).length,
     },
     closure: {
-      attendanceDeclaredCompleteAt: activity.attendanceDeclaredCompleteAt,
       status: activity.closureStatus,
       nextAction: activity.nextAction,
     },
@@ -734,7 +722,6 @@ function newActivity(
     origin,
     templateVersionId: null,
     publishReview: null,
-    attendanceDeclaredCompleteAt: null,
     closureStatus: 'draft',
     nextAction: origin === 'emergency' ? '完善应急草稿（不可发布）' : '提交发布审核',
     createdAt: now,

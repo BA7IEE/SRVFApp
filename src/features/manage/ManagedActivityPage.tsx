@@ -18,7 +18,6 @@ import {
   ACTIVITY_STATUS,
   ACTIVITY_TYPE_NAMES,
   ALLOCATION_MODE,
-  CLOSURE_STATUS,
   closureBadge,
   GENDER_REQUIREMENT,
   REGISTRATION_MODE,
@@ -60,6 +59,8 @@ import {
 } from '@/ui';
 import { PhaseBadge } from '@/features/activities/components/ActivityCard';
 import { ActivityMarkdown, markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
+import { useTimeSettlementWorkbench } from '@/features/settlement/api';
+import { SETTLEMENT_RUN_STATUS } from '@/features/settlement/dict';
 import { MapLocationPicker } from './MapLocationPicker';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
 import { ActivityImageInput, type ImageFeedback, uploadActivityImage } from './activity-media';
@@ -109,13 +110,6 @@ const NOTICE: Record<AppActivityEndingNoticeDto['code'], { text: string; path: s
   initial_draft_pending: { text: '成果草稿还没有确认', path: 'outcomes' },
   correction_pending: { text: '成果更正草稿还没有确认', path: 'outcomes' },
 };
-
-const ATTENDANCE_CLOSURE = [
-  'waiting-attendance-declaration',
-  'attendance-first-review',
-  'attendance-returned',
-  'attendance-final-review',
-];
 
 type DialogState =
   | { kind: 'none' }
@@ -263,10 +257,7 @@ function LifecycleCard({
   const isInitiator = !!detail.initiator && detail.initiator.id === meId;
   const isOwner = ownerMemberId === meId;
   const started = Date.parse(activity.startAt) <= now.getTime();
-  const ended = Date.parse(activity.endAt) < now.getTime();
-  const settlementDue = closure.status !== 'closed' && (
-    (status === 'published' && ended) || status === 'terminated' || status === 'completed'
-  );
+  const settlementDue = needsSettlement(detail, now);
   const reviewDue = status === 'published' && detail.counts.pendingRegistrations > 0;
   // 「下一步」说的是哪件事，主按钮就是哪件事：先结算，再审核报名，其余才是提交变更审核。
   const primaryStep = settlementDue ? 'settlement' : reviewDue ? 'registrations' : 'review';
@@ -1306,19 +1297,91 @@ function MediaCard({
 
 // ───────────────────────── 收尾工作台 ─────────────────────────
 
-type StepState = 'done' | 'doing' | 'todo';
+function needsSettlement(detail: Detail, now: Date) {
+  const { activity, closure } = detail;
+  return closure.status !== 'closed' && (
+    (activity.statusCode === 'published' && Date.parse(activity.endAt) < now.getTime()) ||
+    activity.statusCode === 'terminated' || activity.statusCode === 'completed'
+  );
+}
 
+type StepState = 'done' | 'doing' | 'todo' | 'loading' | 'unknown' | 'inactive';
+type Step = { state: StepState; note: string };
 const STEP_TONE: Record<StepState, 'ok' | 'warn' | 'neutral'> = {
-  done: 'ok',
-  doing: 'warn',
-  todo: 'neutral',
+  done: 'ok', doing: 'warn', todo: 'neutral', loading: 'neutral', unknown: 'warn', inactive: 'neutral',
 };
-const STEP_LABEL: Record<StepState, string> = { done: '已完成', doing: '进行中', todo: '未开始' };
+const STEP_LABEL: Record<StepState, string> = {
+  done: '已完成', doing: '进行中', todo: '未开始', loading: '读取中', unknown: '待核对', inactive: '无需办理',
+};
+
+function settlementSteps(
+  detail: Detail,
+  due: boolean,
+  progress: ReturnType<typeof useTimeSettlementWorkbench>,
+): { settlement: Step; timeSettlement: Step } {
+  const { activity, closure } = detail;
+  function both(state: StepState, note: string, timeNote = note) {
+    return { settlement: { state, note }, timeSettlement: { state, note: timeNote } };
+  }
+
+  if (activity.statusCode === 'cancelled') return both('inactive', '活动已取消');
+  if (activity.statusCode === 'archived') return both('inactive', '活动已归档');
+  if (activity.statusCode === 'draft') {
+    return detail.publishReview.emergencyDraft
+      ? both('inactive', '应急草稿不进入结算')
+      : both('todo', '活动发布并结束后再处理', '随结算草稿一起处理');
+  }
+  if (closure.status === 'closed') return both('done', '结算已闭环', '分类时长已随活动关账');
+  if (!due) return both('todo', '活动结束后封场并生成草稿', '活动结束后，随结算草稿一起处理');
+  if (progress.isPending) return both('loading', '正在读取进度');
+  const data = progress.data;
+  if (progress.isError || !data || data.activityId !== activity.id) {
+    return both('unknown', '暂时读不到结算进度，点此重试', '暂时读不到时长进度，点此重试');
+  }
+  const { run, draft, latestRevision: latest } = data;
+  const status = run?.statusCode ?? 'not_started';
+  switch (status) {
+    case 'not_started':
+      return both('todo', '核对考勤，封场后生成草稿', '封场并生成草稿后认定，随结算送审');
+    case 'drafting': {
+      if (!draft) return both('doing', '请查看草稿生成进度', '草稿生成后认定时长，随结算送审');
+      if (!draft.sealCurrent) return both('doing', '请核对封场状态', '请先更新封场凭证和结算草稿');
+      const prepared = data.ready && draft.evidenceSealId != null && latest?.kindCode === 'draft' &&
+        latest.activityId === data.activityId &&
+        latest.settlementRunId === run?.settlementRunId &&
+        latest.settlementVersionId === draft.settlementVersionId &&
+        latest.evidenceSealId === draft.evidenceSealId &&
+        latest.evidenceRevision === draft.evidenceRevision &&
+        latest.populationRevision === draft.populationRevision &&
+        latest.workflowRevision === draft.workflowRevision;
+      return both('doing', '核对草稿并提交审核', prepared
+        ? '分类时长已准备，随结算送审'
+        : '认定各段时长并准备，随结算送审');
+    }
+    case 'pending_first_review':
+    case 'pending_final_review':
+      return both('doing', '结算' + labelOf(SETTLEMENT_RUN_STATUS, status),
+        latest?.kindCode === 'submitted' && latest.settlementRunId === run?.settlementRunId
+          ? '已随结算送审' : '请查看本次送审的时长明细');
+    case 'posting':
+      return both('doing', '结算正在入账', '入账完成后可核对明细');
+    case 'posted':
+      return { settlement: { state: 'doing', note: '已入账，待关账' }, timeSettlement: { state: 'done', note: '已入账，可核对时长明细' } };
+    case 'closed':
+      return both('done', '结算已关账', '分类时长已随活动关账');
+    case 'correction_open':
+      return both('doing', '正在办理更正', '请核对本次更正涉及的时长');
+    default:
+      return both('unknown', '进度待核对，点此重试');
+  }
+}
+
 
 function WorkbenchCard({
   activityId,
   detail,
   workbench,
+  now,
   canView,
   canArchive,
   onArchive,
@@ -1326,6 +1389,7 @@ function WorkbenchCard({
   activityId: string;
   detail: Detail;
   workbench: ReturnType<typeof useEndingWorkbench>;
+  now: Date;
   canView: boolean;
   canArchive: boolean;
   onArchive: () => void;
@@ -1336,21 +1400,9 @@ function WorkbenchCard({
   const closed = closure.status === 'closed';
   const data = workbench.data;
 
-  const settlement: { state: StepState; note: string } =
-    status === 'cancelled'
-      ? { state: 'todo', note: '活动已取消' }
-      : status === 'draft'
-        ? { state: 'todo', note: detail.publishReview.emergencyDraft ? '应急草稿不进入结算' : '活动发布后再开始' }
-        : closed || status === 'archived'
-          ? { state: 'done', note: '结算已闭环' }
-          : ATTENDANCE_CLOSURE.includes(closure.status)
-            ? { state: 'doing', note: labelOf(CLOSURE_STATUS, closure.status) }
-            : { state: 'todo', note: '活动结束后处理考勤与结算' };
-
-  const timeSettlement: { state: StepState; note: string } =
-    closed || status === 'archived'
-      ? { state: 'done', note: '时长已结算' }
-      : { state: 'todo', note: '活动结算闭环后进行' };
+  const due = needsSettlement(detail, now);
+  const progress = useTimeSettlementWorkbench(activityId, canView && due);
+  const { settlement, timeSettlement } = settlementSteps(detail, due, progress);
 
   const outcome: { state: StepState; note: string } = !data
     ? { state: 'todo', note: '—' }
@@ -1408,7 +1460,8 @@ function WorkbenchCard({
                 key={step.label}
                 title={step.label}
                 subtitle={step.note}
-                to={step.to}
+                to={step.state === 'unknown' ? undefined : step.to}
+                onClick={step.state === 'unknown' ? () => void progress.refetch() : undefined}
                 meta={<StatusBadge tone={STEP_TONE[step.state]}>{STEP_LABEL[step.state]}</StatusBadge>}
               />
             ))}
@@ -1869,6 +1922,7 @@ export default function ManagedActivityPage() {
           activityId={activityId}
           detail={data}
           workbench={workbench}
+          now={now}
           canView={canViewWorkbench}
           canArchive={canArchive}
           onArchive={() => setDialog({ kind: 'archive' })}

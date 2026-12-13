@@ -57,7 +57,6 @@ function addActivity(db: MockDb, input: ActivityInput): MockActivity {
     origin: 'legacy',
     templateVersionId: null,
     publishReview: null,
-    attendanceDeclaredCompleteAt: null,
     closureStatus: 'published',
     nextAction: null,
     archivedFromStatusCode: null,
@@ -694,9 +693,8 @@ export function seedBase(db: MockDb): void {
     requiresInsurance: true,
     initiatorMemberId: 'm-01',
     ownerMemberId: 'm-01',
-    attendanceDeclaredCompleteAt: at(-2, 19, 0),
-    closureStatus: 'attendance-first-review',
-    nextAction: '结算草稿待确认',
+    closureStatus: 'published',
+    nextAction: '处理活动结算',
     origin: 'professional',
   });
   addSession(db, { id: 's-04a', activityId: 'act-04', code: 'S1', name: '理论课', startAt: at(-2, 9, 0), endAt: at(-2, 12, 0), locationText: '龙岗训练基地 A 教室', sortOrder: 0, checkInOpenAt: at(-2, 8, 30), checkInCloseAt: at(-2, 9, 30), checkOutOpenAt: at(-2, 11, 30), checkOutCloseAt: at(-2, 12, 30), capacity: 30 });
@@ -799,9 +797,8 @@ export function seedBase(db: MockDb): void {
     requiresInsurance: false,
     initiatorMemberId: 'm-08',
     ownerMemberId: 'm-01',
-    attendanceDeclaredCompleteAt: at(-5, 19, 0),
-    closureStatus: 'attendance-final-review',
-    nextAction: '等待终审',
+    closureStatus: 'published',
+    nextAction: '处理活动结算',
   });
   addSession(db, { id: 's-05a', activityId: 'act-05', code: 'S1', name: 'u 站值守', startAt: at(-5, 9, 0), endAt: at(-5, 18, 0), locationText: '福田 u 站', sortOrder: 0, checkInOpenAt: at(-5, 8, 30), checkInCloseAt: at(-5, 9, 30), checkOutOpenAt: at(-5, 17, 30), checkOutCloseAt: at(-5, 18, 30), capacity: 10, radiusMeters: 120 });
   addPosition(db, { id: 'pos-05a-member', activityId: 'act-05', sessionId: 's-05a', code: 'member', name: '值守队员', attendanceRoleCode: 'member', capacity: 8, sortOrder: 0 });
@@ -856,7 +853,6 @@ export function seedBase(db: MockDb): void {
     requiresInsurance: true,
     initiatorMemberId: 'm-07',
     ownerMemberId: 'm-01',
-    attendanceDeclaredCompleteAt: at(-21, 19, 0),
     closureStatus: 'closed',
     nextAction: null,
   });

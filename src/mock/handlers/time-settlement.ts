@@ -5,11 +5,9 @@ import type {
   AppTimeSettlementAllocationResultDto,
   AppTimeSettlementBucketDto,
   AppTimeSettlementBucketSourceDto,
-  AppTimeSettlementDraftDto,
   AppTimeSettlementPolicyDto,
   AppTimeSettlementResultDto,
   AppTimeSettlementRevisionDto,
-  AppTimeSettlementRunDto,
   AppTimeSettlementSourceDto,
   AppTimeSettlementWorkbenchDto,
   AppTimeShadowItemDto,
@@ -848,17 +846,7 @@ function toBucketSourceDto(source: MockBucketSource): AppTimeSettlementBucketSou
 
 // ───────────────────────── 工作台 ─────────────────────────
 
-/**
- * 生成类型把 `run / draft / latestRevision` 标成必填，后端在「没有草稿 / 没有修订」时
- * 实际返回 null；这里按后端真实行为返回，页面读取处判空。
- */
-type TimeSettlementWorkbench = Omit<AppTimeSettlementWorkbenchDto, 'run' | 'draft' | 'latestRevision'> & {
-  run: AppTimeSettlementRunDto | null;
-  draft: AppTimeSettlementDraftDto | null;
-  latestRevision: AppTimeSettlementRevisionDto | null;
-};
-
-function workbench(ctx: RouteContext, activity: MockActivity): TimeSettlementWorkbench {
+function workbench(ctx: RouteContext, activity: MockActivity): AppTimeSettlementWorkbenchDto {
   const db = ctx.db;
   const state = syncRun(db, activity);
   const settlement = settlementOf(db, activity.id);

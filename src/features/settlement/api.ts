@@ -34,9 +34,7 @@ import type {
   AppTimeSettlementAllocationResultDto,
   AppTimeSettlementBucketDto,
   AppTimeSettlementBucketSourceDto,
-  AppTimeSettlementDraftDto,
   AppTimeSettlementResultDto,
-  AppTimeSettlementRevisionDto,
   AppTimeSettlementSourceDto,
   AppTimeSettlementWorkbenchDto,
   AppTimeShadowItemDto,
@@ -107,17 +105,7 @@ export interface SettlementItemFilters {
   q?: string;
 }
 
-/**
- * 后端把草稿与最新修订标成必填，运行时在「还没有草稿 / 还没有修订」时给 null。
- * 页面按可空处理，不假装它一定存在。
- */
-export interface TimeSettlementWorkbench extends Omit<
-  AppTimeSettlementWorkbenchDto,
-  'draft' | 'latestRevision'
-> {
-  draft: AppTimeSettlementDraftDto | null;
-  latestRevision: AppTimeSettlementRevisionDto | null;
-}
+export type TimeSettlementWorkbench = AppTimeSettlementWorkbenchDto;
 
 // ───────────────────────── 读 ─────────────────────────
 
@@ -200,6 +188,8 @@ export function useTimeSettlementWorkbench(activityId: string | undefined, enabl
         api.app.AppManagedActivityTimeSettlementControllerWorkbench(activityId ?? ''),
       ).then((response) => response.data as TimeSettlementWorkbench),
     enabled: !!activityId && enabled,
+    refetchOnMount: 'always',
+    refetchInterval: ({ state: { data } }) => data?.run?.statusCode === 'posting' ? 3000 : false,
   });
 }
 

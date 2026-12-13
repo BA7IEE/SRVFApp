@@ -723,9 +723,9 @@ describe('时长更正', () => {
     const state = db.settlement['act-06']!;
     expect(state.run.statusCode).toBe('posted');
     expect(state.closure).toBeNull();
-    expect(db.activities.find((activity) => activity.id === 'act-06')?.closureStatus).toBe(
-      'attendance-final-review',
-    );
+    expect(db.activities.find((activity) => activity.id === 'act-06')).toMatchObject({
+      closureStatus: 'published', nextAction: '重新关账',
+    });
 
     const identityOf = (memberId: string) =>
       db.participations.find(
