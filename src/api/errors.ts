@@ -74,7 +74,12 @@ export function errorMessage(error: unknown): string {
     if (isResultUnknown(error)) return '操作结果暂时无法确认，请先核对业务状态。';
     if (error.isNetwork) return '网络连接失败，请检查网络后重试';
     if (error.code === 40300 && H5_ORIGIN_PATH.test(error.path)) {
-      return '当前页面来源不被服务端接受（需同源 HTTPS）';
+      // 网关直接拒绝也会由传输层换算出 40300，不能据此断言同源校验失败。
+      const body = error.data;
+      if (!body || typeof body !== 'object' || !('code' in body) || body.code !== 40300) {
+        return '访问被拒绝，请核对当前网络和访问入口后重试。';
+      }
+      return '当前页面来源不被服务端接受，请从原入口重新打开（需同源 HTTPS）。';
     }
     return FRIENDLY[error.code] ?? error.message ?? `请求失败（${error.status}）`;
   }

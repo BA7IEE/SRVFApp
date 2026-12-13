@@ -1,5 +1,6 @@
 import { createBrowserRouter, createHashRouter, type RouteObject } from 'react-router-dom';
 import { AppLayout, BootScreen, NotFoundPage, RequireAuth } from './AppLayout';
+import { RouteFailure } from './ErrorBoundary';
 import { captureWecomReturn } from '@/features/auth/wecom-flow';
 import { restoreEncodedScanHash } from './scan-hash-compat';
 
@@ -86,7 +87,7 @@ const memberRoutes: RouteObject[] = [
   { path: 'manage/jobs/:jobId', ...lazy(() => import('@/features/outcomes/BatchJobDetailPage')) },
 ];
 
-export const routes: RouteObject[] = [
+const entries: RouteObject[] = [
   {
     path: '/login',
     hydrateFallbackElement: <BootScreen />,
@@ -103,6 +104,8 @@ export const routes: RouteObject[] = [
   },
   { path: '*', element: <NotFoundPage /> },
 ];
+
+export const routes: RouteObject[] = entries.map(route => ({ ErrorBoundary: RouteFailure, ...route }));
 
 if (import.meta.env.VITE_HASH_ROUTER === 'true') restoreEncodedScanHash(import.meta.env.BASE_URL);
 captureWecomReturn();

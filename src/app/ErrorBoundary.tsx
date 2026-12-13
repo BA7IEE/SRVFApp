@@ -1,6 +1,22 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Button } from '@/ui/Button';
 
+// 路由懒加载失败时，路由器会先处理异常。手动重新载入可让浏览器重取失败的模块。
+export function RouteFailure() {
+  return (
+    <main className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center" role="alert">
+      <h1 className="text-lg font-semibold text-ink">页面未能加载</h1>
+      <p className="max-w-[28em] text-sm text-ink-2">
+        请检查网络后重新加载。如果刚才提交过，请先核对结果。
+      </p>
+      <div className="mt-2 flex gap-2">
+        <Button variant="secondary" onClick={() => window.location.assign(import.meta.env.BASE_URL)}>回到首页</Button>
+        <Button variant="primary" onClick={() => window.location.reload()}>重新加载</Button>
+      </div>
+    </main>
+  );
+}
+
 /** 渲染错误的最后一道防线：不白屏，给出可恢复的动作。 */
 export class ErrorBoundary extends Component<
   { children: ReactNode; fallback?: (error: Error, reset: () => void) => ReactNode },
