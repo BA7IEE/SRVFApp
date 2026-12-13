@@ -1459,7 +1459,7 @@ function WorkbenchCard({
               <ListRow
                 key={step.label}
                 title={step.label}
-                subtitle={step.note}
+                subtitle={<span className="block whitespace-normal">{step.note}</span>}
                 to={step.state === 'unknown' ? undefined : step.to}
                 onClick={step.state === 'unknown' ? () => void progress.refetch() : undefined}
                 meta={<StatusBadge tone={STEP_TONE[step.state]}>{STEP_LABEL[step.state]}</StatusBadge>}
@@ -1467,7 +1467,7 @@ function WorkbenchCard({
             ))}
             <ListRow
               title="归档"
-              subtitle={archive.note}
+              subtitle={<span className="block whitespace-normal">{archive.note}</span>}
               onClick={canArchive ? onArchive : undefined}
               disabled={!canArchive}
               meta={<StatusBadge tone={STEP_TONE[archive.state]}>{STEP_LABEL[archive.state]}</StatusBadge>}
