@@ -74,7 +74,7 @@ export function useOnsiteActivity(activityId: string | undefined) {
   });
 }
 
-// 另一台设备可以作废、重签和终止。只刷新前台展示二维码所需的状态，不轮询图片或写命令。
+// 另一台设备可以作废、重签和终止。前台及时核对凭证状态，图片按自身短链期限更新。
 function liveQrStatus(visible: boolean) {
   return {
     refetchInterval: visible ? 12_000 : (false as const),
@@ -143,6 +143,11 @@ export function useQrCredentials(activityId: string | undefined, sessionId: stri
   });
 }
 
+// 现场凭证可覆盖整场，但服务端签出的图内链接最长仅 15 分钟。
+// 提前取同一凭证的新图，留出网络耗时。取图不签发新版本。
+const QR_IMAGE_REFRESH_MS = 12 * 60_000;
+export const QR_IMAGE_MAX_AGE_MS = 14 * 60_000;
+
 /** 受保护二维码的 SVG 文本：只在内存里，不进持久缓存。 */
 export function useQrSvg(activityId: string | undefined, credentialId: string | undefined, enabled = true) {
   return useQuery({
@@ -152,6 +157,10 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
         `/api/app/v1/my/managed-activities/${activityId ?? ''}/qr-credentials/${credentialId ?? ''}/render`,
       ),
     enabled: enabled && !!activityId && !!credentialId,
+    refetchInterval: QR_IMAGE_REFRESH_MS,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     staleTime: 0,
     gcTime: 0,
     retry: false,

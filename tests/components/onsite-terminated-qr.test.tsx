@@ -182,3 +182,75 @@ it('正常活动仍可在工作人员扫码中切换为签退', async () => {
   fireEvent.click(screen.getByRole('radio', { name: '签退' }));
   expect(screen.getByRole('radio', { name: '签退' })).toHaveAttribute('aria-checked', 'true');
 });
+
+it('现场页保持打开时，在短链接到期前重新读取两张图，不重新签发凭证', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const svg = showQr({ state: 'published' });
+    await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2));
+    expect(svg).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(svg).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(12 * 60_000); });
+    await waitFor(() => expect(svg).toHaveBeenCalledTimes(4));
+    for (const action of ['check_in', 'check_out']) {
+      expect(svg.mock.calls.filter(([url]) => url.endsWith('/' + action + '/render'))).toHaveLength(2);
+    }
+    expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2);
+    expect(screen.getAllByText(/第 1 版/)).toHaveLength(2);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it('切回现场时只重取可用的签退码，刷新失败隐藏旧图，恢复后可继续', async () => {
+  const svg = showQr({ state: 'terminated', deadline: current });
+  expect(await screen.findByRole('img', { name: '二维码' })).toBeVisible();
+  svg.mockRejectedValueOnce(new Error('读取中断'));
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+  expect(await screen.findByText('二维码读取失败')).toBeVisible();
+  expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
+  expect(screen.queryByText('有效')).not.toBeInTheDocument();
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+  expect(await screen.findByRole('img', { name: '二维码' })).toBeVisible();
+  expect(svg.mock.calls.map(([url]) => url.split('/').at(-2))).toEqual(['check_out', 'check_out', 'check_out']);
+});
+
+it('现场图更新卡住时，已接近短链期限的旧图不能继续供扫描', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    // 本页时钟固定为 01:10，图片上一次成功取回时间为 00:55。
+    vi.setSystemTime(new Date('2026-12-12T00:55:00+08:00'));
+    const svg = showQr({ state: 'terminated', deadline: current });
+    await waitFor(() => expect(svg).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/请刷新二维码/)).toBeVisible();
+    expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
+    expect(screen.queryByText('有效')).not.toBeInTheDocument();
+    vi.setSystemTime(new Date('2026-12-12T01:10:00+08:00'));
+    fireEvent.click(screen.getByRole('button', { name: '刷新二维码' }));
+    expect(await screen.findByRole('img', { name: '二维码' })).toBeVisible();
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it('切离二维码页不继续取图，返回时取同一凭证的新图', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListCheckIns')
+      .mockResolvedValue(success({ items: [], total: 0, page: 1, pageSize: 100 }) as never);
+    const svg = showQr({ state: 'published' });
+    await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: '打卡记录' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(16 * 60_000); });
+    expect(svg).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: '签到码' }));
+    await waitFor(() => expect(svg).toHaveBeenCalledTimes(4));
+    expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});

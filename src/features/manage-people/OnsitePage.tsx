@@ -108,6 +108,7 @@ import {
   useSessionRoster,
   isRosterAccessDenied,
   useProxyPunch,
+  QR_IMAGE_MAX_AGE_MS,
   useQrCredentials,
   useQrSvg,
   useReplacePunchEvent,
@@ -259,6 +260,7 @@ function QrCard({
   activityId,
   action,
   credential,
+  visible,
   activityStatusCode,
   terminationCheckOutDeadline,
   now,
@@ -269,6 +271,7 @@ function QrCard({
   activityId: string;
   action: PunchAction;
   credential: AppManagedAttendanceQrCredentialDto | null;
+  visible: boolean;
   activityStatusCode: string | undefined;
   terminationCheckOutDeadline: string | null | undefined;
   now: number;
@@ -286,9 +289,12 @@ function QrCard({
   const hasDeadline = terminated && action === 'check_out' && Number.isFinite(deadline);
   const expired = active && now > (hasDeadline ? deadline : Date.parse(credential.validUntil));
   const canRender = active && !expired && (!terminated || action === 'check_out');
-  const svg = useQrSvg(activityId, credential?.credentialId, canRender);
+  const svg = useQrSvg(activityId, credential?.credentialId, canRender && visible);
+  const staleImage = !!svg.data && now - svg.dataUpdatedAt >= QR_IMAGE_MAX_AGE_MS;
   const title = action === 'check_in' ? '签到码' : '签退码';
   const status = expired ? 'expired' : credential?.statusCode;
+  const showStatus = (!canRender || (!staleImage && !svg.isError)) &&
+    (!terminated || status !== 'active' || hasDeadline);
   let subtitle = '还没有签发';
   if (credential) {
     subtitle = `第 ${credential.credentialVersion} 版`;
@@ -304,7 +310,7 @@ function QrCard({
       <CardHeader
         title={title}
         subtitle={subtitle}
-        action={status && (!terminated || status !== 'active' || hasDeadline) ? (
+        action={showStatus && status ? (
           <StatusBadge tone={toneOf(QR_STATUS, status)}>{labelOf(QR_STATUS, status)}</StatusBadge>
         ) : undefined}
       />
@@ -319,6 +325,13 @@ function QrCard({
               onRetry={() => void svg.refetch()}
               className="py-6"
             />
+          ) : staleImage ? (
+            <div className="space-y-2 text-center" role="status">
+              <p>{svg.isFetching ? '正在更新二维码…' : '请刷新二维码后再让队员扫码。'}</p>
+              <Button size="sm" variant="secondary" disabled={svg.isFetching || svg.isPaused} onClick={() => void svg.refetch()}>
+                {svg.isPaused ? '等待网络恢复' : '刷新二维码'}
+              </Button>
+            </div>
           ) : svg.data ? (
             <QrCode svg={svg.data} size={220} />
           ) : null}
@@ -528,6 +541,7 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus, activityEndA
             activityId={activityId}
             action={action}
             credential={credential}
+            visible={visible}
             activityStatusCode={activityStatusCode}
             terminationCheckOutDeadline={session.terminationCheckOutDeadline}
             now={now}
