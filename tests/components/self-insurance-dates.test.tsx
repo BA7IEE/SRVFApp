@@ -4,9 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
 import InsurancesPage from '@/features/ledger/InsurancesPage';
 
-const { load, remove, refresh } = vi.hoisted(() => ({ load: vi.fn(), remove: vi.fn(), refresh: vi.fn() }));
+const { load, remove, refresh, create, update } = vi.hoisted(() => ({
+  load: vi.fn(), remove: vi.fn(), refresh: vi.fn(), create: vi.fn(), update: vi.fn(),
+}));
 vi.mock('@/features/ledger/api', () => ({
   useInsurances: load,
+  useCreateInsurance: () => ({ isPending: false, mutate: create }),
+  useUpdateInsurance: () => ({ isPending: false, mutate: update }),
   useDeleteInsurance: () => ({ isPending: false, mutate: remove }),
 }));
 
@@ -20,6 +24,8 @@ afterEach(() => {
   load.mockReset();
   remove.mockReset();
   refresh.mockReset();
+  create.mockReset();
+  update.mockReset();
 });
 
 function showPolicy(coverageStart: string | null, coverageEnd: string, reviewStatusCode = 'verified') {
@@ -100,5 +106,50 @@ describe('本人保险删除确认绑定看到的那一版', () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(screen.getByText('删除这份保单？')).toBeVisible();
     expect(screen.queryByText('保险已删除')).not.toBeInTheDocument();
+  });
+});
+
+describe('起保日期允许留空，不能忽略无效输入', () => {
+  function add() {
+    showPolicy(null, '2030-12-31');
+    fireEvent.click(screen.getAllByRole('button', { name: '新增保险' })[0]!);
+    fireEvent.change(screen.getByPlaceholderText('如：中国人寿保险股份有限公司'), { target: { value: '合成保险' } });
+    fireEvent.change(screen.getByPlaceholderText('保单上的编号'), { target: { value: 'A-01' } });
+    fireEvent.change(screen.getByLabelText(/到期日期/), { target: { value: '2030-10-20' } });
+    return screen.getByLabelText(/起保日期/);
+  }
+
+  it('未输入起保日可以提交，保持省略该字段', () => {
+    add();
+    fireEvent.click(screen.getByRole('button', { name: '提交保险' }));
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]![0]).not.toHaveProperty('coverageStart');
+  });
+
+  it('无效起保日不被当成留空，改正日期后仅提交一次', () => {
+    const field = add();
+    // 和浏览器的原生日期输入一致：错误日期读作空字符串，badInput 为真。
+    const validity = { badInput: true };
+    Object.defineProperty(field, 'validity', { value: validity });
+    const submit = screen.getByRole('button', { name: '提交保险' });
+    fireEvent.click(submit);
+    expect(create).not.toHaveBeenCalled();
+    expect(screen.getByText('请填写有效的起保日期')).toBeVisible();
+    validity.badInput = false;
+    fireEvent.change(field, { target: { value: '2030-02-28' } });
+    fireEvent.click(submit);
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]![0]).toMatchObject({ coverageStart: '2030-02-28', coverageEnd: '2030-10-20' });
+  });
+
+  it('原保单没有起保日期，编辑时输入无效日期也不得提交其他修改', () => {
+    showPolicy(null, '2030-12-31');
+    fireEvent.click(screen.getByRole('button', { name: '修改保单' }));
+    const field = screen.getByLabelText(/起保日期/);
+    Object.defineProperty(field, 'validity', { value: { badInput: true } });
+    fireEvent.change(screen.getByLabelText(/到期日期/), { target: { value: '2030-11-30' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    expect(update).not.toHaveBeenCalled();
+    expect(screen.getByText('请填写有效的起保日期')).toBeVisible();
   });
 });

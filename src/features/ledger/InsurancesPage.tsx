@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Plus, ShieldCheck } from 'lucide-react';
 import type { AppMyInsuranceDto } from '@/api/generated/app/types';
@@ -71,6 +71,7 @@ function InsuranceForm({
   const update = useUpdateInsurance();
   const [insurerName, setInsurerName] = useState(editing?.insurerName ?? '');
   const [policyNumber, setPolicyNumber] = useState(editing?.policyNumber ?? '');
+  const startInput = useRef<HTMLInputElement>(null);
   const [coverageStart, setCoverageStart] = useState(
     editing ? (asText(editing.coverageStart)?.slice(0, 10) ?? '') : '',
   );
@@ -83,6 +84,8 @@ function InsuranceForm({
   const validate = (): string | undefined => {
     if (!insurerName.trim()) return '请填写保险公司';
     if (!policyNumber.trim()) return '请填写保单号';
+    // 原生日期控件会把无效日期也读成空串，不能把输错的起保日当成未填写。
+    if (startInput.current?.validity.badInput) return '请填写有效的起保日期';
     if (!coverageEnd) return '请选择到期日期';
     if (coverageStart && coverageStart > coverageEnd) return '起保日期不能晚于到期日期';
     if (editing && asText(editing.coverageStart) && !coverageStart)
@@ -155,6 +158,7 @@ function InsuranceForm({
         <div className="grid grid-cols-2 gap-3">
           <Field label="起保日期" htmlFor="insurance-start" hint="可不填">
             <Input
+              ref={startInput}
               id="insurance-start"
               type="date"
               value={coverageStart}
