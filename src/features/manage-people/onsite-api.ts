@@ -387,7 +387,12 @@ export function useIssueQr(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityAttendanceQrControllerIssue(activityId, sessionId, action, { operationKey })
         .then((r) => r.data as AppManagedAttendanceQrCredentialDto),
-    { successMessage: '签到码已重新签发' },
+    {
+      onSuccess: ({ actionCode, credentialVersion }) => {
+        const label = actionCode === 'check_in' ? '签到码' : '签退码';
+        toast.success(label + (credentialVersion > 1 ? '已重新签发' : '已签发'));
+      },
+    },
   );
 }
 

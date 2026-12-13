@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import type { AppManagedAttendanceQrCredentialDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
+import { toast } from '@/ui/Toast';
 import { fmtDateTime } from '@/lib/format';
 import type * as Hooks from '@/lib/hooks';
 import OnsitePage from '@/features/manage-people/OnsitePage';
@@ -41,10 +42,12 @@ function showQr({
   state,
   deadline,
   validUntil = old,
+  existing = true,
 }: {
   state: string;
   deadline?: string | null;
   validUntil?: string;
+  existing?: boolean;
 }) {
   useSettings.setState({ source: 'real' });
   useSession.setState({ status: 'authenticated', me: { userId: 'actor' } as never });
@@ -69,7 +72,7 @@ function showQr({
     issuedAt: start,
     revokedAt: null,
   }));
-  vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerList').mockResolvedValue(success(codes));
+  vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerList').mockResolvedValue(success(existing ? codes : []));
   const renderSvg = vi.spyOn(api, 'svg').mockResolvedValue('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: false } } })}>
@@ -253,4 +256,38 @@ it('切离二维码页不继续取图，返回时取同一凭证的新图', asyn
     cleanup();
     vi.useRealTimers();
   }
+});
+
+it.each([
+  ['check_in', '签到码', 1, '签到码已签发'],
+  ['check_out', '签退码', 1, '签退码已签发'],
+  ['check_in', '签到码', 2, '签到码已重新签发'],
+  ['check_out', '签退码', 2, '签退码已重新签发'],
+] as const)('现场签发提示匹配回执 %s %s 第 %i 版', async (actionCode, label, version, message) => {
+  const notify = vi.spyOn(toast, 'success').mockImplementation(() => undefined);
+  const issue = vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerIssue').mockResolvedValue(success({
+    credentialId: 'issued',
+    activityId: 'activity',
+    sessionId: session.sessionId,
+    actionCode,
+    credentialVersion: version,
+    statusCode: 'active' as const,
+    validFrom: start,
+    validUntil: old,
+    issuedAt: start,
+  }));
+  showQr({ state: 'published', existing: version > 1 });
+  if (version === 1) {
+    fireEvent.click(await screen.findByRole('button', { name: '签发' + label }));
+  } else {
+    const buttons = await screen.findAllByRole('button', { name: '重新签发' });
+    fireEvent.click(buttons[actionCode === 'check_in' ? 0 : 1]);
+    const dialog = await screen.findByRole('dialog', { name: '重新签发二维码' });
+    expect(notify).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新签发' }));
+  }
+  await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+  expect(issue).toHaveBeenCalledTimes(1);
+  expect(issue.mock.calls[0][2]).toBe(actionCode === 'check_in' ? 'check-in' : 'check-out');
+  expect(notify).toHaveBeenCalledWith(message);
 });
