@@ -32,7 +32,7 @@ function ensureInsurance(memberId: string, from: string, to: string): void {
     coverageStart: from,
     coverageEnd: to,
     createdAt: new Date().toISOString(),
-    reviewStatusCode: 'approved',
+    reviewStatusCode: 'verified',
     version: 1,
     reviewedAt: new Date().toISOString(),
     deletedAt: null,

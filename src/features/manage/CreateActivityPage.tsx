@@ -86,7 +86,7 @@ const MODES = [
   { value: 'quick', title: '快速创建', description: '只填必要信息，草稿生成后再补场次与岗位', icon: Zap },
   { value: 'professional', title: '专业创建', description: '一次填完场次、岗位与结算策略', icon: ListChecks },
   { value: 'template', title: '从模板创建', description: '套用现成模板，自动生成场次与岗位', icon: Copy },
-  { value: 'emergency', title: '应急创建', description: '先发紧急呼叫，草稿后补齐', icon: AlertTriangle },
+  { value: 'emergency', title: '应急创建', description: '呼叫组织队员，草稿不可发布', icon: AlertTriangle },
 ] as const satisfies readonly { value: Mode; title: string; description: string; icon: typeof Zap }[];
 
 // 步骤名要能在 360px 宽的四等分里完整显示（每格最多 4 个字）。
@@ -116,7 +116,7 @@ const SUBMIT_LABEL: Record<Mode, string> = {
   quick: '创建草稿',
   professional: '创建草稿',
   template: '从模板创建草稿',
-  emergency: '发出紧急呼叫',
+  emergency: '提交紧急呼叫',
 };
 
 interface PositionDraft {
@@ -597,10 +597,10 @@ function SaveDraftMetrics({
   );
 }
 
-function ModeSelector({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }) {
+function ModeSelector({ mode, onChange, canCall }: { mode: Mode; canCall: boolean; onChange: (mode: Mode) => void }) {
   return (
     <div role="radiogroup" aria-label="创建方式" className="grid grid-cols-2 gap-2 px-4">
-      {MODES.map((entry) => {
+      {MODES.filter((entry) => canCall || entry.value !== 'emergency').map((entry) => {
         const Icon = entry.icon;
         const selected = entry.value === mode;
         return (
@@ -930,6 +930,7 @@ function SessionEditor({
 export default function CreateActivityPage() {
   const navigate = useNavigate();
   const me = useMe();
+  const canCall = me?.role === 'SUPER_ADMIN';
   const memberId = asText(me?.memberId) ?? '';
   const [mode, setMode] = useState<Mode>('quick');
   const [step, setStep] = useState(0);
@@ -1072,6 +1073,7 @@ export default function CreateActivityPage() {
     setAttemptOverride({ key: createStorageKey, operationKey: null });
   };
   const create = useAppMutation({
+    showErrorToast: false,
     mutationFn: async (payload: Payload) => {
       if (payload.mode !== 'quick' || !createStorageKey)
         return { id: await submitPayload(payload), pending: null };
@@ -1104,7 +1106,7 @@ export default function CreateActivityPage() {
         return;
       }
       if (!id) return;
-      toast.success(payload.mode === 'emergency' ? '紧急呼叫已发出，草稿已创建' : '草稿已创建');
+      toast.success(payload.mode === 'emergency' ? '草稿已创建，紧急呼叫已提交' : '草稿已创建');
       commandKey.reset();
       openDraft(
         id,
@@ -1149,6 +1151,10 @@ export default function CreateActivityPage() {
 
   const submit = () => {
     if (pendingKey || create.isPending) return;
+    if (mode === 'emergency' && !canCall) {
+      setSubmitError('当前账号不能发起紧急呼叫，请换一种创建方式');
+      return;
+    }
     for (let index = 0; index < STEPS.length - 1; index += 1) {
       const found = validateCurrentStep(index);
       if (Object.keys(found).length > 0) {
@@ -1243,7 +1249,7 @@ export default function CreateActivityPage() {
     <div className="pb-8">
       <TopBar title="新建活动" back="/manage" />
       <div className="space-y-5 pt-4">
-        <ModeSelector mode={mode} onChange={changeMode} />
+        <ModeSelector canCall={canCall} mode={mode} onChange={changeMode} />
 
         {creationUnavailable && (
           <div
@@ -1544,7 +1550,7 @@ export default function CreateActivityPage() {
                 <div>
                   <h2 className="text-lg font-semibold tracking-tight text-ink">呼叫范围</h2>
                   <p className="mt-0.5 text-sm text-ink-2">
-                    创建后会立即向所选组织的队员发出紧急呼叫。呼叫只通知，不占用名额。
+                    系统会安排向所选组织的队员发送站内通知。呼叫不占用名额，应急草稿不能发布。
                   </p>
                 </div>
                 {errors.callOrganizationIds && (
@@ -1804,7 +1810,7 @@ export default function CreateActivityPage() {
                 </Card>
                 <p className="text-sm text-ink-2">
                   {mode === 'emergency'
-                    ? '提交后立即向呼叫组织发出紧急呼叫，并生成草稿。补齐场次与岗位后才能提交发布审核。'
+                    ? '提交后生成应急草稿，站内通知会排队发送。补齐信息后仍不能发布。'
                     : '提交后生成草稿，队员看不到；补齐信息并通过发布审核后才会公开。'}
                 </p>
               </>

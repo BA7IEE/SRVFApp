@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
@@ -72,7 +72,7 @@ function showQr({
   vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerList').mockResolvedValue(success(codes));
   const renderSvg = vi.spyOn(api, 'svg').mockResolvedValue('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: false } } })}>
       <MemoryRouter initialEntries={['/manage/activity/onsite']}>
         <Routes><Route path="/manage/:activityId/onsite" element={<OnsitePage />} /></Routes>
       </MemoryRouter>
@@ -124,4 +124,40 @@ it('发布活动保持可签发和作废二维码的现有操作', async () => {
   showQr({ state: 'published' });
   expect(await screen.findAllByRole('button', { name: '重新签发' })).toHaveLength(2);
   expect(screen.getAllByRole('button', { name: '作废' })).toHaveLength(2);
+});
+
+it('发布态旧页活动时间到后不再展示过期码，也不能作废已过期的码', async () => {
+  const apiSvg = showQr({ state: 'published', validUntil: '2026-12-12T01:09:59+08:00' });
+  expect(await screen.findAllByText('已过期')).toHaveLength(2);
+  expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '作废' })).not.toBeInTheDocument();
+  expect(apiSvg).not.toHaveBeenCalled();
+});
+
+it('旧页保持打开时同步其他窗口重签与提前终止，不沿用上版弹窗', async () => {
+  const svg = showQr({ state: 'published' });
+  await waitFor(() => expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(2));
+  const getCodes = vi.mocked(api.app.AppManagedActivityAttendanceQrControllerList);
+  const before = await getCodes.mock.results[0].value;
+  const changed = before.data.map((c: AppManagedAttendanceQrCredentialDto) =>
+    c.actionCode === 'check_out' ? { ...c, credentialId: 'new-out', credentialVersion: 2 } : c,
+  );
+  fireEvent.click(screen.getAllByRole('button', { name: '重新签发' })[1]);
+  expect(await screen.findByRole('dialog', { name: '重新签发二维码' })).toBeVisible();
+  getCodes.mockResolvedValue(success(changed));
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+  expect(await screen.findByText(/第 2 版/)).toBeInTheDocument();
+  expect(screen.queryByRole('dialog', { name: '重新签发二维码' })).not.toBeInTheDocument();
+  expect(svg).toHaveBeenCalledWith(expect.stringContaining('/new-out/render'));
+  const sessions = vi.mocked(api.app.AppManagedActivityAttendancesControllerListOnsiteSessions);
+  sessions.mockResolvedValue(success({
+    items: [{ ...session, activityStatusCode: 'terminated', terminationCheckOutDeadline: current }],
+    total: 1, page: 1, pageSize: 100,
+  }) as never);
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+  expect(await screen.findByText(/活动已提前终止/)).toBeVisible();
+  expect(screen.getByText(new RegExp('签退截止 ' + fmtDateTime(current)))).toBeVisible();
+  expect(screen.getAllByRole('img', { name: '二维码' })).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: '重新签发' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '作废' })).not.toBeInTheDocument();
 });

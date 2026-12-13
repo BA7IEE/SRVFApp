@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
@@ -73,7 +73,6 @@ it('活动列表刷新后释放批查名额、清除旧结果且只提交仍可�
     endAt: '2026-12-01T02:00:00Z',
     relationship: 'owner',
     pendingRegistrations: 0,
-    unresolvedAttendanceSheets: 0,
     staleDraft: false,
   }));
   const query = vi.spyOn(api.app, 'AppManagedActivitiesControllerQueryOutcomeReports')
@@ -143,6 +142,33 @@ it('活动设置保存草稿指标集，重新打开读到选择；已发布不�
   fireEvent.click(await screen.findByRole('button', { name: '策略' }));
   expect(await screen.findByText(/仅可修改未处于发布审核中的自有草稿/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: '保存成果指标' })).toBeNull();
+});
+
+it('未选择指标的草稿不能说成无需填报', async () => {
+  mount('/manage/activities/act-07/outcomes');
+  expect(await screen.findByText('未配置指标')).toBeTruthy();
+  expect(screen.queryByText('本活动不要求填报成果指标。')).toBeNull();
+  expect(screen.getByText('还未选择是否填报成果。请在活动设置中选择。')).toBeTruthy();
+  expect(screen.queryByText('可否继续录入')).toBeNull();
+  expect(screen.queryByRole('button', { name: '录入草稿' })).toBeNull();
+  expect(screen.getByRole('link', { name: '打开活动设置' }).getAttribute('href')).toBe('/manage/activities/act-07/setup?tab=policy');
+});
+
+it('明确无需填报是有效选择，不表示可以继续录入', async () => {
+  mount('/manage/activities/act-01/outcomes');
+  expect(await screen.findByText('本活动不要求填报成果指标。')).toBeTruthy();
+  expect(screen.queryByText('可否继续录入')).toBeNull();
+  expect(screen.queryByRole('button', { name: '录入草稿' })).toBeNull();
+});
+
+it('必须填报且目录可选，读取录入条件被拒时不能说可以录入', async () => {
+  const saved = await api.app.AppManagedActivityMetricsControllerGet('act-05');
+  expect(saved.data.selectable).toBe(true);
+  vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerEntryContext').mockRejectedValue(new ApiError({ code: 30100, status: 403, message: '无权录入' }));
+  mount('/manage/activities/act-05/outcomes');
+  expect(await screen.findByText('可否继续录入')).toBeTruthy();
+  expect((await screen.findByText('暂不可用')).parentElement?.textContent).toContain('可否继续录入');
+  expect(screen.queryByRole('button', { name: '录入草稿' })).toBeNull();
 });
 
 it('按业务名称计算系统候选，重开页面后从版本列表读取', async () => {
@@ -226,5 +252,22 @@ it('成果更正与确认分别取服务端许可，有权可以打开带旧证�
   const sheet = await screen.findByRole('dialog', {name: '修改更正'});
   expect(within(sheet).getByRole('button', {name: '保存更正草稿'})).toBeTruthy();
   expect(within(sheet).getAllByText(/证据 [12] 份/).length).toBeGreaterThan(0);
+  expect(within(sheet).getAllByRole('button', {name:/^添加.+证据图片$/}).length).toBeGreaterThan(0);
   expect(screen.queryByRole('button', {name: '确认更正'})).toBeNull();
+});
+
+it.each(['completed','terminated'] as const)('现场结束 %s，仍可为重录的每个指标补活动证据', async (activityStatusCode) => {
+  const original = await api.app.AppManagedActivitiesControllerGetOutcomeReport('act-05');
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue({
+    ...original,
+    data: { ...original.data, activityStatusCode },
+  });
+  mount('/manage/activities/act-05/outcomes');
+  const edit = await screen.findByRole('button', { name:'重新录入' });
+  await waitFor(() => expect(edit.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(edit);
+  const sheet = await screen.findByRole('dialog', { name:'重新录入' });
+  const counts = within(sheet).getAllByText(/^证据 .* 份$/);
+  expect(counts.length).toBeGreaterThan(0);
+  expect(within(sheet).getAllByRole('button', { name:/^添加.+证据图片$/ })).toHaveLength(counts.length);
 });

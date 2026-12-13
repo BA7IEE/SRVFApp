@@ -2,12 +2,13 @@ import { Link } from 'react-router-dom';
 import { Clock, MapPin } from 'lucide-react';
 import type { AppMyActivityListItemDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
-import { REGISTRATION_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { REGISTRATION_STATUS, activityStopLabel, labelOf, toneOf } from '@/lib/labels';
 import { ButtonLink, Card, StatusBadge } from '@/ui';
 import { PhaseBadge } from './ActivityCard';
 
 /** 「我的活动」的一行：活动信息可点进详情，下方是与本人相关的操作。 */
 export function MyActivityItem({ item }: { item: AppMyActivityListItemDto }) {
+  const stopLabel = activityStopLabel(item.statusCode);
   const passed = item.myRegistrationStatusCode === 'pass';
   const canViewAttendance = passed && item.statusCode === 'published';
   const completed = passed && item.statusCode === 'completed';
@@ -16,10 +17,15 @@ export function MyActivityItem({ item }: { item: AppMyActivityListItemDto }) {
       <Link to={`/activities/${item.activityId}`} className="block rounded-[8px]">
         <div className="flex items-start justify-between gap-2">
           <h3 className="line-clamp-2 text-base font-medium leading-snug text-ink">{item.title}</h3>
-          <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
+          {stopLabel ? (
+            <StatusBadge tone="neutral">{stopLabel}</StatusBadge>
+          ) : (
+            <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
+          )}
         </div>
         <div className="mt-1.5">
-          <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.myRegistrationStatusCode)}>
+          <StatusBadge tone={stopLabel ? 'neutral' : toneOf(REGISTRATION_STATUS, item.myRegistrationStatusCode)}>
+            {stopLabel && '原报名'}
             {labelOf(REGISTRATION_STATUS, item.myRegistrationStatusCode)}
           </StatusBadge>
         </div>

@@ -6,7 +6,7 @@ import { errorMessage, isApiError } from '@/api/errors';
 import { fmtDateTime, fmtRelative } from '@/lib/format';
 import { NOTIFICATION_TYPE, labelOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
-import { Button, Card, EmptyState, ErrorState, Skeleton, Tag, TopBar } from '@/ui';
+import { Button, ButtonLink, Card, EmptyState, ErrorState, Skeleton, Tag, TopBar } from '@/ui';
 import { useMarkNotificationRead, useNotificationDetail } from './feed-api';
 
 /** 纯文本正文：按空行分段，段内换行保留；不解析 HTML。 */
@@ -92,6 +92,16 @@ export default function NotificationDetailPage() {
         ) : data ? (
           <>
             <NotificationBody data={data} />
+            {data.activityId && !detail.isFetching && (
+              <ButtonLink
+                className="mt-4 mr-3"
+                variant="secondary"
+                to={`/activities/${encodeURIComponent(data.activityId)}`}
+                state={{ activityListReturnTo: `/notifications/${encodeURIComponent(data.id)}` }}
+              >
+                查看相关活动
+              </ButtonLink>
+            )}
             {!data.read && (
               <>
                 <Button className="mt-4" loading={markRead.isPending} onClick={() => markRead.mutate(data.id)}>

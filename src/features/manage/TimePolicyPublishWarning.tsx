@@ -32,7 +32,7 @@ export function TimePolicyPublishDialog({
           <span role="status">暂时无法确认提交结果。请先核对审核状态。</span>
         ) : (
           <span className="space-y-2">
-            <span className="block">提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。</span>
+            <span className="block">审核通过后活动才会公开。提交后如需修改，请先撤回审核，修改后重新提审。</span>
             {contributionReview === 'checking' && <span className="block" role="status">正在核对岗位贡献政策…</span>}
             {contributionReview === 'unknown' && <span className="block">暂时无法核对岗位贡献政策。</span>}
             {contributionReview === 'position-override' && (

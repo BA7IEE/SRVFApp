@@ -40,6 +40,7 @@ import {
   OFFLINE_ANOMALY,
   PUNCH_EVENT_TYPE,
   PUNCH_SOURCE,
+  batchJobItemLabel,
   labelOf,
   toneOf,
   type Dict,
@@ -283,8 +284,8 @@ function QrCard({
     Date.parse(credential?.validUntil ?? ''),
   );
   const hasDeadline = terminated && action === 'check_out' && Number.isFinite(deadline);
-  const expired = hasDeadline && now > deadline;
-  const canRender = active && (!terminated || (action === 'check_out' && !expired));
+  const expired = active && now > (hasDeadline ? deadline : Date.parse(credential.validUntil));
+  const canRender = active && !expired && (!terminated || action === 'check_out');
   const svg = useQrSvg(activityId, credential?.credentialId, canRender);
   const title = action === 'check_in' ? '签到码' : '签退码';
   const status = expired ? 'expired' : credential?.statusCode;
@@ -342,7 +343,7 @@ function QrCard({
           >
             {credential ? '重新签发' : `签发${title}`}
           </Button>
-          {active && (
+          {active && !expired && (
             <Button variant="danger" onClick={onRevoke}>
               作废
             </Button>
@@ -405,6 +406,11 @@ function StaffScanCard({ activityId, session, demo }: TabProps) {
       >
         扫队员凭证
       </Button>
+      {isApiError(scan.error) && scan.error.status === 404 && scan.error.code === 22084 && (
+        <p role="alert" className="mt-3 text-sm text-warn-ink">
+          成员凭证无效，可能已过期。请队员在「我的 → 成员凭证」点「立即刷新」，再扫新码。
+        </p>
+      )}
       {scan.data && <ReceiptLine receipt={scan.data} />}
       <QrScanner
         open={open}
@@ -437,16 +443,19 @@ function StaffScanCard({ activityId, session, demo }: TabProps) {
   );
 }
 
-function QrTab({ activityId, session, demo, fallbackActivityStatus }: TabProps & { fallbackActivityStatus?: string }) {
+function QrTab({ activityId, session, demo, fallbackActivityStatus, visible }: TabProps & {
+  fallbackActivityStatus?: string;
+  visible: boolean;
+}) {
   const activityStatusCode = session.activityStatusCode ?? fallbackActivityStatus;
   const canWrite = activityStatusCode === 'published';
   const now = useNow(1_000).getTime();
-  const credentials = useQrCredentials(activityId, session.sessionId);
+  const credentials = useQrCredentials(activityId, session.sessionId, visible);
   const issue = useIssueQr(activityId, session.sessionId);
   const revoke = useRevokeQr(activityId);
   const issueKey = useIntentKey();
   const revokeKey = useIntentKey();
-  const [reissue, setReissue] = useState<'check-in' | 'check-out' | null>(null);
+  const [reissue, setReissue] = useState<AppManagedAttendanceQrCredentialDto | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<AppManagedAttendanceQrCredentialDto | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
   const [revokeConfirm, setRevokeConfirm] = useState(false);
@@ -470,8 +479,15 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus }: TabProps &
     );
   };
 
+  // 已弹出的二次确认只针对打开时那一版，不能把别人的新码再次作废。
+  const stillCurrent = (target: AppManagedAttendanceQrCredentialDto | null) => {
+    if (!canWrite || !target) return false;
+    const current = latest(target.actionCode);
+    return current?.credentialId === target.credentialId &&
+      current.statusCode === 'active' && now <= Date.parse(current.validUntil);
+  };
   const submitRevoke = () => {
-    if (!canWrite || !revokeTarget) return;
+    if (!revokeTarget || !stillCurrent(revokeTarget)) return;
     const reason = revokeReason.trim();
     revoke.mutate(
       {
@@ -506,11 +522,12 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus }: TabProps &
             now={now}
             issuing={issue.isPending && issue.variables?.action === pathAction}
             onIssue={() =>
-              credential?.statusCode === 'active' ? setReissue(pathAction) : runIssue(pathAction)
+              stillCurrent(credential) ? setReissue(credential) : runIssue(pathAction)
             }
             onRevoke={() => {
               if (!credential) return;
               setRevokeTarget(credential);
+              setRevokeConfirm(false);
               setRevokeReason('');
             }}
           />
@@ -519,17 +536,17 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus }: TabProps &
       <StaffScanCard activityId={activityId} session={session} demo={demo} />
 
       <ConfirmDialog
-        open={canWrite && reissue !== null}
+        open={stillCurrent(reissue)}
         title="重新签发二维码"
         description="当前二维码会立即作废，扫到旧码的队员无法打卡。"
         confirmLabel="重新签发"
         loading={issue.isPending}
-        onConfirm={() => reissue && runIssue(reissue)}
+        onConfirm={() => reissue && stillCurrent(reissue) && runIssue(reissue.actionCode === 'check_in' ? 'check-in' : 'check-out')}
         onCancel={() => setReissue(null)}
       />
 
       <Sheet
-        open={canWrite && revokeTarget !== null}
+        open={stillCurrent(revokeTarget)}
         onClose={() => setRevokeTarget(null)}
         title="作废二维码"
         description="作废后队员扫码会收到失效提示，需要重新签发才能继续打卡。"
@@ -561,7 +578,7 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus }: TabProps &
       </Sheet>
 
       <ConfirmDialog
-        open={revokeConfirm}
+        open={revokeConfirm && stillCurrent(revokeTarget)}
         title="确认作废二维码"
         description="作废不能撤销。现场还在排队的队员需要等新码签发后才能打卡。"
         confirmLabel="确认作废"
@@ -850,7 +867,13 @@ function RecordsTab({
 
 // ───────────────────────── 代签与批量 ─────────────────────────
 
-function JobFailureList({ jobId, failed }: { jobId: string; failed: number }) {
+function JobFailureList({
+  jobId, failed, kind,
+}: {
+  jobId: string;
+  failed: number;
+  kind: 'import_execute' | 'bulk_proxy';
+}) {
   const failures = useJobFailures(failed > 0 ? jobId : null);
   if (failed === 0) return null;
   if (failures.isPending) return <Skeleton className="mt-3 h-12 w-full" />;
@@ -859,11 +882,22 @@ function JobFailureList({ jobId, failed }: { jobId: string; failed: number }) {
     return <p className="mt-3 text-sm text-ink-2">失败明细已归档，请到成果与批任务查看。</p>;
   }
   return (
-    <List className="mt-3">
-      {failures.data.map((item) => (
-        <ListRow key={item.itemId} title={asText(item.safeMessage) ?? '处理失败'} subtitle={item.itemKey} />
-      ))}
-    </List>
+    <>
+      <List className="mt-3">
+        {failures.data.map((item) => (
+          <ListRow
+            key={item.itemId}
+            title={asText(item.safeMessage) ?? '处理失败'}
+            subtitle={batchJobItemLabel(kind, item.itemKey, item.memberLabel)}
+          />
+        ))}
+      </List>
+      {failed > failures.data.length && (
+        <ButtonLink to={`/manage/jobs/${jobId}`} variant="secondary">
+          查看任务明细（共 {failed} 项失败）
+        </ButtonLink>
+      )}
+    </>
   );
 }
 
@@ -1509,7 +1543,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
                 ]}
               />
               {jobData.replayed && <p className="mt-2 text-sm text-ink-2">这次请求是重放，任务早已创建。</p>}
-              <JobFailureList jobId={jobId} failed={jobData.failed} />
+              <JobFailureList kind="bulk_proxy" jobId={jobId} failed={jobData.failed} />
             </>
           )}
         </Card>
@@ -2556,7 +2590,7 @@ function ImportTab({
               { label: '跳过', value: displayedReceipt.skipped },
             ]}
           />
-          <JobFailureList jobId={displayedReceipt.jobId} failed={displayedReceipt.failed} />
+          <JobFailureList kind="import_execute" jobId={displayedReceipt.jobId} failed={displayedReceipt.failed} />
         </Card>
       )}
 
@@ -2597,11 +2631,13 @@ export default function OnsitePage() {
   const accountId = useSession((state) => state.me?.userId ?? '');
   const source = useSettings((state) => state.source);
   const activity = useOnsiteActivity(activityId);
-  const sessionsQuery = useOnsiteSessions(activityId);
-  const sessions = sessionsQuery.isError ? EMPTY_SESSIONS : sessionsQuery.data ?? EMPTY_SESSIONS;
+  const [tab, setTab] = useState<TabKey>('qr');
+  const sessionsQuery = useOnsiteSessions(activityId, tab === 'qr');
+  // 临时断网时保留其他分区的未提交表单，停止展示无法确认的现场状态。
+  const retryable = isApiError(sessionsQuery.error) && sessionsQuery.error.isRetryable;
+  const sessions = sessionsQuery.isError && !retryable ? EMPTY_SESSIONS : sessionsQuery.data ?? EMPTY_SESSIONS;
   const [pickedSessionId, setPickedSessionId] = useState('');
   const [unknownSessions, setUnknownSessions] = useState<Record<string, boolean>>({});
-  const [tab, setTab] = useState<TabKey>('qr');
   // 分区第一次打开后保持挂载：切走再回来，表单与预览、任务进度都还在。
   const [visited, setVisited] = useState<Partial<Record<TabKey, boolean>>>({ qr: true });
   // 没选或选中的场次已不存在时，落在第一个场次上。
@@ -2659,11 +2695,12 @@ export default function OnsitePage() {
         </div>
 
         {session && (
-          <>
+          <div className={sessionsQuery.isError ? 'hidden' : 'contents'}>
             <Tabs
               options={TABS}
               value={tab}
               onChange={(next) => {
+                if (next === 'qr' && tab !== next) void sessionsQuery.refetch();
                 setTab(next);
                 setVisited((current) => (current[next] ? current : { ...current, [next]: true }));
               }}
@@ -2672,7 +2709,9 @@ export default function OnsitePage() {
             <div className="space-y-4 px-4">
               {visited.qr && (
                 <div key={`qr-${session.sessionId}`} className="space-y-4" hidden={tab !== 'qr'}>
-                  <QrTab activityId={activityId} session={session} demo={demo} fallbackActivityStatus={activity.data?.activity.statusCode} />
+                  {!sessionsQuery.isError && (
+                    <QrTab activityId={activityId} session={session} demo={demo} visible={tab === 'qr'} fallbackActivityStatus={activity.data?.activity.statusCode} />
+                  )}
                 </div>
               )}
               {visited.records && (
@@ -2706,7 +2745,7 @@ export default function OnsitePage() {
                 </div>
               )}
             </div>
-          </>
+          </div>
         )}
       </div>
     </div>

@@ -36,6 +36,8 @@ const state = vi.hoisted(() => {
     allocationMode: 'direct',
   };
   const probe = {
+    locationRequired: false,
+    attendanceStatus: 'present' as const,
     isPresent: true,
     nextAllowedAction: 'check_out',
     checkInAt: '2026-12-06T08:00:00Z',
@@ -47,6 +49,8 @@ const state = vi.hoisted(() => {
     overrideProbe: null as Partial<AppActivityPunchStateDto> | null,
     registration: null as Partial<AppMyRegistrationDetailDto> | null,
     activityMissing: false,
+    activityLoading: false,
+    openSegment: false,
     listStatus: 'published',
     secondProbe: null as Partial<AppActivityPunchStateDto> | null,
   };
@@ -59,13 +63,13 @@ vi.mock('@/api/settings', () => ({
 vi.mock('@/features/activities/RegistrationAttachments', () => ({ RegistrationAttachments: () => null }));
 vi.mock('@/features/activities/api', () => ({
   activityKeys: { punchState: () => [] },
-  useActivityDetail: () => state.activityMissing
+  useActivityDetail: () => state.activityLoading ? { isPending: true, isError: false } : state.activityMissing
     ? { isPending: false, isError: true, error: noIdentityError }
     : { isPending: false, isError: false, data: state.activity },
   useMyRegistration: () => ({ isPending: false, data: state.registration }),
   useCancelMyRegistration: () => ({ mutate: vi.fn() }),
-  useTerminatedCheckout: () => ({ isSuccess: false, isFetching: false, isError: false }),
-  useMyActivity: () => ({ data: { myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1' } }),
+  useTerminatedCheckout: () => ({ isSuccess: state.openSegment, isFetching: false, isError: false, data: { sessions: state.openSegment ? [{ id: 'a' }] : [] } }),
+  useMyActivity: () => ({ data: { statusCode: state.listStatus, title: state.registration?.activityTitle ?? '已排班活动', myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1' } }),
   useActivityPositions: () => ({ data: [] }),
   useRegistrationInsurance: () => ({ data: null }),
   useActivityFeedback: () => ({ data: null }),
@@ -91,6 +95,8 @@ afterEach(() => {
   state.overrideProbe = null;
   state.registration = null;
   state.activityMissing = false;
+  state.activityLoading = false;
+  state.openSegment = false;
   state.listStatus = 'published';
   state.secondProbe = null;
   state.activity.sessions.splice(1);
@@ -117,6 +123,42 @@ function mount(start: string) {
 }
 
 describe('本人场次结果与考勤入口', () => {
+  it('取消整场之后历史报名仍通过，但不显示按时钟推测的阶段', async () => {
+    state.listStatus = 'cancelled';
+    mount('/my/activities');
+    expect(await screen.findByText('活动已取消')).toBeInTheDocument();
+    expect(screen.getByText('原报名已通过')).toBeInTheDocument();
+    expect(screen.queryByText('查看场次与考勤')).not.toBeInTheDocument();
+  });
+
+  it('下线详情用本人真实活动状态区分已取消与普通下架', async () => {
+    state.listStatus = 'cancelled';
+    state.activityMissing = true;
+    mount('/activities/test');
+    expect(await screen.findByText('活动已取消')).toBeInTheDocument();
+    expect(screen.getByText('原报名已通过')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看报名' })).toBeInTheDocument();
+    expect(screen.queryByText('查看签退')).not.toBeInTheDocument();
+  });
+
+  it('整场已取消时仍可核历史分配，不能承诺可重新报名', async () => {
+    state.listStatus = 'cancelled';
+    state.activityMissing = true;
+    state.registration = {
+      activityId: 'test', activityTitle: '已排班活动', statusCode: 'pass', registeredAt: state.activity.startAt,
+      sessionResults: [{ sessionId: 'a', sessionName: '早场', statusCode: 'allocated', positionName: '引导岗' }],
+    };
+    mount('/my/registrations/registration-1');
+    expect(await screen.findByText('活动已取消')).toBeInTheDocument();
+    expect(screen.getByText('原报名已通过')).toBeInTheDocument();
+    expect(screen.getByText('原场次录取结果')).toBeInTheDocument();
+    expect(screen.getByText('岗位：引导岗')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '查看场次与考勤' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消报名' }));
+    expect(await screen.findByText(/无法重新报名/)).toBeInTheDocument();
+    expect(screen.queryByText(/需要重新报名/)).not.toBeInTheDocument();
+  });
+
   it('已下架的活动仍显示本人真实多场结果和已分配岗位', async () => {
     state.activityMissing = true;
     state.registration = {
@@ -152,6 +194,13 @@ describe('本人场次结果与考勤入口', () => {
     mount('/my/activities');
     expect(await screen.findByRole('link', { name: '查看场次与考勤' })).toHaveAttribute('href', '#/activities/test/scan');
     expect(screen.queryByText('扫码签到')).not.toBeInTheDocument();
+  });
+
+  it('标题缺失时也不把报名通过猜成场次录取', async () => {
+    state.registration = { activityId: 'test', statusCode: 'pass', sessionResults: [] };
+    mount('/my/registrations/registration-1');
+    await screen.findByRole('heading', { name: '报名详情' });
+    expect(screen.queryByRole('link', { name: '查看场次与考勤' })).not.toBeInTheDocument();
   });
 
   it('已完成活动的列表入口直接查看工时，保留评价', async () => {
@@ -334,4 +383,55 @@ describe('考勤页面返回', () => {
     await screen.findByRole('heading', { name: '活动列表' });
     expect(state.mutate).not.toHaveBeenCalled();
   });
+});
+
+it('提前终止的本人活动和未开始不是同一状态', async () => {
+  state.listStatus = 'terminated';
+  mount('/my/activities');
+  expect(await screen.findByText('活动已提前终止')).toBeInTheDocument();
+  expect(screen.queryByText('进行中')).not.toBeInTheDocument();
+  expect(screen.queryByText('未开始')).not.toBeInTheDocument();
+});
+
+it('提前终止保留本人报名链接，不能把终止说成普通下线', async () => {
+  state.listStatus = 'terminated';
+  state.activityMissing = true;
+  mount('/activities/test');
+  expect(await screen.findByText('活动已提前终止')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '查看报名' })).toBeInTheDocument();
+});
+
+it('服务段尚未关闭时从终止详情仍能去签退', async () => {
+  state.listStatus = 'terminated';
+  state.activityMissing = true;
+  state.openSegment = true;
+  mount('/activities/test');
+  expect(await screen.findByRole('link', { name: '查看签退' })).toHaveAttribute('href', '#/activities/test/scan');
+  expect(screen.getByText('活动已提前终止')).toBeInTheDocument();
+});
+
+it('已知提前终止的报名在详情请求中不能短显普通考勤入口', async () => {
+  state.listStatus = 'terminated';
+  state.activityLoading = true;
+  state.registration = {
+    activityId: 'test', activityTitle: '已排班活动', statusCode: 'pass', registeredAt: state.activity.startAt,
+    sessionResults: [{ sessionId: 'a', sessionName: '早场', statusCode: 'allocated', positionName: '引导岗' }],
+  };
+  mount('/my/registrations/registration-1');
+  expect(await screen.findByText('活动已提前终止')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '查看场次与考勤' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '查看活动' })).not.toBeInTheDocument();
+});
+
+it('提前终止后只给有开放段的队员显示实际签退入口', async () => {
+  state.listStatus = 'terminated';
+  state.activityMissing = true;
+  state.openSegment = true;
+  state.registration = {
+    activityId: 'test', activityTitle: '已排班活动', statusCode: 'pass', registeredAt: state.activity.startAt,
+    sessionResults: [{ sessionId: 'a', sessionName: '早场', statusCode: 'allocated', positionName: '引导岗' }],
+  };
+  mount('/my/registrations/registration-1');
+  expect(await screen.findByRole('link', { name: '查看签退' })).toHaveAttribute('href', '#/activities/test/scan');
+  expect(screen.queryByRole('link', { name: '查看参与与工时记录' })).not.toBeInTheDocument();
 });

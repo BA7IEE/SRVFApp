@@ -12,7 +12,6 @@ import type {
   AppRecordActivityOutcomeDto,
 } from '@/api/generated/app/types';
 import { fmtDateTime, fmtRelative } from '@/lib/format';
-import { asText } from '@/lib/nullable';
 import { METRIC_REQUIREMENT, OUTCOME_STATUS, labelOf, toneOf } from '@/lib/labels';
 import { useOperationKey } from '@/lib/operation-key';
 import { flattenPages, useAppMutation } from '@/lib/query';
@@ -39,7 +38,6 @@ import {
 } from '@/ui';
 import { useManagedActivity } from '@/features/manage/api';
 import { ActivityImageInput, uploadActivityImage } from '@/features/manage/activity-media';
-import { useMe } from '@/auth/session';
 import { MetricCandidatesSection } from './MetricCandidatesSection';
 import {
   outcomeKeys,
@@ -335,7 +333,6 @@ function OutcomeEditor({
 export default function OutcomesPage() {
   const { activityId = '' } = useParams();
   const queryClient = useQueryClient();
-  const me = useMe();
   const activity = useManagedActivity(activityId);
   const report = useOutcomeReport(activityId);
   const confirmed = useConfirmedOutcome(activityId);
@@ -441,8 +438,6 @@ export default function OutcomesPage() {
       ? entry.data
       : null;
   const editorStale = !sameAnchor(editorAnchor, currentAnchor);
-  const canUploadEvidence = (status === 'draft' || status === 'published') &&
-    !!activity.data?.initiator && activity.data.initiator.id === asText(me?.memberId);
   const openEditor = () => setEditorAnchor(currentAnchor);
 
   const evidencePool = useMemo(() => {
@@ -624,7 +619,11 @@ export default function OutcomesPage() {
                     ? FINALIZABLE.has(status)
                       ? '录入草稿并确认后，这里会出现正式成果。'
                       : '活动完结或终止后，才能把草稿确认为正式成果。'
-                    : '本活动不要求填报成果指标。'}
+                    : requirement === 'not_required'
+                      ? '本活动不要求填报成果指标。'
+                      : status === 'draft'
+                        ? '还未选择是否填报成果。请在活动设置中选择。'
+                        : '本活动尚未配置成果指标，请联系负责人核对。'}
                 </p>
               </div>
             )}
@@ -739,15 +738,17 @@ export default function OutcomesPage() {
                 },
                 { label: '指标集', value: selection.data?.metricSetName ?? (pointer ? pointer.code : '—') },
                 { label: '选择修订号', value: report.data.metricSelectionRevision },
-                isCorrection
-                  ? { label: '可否更正成果', value: canEdit ? '可以' : '暂不可用' }
-                  : {
-                      label: '可否继续录入',
-                      value: selection.data ? (selection.data.selectable ? '可以' : '暂不可用') : '—',
-                    },
+                ...(isCorrection
+                  ? [{ label: '可否更正成果', value: canEdit ? '可以' : '暂不可用' }]
+                  : requirement === 'required'
+                    ? [{
+                        label: '可否继续录入',
+                        value: canEdit ? '可以' : entry.isPending || history.isPending ? '读取中' : '暂不可用',
+                      }]
+                    : []),
               ]}
             />
-            <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
+            <ButtonLink to={`/manage/activities/${activityId}/setup?tab=policy`} variant="secondary">
               打开活动设置
             </ButtonLink>
           </Card>
@@ -804,7 +805,7 @@ export default function OutcomesPage() {
           definitions={definitions}
           initial={editorInitial}
           evidenceFor={(metricDefinitionId) => evidencePool.get(metricDefinitionId) ?? []}
-          uploadEvidence={canUploadEvidence ? (file) => uploadActivityImage(activityId, file) : undefined}
+          uploadEvidence={canEdit && !editorStale ? (file) => uploadActivityImage(activityId, file) : undefined}
           blocked={editorStale}
           completeSnapshot={isCorrection}
           loading={record.isPending || prepare.isPending}

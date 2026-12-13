@@ -1,3 +1,4 @@
+import * as activityMedia from '@/features/manage/activity-media';
 import React from 'react';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -43,6 +44,58 @@ test('manual allocation retains exact source seconds and milliseconds', async ()
   expect(body.recognitionModeCode).toBe('manual');
   expect(body.slices?.[0].startAt).toBe(source.checkInAt);
   expect(body.slices?.[0].endAt).toBe(source.checkOutAt);
+});
+
+test.each(['pending_first_review', 'pending_final_review', 'posted', 'closed'])(
+  'a valid seal remains valid after submission (%s)',
+  async (statusCode) => {
+    vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(
+      envelope({
+        run: { statusCode },
+        draft,
+        latestRevision: {
+          timeRevisionId: 'time-2',
+          kindCode: 'submitted',
+          revision: 2,
+          bucketCount: 0,
+          sourceCount: 0,
+        },
+        ready: false,
+        blockers: [{ code: 'stale', count: 1 }],
+      }),
+    );
+    vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(
+      envelope(page([settlementItem])),
+    );
+    vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerBuckets').mockResolvedValue(
+      envelope(page([])),
+    );
+    const ui = mount(React.createElement(TimeSettlementPage));
+    expect(await ui.findByText('已送审修订 r2')).toBeTruthy();
+    expect(
+      ui.queryAllByText(/封场凭证已过期|重新封场|先在.*生成草稿|需要结算草稿与有效封场凭证/),
+    ).toHaveLength(0);
+    expect(ui.queryByRole('button', { name: '随结算送审' })).toBeNull();
+    expect(ui.getByRole('link', { name: '回到活动结算' })).toBeTruthy();
+  },
+);
+
+test('a stale seal in a draft still tells the owner to reseal', async () => {
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(
+    envelope({
+      run: { statusCode: 'drafting' },
+      draft: { ...draft, sealCurrent: false },
+      latestRevision: null,
+      ready: false,
+      blockers: [{ code: 'stale', count: 1 }],
+    }),
+  );
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(
+    envelope(page([settlementItem])),
+  );
+  const ui = mount(React.createElement(TimeSettlementPage));
+  expect(await ui.findByText(/重新封场并重新生成草稿/)).toBeTruthy();
+  expect(ui.queryByRole('button', { name: '准备分类时长' })).toBeNull();
 });
 
 test('classified time chart tooltip converts seconds to hours', async () => {
@@ -300,6 +353,7 @@ test('unavailable later source page prevents all automatic writes', async () => 
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   expect(await ui.findByText('无法读齐服务段，本次未开始认定。')).toBeVisible();
+  expect(await ui.findByText('后页暂时无法读取')).toBeVisible();
   expect(allocate).not.toHaveBeenCalled();
   expect(success).not.toHaveBeenCalled();
   fireEvent.click(ui.getByRole('button', { name: '一键自动认定 51 条服务段' }));
@@ -312,6 +366,8 @@ test('an interrupted allocation reports confirmed progress and retry skips what 
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   expect(await ui.findByText('已确认 1 / 3 条服务段认定成功。请核对剩余服务段后再继续。')).toBeVisible();
+  expect(await ui.findByText('操作结果暂时无法确认，请先核对业务状态。')).toBeVisible();
+  expect(ui.queryByText(/请打开待认定的服务段|请核对本段是否要求手工认定/)).toBeNull();
   expect(allocate).toHaveBeenCalledTimes(2);
   expect(success).not.toHaveBeenCalled();
   const retry = ui.getByRole('button', { name: '一键自动认定 2 条服务段' });
@@ -321,4 +377,174 @@ test('an interrupted allocation reports confirmed progress and retry skips what 
   const bodies = allocate.mock.calls.map(([, body]) => body);
   expect(bodies.map((body) => body.sourceSegmentId)).toEqual(['auto-source-1','auto-source-2','auto-source-2','auto-source-3']);
   expect(bodies[1].operationKey).toBe(bodies[2].operationKey);
+});
+
+test.each(['posted', 'closed', 'correction_open'])('settlement shows the current posted result, after correcting two members (%s)', async (statusCode) => {
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({
+    run: { statusCode }, seal: { id: 'seal-1', sealRevision: 1 },
+    draft: { id: 'draft-1', version: 1, statusCode: 'draft' }, submitted: null,
+    posted: { id: 'posted-4', version: 4, statusCode: 'approved', postingBatchId: 'batch-4' }, closure: null, gaps: [],
+  }));
+  const items = [3540, 2640].map((seconds, index) => ({
+    ...settlementItem, identityId: 'p' + index, recognizedServiceHours: seconds / 3600,
+  }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page(items)));
+  const ui = mount(React.createElement(SettlementPage));
+  const label = await ui.findByText('已入账服务时长');
+  expect(label.parentElement?.textContent).toContain('1.72小时');
+  expect(label.parentElement?.textContent).toContain('认定贡献分合计 4');
+  expect(ui.getByText('已入账 v4，共 2 人次')).toBeTruthy();
+  expect(ui.getByText(/认定 0.98 小时/)).toBeTruthy();
+  expect(ui.getByText(/认定 0.73 小时/)).toBeTruthy();
+  expect(ui.queryByText('草稿认定服务时长')).toBeNull();
+  expect(clients[0].getQueryCache().getAll().some((item) => item.queryKey.includes('items') && item.queryKey.includes('posted-4'))).toBe(true);
+});
+
+test.each([true, false])('工作台只在没有封场凭证时指引先封场，有凭证 %s', async (sealed) => {
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({
+    run: null, seal: sealed ? { id: 'seal-1', sealRevision: 1 } : null, draft: null,
+    submitted: null, posted: null, closure: null,
+    gaps: [{ gapCode: 'settlement_run_missing', count: 1 }, { gapCode: 'draft_missing', count: 1 }],
+  }));
+  const ui = mount(React.createElement(SettlementPage));
+  await ui.findByRole('button', { name: sealed ? '生成结算草稿' : '封场' });
+  if (sealed) {
+    expect(ui.queryAllByText(/先封场/)).toHaveLength(0);
+    expect(ui.getByText('现场已封场，请生成结算草稿。')).toBeTruthy();
+    expect(ui.queryByRole('button', { name: '封场' })).toBeNull();
+  } else {
+    expect(ui.getByText('先封场，再生成草稿')).toBeTruthy();
+    expect(ui.queryByRole('button', { name: '生成结算草稿' })).toBeNull();
+  }
+});
+
+test.each(['manual', 'automatic'] as const)(
+  'one segment accepts its own evidence for %s recognition and changes the key only for a changed intent',
+  async (mode) => {
+    vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(
+      envelope({ run: { statusCode: 'drafting' }, draft, latestRevision: null, blockers: [{ code: 'allocation_required', count: 1 }] }),
+    );
+    vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerSources').mockResolvedValue(envelope(page([source])));
+    vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+    const failNotice = vi.spyOn(toast, 'error');
+    const reject = new ApiError({ status: 400, code: 20218, message: '活动分类结算请求无效', method: 'POST' });
+    const allocate = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerAllocate')
+      .mockRejectedValueOnce(reject).mockRejectedValueOnce(reject).mockResolvedValue(envelope({}));
+    const upload = vi.spyOn(activityMedia, 'uploadActivityImage');
+    const ui = mount(React.createElement(TimeSettlementPage));
+    fireEvent.click(await ui.findByRole('button', { name: /synthetic member.*待认定/ }));
+    const sheet = within(ui.getByRole('dialog', { name: '时长认定' }));
+    if (mode === 'manual') fireEvent.change(sheet.getByLabelText(/调整原因/), { target: { value: '审核现场记录' } });
+    const submit = sheet.getByRole('button', { name: mode === 'manual' ? '保存手工认定' : '按政策自动认定' });
+    const file = new File(['synthetic'], '在岗记录.png', { type: 'image/png' });
+    const pick = () => fireEvent.change(sheet.getByLabelText('上传认定凭证'), { target: { files: [file] } });
+    let complete!: (id: string) => void;
+    upload.mockReturnValueOnce(new Promise<string>((resolve) => { complete = resolve; }));
+    pick();
+    await waitFor(() => expect(upload).toHaveBeenCalledWith('synthetic', file));
+    expect(sheet.getByRole('button', { name: '按政策自动认定' })).toBeDisabled();
+    expect(sheet.getByRole('button', { name: '保存手工认定' })).toBeDisabled();
+    expect(allocate).not.toHaveBeenCalled();
+    complete('owned-image-1');
+    await sheet.findByText('在岗记录.png');
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await waitFor(() => expect(submit).toBeEnabled());
+      fireEvent.click(submit);
+      await waitFor(() => expect(allocate).toHaveBeenCalledTimes(attempt));
+      expect(await sheet.findByText(/请核对时段和分类/)).toBeVisible();
+      expect(failNotice).not.toHaveBeenCalled();
+    }
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(sheet.getByRole('button', { name: '移除在岗记录.png' }));
+    expect(sheet.queryByText('在岗记录.png')).toBeNull();
+    upload.mockResolvedValueOnce('owned-image-2');
+    pick();
+    await sheet.findByText('在岗记录.png');
+    expect(sheet.queryByText(/请核对时段和分类/)).toBeNull();
+    fireEvent.click(submit);
+    await waitFor(() => expect(allocate).toHaveBeenCalledTimes(3));
+    const [initial, retry, revised] = allocate.mock.calls.map(([, body]) => body);
+    expect(initial).toMatchObject({ recognitionModeCode: mode, evidenceAttachmentIds: ['owned-image-1'], sourceSegmentId: source.sourceSegmentId });
+    expect(initial.operationKey).toBeTruthy();
+    expect(retry).toEqual(initial);
+    expect(revised.evidenceAttachmentIds).toEqual(['owned-image-2']);
+    expect(initial.operationKey).not.toBe(revised.operationKey);
+    await waitFor(() => expect(ui.queryByRole('dialog', { name: '时长认定' })).not.toBeInTheDocument());
+    fireEvent.click(ui.getByRole('button', { name: /synthetic member.*待认定/ }));
+    expect(ui.queryByText('在岗记录.png')).toBeNull();
+  },
+);
+
+test('a rejected batch directs the owner to add evidence per segment, with no silent allocation after upload failure', async () => {
+  const { ui, allocate, success } = autoAllocation(1);
+  allocate.mockRejectedValueOnce(new ApiError({ status: 400, code: 20218, message: '活动分类结算请求无效', method: 'POST' }));
+  const button = await ui.findByRole('button', { name: '一键自动认定 1 条服务段' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await ui.findByText(/请打开待认定的服务段/)).toBeVisible();
+  expect(success).not.toHaveBeenCalled();
+  const image = new File(['synthetic'], '补证.png', { type: 'image/png' });
+  vi.spyOn(activityMedia, 'uploadActivityImage').mockRejectedValueOnce(new Error('图片格式不支持'));
+  fireEvent.click(ui.getByRole('button', { name: /synthetic member.*待认定/ }));
+  const sheet = within(ui.getByRole('dialog', { name: '时长认定' }));
+  fireEvent.change(sheet.getByLabelText(/调整原因/), { target: { value: '按值勤名单认定' } });
+  fireEvent.change(sheet.getByLabelText('上传认定凭证'), { target: { files: [image] } });
+  expect(await sheet.findByText(/图片格式不支持/)).toBeVisible();
+  expect(sheet.getByRole('button', { name: '按政策自动认定' })).toBeDisabled();
+  expect(sheet.getByRole('button', { name: '保存手工认定' })).toBeDisabled();
+  expect(allocate).toHaveBeenCalledTimes(1);
+  fireEvent.click(sheet.getByRole('button', { name: '放弃这次上传' }));
+  expect(sheet.getByRole('button', { name: '保存手工认定' })).toBeEnabled();
+  expect(allocate).toHaveBeenCalledTimes(1);
+});
+
+test('closing the sheet after a failed attempt preserves the same intent when reopening the segment', async () => {
+  const { ui, allocate } = autoAllocation(1);
+  allocate.mockRejectedValueOnce(new Error('连接中断'));
+  const open = async () => {
+    fireEvent.click(await ui.findByRole('button', { name: /synthetic member.*待认定/ }));
+    return within(ui.getByRole('dialog', { name: '时长认定' }));
+  };
+  const first = await open();
+  fireEvent.click(first.getByRole('button', { name: '按政策自动认定' }));
+  await waitFor(() => expect(allocate).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(first.getByRole('button', { name: '取消' })).toBeEnabled());
+  fireEvent.click(first.getByRole('button', { name: '取消' }));
+  const second = await open();
+  fireEvent.click(second.getByRole('button', { name: '按政策自动认定' }));
+  await waitFor(() => expect(allocate).toHaveBeenCalledTimes(2));
+  expect(allocate.mock.calls[1][1]).toEqual(allocate.mock.calls[0][1]);
+});
+
+test('a successful single allocation clears the stale failed batch notice', async () => {
+  const failNotice = vi.spyOn(toast, 'error');
+  const { ui, allocate, committed } = autoAllocation(1);
+  allocate.mockRejectedValueOnce(new ApiError({ status: 400, code: 20218, message: '活动分类结算请求无效', method: 'POST' }));
+  const all = await ui.findByRole('button', { name: '一键自动认定 1 条服务段' });
+  await waitFor(() => expect(all).toBeEnabled());
+  fireEvent.click(all);
+  expect(await ui.findByText(/请打开待认定的服务段/)).toBeVisible();
+  fireEvent.click(ui.getByRole('button', { name: /synthetic member.*待认定/ }));
+  const single = within(ui.getByRole('dialog', { name: '时长认定' }));
+  fireEvent.click(single.getByRole('button', { name: '按政策自动认定' }));
+  await waitFor(() => expect(committed.size).toBe(1));
+  await waitFor(() => expect(ui.queryByRole('dialog', { name: '时长认定' })).not.toBeInTheDocument());
+  expect(ui.queryByText(/请核对剩余服务段|本次未开始认定/)).toBeNull();
+  expect(ui.queryByText(/请打开待认定的服务段/)).toBeNull();
+  expect(failNotice).not.toHaveBeenCalled();
+});
+
+
+test('an unconfirmed individual write keeps an inline warning until the user checks the result', async () => {
+  const { ui, allocate, success } = autoAllocation(1);
+  const failNotice = vi.spyOn(toast, 'error');
+  allocate.mockRejectedValueOnce(new ApiError({ code: -1, status: 0, method: 'POST', message: '连接中断' }));
+  fireEvent.click(await ui.findByRole('button', { name: /synthetic member.*待认定/ }));
+  const single = within(ui.getByRole('dialog', { name: '时长认定' }));
+  fireEvent.click(single.getByRole('button', { name: '按政策自动认定' }));
+  expect(await single.findByText('操作结果暂时无法确认，请先核对业务状态。')).toBeVisible();
+  expect(single.queryByText(/请核对时段和分类/)).toBeNull();
+  expect(allocate).toHaveBeenCalledTimes(1);
+  expect(failNotice).not.toHaveBeenCalled();
+  expect(success).not.toHaveBeenCalled();
 });

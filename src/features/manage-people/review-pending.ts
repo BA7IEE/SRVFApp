@@ -1,9 +1,10 @@
-/** Persist before issuing a single review; this identifier is local, not a server receipt. */
+/** Persist before issuing an individual or batch review; this identifier is local, not a server receipt. */
 const activeRequests = new Set<string>();
 const rejectedNotices = new Map<string, string>();
 export const REVIEW_PENDING_CHANGED = 'srvf:review-pending-changed';
-export type ConfirmedReview = { kind: 'success' } | { kind: 'rejected'; code: number; message: string };
-export type PendingReview = { id: string; registrationId: string; action: string; startedAt: string; confirmed?: ConfirmedReview };
+export type ConfirmedReview = { kind: 'batch' } | { kind: 'success' } | { kind: 'rejected'; code: number; message: string };
+type ReviewTarget = { registrationId: string; registrationIds?: never } | { registrationIds: string[]; registrationId?: never };
+export type PendingReview = ReviewTarget & { id: string; action: string; startedAt: string; confirmed?: ConfirmedReview };
 const volatileConfirmed = new Map<string, { id: string; receipt: ConfirmedReview }>();
 export function reviewPendingKey(source: string, baseUrl: string, userId: string, activityId: string) {
   return `srvf.review-pending.v1:${JSON.stringify([source, baseUrl, userId, activityId])}`;
@@ -14,21 +15,30 @@ export function readPendingReview(key: string): PendingReview | null {
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object') throw new Error('待核对操作信息无法读取');
   const value = parsed as Record<string, unknown>;
-  if (typeof value.id !== 'string' || typeof value.registrationId !== 'string' || typeof value.action !== 'string' || typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))) {
+  if (typeof value.id !== 'string' || typeof value.action !== 'string' || typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))) {
     throw new Error('待核对操作信息无法读取');
   }
+  const batch = value.action === 'bulk-approve' || value.action === 'bulk-reject';
+  let target: ReviewTarget;
+  if (batch && Array.isArray(value.registrationIds) && value.registrationIds.length > 0 &&
+      value.registrationIds.every((id) => typeof id === 'string' && id)) {
+    target = { registrationIds: value.registrationIds };
+  } else if (!batch && typeof value.registrationId === 'string') {
+    target = { registrationId: value.registrationId };
+  } else throw new Error('待核对报名无法读取');
   let confirmed: ConfirmedReview | undefined;
   if (value.confirmed !== undefined) {
     if (!value.confirmed || typeof value.confirmed !== 'object') throw new Error('审核回执无法读取');
     const receipt = value.confirmed as Record<string, unknown>;
-    if (receipt.kind === 'success') confirmed = { kind: 'success' };
+    if (batch && receipt.kind === 'batch') confirmed = { kind: 'batch' };
+    else if (!batch && receipt.kind === 'success') confirmed = { kind: 'success' };
     else if (receipt.kind === 'rejected' && typeof receipt.code === 'number' && typeof receipt.message === 'string') {
       confirmed = { kind: 'rejected', code: receipt.code, message: receipt.message };
     } else throw new Error('审核回执无法读取');
   }
   const fallback = volatileConfirmed.get(key);
   if (!confirmed && fallback?.id === value.id) confirmed = fallback.receipt;
-  return { id: value.id, registrationId: value.registrationId, action: value.action, startedAt: value.startedAt, confirmed };
+  return { id: value.id, ...target, action: value.action, startedAt: value.startedAt, confirmed };
 }
 export function reservePendingReview(key: string, record: PendingReview): boolean {
   if (readPendingReview(key)) return false;

@@ -17,26 +17,14 @@ import {
   TopBar,
   buttonClass,
 } from '@/ui';
+import { ActivityMarkdown } from '@/features/activities/ActivityMarkdown';
 import { useContentDetail } from './feed-api';
 
-/** 纯文本正文：按空行分段，段内换行保留；不解析 HTML。 */
-function Paragraphs({ text }: { text: string }) {
-  const paragraphs = text
-    .split(/\n{2,}/u)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
-  return (
-    <div className="space-y-3">
-      {paragraphs.map((paragraph, index) => (
-        <p key={index} className="text-base leading-relaxed whitespace-pre-line text-ink">
-          {paragraph}
-        </p>
-      ))}
-    </div>
-  );
-}
-
 function ContentBody({ data }: { data: ContentReadDetailDto }) {
+  // 正文与附件使用同一份读者响应的临时地址，不额外请求文外资源。
+  const imageUrls = new Set(
+    data.attachments.flatMap((item) => (item.kind === 'image' && item.url ? [item.url] : [])),
+  );
   const summary = asText(data.summary);
   const publishedAt = asText(data.publishedAt);
   return (
@@ -58,7 +46,7 @@ function ContentBody({ data }: { data: ContentReadDetailDto }) {
           </p>
           {summary && <p className="mt-3 text-sm text-ink-2">{summary}</p>}
           <div className="mt-4 border-t border-hairline pt-4">
-            <Paragraphs text={data.body} />
+            <ActivityMarkdown body={data.body} imageUrls={imageUrls} />
           </div>
           {data.tags.length > 0 && (
             <div className="mt-4 flex flex-wrap gap-2">

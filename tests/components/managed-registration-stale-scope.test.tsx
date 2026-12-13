@@ -10,13 +10,15 @@ import ManagedRegistrationsPage from '@/features/manage-people/ManagedRegistrati
 
 const fixture = vi.hoisted(() => ({
   states: { a: 'pending', b: 'pending' } as Record<string, string>, account: 'owner', extra: false,
-  list: vi.fn(), approve: vi.fn(), reject: vi.fn(), cancel: vi.fn(), reopen: vi.fn(),
+  bulkReview: vi.fn(), list: vi.fn(), approve: vi.fn(), reject: vi.fn(), cancel: vi.fn(), reopen: vi.fn(),
 }));
 vi.mock('@/auth/session', () => ({ useSession: (select: (s: { me: { userId: string } }) => unknown) => select({ me: { userId: fixture.account } }) }));
 vi.mock('@/api/settings', () => ({
   useSettings: (read: (data: { source: string }) => string) => read({ source: 'real' }),
 }));
 vi.mock('@/api/client', () => ({ api: { app: {
+  AppManagedActivityRegistrationsControllerBulkApprove: fixture.bulkReview,
+  AppManagedActivityRegistrationsControllerBulkReject: fixture.bulkReview,
   AppManagedActivityRegistrationsControllerList: fixture.list,
   AppManagedActivityRegistrationsControllerApprove: fixture.approve,
   AppManagedActivityRegistrationsControllerCancel: fixture.cancel,
@@ -661,4 +663,67 @@ test('确定回执到达时页面已离开，回原活动重新读回两项才�
   await waitFor(() => expect(screen.queryByText(/操作已成功/)).not.toBeInTheDocument());
   expect(await screen.findByRole('button', { name: /甲队员/ })).toHaveTextContent('已通过');
   expect(fixture.approve).toHaveBeenCalledTimes(1);
+});
+
+async function openBatch(label: string) {
+  fireEvent.click(await screen.findByRole('checkbox', { name: '选择 甲队员 的报名' }));
+  fireEvent.click(screen.getByRole('button', { name: label }));
+  return screen.findByRole('dialog', { name: label });
+}
+
+test('单条与批量审核都不承诺抽签活动已占用名额', async () => {
+  setup();
+  fireEvent.click(await screen.findByRole('button', { name: /甲队员/ }));
+  fireEvent.click(screen.getByRole('button', { name: '通过' }));
+  const single = screen.getByRole('dialog', { name: '通过报名' });
+  expect(single).toHaveTextContent('录取结果以场次分配为准');
+  fireEvent.click(within(single).getByRole('button', { name: '返回' }));
+  expect(await openBatch('批量通过')).toHaveTextContent('录取结果以场次分配为准');
+});
+
+test.each(['批量通过', '批量拒绝'])('%s回包断流后清空旧动作，同一活动重开仍待核对，另一活动不受影响', async (label) => {
+  fixture.bulkReview.mockImplementationOnce(async () => {
+    fixture.states.a = label === '批量通过' ? 'pass' : 'reject';
+    throw new ApiError({ status: 0, code: -1, message: '连接中断', method: 'PATCH', path: '/api/app/v1/my/managed-activities/a/registrations/' + (label === '批量通过' ? 'bulk-approve' : 'bulk-reject') });
+  });
+  setup();
+  const dialog = await openBatch(label);
+  fireEvent.click(within(dialog).getByRole('button', { name: label }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(await screen.findByText(/不要重复审核/)).toBeVisible();
+  expect(await screen.findByRole('button', { name: /甲队员/ })).toHaveTextContent(label === '批量通过' ? '已通过' : '未通过');
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByText('已选 1 条')).toBeNull();
+  fireEvent.click(screen.getByText('切换活动 B'));
+  expect(await screen.findByRole('checkbox', { name: '选择 乙队员 的报名' })).toBeEnabled();
+  fireEvent.click(screen.getByText('切换活动 A'));
+  expect(await screen.findByText(/不要重复审核/)).toBeVisible();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(fixture.bulkReview).toHaveBeenCalledTimes(1);
+});
+
+test('批量的回执缺项时，即使 HTTP 成功也不显示审批成功', async () => {
+  fixture.bulkReview.mockResolvedValueOnce({ data: { succeeded: [], failed: [] } });
+  setup();
+  const dialog = await openBatch('批量拒绝');
+  fireEvent.click(within(dialog).getByRole('button', { name: '批量拒绝' }));
+  expect(await screen.findByText(/不要重复审核/)).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(fixture.bulkReview).toHaveBeenCalledTimes(1);
+});
+
+test('已提交的批量在另一个账号下返回，不能把结果覆到新账号上', async () => {
+  let finish!: () => void;
+  fixture.bulkReview.mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve({ data: { succeeded: ['reg-a'], failed: [] } });
+  }));
+  setup();
+  const dialog = await openBatch('批量通过');
+  fireEvent.click(within(dialog).getByRole('button', { name: '批量通过' }));
+  await waitFor(() => expect(fixture.bulkReview).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByText('切换账号'));
+  await act(async () => { finish(); });
+  expect(await screen.findByRole('checkbox', { name: '选择 甲队员 的报名' })).toBeEnabled();
+  expect(screen.queryByText(/批量通过结果|待核对报名/)).toBeNull();
 });

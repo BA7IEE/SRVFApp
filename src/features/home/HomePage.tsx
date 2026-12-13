@@ -1,9 +1,7 @@
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useParticipationSummary } from '@/features/ledger/api';
 import { Award, Bell, ChevronRight, ClipboardCheck, QrCode, ScrollText, ShieldCheck } from 'lucide-react';
-import { api } from '@/api/client';
-import { qk } from '@/api/query';
 import { useMe } from '@/auth/session';
 import { useUnreadCount } from '@/app/AppLayout';
 import { bj, fmtDecimal, fmtRange } from '@/lib/format';
@@ -33,17 +31,13 @@ export default function HomePage() {
   const navigate = useNavigate();
   const unread = useUnreadCount();
 
-  const summary = useQuery({
-    queryKey: qk.participationSummary,
-    queryFn: async () => (await api.app.AppMyParticipationSummaryControllerParticipationSummary()).data,
-    retry: false,
-  });
+  const summary = useParticipationSummary(false);
   const mine = useMyActivities('pass');
   const available = useAvailableActivities();
 
   const next = useMemo(() => {
-    const items = mine.data?.pages[0]?.items ?? [];
-    const byStart = [...items].sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
+    const items = (mine.data?.pages[0]?.items ?? []).filter((item) => item.statusCode === 'published' || item.statusCode === 'completed');
+    const byStart = items.filter((item) => item.statusCode === 'published').sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
     return (
       byStart.find((item) => phaseOf(item.startAt, item.endAt) === 'ongoing') ??
       byStart.find((item) => phaseOf(item.startAt, item.endAt) === 'upcoming') ??
@@ -55,7 +49,7 @@ export default function HomePage() {
   const grade = asText(me?.gradeCode);
   const memberLabel = asText(me?.memberLabel);
   const totals = summary.data?.ledgerTotals;
-  const committed = asNumber(totals?.committedServiceHours) ?? 0;
+  const committed = asNumber(summary.data?.totalServiceHours);
   const inFlight = asNumber(totals?.inFlightServiceHours) ?? 0;
   const nextOngoing = next ? phaseOf(next.startAt, next.endAt) === 'ongoing' : false;
   const upcoming = available.data?.pages[0]?.items.slice(0, 3) ?? [];
@@ -110,10 +104,10 @@ export default function HomePage() {
             <>
               <HeroFigure
                 label="累计服务时长"
-                value={fmtDecimal(asNumber(summary.data.totalServiceHours) ?? 0)}
+                value={committed == null ? '—' : fmtDecimal(committed)}
                 unit="小时"
                 caption={
-                  inFlight > 0 ? `已入账 ${fmtDecimal(committed)} 小时，另有 ${fmtDecimal(inFlight)} 小时在审核中` : `已入账 ${fmtDecimal(committed)} 小时`
+                  inFlight > 0 ? `另有 ${fmtDecimal(inFlight)} 小时在审核中` : '以最新认定结果为准'
                 }
                 action={
                   <ButtonLink to="/ledger" variant="ghost" size="sm" className="-ml-3" iconRight={<ChevronRight size={15} />}>
@@ -137,9 +131,9 @@ export default function HomePage() {
         </Section>
       )}
 
-      {next && (
+      {(next || mine.hasNextPage) && (
         <Section
-          title={mine.hasNextPage ? '我的活动' : nextOngoing ? '正在进行' : phaseOf(next.startAt, next.endAt) === 'upcoming' ? '我的下一场' : '最近参加'}
+          title={!next || mine.hasNextPage ? '我的活动' : nextOngoing ? '正在进行' : phaseOf(next.startAt, next.endAt) === 'upcoming' ? '我的下一场' : '最近参加'}
           action={
             <Link to="/activities?tab=mine" className="inline-flex items-center gap-0.5 font-medium text-navy">
               全部
@@ -147,7 +141,7 @@ export default function HomePage() {
             </Link>
           }
         >
-          <Card>
+          {!next ? <p className="text-sm text-ink-2">还有其他活动，点“全部”查看。</p> : <Card>
             <div className="flex items-start justify-between gap-2">
               <h3 className="text-md font-semibold text-ink">{next.title}</h3>
               <PhaseBadge startAt={next.startAt} endAt={next.endAt} />
@@ -165,7 +159,7 @@ export default function HomePage() {
                 活动详情
               </ButtonLink>
             </div>
-          </Card>
+          </Card>}
         </Section>
       )}
 

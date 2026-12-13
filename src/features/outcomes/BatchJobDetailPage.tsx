@@ -5,7 +5,7 @@ import { ListChecks } from 'lucide-react';
 import { api } from '@/api/client';
 import { isApiError } from '@/api/errors';
 import { fmtDateTime } from '@/lib/format';
-import { BATCH_JOB_STATUS, batchJobTypeLabel, labelOf, toneOf } from '@/lib/labels';
+import { BATCH_JOB_STATUS, batchJobItemLabel, batchJobTypeLabel, labelOf, toneOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
 import { flattenPages, useAppMutation } from '@/lib/query';
 import {
@@ -37,17 +37,6 @@ const ITEM_FILTERS = [
 ] as const;
 
 type ItemFilter = (typeof ITEM_FILTERS)[number]['value'];
-
-function jobItemTitle(jobType: string, key: string) {
-  const pattern =
-    jobType === 'import_preview'
-      ? /^line:([1-9][0-9]{0,8})$/
-      : jobType === 'import_execute'
-        ? /^preview:[^:]+:line:([1-9][0-9]{0,8})$/
-        : undefined;
-  const line = pattern?.exec(key)?.[1];
-  return line ? `第 ${line} 行` : key;
-}
 
 /** 单个批任务：进度、逐项结果，以及「重试失败项 / 取消」两个人工动作。 */
 export default function BatchJobDetailPage() {
@@ -237,7 +226,7 @@ export default function BatchJobDetailPage() {
                       title={
                         data.isSettlementDraftGeneration && item.itemKey === 'generate'
                           ? '生成结算草稿'
-                          : jobItemTitle(data.jobTypeCode, item.itemKey)
+                          : batchJobItemLabel(data.jobTypeCode, item.itemKey, item.memberLabel)
                       }
                       subtitle={
                         <>

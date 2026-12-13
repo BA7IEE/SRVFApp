@@ -344,6 +344,26 @@ describe('非法状态转移', () => {
     );
   });
 
+  it('改期封场跟随活动结束，提前终止仍保留场次截止', async () => {
+    await login('chenlan');
+    const activity = getDb().activities.find((a) => a.id === 'act-04')!;
+    const sessions = getDb().sessions.filter((s) => s.activityId === activity.id && !s.deletedAt);
+    expect(sessions.length).toBeGreaterThan(0);
+    const seal = () => call('POST', `${base}/act-04/evidence-seals`);
+    activity.endAt = at(1, 12);
+    for (const session of sessions) session.checkOutCloseAt = at(-1, 12);
+    await expect(seal()).rejects.toMatchObject({
+      code: 20040,
+      message: '尚未到封场时间。请等活动结束，提前终止的场次请等到签退截止后再试。',
+    });
+    activity.endAt = at(-1, 12);
+    for (const session of sessions) session.checkOutCloseAt = at(1, 12);
+    // 活动已结束，正确进入下一道检查，仍应拒绝未闭合的服务段。
+    await expectCode(seal(), 20041);
+    activity.statusCode = 'terminated';
+    await expectCode(seal(), 20040);
+  });
+
   it('有未闭合服务段时不能封场', async () => {
     await login('chenlan');
     await expectCode(call('POST', `${base}/act-04/evidence-seals`), 20041);
@@ -502,6 +522,15 @@ describe('生成 → 提交 → 审核 → 入账 → 关账', () => {
         (item) => item.activityId === 'act-04' && item.sourceCategoryCode === 'legacy_recognized_service',
       ),
     ).toBe(true);
+  });
+
+  it('分类认定使用对外结算错误码，不暴露内部认定错误码', async () => {
+    await login('chenlan');
+    closeOpenSegments();
+    await sealAndDraft();
+    await expect(
+      call('POST', `${base}/act-04/time-settlement/allocations`, { recognitionModeCode: 'automatic' }),
+    ).rejects.toMatchObject({ status: 400, code: 20218 });
   });
 
   it('分类时长：认定 → 准备 → 随结算送审 → 入账后走分类账本', async () => {
@@ -974,9 +1003,18 @@ describe('页面渲染', () => {
 
   it('分类时长结算：没有草稿时说明原因；有草稿时列出待认定服务段', async () => {
     await login('chenlan');
+    // act-05 已经送审并完成一审，不能提示重新生成草稿。
     const act05 = renderPage(TimeSettlementPage, 'time-settlement', 'act-05');
-    expect(await screen.findByText('现在不能认定分类时长')).toBeInTheDocument();
+    expect(await screen.findByText('已送审，只读')).toBeInTheDocument();
+    expect(screen.getByText('已完成分类认定')).toBeInTheDocument();
+    expect(screen.queryByText('现在不能认定分类时长')).not.toBeInTheDocument();
+    expect(screen.queryByText('去活动结算生成草稿')).not.toBeInTheDocument();
     act05.unmount();
+
+    const beforeDraft = renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
+    expect(await screen.findByText('现在不能认定分类时长')).toBeInTheDocument();
+    expect(screen.getByText('先在「活动结算」生成草稿，并保持封场凭证有效。')).toBeInTheDocument();
+    beforeDraft.unmount();
 
     closeOpenSegments();
     await sealAndDraft();
@@ -999,6 +1037,8 @@ describe('页面渲染', () => {
     await waitFor(() => expect(bulk).toBeEnabled());
     fireEvent.click(bulk);
     expect(await screen.findByText(/可能是签到时没有有效时长政策/)).toBeInTheDocument();
+    expect(await screen.findByText(/请核对本段是否要求手工认定/)).toBeVisible();
+    expect(screen.queryByText(/请打开待认定的服务段/)).toBeNull();
     expect(screen.queryByText('全部服务段已自动认定')).not.toBeInTheDocument();
     allocate.mockRestore();
   });

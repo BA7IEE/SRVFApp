@@ -17,7 +17,7 @@ export function AllocationDetailSheet({
   sourceSegmentId: string;
   revision: number;
   onClose: () => void;
-  onEdit?: () => void;
+  onEdit?: (attachmentIds: string[]) => void;
 }) {
   const query = useTimeAllocation(activityId, allocationRevisionId);
   const detail = query.data;
@@ -37,7 +37,7 @@ export function AllocationDetailSheet({
         query.isSuccess &&
         matches &&
         onEdit && (
-          <Button variant="secondary" block onClick={onEdit}>
+          <Button variant="secondary" block onClick={() => onEdit(detail.evidence.map((item) => item.attachmentId))}>
             调整认定
           </Button>
         )
@@ -61,6 +61,10 @@ export function AllocationDetailSheet({
                 {
                   label: '认定方式',
                   value: detail.recognitionModeCode === 'manual' ? '手工认定' : '按政策自动认定',
+                },
+                {
+                  label: '认定凭证',
+                  value: detail.evidence.length ? '共 ' + detail.evidence.length + ' 份' : '无附件',
                 },
                 {
                   label: '认定原因',

@@ -103,7 +103,7 @@ export const ledgerRoutes: RouteDef[] = [
     rebuildLedger(ctx.db);
     const mine = ctx.db.ledger.filter((entry) => entry.memberId === member.id);
     const ledgerTotals = ledgerTotalsFor(ctx.db, member.id);
-    // 正式时长口径：历史认定服务 + 志愿服务；更正冲销净额为负属异常数据，汇总不显示负数。
+    // 正式时长口径：常规认定服务 + 志愿服务；更正冲销净额为负属异常数据，汇总不显示负数。
     const eligibleSeconds = ctx.db.timeProof
       .filter(
         (item) =>

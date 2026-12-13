@@ -29,7 +29,15 @@ export function validatePreferences(
   const picked = sessions.filter((session) => value[session.id] !== undefined);
   if (picked.length === 0) return '请至少选择一个场次';
   for (const session of picked) {
-    if (session.positions.length > 0 && (value[session.id]?.length ?? 0) === 0) {
+    if (session.qualification.resultCode === 'fail') {
+      return `不符合「${session.name}」的报名条件，请取消选择`;
+    }
+    const selected = value[session.id] ?? [];
+    const failed = session.positions.find(
+      (position) => selected.includes(position.id) && position.qualification.resultCode === 'fail',
+    );
+    if (failed) return `不符合「${session.name}」中「${failed.name}」的报名条件，请取消选择`;
+    if (session.positions.length > 0 && selected.length === 0) {
       return `请为「${session.name}」选择岗位`;
     }
   }
@@ -49,6 +57,7 @@ export function PreferencePicker({
   error?: string | null;
 }) {
   const toggleSession = (session: AppActivityDetailSessionDto, checked: boolean) => {
+    if (checked && session.qualification.resultCode === 'fail') return;
     const next = { ...value };
     if (checked) next[session.id] = [];
     else delete next[session.id];
@@ -71,11 +80,13 @@ export function PreferencePicker({
         )}
         {sessions.map((session) => {
           const joined = value[session.id] !== undefined;
+          const sessionBlocked = session.qualification.resultCode === 'fail';
           const selectedPositions = value[session.id] ?? [];
           return (
             <Card key={session.id} className={joined ? 'border-hairline-strong' : undefined}>
               <Checkbox
                 checked={joined}
+                disabled={sessionBlocked && !joined}
                 onChange={(checked) => toggleSession(session, checked)}
                 label={session.name}
                 description={`${fmtRange(session.startAt, session.endAt)} · ${session.locationText || '地点待定'}`}
@@ -84,15 +95,17 @@ export function PreferencePicker({
               {joined && session.positions.length > 0 && (
                 <div className="mt-3 space-y-2.5 border-t border-hairline pt-3">
                   {session.positions.map((position) => {
-                    const blocked = position.qualification.resultCode === 'fail';
+                    const blocked = sessionBlocked || position.qualification.resultCode === 'fail';
                     const gender = asText(position.genderRequirementCode);
                     const preferenceIndex = selectedPositions.indexOf(position.id);
                     return (
                       <div key={position.id}>
                         <Checkbox
                           checked={preferenceIndex >= 0}
-                          disabled={blocked}
-                          onChange={(checked) => togglePosition(session.id, position.id, checked)}
+                          disabled={blocked && preferenceIndex < 0}
+                          onChange={(checked) => {
+                            if (!checked || !blocked) togglePosition(session.id, position.id, checked);
+                          }}
                           label={
                             <>
                               {position.name}

@@ -1,3 +1,4 @@
+import type * as ManagePeople from '@/features/manage-people/api';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -22,7 +23,8 @@ vi.mock('@/auth/session', () => ({ useSession: (select: (s: { me: { userId: stri
 vi.mock('@/api/settings', () => ({
   useSettings: (read: (data: { source: string }) => string) => read({ source: 'real' }),
 }));
-vi.mock('@/features/manage-people/api', () => ({
+vi.mock('@/features/manage-people/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof ManagePeople>()),
   REGISTRATION_STATUS_CODES: ['pending', 'pass', 'reject', 'cancelled'],
   useManagedRegistrations: () => ({
     isPending: false,
@@ -36,18 +38,18 @@ vi.mock('@/features/manage-people/api', () => ({
   useRejectRegistration: () => ({}),
   useCancelRegistration: () => ({}),
   useReopenRegistration: () => ({}),
-  useBulkReviewRegistrations: () => ({ mutate: fixture.reject, isPending: false }),
+  useBulkReviewRegistrations: () => ({ mutateAsync: fixture.reject, isPending: false }),
 }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 test('short-lived list refresh does not lose the submitted people from the partial batch receipt', async () => {
-  fixture.reject.mockImplementationOnce((_request, callbacks) => {
+  fixture.reject.mockImplementationOnce(async () => {
     fixture.refreshed = true;
     fixture.rows[0].member.label = '列表刷新后的另一个标签';
-    callbacks.onSuccess({
+    return {
       succeeded: ['registration-b'],
       failed: [{ id: 'registration-a', code: 21030, message: '报名记录当前状态不允许此操作' }],
-    });
+    };
   });
   render(
     <QueryClientProvider client={new QueryClient()}>

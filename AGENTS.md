@@ -8,7 +8,7 @@ SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到
 - `/Volumes/WorkSSD/AGENTS.md` 是存储安全底线：只在本仓库内工作；不在内置盘建替代项目；不把机器级缓存或配置放进项目；pnpm store 用 `/Volumes/WorkSSD/Development/Stores/pnpm`（模板见 [`.npmrc.example`](.npmrc.example)）。
 - 未经用户明确要求，不 `git init`、不 commit、不 push、不改 remote。合并、发布、部署、切流及操作生产数据库须经维护者明确授权。
 - README / AGENTS / 日志 / 种子数据里不写真实 token、密码、密钥、真实人员资料；演示数据一律虚构。
-- 后端参考副本（**只读，禁止修改或运行**）：`/Volumes/WorkSSD/Development/Scratch/srvf-nest-api-reference-20261206/repo/`。该副本用于还原当时行为；现行接口须对照目标 API main 或指定验收提交，仓内生成契约用于校验调用签名。
+- 以当前候选的后端契约与源码为准。历史参考检出只供只读追溯，不修改或运行。
 - [生成客户端](src/api/generated/README.md)和[契约锁](scripts/contract-digest/lock.json)须来自同一份已核准的后端契约产物。两者均禁止手改，来源提交和校验值以契约锁为准。
 
 ## 1. 本地开发
@@ -19,7 +19,7 @@ SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到
 
 1. `src/api/generated/app/types.ts`、`auth/types.ts`：DTO 字段、请求体、查询参数。**字段真相在这里，不手抄、不凭记忆。**
 2. `src/api/generated/app/client.ts`、`auth/client.ts`：方法名（`ControllerAction` 命名）与调用签名。
-3. 与目标版本匹配的后端源码（使用历史副本前核对提交）：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`repo/src/modules/**`，错误码在 `repo/src/common/exceptions/biz-code.constant.ts`。
+3. 与契约锁和候选版本匹配的后端源码：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`repo/src/modules/**`，错误码在 `repo/src/common/exceptions/biz-code.constant.ts`。
 4. `src/mock/types.ts` 是演示库的**内部记录**形状，不是 DTO；handler 负责投影成 DTO。
 
 前端和 Mock 依照目标版本的契约与后端行为实现。新增或调整后端字段、数据结构（schema）、权限（RBAC）、状态及流转须在后端确认并同步契约。缺少依据时标明缺口，避免自行推断实现。
@@ -64,9 +64,9 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 - 种子按业务域分文件，只写该域的集合。共享的 `seed/base.ts` 保持原有职责。
 - 共享文件（`types.ts`、`domain/*`）原则只读。授权范围内确需新增字段时，仅做必要的追加，说明影响范围。禁止整文件重写。
 
-### 跨域契约
+### 仅限本地演示数据的跨域契约
 
-- `src/mock/domain/ledger.ts` 是「我的参与账本 + 时长证明」的唯一推导入口。结算入账、时长提交、更正提交后调用 `rebuildLedger(db)`；账本域只读 `db.ledger / db.timeProof`，并用 `inFlightTotals(db, memberId)`、`proofSetHash(db, memberId, from, to)`。**不要手写账本行。**
+- `src/mock/domain/ledger.ts` 推导演示账本和证明。真实页面依赖本人接口，正式时长读取有效认定汇总，不能把基础分录小计当作更正后的时长。结算入账、时长提交、更正提交后调用 `rebuildLedger(db)`；账本域只读 `db.ledger / db.timeProof`，并用 `inFlightTotals(db, memberId)`、`proofSetHash(db, memberId, from, to)`。**不要手写账本行。**
 - 账本分录类型是后端四值闭集：`service_credit / contribution_credit / service_reversal / contribution_reversal`。
 - `src/mock/domain/segments.ts` 的 `buildSegments(db, activityId, sessionId?)` 是服务时段的唯一推导；`domain/punch.ts` 的 `recordPunch` 是打卡事件的唯一写入入口；`domain/qualification.ts` 是资格与保险判定。
 - `src/mock/domain/projection.ts` 是活动/报名 DTO 的投影函数；管理端需要新投影时写在 handler 所在域内，不要改它。

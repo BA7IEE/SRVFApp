@@ -12,6 +12,7 @@ import { flattenPages } from '@/lib/query';
 import {
   Button,
   Card,
+  Checkbox,
   ConfirmDialog,
   EmptyState,
   ErrorState,
@@ -45,6 +46,7 @@ import {
   useReviewCorrection,
   useSettlementActivity,
   useSettlementItems,
+  useSettlementVersion,
   useSettlementWorkbench,
   useSubmitCorrection,
   useTimeCorrection,
@@ -52,6 +54,9 @@ import {
   useTimeLedger,
   useTimeSettlementWorkbench,
 } from './api';
+import {
+  absenceResult, absenceTargets, hasResultChange, verifyAbsence, type AttendanceTarget,
+} from './correction-absence';
 import { CORRECTION_ACTION, CORRECTION_JOB_STAGE } from './dict';
 
 type TimeCategory = 'volunteer_service' | 'training' | 'organization' | 'non_creditable';
@@ -75,6 +80,7 @@ interface CorrectionApplication {
 }
 
 interface FormInitial {
+  absent: boolean;
   target: string | null;
   seconds: Record<string, number>;
   changeReason: string;
@@ -90,10 +96,11 @@ function changeSetOf(
   changeReason: string,
   entries: RootEntry[],
   seconds: Record<string, number>,
+  absence: ReturnType<typeof absenceResult> | null,
 ) {
   return {
     schemaVersion: 2,
-    results: [],
+    results: absence ? [absence] : [],
     segments: [],
     timeCorrection: {
       baseSettlementVersionId: baseVersionId,
@@ -130,6 +137,16 @@ function completeSnapshot<T extends { id: string }, R extends { contentHash: str
   return { head: first.report, rows };
 }
 
+function AbsenceEffect({ name, points }: { name: string; points: number }) {
+  return (
+    <Card className="space-y-1 break-words text-base">
+      <p className="font-medium">{name} · 到场 → 缺席</p>
+      <p>仅此场次四类时长归零，认定贡献从 {fmtDecimal(points)} 分变为 0 分。</p>
+      <p className="text-sm text-ink-2">更正生效后需重新关账。失去评价资格时，原评价保留，不能再修改。</p>
+    </Card>
+  );
+}
+
 /** 发起 / 重新提交更正申请的表单。 */
 function CorrectionFormSheet({
   open,
@@ -140,6 +157,8 @@ function CorrectionFormSheet({
   baseHash,
   entries,
   identityOptions,
+  targets,
+  targetStatus,
   initial,
   lockTarget = false,
   available,
@@ -155,18 +174,22 @@ function CorrectionFormSheet({
   baseHash: string;
   entries: RootEntry[];
   identityOptions: IdentityOption[];
+  targets: Map<string, AttendanceTarget>;
+  targetStatus: string;
   initial: FormInitial | null;
   lockTarget?: boolean;
   available: boolean;
   pending: boolean;
   submitLabel: string;
   onSubmit: (vars: {
+    requestTypeCode: 'time' | 'result';
     participationIdentityId: string | null;
     requestedChangeJson: Record<string, unknown>;
     reason: string;
   }) => void;
 }) {
   const [target, setTarget] = useState('');
+  const [absent, setAbsent] = useState(false);
   const [minutes, setMinutes] = useState<Record<string, string>>({});
   const [changeReason, setChangeReason] = useState('');
   const [reason, setReason] = useState('');
@@ -177,6 +200,7 @@ function CorrectionFormSheet({
   if (open && seeded !== seedKey) {
     setSeeded(seedKey);
     setTarget(initial?.target ?? '');
+    setAbsent(initial?.absent ?? false);
     setMinutes(
       Object.fromEntries(
         entries.map((entry) => [entry.id, minutesOf(initial?.seconds[entry.id] ?? entry.effectiveSeconds)]),
@@ -189,10 +213,15 @@ function CorrectionFormSheet({
 
   const labelOfIdentity = (identityId: string) =>
     identityOptions.find((option) => option.id === identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`;
+  const prior = targets.get(target);
   const seconds: Record<string, number> = {};
   const invalidEntries: string[] = [];
   const changed: string[] = [];
   for (const entry of entries) {
+    if (absent) {
+      seconds[entry.id] = entry.identityId === target ? 0 : entry.effectiveSeconds;
+      continue;
+    }
     const raw = minutes[entry.id];
     const value = raw === undefined ? entry.effectiveSeconds / 60 : Number(raw);
     if (!Number.isFinite(value) || value < 0 || value > 1440) {
@@ -211,7 +240,8 @@ function CorrectionFormSheet({
         ? '变更说明不能超过 500 字'
         : undefined;
   const reasonError = reason.trim().length === 0 ? '请写明申请理由' : undefined;
-  const invalid = invalidEntries.length > 0 || !!changeReasonError || !!reasonError || changed.length === 0;
+  const invalid = invalidEntries.length > 0 || !!changeReasonError || !!reasonError ||
+    (absent ? !prior : changed.length === 0);
   const canSubmit = available && (!lockTarget || initial !== null);
 
   return (
@@ -231,10 +261,12 @@ function CorrectionFormSheet({
             loading={pending}
             disabled={invalid || !canSubmit}
             onClick={() => {
-              if (!canSubmit) return;
+              if (!canSubmit || invalid) return;
+              const result = absent && prior ? absenceResult(target, prior, changeReason) : null;
               onSubmit({
+                requestTypeCode: result ? 'result' : 'time',
                 participationIdentityId: lockTarget && initial ? initial.target : target === '' ? null : target,
-                requestedChangeJson: changeSetOf(baseVersionId, baseHash, changeReason, entries, seconds),
+                requestedChangeJson: changeSetOf(baseVersionId, baseHash, changeReason, entries, seconds, result),
                 reason: reason.trim(),
               });
             }}
@@ -252,8 +284,11 @@ function CorrectionFormSheet({
             value: initial.target === null ? '整场活动' : labelOfIdentity(initial.target),
           }]} />
         ) : (
-          <Field label="更正目标" htmlFor="correction-target" hint="同一目标只能有一张处理中的申请">
-            <Select id="correction-target" value={target} onChange={(event) => setTarget(event.target.value)}>
+          <Field label="更正目标" htmlFor="correction-target" hint="选择一名到场队员和场次，才能更正为缺席。同一目标只能有一张处理中的申请。">
+            <Select id="correction-target" value={target} onChange={(event) => {
+              setAbsent(false);
+              setTarget(event.target.value);
+            }}>
               <option value="">整场活动</option>
               {identityOptions.map((option) => (
                 <option key={option.id} value={option.id}>
@@ -264,45 +299,63 @@ function CorrectionFormSheet({
           </Field>
         )}
 
-        <div className="space-y-2">
-          <h3 className="text-md font-semibold text-ink">分类时长</h3>
-          <p className="text-sm text-ink-2">按分钟填写要认定的时长；没改的条目保持当前有效金额。</p>
-          {entries.map((entry) => (
-            <Card key={entry.id} className="bg-surface-2">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="truncate text-base font-medium text-ink">
-                    {labelOfIdentity(entry.identityId)}
+        {!lockTarget && targetStatus && <p role="status" className="text-sm text-ink-2">{targetStatus}</p>}
+        {prior && (!lockTarget || initial?.absent) && (
+          <Checkbox
+            label="将本场次的到场结果改为缺席"
+            description={changed.length || invalidEntries.length
+              ? '请先还原手动修改的时长，再单独更正出席结果。'
+              : '只改时长请勿勾选。原始打卡记录会保留。'}
+            checked={absent}
+            disabled={pending || lockTarget || changed.length > 0 || invalidEntries.length > 0}
+            onChange={setAbsent}
+          />
+        )}
+        {absent ? (
+          prior ? <AbsenceEffect name={labelOfIdentity(target)} points={prior.points} /> : (
+            <p role="status">当前无法核对到场结果，请关闭后重新读取。</p>
+          )
+        ) : (
+          <div className="space-y-2">
+            <h3 className="text-md font-semibold text-ink">分类时长</h3>
+            <p className="text-sm text-ink-2">按分钟填写认定时长。只改时长不会把到场改成缺席。</p>
+            {entries.map((entry) => (
+              <Card key={entry.id} className="bg-surface-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate text-base font-medium text-ink">
+                      {labelOfIdentity(entry.identityId)}
+                    </div>
+                    <div className="mt-0.5 text-sm text-ink-2">
+                      {labelOf(TIME_CATEGORY, entry.categoryCode)} · 当前 {minutesOf(entry.effectiveSeconds)}{' '}
+                      分钟（{hoursOf(entry.effectiveSeconds)} 小时）
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-sm text-ink-2">
-                    {labelOf(TIME_CATEGORY, entry.categoryCode)} · 当前 {minutesOf(entry.effectiveSeconds)}{' '}
-                    分钟（{hoursOf(entry.effectiveSeconds)} 小时）
-                  </div>
+                  {changed.includes(entry.id) && <Tag>改动</Tag>}
                 </div>
-                {changed.includes(entry.id) && <Tag>改动</Tag>}
-              </div>
-              <Field label="认定时长（分钟）" htmlFor={`entry-${entry.id}`} className="mt-3">
-                <Input
-                  id={`entry-${entry.id}`}
-                  type="number"
-                  inputMode="numeric"
-                  step="1"
-                  min="0"
-                  max="1440"
-                  value={minutes[entry.id] ?? ''}
-                  invalid={invalidEntries.includes(entry.id)}
-                  onChange={(event) => setMinutes((value) => ({ ...value, [entry.id]: event.target.value }))}
-                />
-              </Field>
-            </Card>
-          ))}
-          {invalidEntries.length > 0 && (
-            <p className="text-sm text-danger-ink">认定时长要在 0 到 1440 分钟之间。</p>
-          )}
-          {changed.length === 0 && invalidEntries.length === 0 && (
-            <p className="text-sm text-ink-2">还没有改动任何条目。</p>
-          )}
-        </div>
+                <Field label="认定时长（分钟）" htmlFor={`entry-${entry.id}`} className="mt-3">
+                  <Input
+                    id={`entry-${entry.id}`}
+                    type="number"
+                    inputMode="numeric"
+                    step="1"
+                    min="0"
+                    max="1440"
+                    value={minutes[entry.id] ?? ''}
+                    invalid={invalidEntries.includes(entry.id)}
+                    onChange={(event) => setMinutes((value) => ({ ...value, [entry.id]: event.target.value }))}
+                  />
+                </Field>
+              </Card>
+            ))}
+            {invalidEntries.length > 0 && (
+              <p className="text-sm text-danger-ink">认定时长要在 0 到 1440 分钟之间。</p>
+            )}
+            {changed.length === 0 && invalidEntries.length === 0 && (
+              <p className="text-sm text-ink-2">还没有改动任何条目。</p>
+            )}
+          </div>
+        )}
 
         <Field
           label="变更说明"
@@ -405,7 +458,7 @@ export default function TimeCorrectionsPage() {
   const isOwner = activity.data?.myResponsibility?.responsibilityType === 'owner';
   const baseVersionId = workbenchUnavailable ? '' : (settlement.data?.posted?.id ?? '');
   const runStatus = settlement.data?.run?.statusCode ?? 'not_started';
-  const canCreate = runStatus === 'posted' || runStatus === 'closed' || runStatus === 'correction_open';
+  const canCreate = isOwner && (runStatus === 'posted' || runStatus === 'closed' || runStatus === 'correction_open');
   const backgroundDisabled = settlement.data?.gaps?.some(
     (gap) => gap.gapCode === 'human_correction_background_disabled',
   ) === true;
@@ -477,7 +530,37 @@ export default function TimeCorrectionsPage() {
       ...(rootRevisionId ? [ledger.refetch()] : []), ...(baseVersionId ? [report.refetch()] : [])]);
   };
 
-  const itemsQuery = useSettlementItems(activityId, {});
+  const resultChange = !!selected && hasResultChange(selected);
+  const needResults = creating || resubmitting || resultChange;
+  const version = useSettlementVersion(activityId, baseVersionId, needResults);
+  const itemsQuery = useSettlementItems(activityId, {}, !!baseVersionId, baseVersionId);
+  const pages = itemsQuery.data?.pages;
+  const pagesAligned = !!pages?.length && pages.every((page, i) =>
+    page.page === i + 1 && page.pageSize === pages[0].pageSize && page.total === pages[0].total);
+  useReadRemainingPages({
+    hasNextPage: needResults && pagesAligned && itemsQuery.hasNextPage,
+    isFetching: itemsQuery.isFetching, isError: itemsQuery.isError, fetchNextPage: itemsQuery.fetchNextPage,
+  });
+  const checkingResults = needResults && (itemsQuery.isFetching || version.isFetching ||
+    (pagesAligned && itemsQuery.hasNextPage && !itemsQuery.isError));
+  const targetStatus = checkingResults
+    ? '正在核对各场次的到场结果。'
+    : itemsQuery.isError || version.isError || !pagesAligned || version.data?.version?.id !== baseVersionId
+      ? '到场结果还未核实。需要更正出席时，请关闭后重新加载。'
+      : version.data?.contributionProof
+        ? '该版本按贡献政策结算，此处只支持修改分类时长。'
+        : '';
+  const targets = useMemo(() => {
+    const none = new Map<string, AttendanceTarget>();
+    if (!needResults || !pagesAligned || !itemsQuery.isSuccess || itemsQuery.isFetching ||
+        itemsQuery.hasNextPage || !version.isSuccess || version.isFetching ||
+        version.data?.version?.id !== baseVersionId || version.data?.contributionProof) return none;
+    const items = flattenPages(pages);
+    if (items.length !== pages[0].total || new Set(items.map(i => i.identityId)).size !== items.length) return none;
+    return absenceTargets(items, entries);
+  }, [needResults, pagesAligned, itemsQuery.isSuccess, itemsQuery.isFetching, itemsQuery.hasNextPage,
+    version.isSuccess, version.isFetching, version.data, baseVersionId, pages, entries]);
+  const reviewedAbsence = resultChange ? verifyAbsence(selected, entries, targets) : null;
   const identityOptions = useMemo<IdentityOption[]>(
     () =>
       flattenPages(itemsQuery.data?.pages).map((item) => ({
@@ -518,7 +601,11 @@ export default function TimeCorrectionsPage() {
       .filter((row): row is { entry: RootEntry; requested: number } => row !== null);
   }, [selected, entries, baseVersionId]);
 
-  const application = selectedId ? applications[selectedId] : undefined;
+  const viewerAction = selected?.viewerAction;
+  const canApply =
+    (selected?.statusCode === 'approved' && viewerAction === 'prepare') ||
+    (selected?.statusCode === 'applying' && viewerAction === 'resume');
+  const application = canApply && selectedId ? applications[selectedId] : undefined;
   const requestJobs = useCorrectionJobs(activityId, selectedId ?? undefined, queryBackgroundJobs && !!application);
   const jobId = queryBackgroundJobs ? requestJobs.data?.pages[0]?.items[0]?.jobId : undefined;
   const commitConflict = !!selected && commit.variables?.requestId === selected.requestId &&
@@ -534,17 +621,19 @@ export default function TimeCorrectionsPage() {
     rootEntryId?: unknown; recognizedSeconds?: unknown;
   } | null> : [];
   const reviewIds = new Set(reviewRows.map((row) => row?.rootEntryId));
-  const canReviewFullChange = rootsReady && selected?.baseSettlementVersionId === baseVersionId &&
+  const canReviewFullChange = rootsReady && (!resultChange || !!reviewedAbsence) &&
+    selected?.baseSettlementVersionId === baseVersionId &&
     reviewChange?.baseTimeLedgerHash === baseHash && reviewRows.length === entries.length &&
     reviewIds.size === entries.length && entries.every((entry) => reviewIds.has(entry.id)) &&
     reviewRows.every((row) => typeof row?.recognizedSeconds === 'number');
   const openDetail = (requestId: string) => {
     setSelectedId(requestId);
+    setConfirmCommit(false);
     setNote('');
   };
 
   const resubmitInitial = useMemo<FormInitial | null>(() => {
-    if (!selected || !selected.requestedChangeJson) return null;
+    if (!selected || !selected.requestedChangeJson || (resultChange && !canReviewFullChange)) return null;
     const target = selected.participationIdentityId;
     if (target !== null && (typeof target !== 'string' || target.length === 0)) return null;
     const changeSet = selected.requestedChangeJson;
@@ -570,12 +659,13 @@ export default function TimeCorrectionsPage() {
         ? (timeCorrection as { reason: string }).reason
         : '';
     return {
+      absent: !!reviewedAbsence,
       target,
       seconds,
       changeReason,
       reason: asText(selected.reason) ?? '',
     };
-  }, [selected]);
+  }, [selected, resultChange, canReviewFullChange, reviewedAbsence]);
 
   if (workbenchUnavailable) {
     const forbidden = isApiError(settlement.error) && settlement.error.isForbidden;
@@ -609,7 +699,9 @@ export default function TimeCorrectionsPage() {
           <p className="text-sm text-ink-2">
             {canCreate
               ? '更正会冲销已入账的分类时长并补记新金额，生成新的已入账版本；旧关账随之失效，需要重新关账。'
-              : baseVersionId
+              : baseVersionId && !isOwner
+                ? '本场更正由活动负责人发起。'
+                : baseVersionId
                 ? runStatus === 'posting'
                   ? '活动已有入账记录，当前更正还在处理中。'
                   : '活动已有入账记录，当前状态不能发起更正。'
@@ -697,7 +789,7 @@ export default function TimeCorrectionsPage() {
             <EmptyState
               title="还没有更正申请"
               description={
-                canCreate ? '已入账的分类时长需要修改时，在这里发起更正。' : '等活动结算入账后再来。'
+                canCreate ? '已入账的分类时长需要修改时，在这里发起更正。' : baseVersionId ? '当前版本还没有更正申请。' : '等活动结算入账后再来。'
               }
               className="py-8"
             />
@@ -732,13 +824,15 @@ export default function TimeCorrectionsPage() {
         baseHash={formBaseline?.baseHash ?? ''}
         entries={formBaseline?.entries ?? []}
         identityOptions={identityOptions}
+        targets={targets}
+        targetStatus={targetStatus}
         initial={null}
         available={canSubmitForm}
         pending={submit.isPending}
         submitLabel="提交更正申请"
         onSubmit={(vars) =>
           submit.mutate(
-            { ...vars, requestTypeCode: 'time' },
+            vars,
             {
               onSuccess: (result) => {
                 setCreating(false);
@@ -759,6 +853,8 @@ export default function TimeCorrectionsPage() {
           baseHash={formBaseline?.baseHash ?? ''}
           entries={formBaseline?.entries ?? []}
           identityOptions={identityOptions}
+          targets={targets}
+          targetStatus={targetStatus}
           initial={formBaseline?.initial ?? null}
           lockTarget
           available={canSubmitForm}
@@ -766,7 +862,7 @@ export default function TimeCorrectionsPage() {
           submitLabel="重新提交"
           onSubmit={(vars) =>
             resubmit.mutate(
-              { ...vars, requestTypeCode: 'time', requestId: selectedId },
+              { ...vars, requestId: selectedId },
               {
                 onSuccess: (result) => {
                   setResubmitting(false);
@@ -833,23 +929,29 @@ export default function TimeCorrectionsPage() {
                   {selectedStatus !== 'applied' && selected.baseSettlementVersionId !== baseVersionId && (
                     <p className="mb-2 text-sm text-ink-2">这张申请基于旧版本，当前已入账版本已经变化。</p>
                   )}
+                  {reviewedAbsence && canReviewFullChange && selectedStatus !== 'applied' && (
+                    <>
+                      <AbsenceEffect name={labelOfIdentity(reviewedAbsence.id)} points={reviewedAbsence.prior.points} />
+                      <p className="mb-2 text-sm text-ink-2">{reviewedAbsence.reason}</p>
+                    </>
+                  )}
                   {selectedStatus === 'applied' ? (
                     <Card>
                       <p className="text-sm text-ink-2">这是已生效的历史申请。可在「活动结算」查看当前入账版本。</p>
                     </Card>
-                  ) : rootsLoading ? (
+                  ) : rootsLoading || (resultChange && checkingResults) ? (
                     <SkeletonList rows={2} />
                   ) : !canReviewFullChange ? (
                     <Card>
                       <p className="text-sm text-ink-2">
-                        {selectedStatus === 'pending'
+                        {selectedStatus === 'pending' && viewerAction === 'review'
                           ? '无法与当前完整账本核对这份申请，暂不可通过。'
                           : '当前账本无法核对原申请的变更。'}
                       </p>
                     </Card>
                   ) : changedRows.length === 0 ? (
                     <Card>
-                      <p className="text-sm text-ink-2">与当前有效金额没有差别。</p>
+                      <p className="text-sm text-ink-2">{reviewedAbsence ? '本场次当前认定时长已为零。' : '与当前有效金额没有差别。'}</p>
                     </Card>
                   ) : (
                     <List>
@@ -911,7 +1013,10 @@ export default function TimeCorrectionsPage() {
               </Button>
             )}
 
-            {selectedStatus === 'pending' && (
+            {selectedStatus === 'pending' && viewerAction !== 'review' && (
+              <p className="text-sm text-ink-2">申请已提交，等待其他有权人员审核。</p>
+            )}
+            {selectedStatus === 'pending' && viewerAction === 'review' && (
               <div className="space-y-3">
                 <Field label="审核意见" htmlFor="review-note" hint="退回时写明要补充什么">
                   <Textarea id="review-note" value={note} onChange={(event) => setNote(event.target.value)} />
@@ -924,7 +1029,7 @@ export default function TimeCorrectionsPage() {
                         action === 'approve' ? 'primary' : action === 'return' ? 'secondary' : 'danger'
                       }
                       loading={review.isPending}
-                      disabled={action === 'approve' && !canReviewFullChange}
+                      disabled={action === 'approve' && (!canReviewFullChange || detail.isFetching)}
                       onClick={() =>
                         review.mutate(
                           {
@@ -952,7 +1057,7 @@ export default function TimeCorrectionsPage() {
               </div>
             )}
 
-            {selectedStatus === 'returned' && (resubmitInitial ? (
+            {selectedStatus === 'returned' && viewerAction === 'resubmit' && (resubmitInitial ? (
               <Button variant="primary" block disabled={!rootsReady} onClick={() => {
                 if (!rootsReady) return;
                 setFormBaseline({ baseVersionId, baseHash, entries, initial: resubmitInitial });
@@ -964,7 +1069,7 @@ export default function TimeCorrectionsPage() {
               <p role="status" className="text-sm text-ink-2">无法核对原申请的更正目标，暂不能重新提交。</p>
             ))}
 
-            {commitConflict && (selectedStatus === 'applying' || selectedStatus === 'approved') && (
+            {canApply && commitConflict && (
               <div className="space-y-2">
                 <p role="status" className="text-sm text-ink-2">
                   {selectedStatus === 'approved'
@@ -977,7 +1082,12 @@ export default function TimeCorrectionsPage() {
               </div>
             )}
 
-            {(selectedStatus === 'approved' || (selectedStatus === 'applying' && !application && !commitConflict)) && (
+            {!canApply && (selectedStatus === 'approved' || selectedStatus === 'applying') && (
+              <p className="text-sm text-ink-2">
+                {selectedStatus === 'approved' ? '审核已通过，等待有权人员办理生效。' : '已准备，等待原经办人确认生效。'}
+              </p>
+            )}
+            {canApply && (selectedStatus === 'approved' || (selectedStatus === 'applying' && !application && !commitConflict)) && (
               <Button
                 variant="primary"
                 block
@@ -1005,7 +1115,7 @@ export default function TimeCorrectionsPage() {
                   )
                 }
               >
-                准备生效
+                {selectedStatus === 'applying' ? '读取已准备结果' : '准备生效'}
               </Button>
             )}
 
@@ -1021,6 +1131,7 @@ export default function TimeCorrectionsPage() {
             )}
             {selectedStatus === 'applying' && application && canCommit && (
               <div className="space-y-2">
+                <p role="status" className="text-sm text-ink-2">更正已准备，确认后才会生效。</p>
                 <Button
                   variant="danger"
                   block
@@ -1070,7 +1181,7 @@ export default function TimeCorrectionsPage() {
       </Sheet>
 
       <ConfirmDialog
-        open={confirmCommit}
+        open={confirmCommit && canApply && !!application}
         title="立即生效"
         description="会冲销已入账的分类时长并补记新金额，生成新的已入账版本。旧关账随之失效，之后需要重新关账。"
         confirmLabel="确认生效"
@@ -1117,7 +1228,7 @@ function RequestRow({
 }) {
   return (
     <ListRow
-      title={`${labelOf(TIME_CORRECTION_TYPE, 'time')} · ${shortId(request.requestId, 8, 4)}`}
+      title={`更正单 · ${shortId(request.requestId, 8, 4)}`}
       subtitle={`提交于 ${fmtDateTime(request.submittedAt)} · 基础版本 ${shortId(request.baseSettlementVersionId, 8, 4)}`}
       meta={
         <StatusBadge tone={toneOf(TIME_CORRECTION_STATUS, request.statusCode)}>

@@ -94,7 +94,7 @@ function statusSentence(status: string, hasDraft: boolean, returned: boolean): s
     case 'posting':
       return '终审已通过，正在入账。';
     case 'posted':
-      return '已入账。关账后队员端可以看到结算结果与时长明细。';
+      return '已入账。关账后调整时长需提交更正。队员现在就能在参与账本核对入账记录。';
     case 'closed':
       return '已关账。之后的修改只能走时长更正。';
     case 'correction_open':
@@ -113,6 +113,11 @@ function matchesFilter(item: AppSettlementItemDto, filter: ItemFilter): boolean 
   return item.resultCode !== 'present' && item.resultCode !== 'absent';
 }
 
+// 先按秒汇总，再按正式工时规则四舍五入到百分之一小时。
+function displayHours(hours: number): string {
+  return fmtDecimal(Math.round(Math.round(hours * 3600) / 36) / 100);
+}
+
 function ItemRow({
   item,
   editable,
@@ -127,7 +132,7 @@ function ItemRow({
   const points = item.recognizedContributionPoints ?? null;
   const subtitle = pending
     ? `${item.session.name} · 现场计算 ${fmtDecimal(item.calculatedServiceHours)} 小时，需要人工认定`
-    : `${item.session.name} · 认定 ${fmtDecimal(hours)} 小时 · 贡献分 ${fmtDecimal(points)}`;
+    : `${item.session.name} · 认定 ${hours == null ? '—' : displayHours(hours)} 小时 · 贡献分 ${fmtDecimal(points)}`;
   return (
     <ListRow
       title={item.member.label}
@@ -317,6 +322,12 @@ function EditItemSheet({
   );
 }
 
+// 服务端只返回检查类别与数量。说明核对方向，不能据此断言具体哪笔有误。
+const closureSuggestions: Partial<Record<string, string>> = {
+  settlement_incomplete: '请核对终审结果，逐人检查有无漏记或混入其他活动的人员。',
+  ledger_incomplete: '请逐日核对认定时长和贡献分与入账明细，并检查当日封顶分。',
+};
+
 /** 关账闸门结果：八类检查逐条列出，没过的写明原因。 */
 function CloseGateSheet({
   result,
@@ -334,7 +345,14 @@ function CloseGateSheet({
             key={check.gapCode}
             title={labelOf(CLOSURE_CHECK, check.gapCode)}
             subtitle={
-              check.passed ? '通过' : result.gaps.find((gap) => gap.gapCode === check.gapCode)?.message
+              check.passed ? '通过' : (
+                <span className="block whitespace-normal break-words">
+                  <span>{result.gaps.find((gap) => gap.gapCode === check.gapCode)?.message}</span>
+                  {closureSuggestions[check.gapCode] && (
+                    <span className="mt-1 block text-ink">{closureSuggestions[check.gapCode]}</span>
+                  )}
+                </span>
+              )
             }
             meta={
               <StatusBadge tone={check.passed ? 'ok' : 'danger'}>
@@ -382,15 +400,17 @@ export default function SettlementPage() {
   const returned = submitted?.statusCode === 'returned';
   const editable = status === 'drafting' && !!draft;
 
+  const isPosted = status === 'posted' || status === 'closed' || status === 'correction_open';
+  const selected = isPosted ? posted : draft;
   const itemsQuery = useSettlementItems(
     activityId,
     { q: debounced || undefined },
     workbench.isSuccess && !generationInProgress,
-    draft?.id,
+    selected?.id,
   );
   const items = useMemo(() => flattenPages(itemsQuery.data?.pages), [itemsQuery.data]);
   const total = itemsQuery.data?.pages[0]?.total ?? 0;
-  const canShowDraftTotal = !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
+  const canShowTotal = !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
   const version = useSettlementVersion(activityId, versionId ?? undefined, !!versionId);
 
   const postingBatchId = posted?.postingBatchId;
@@ -414,6 +434,7 @@ export default function SettlementPage() {
   const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
   const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
   const canSeal = status === 'not_started' || status === 'drafting';
+  const sealed = !!seal && !sealStale;
   const preparationFailed = gaps.some((gap) => gap.gapCode === 'posting_preparation_failed');
   const canRegenerate = editable && !!seal && !sealStale &&
     (draftStale || preparationFailed || blocking.some((gap) => gap.gapCode === 'missing_contribution_rule'));
@@ -611,15 +632,19 @@ export default function SettlementPage() {
             {seal && <Tag>封场第 {seal.sealRevision} 版</Tag>}
             {closure && <Tag>关账第 {closure.revision} 版</Tag>}
           </div>
-          <p className="text-sm text-ink-2">{statusSentence(status, !!draft, returned)}</p>
+          <p className="text-sm text-ink-2">
+            {status === 'not_started' && sealed
+              ? '现场已封场，请生成结算草稿。'
+              : statusSentence(status, !!draft, returned)}
+          </p>
           {generationFailed && <p className="text-sm text-ink-2">上次生成任务未完成，请核对后重新生成。</p>}
 
-          {draft && items.length > 0 && (
+          {selected && items.length > 0 && (
             <HeroFigure
-              label={canShowDraftTotal ? '草稿认定服务时长' : debounced ? '已加载搜索人次时长小计' : '已加载人次时长小计'}
-              value={fmtDecimal(counts.hours)}
+              label={canShowTotal ? (isPosted ? '已入账服务时长' : '草稿认定服务时长') : debounced ? '已加载搜索人次时长小计' : '已加载人次时长小计'}
+              value={displayHours(counts.hours)}
               unit="小时"
-              caption={`${canShowDraftTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `}已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · 贡献分${canShowDraftTotal ? '合计' : '小计'} ${fmtDecimal(counts.points)}`}
+              caption={`${canShowTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `}已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · ${isPosted ? '认定' : ''}贡献分${canShowTotal ? '合计' : '小计'} ${fmtDecimal(counts.points)}`}
             />
           )}
 
@@ -718,7 +743,11 @@ export default function SettlementPage() {
               <div key={gap.gapCode} className="flex items-start justify-between gap-3 px-4 py-3.5">
                 <div className="min-w-0">
                   <p className="text-base font-medium text-ink">{labelOf(SETTLEMENT_GAP, gap.gapCode)}</p>
-                  <p className="mt-0.5 text-sm text-ink-2">{SETTLEMENT_GAP_NEXT[gap.gapCode]}</p>
+                  <p className="mt-0.5 text-sm text-ink-2">
+                    {sealed && gap.gapCode === 'settlement_run_missing'
+                      ? '生成草稿后将建立结算记录'
+                      : SETTLEMENT_GAP_NEXT[gap.gapCode]}
+                  </p>
                 </div>
                 <span className="shrink-0">
                   <StatusBadge tone={toneOf(SETTLEMENT_GAP, gap.gapCode)}>{gap.count} 项</StatusBadge>
@@ -761,8 +790,8 @@ export default function SettlementPage() {
 
       <Section
         title="逐人结果"
-        hint={draft
-          ? `草稿 v${draft.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
+        hint={selected
+          ? `${isPosted ? '已入账' : '草稿'} v${selected.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
           : '生成草稿后在这里逐人认定'}
         action={
           editable ? (
@@ -815,9 +844,13 @@ export default function SettlementPage() {
           ) : items.length === 0 ? (
             <Card>
               <EmptyState
-                title={draft ? '没有匹配的人员结果' : '还没有结算草稿'}
+                title={selected ? '没有匹配的人员结果' : '还没有结算草稿'}
                 description={
-                  draft ? '换个筛选条件或清空搜索词再试。' : '先封场并生成草稿，再逐人认定结算结果。'
+                  selected
+                    ? '换个筛选条件或清空搜索词再试。'
+                    : sealed
+                      ? '生成草稿后可以逐人认定结算结果。'
+                      : '先封场并生成草稿，再逐人认定结算结果。'
                 }
                 className="py-8"
               />

@@ -104,6 +104,13 @@ export const ACTIVITY_STATUS: Dict = {
   archived: d('已归档', 'neutral'),
 };
 
+// 整场取消与提前终止以活动状态为准，不能从原定结束时间或报名状态推断。
+export function activityStopLabel(status?: string): string | undefined {
+  if (status === 'cancelled') return '活动已取消';
+  if (status === 'terminated') return '活动已提前终止';
+  return undefined;
+}
+
 export const ACTIVITY_PHASE: Dict = {
   upcoming: d('未开始', 'navy'),
   ongoing: d('进行中', 'brand'),
@@ -164,7 +171,7 @@ export const ATTENDANCE_ROLE: Dict = {
 export const PUNCH_EVENT_TYPE: Dict = {
   check_in: d('签到', 'ok'),
   check_out: d('签退', 'navy'),
-  early_departure_close: d('早退闭合', 'warn'),
+  early_departure_close: d('提前离场', 'warn'),
   void: d('作废', 'danger'),
   replace: d('替换', 'warn'),
 };
@@ -234,13 +241,6 @@ export const CERT_STATUS: Dict = {
   rejected: d('已拒绝', 'danger'),
 };
 
-export const INSURANCE_STATUS: Dict = {
-  pending: d('待审核', 'warn'),
-  approved: d('已通过', 'ok'),
-  rejected: d('未通过', 'danger'),
-  expired: d('已过期', 'neutral'),
-};
-
 // ───────────────────────── 内容与通知 ─────────────────────────
 
 export const CONTENT_TYPE: Dict = {
@@ -274,7 +274,7 @@ export const SETTLEMENT_RESULT: Dict = {
   review_expired: d('审核过期', 'neutral'),
   invitation_expired: d('邀请过期', 'neutral'),
   exempt: d('免计', 'navy'),
-  early_departure_zero: d('早退零时长', 'warn'),
+  early_departure_zero: d('提前离场（零时长）', 'warn'),
 };
 
 export const SETTLEMENT_VERSION_STATUS: Dict = {
@@ -300,6 +300,14 @@ export const CLOSURE_STATUS: Dict = {
   archived: d('已归档', 'neutral'),
 };
 
+// 活动结束后，收尾状态 published 表示尚未闭环，不表示活动仍在进行。
+export function closureBadge(status: string, closure: string) {
+  if (closure === 'published' && (status === 'completed' || status === 'terminated')) {
+    return d('结算未闭环', 'warn');
+  }
+  return { label: labelOf(CLOSURE_STATUS, closure), tone: toneOf(CLOSURE_STATUS, closure) };
+}
+
 export const TIME_CATEGORY: Dict = {
   volunteer_service: d('志愿服务'),
   training: d('培训'),
@@ -308,7 +316,7 @@ export const TIME_CATEGORY: Dict = {
 };
 
 export const SOURCE_CATEGORY: Dict = {
-  legacy_recognized_service: d('历史认定服务'),
+  legacy_recognized_service: d('常规认定服务'),
   volunteer_service: d('志愿服务'),
   training: d('培训'),
   organization: d('组织'),
@@ -326,14 +334,15 @@ export const TIME_CATEGORY_COLOR: Record<string, string> = {
 };
 
 export const LEDGER_ENTRY_TYPE: Dict = {
-  service_credit: d('服务时长入账', 'ok'),
+  service_credit: d('原始时长入账', 'ok'),
   contribution_credit: d('贡献分入账', 'ok'),
-  service_reversal: d('服务时长冲销', 'danger'),
+  service_reversal: d('原始时长冲销', 'danger'),
   contribution_reversal: d('贡献分冲销', 'danger'),
 };
 
 export const TIME_CORRECTION_STATUS: Dict = {
   pending: d('待审核', 'warn'),
+  applying: d('生效处理中', 'warn'),
   approved: d('已通过', 'ok'),
   returned: d('已退回', 'danger'),
   rejected: d('已拒绝', 'danger'),
@@ -378,6 +387,18 @@ export function batchJobTypeLabel(code: string, isSettlementDraftGeneration?: bo
   return isSettlementDraftGeneration ? '生成结算草稿' : labelOf(BATCH_JOB_TYPE, code);
 }
 
+export function batchJobItemLabel(jobType: string, key: string, memberLabel?: string) {
+  if (jobType === 'bulk_proxy') return memberLabel?.trim() || '该队员信息当前不可见';
+  const pattern =
+    jobType === 'import_preview'
+      ? /^line:([1-9][0-9]{0,8})$/
+      : jobType === 'import_execute'
+        ? /^preview:[^:]+:line:([1-9][0-9]{0,8})$/
+        : undefined;
+  const line = pattern?.exec(key)?.[1];
+  return line ? `第 ${line} 行` : key;
+}
+
 export const BATCH_JOB_STATUS: Dict = {
   pending: d('排队中', 'neutral'),
   processing: d('执行中', 'navy'),
@@ -415,11 +436,14 @@ export function toneOf(dict: Dict, code: unknown): Tone {
   return dict[String(code)]?.tone ?? 'neutral';
 }
 
+// 现行类型目录可直接返回一级编码。展示用名称不改变子类清单。
+export const ACTIVITY_TYPE_NAMES: Dict = { ...ACTIVITY_TYPE_PARENT, ...ACTIVITY_TYPE };
+
 /** 活动类型：父类名 · 子类名。 */
 export function activityTypeLabel(code: unknown): string {
   const key = String(code ?? '');
   const child = ACTIVITY_TYPE[key]?.label;
-  if (!child) return key || '—';
+  if (!child) return labelOf(ACTIVITY_TYPE_PARENT, code);
   const parent = ACTIVITY_TYPE_PARENT[ACTIVITY_TYPE_PARENT_OF[key] ?? '']?.label;
   return parent && parent !== child ? `${parent} · ${child}` : child;
 }

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Clock, MapPin } from 'lucide-react';
 import { bj, fmtRange, fmtWeekday } from '@/lib/format';
-import { ACTIVITY_PHASE, ACTIVITY_TYPE, labelOf, toneOf } from '@/lib/labels';
+import { ACTIVITY_PHASE, ACTIVITY_TYPE_NAMES, labelOf, toneOf } from '@/lib/labels';
 import { cn } from '@/lib/cn';
 import { StatusBadge, Tag } from '@/ui';
 
@@ -53,7 +53,7 @@ export function ActivityCard({
 }: ActivityCardProps) {
   const locationState = useLocation();
   const start = bj(startAt);
-  const typeLabel = labelOf(ACTIVITY_TYPE, activityTypeCode);
+  const typeLabel = labelOf(ACTIVITY_TYPE_NAMES, activityTypeCode);
   return (
     <Link
       to={`/activities/${id}`}

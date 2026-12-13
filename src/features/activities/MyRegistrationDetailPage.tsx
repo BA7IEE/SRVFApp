@@ -5,7 +5,7 @@ import { RegistrationAttachments } from './RegistrationAttachments';
 import { isApiError } from '@/api/errors';
 import { fmtDateTime, fmtRange } from '@/lib/format';
 import { asText } from '@/lib/nullable';
-import { REGISTRATION_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { REGISTRATION_STATUS, activityStopLabel, labelOf, toneOf } from '@/lib/labels';
 import {
   Button,
   ButtonLink,
@@ -60,7 +60,12 @@ export default function MyRegistrationDetailPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reason, setReason] = useState('');
 
-  if (registration.isPending) {
+  if (
+    registration.isPending ||
+    (registration.isFetching && !registration.isFetchedAfterMount) ||
+    (detail.isFetching && !detail.isFetchedAfterMount && detail.data) ||
+    (mine.isFetching && !mine.isFetchedAfterMount && mine.data)
+  ) {
     return (
       <div>
         <TopBar title="报名详情" back="/my/registrations" />
@@ -88,19 +93,19 @@ export default function MyRegistrationDetailPage() {
   const record = registration.data;
   const status = record.statusCode;
   const activity = detail.data;
-  const canFinishCheckout = terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0;
+  const canFinishCheckout = activityUnavailable && terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0;
   const sessionsById = new Map(activity?.sessions?.map((session) => [session.id, session]));
-  // Older servers also reported pending/cancelled identities as unallocated.
-  const sessionResults = (record.sessionResults ?? []).filter(
-    (result) => result.statusCode !== 'unallocated' || asText(result.sessionName),
+  const cancelled = mine.data?.statusCode === 'cancelled';
+  const stopLabel = activityStopLabel(mine.data?.statusCode);
+  const sessionResults = record.sessionResults;
+  const checkingActivity = detail.isPending || mine.isPending ||
+    (activityUnavailable && (terminated.isPending || terminated.isFetching));
+  const canViewAttendance = !checkingActivity && !cancelled && (
+    canFinishCheckout || sessionResults.some((result) => result.statusCode === 'allocated')
   );
-  const canViewAttendance =
-    canFinishCheckout ||
-    sessionResults.some((result) => result.statusCode === 'allocated') ||
-    (status === 'pass' && !asText(record.activityTitle));
-  const viewLedger = activityUnavailable && !canFinishCheckout;
+  const viewLedger = (activityUnavailable || mine.data?.statusCode === 'terminated') && !canFinishCheckout;
   const activityInfo = activity ?? mine.data;
-  const canReapply = REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
+  const canReapply = !stopLabel && REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
   const canCancel = CANCELLABLE.includes(status);
   const reviewNote = asText(record.reviewNote);
   const cancelReason = asText(record.cancelReason);
@@ -116,12 +121,13 @@ export default function MyRegistrationDetailPage() {
               <h2 className="text-lg font-semibold leading-snug text-ink">
                 {activityInfo?.title || asText(record.activityTitle) || '活动'}
               </h2>
-              <StatusBadge tone={toneOf(REGISTRATION_STATUS, status)} size="md">
+              <StatusBadge tone={stopLabel ? 'neutral' : toneOf(REGISTRATION_STATUS, status)} size="md">
+                {stopLabel && '原报名'}
                 {labelOf(REGISTRATION_STATUS, status)}
               </StatusBadge>
             </div>
-            <p className="mt-2 text-sm text-ink-2">{STATUS_NOTE[status] ?? ''}</p>
-            {status === 'waitlisted' && record.waitlistPosition != null && (
+            <p className="mt-2 text-sm text-ink-2">{stopLabel ?? STATUS_NOTE[status] ?? ''}</p>
+            {!stopLabel && status === 'waitlisted' && record.waitlistPosition != null && (
               <p className="mt-1 text-sm text-ink-2">当前候补第 {record.waitlistPosition} 位。</p>
             )}
             {activityInfo && (
@@ -138,7 +144,7 @@ export default function MyRegistrationDetailPage() {
                     variant="primary"
                     block
                   >
-                    {viewLedger ? '查看参与与工时记录' : '查看场次与考勤'}
+                    {viewLedger ? '查看参与与工时记录' : canFinishCheckout ? '查看签退' : '查看场次与考勤'}
                   </ButtonLink>
                 )}
                 {canReapply && (
@@ -156,7 +162,7 @@ export default function MyRegistrationDetailPage() {
         )}
 
         {sessionResults.length > 0 && (
-          <Section title="场次录取结果">
+          <Section title={stopLabel ? '原场次录取结果' : '场次录取结果'}>
             <Card>
               <ul className="divide-y divide-hairline">
                 {sessionResults.map((result) => (
@@ -206,7 +212,7 @@ export default function MyRegistrationDetailPage() {
               ]}
             />
             <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
-              {!activityUnavailable && (
+              {!checkingActivity && !activityUnavailable && !stopLabel && (
                 <ButtonLink to={`/activities/${record.activityId}`} variant="secondary" block>
                   查看活动
                 </ButtonLink>
@@ -227,9 +233,13 @@ export default function MyRegistrationDetailPage() {
         description={
           <div className="space-y-3">
             <p>
-              {status === 'pass'
-                ? '取消后你的参与名额会被释放，需要重新报名并再次审核。'
-                : '取消后这条报名会保留为已取消状态。'}
+              {cancelled
+                ? '整场活动已取消，无须另行取消报名。继续将撤销这条报名并释放所占名额，无法重新报名。'
+                : mine.data?.statusCode === 'terminated'
+                  ? '活动已提前终止。已有考勤记录的报名不能取消。其他报名取消后无法重新报名。'
+                  : status === 'pass'
+                    ? '已有考勤记录的报名不能取消。取消成功后名额会释放，能否重新报名以当时的报名条件为准。'
+                    : '取消后这条报名会保留为已取消状态。'}
             </p>
             <Textarea
               value={reason}

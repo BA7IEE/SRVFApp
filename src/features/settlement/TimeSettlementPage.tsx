@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Plus, Trash2 } from 'lucide-react';
-import { isApiError } from '@/api/errors';
+import { ActivityImageInput, uploadActivityImage, type ImageFeedback } from '@/features/manage/activity-media';
+import { errorMessage, isApiError } from '@/api/errors';
 import type { AppTimeSettlementDraftDto, AppTimeSettlementSourceDto } from '@/api/generated/app/types';
 import {
   fmtDateTime,
@@ -75,7 +76,19 @@ type TimeCategory = (typeof TIME_CATEGORY_ORDER)[number];
 type SourceFilter = 'all' | 'todo' | 'done' | 'blocked';
 type DetailTab = 'buckets' | 'sources' | 'ledger' | 'shadow' | 'corrections';
 
-const SOURCE_NOT_READY_HINT = '认定未完成。可能是签到时没有有效时长政策，也可能是其他参与来源尚未就绪；请联系负责人核对。现在补选政策不会自动修改历史记录。';
+const SOURCE_NOT_READY_HINT = '认定未完成。请核对本段是否要求手工认定。也可能是签到时没有有效时长政策，或参与来源尚未就绪。请联系负责人核对。现在补选政策不会自动修改历史记录。';
+const RECOGNITION_INVALID_HINT = '请核对时段和分类。若政策要求凭证，请先上传图片再认定。';
+
+function allocationMessage(error: unknown, bulk: boolean): string {
+  if (isApiError(error)) {
+    if (error.code === 20222) return bulk ? SOURCE_NOT_READY_HINT + ' 已完成的认定会保留。' : SOURCE_NOT_READY_HINT;
+    if (error.code === 20218) {
+      return bulk ? '请打开待认定的服务段，核对时段和分类。若政策要求凭证，请逐段上传图片再认定。' : RECOGNITION_INVALID_HINT;
+    }
+  }
+  return errorMessage(error);
+}
+
 
 interface SliceDraft {
   categoryCode: TimeCategory;
@@ -100,6 +113,7 @@ function categorySegments(seconds: Record<string, number>): BarSegment[] {
 /** 单条服务段的时长认定：按政策自动认定，或手工切段调整。 */
 function AllocationSheet({
   source,
+  initialEvidence,
   draft,
   open,
   onClose,
@@ -107,6 +121,7 @@ function AllocationSheet({
   onSaved,
 }: {
   source: AppTimeSettlementSourceDto | null;
+  initialEvidence: string[];
   draft: AppTimeSettlementDraftDto;
   open: boolean;
   onClose: () => void;
@@ -114,14 +129,21 @@ function AllocationSheet({
   onSaved: () => void;
 }) {
   const allocate = useAllocateTime(activityId);
+  const [evidence, setEvidence] = useState<Array<{ id: string; name: string }>>([]);
+  const [feedback, setFeedback] = useState<ImageFeedback | null>(null);
+  const uploading = feedback?.state === 'uploading';
+  const busy = allocate.isPending || uploading;
+  const uploadBlocked = uploading || feedback?.state === 'error';
   const [slices, setSlices] = useState<SliceDraft[]>([]);
   const [reason, setReason] = useState('');
-  const [sourceWarning, setSourceWarning] = useState(false);
+  const [recognitionHint, setRecognitionHint] = useState<string | null>(null);
   const [seeded, setSeeded] = useState<string | null>(null);
 
   if (!source && seeded !== null) setSeeded(null);
   if (source && seeded !== source.sourceSegmentId) {
     setSeeded(source.sourceSegmentId);
+    setEvidence(initialEvidence.map((id, index) => ({ id, name: '原认定凭证 ' + (index + 1) })));
+    setFeedback(null);
     setSlices([
       {
         categoryCode: 'volunteer_service',
@@ -130,11 +152,12 @@ function AllocationSheet({
       },
     ]);
     setReason('');
-    setSourceWarning(false);
+    setRecognitionHint(null);
   }
   if (!source) return null;
 
   const base = {
+    evidenceAttachmentIds: evidence.map((item) => item.id),
     expectedDraftVersion: draft.version,
     expectedEvidenceSealId: draft.evidenceSealId ?? '',
     sourceSegmentId: source.sourceSegmentId,
@@ -160,11 +183,11 @@ function AllocationSheet({
   const reasonError = reason.trim().length === 0 ? '请写明手工调整的原因' : undefined;
   const done = {
     onSuccess: () => {
-      setSourceWarning(false);
+      setRecognitionHint(null);
       onSaved();
       onClose();
     },
-    onError: (error: unknown) => setSourceWarning(isApiError(error) && error.code === 20222),
+    onError: (error: unknown) => setRecognitionHint(allocationMessage(error, false)),
   };
 
   const updateSlice = (index: number, patch: Partial<SliceDraft>) =>
@@ -183,7 +206,7 @@ function AllocationSheet({
   return (
     <Sheet
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose(); }}
       title="时长认定"
       description={`${fmtRange(source.checkInAt, source.checkOutAt)} · 现场时长 ${fmtDuration(
         Math.max(
@@ -193,15 +216,16 @@ function AllocationSheet({
       )}`}
       footer={
         <>
-          <Button variant="secondary" block onClick={onClose} disabled={allocate.isPending}>
+          <Button variant="secondary" block onClick={onClose} disabled={busy}>
             取消
           </Button>
           <Button
             variant="primary"
             block
             loading={allocate.isPending}
+            disabled={uploadBlocked}
             onClick={() =>
-              allocate.mutate({ ...base, recognitionModeCode: 'automatic', evidenceAttachmentIds: [] }, done)
+              allocate.mutate({ ...base, recognitionModeCode: 'automatic' }, done)
             }
           >
             按政策自动认定
@@ -210,7 +234,7 @@ function AllocationSheet({
       }
     >
       <div className="space-y-4">
-        {sourceWarning && <p role="alert" className="text-sm text-warn-ink">{SOURCE_NOT_READY_HINT}</p>}
+        {recognitionHint && <p role="alert" className="text-sm text-warn-ink">{recognitionHint}</p>}
         <Card className="bg-surface-2">
           <KeyValue
             items={[
@@ -223,6 +247,37 @@ function AllocationSheet({
           />
         </Card>
 
+        <div className="space-y-2">
+          <p className="text-sm text-ink-2">若本段政策要求凭证，请先上传图片，再选择自动认定或手工调整。</p>
+          {evidence.map((item) => (
+            <div key={item.id} className="flex items-center justify-between gap-2">
+              <span className="min-w-0 break-all text-sm text-ink">{item.name}</span>
+              <IconButton
+                label={'移除' + item.name}
+                disabled={busy}
+                onClick={() => setEvidence((list) => list.filter((other) => other.id !== item.id))}
+              >
+                <Trash2 size={16} />
+              </IconButton>
+            </div>
+          ))}
+          <ActivityImageInput
+            label="上传认定凭证"
+            disabled={busy}
+            upload={async (file) => {
+              const id = await uploadActivityImage(activityId, file);
+              if (recognitionHint === RECOGNITION_INVALID_HINT) setRecognitionHint(null);
+              setEvidence((list) => list.some((item) => item.id === id) ? list : [...list, { id, name: file.name }]);
+            }}
+            onFeedback={setFeedback}
+          />
+          {feedback?.state === 'error' && (
+            <div role="alert" className="text-sm text-danger-ink">
+              凭证未上传成功。{errorMessage(feedback.error)}
+              <Button size="sm" variant="ghost" onClick={() => setFeedback(null)}>放弃这次上传</Button>
+            </div>
+          )}
+        </div>
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-md font-semibold text-ink">手工调整</h3>
@@ -300,13 +355,12 @@ function AllocationSheet({
             variant="secondary"
             block
             loading={allocate.isPending}
-            disabled={!!sliceError || !!reasonError}
+            disabled={uploadBlocked || !!sliceError || !!reasonError}
             onClick={() =>
               allocate.mutate(
                 {
                   ...base,
                   recognitionModeCode: 'manual',
-                  evidenceAttachmentIds: [],
                   manualReason: reason.trim(),
                   slices: allocationSlices,
                 },
@@ -652,12 +706,11 @@ export default function TimeSettlementPage() {
 function ActivityTimeSettlement({ activityId }: { activityId: string }) {
   const workbench = useTimeSettlementWorkbench(activityId);
   const [filter, setFilter] = useState<SourceFilter>('all');
-  const [editing, setEditing] = useState<AppTimeSettlementSourceDto | null>(null);
+  const [editing, setEditing] = useState<{ source: AppTimeSettlementSourceDto; evidence: string[] } | null>(null);
   const [detailRevisionId, setDetailRevisionId] = useState<string | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [sourceWarning, setSourceWarning] = useState(false);
 
   const data = workbench.data;
   const run = data?.run;
@@ -665,6 +718,12 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
   const latest = data?.latestRevision ?? null;
   const status = run?.statusCode ?? 'not_started';
   const blockers = data?.blockers ?? [];
+  const submittedReadOnly = status !== 'drafting' && latest?.kindCode === 'submitted';
+  // The draft guard also returns stale once a submission is read-only.
+  const visibleBlockers =
+    submittedReadOnly && draft?.sealCurrent
+      ? blockers.filter((blocker) => blocker.code !== 'stale')
+      : blockers;
   const allocationRequired = blockers.find((blocker) => blocker.code === 'allocation_required')?.count ?? 0;
 
   const sourcesEnabled = status === 'drafting' && !!draft && draft.sealCurrent;
@@ -750,21 +809,15 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
 
   const runAllocateAll = () => {
     if (!draft || !allocateReady || allocationRequired === 0 || allocateAll.isPending) return;
-    setSourceWarning(false);
     setProgress(null);
-    allocateAll.mutate(
-      {
-        expectedDraftVersion: draft.version,
-        expectedEvidenceSealId: draft.evidenceSealId ?? '',
-        expectedEvidenceRevision: draft.evidenceRevision ?? 0,
-        expectedPopulationRevision: draft.populationRevision ?? 0,
-        expectedWorkflowRevision: draft.workflowRevision ?? 0,
-        expectedPendingCount: allocationRequired,
-      },
-      {
-        onError: (error) => setSourceWarning(isApiError(error) && error.code === 20222),
-      },
-    );
+    allocateAll.mutate({
+      expectedDraftVersion: draft.version,
+      expectedEvidenceSealId: draft.evidenceSealId ?? '',
+      expectedEvidenceRevision: draft.evidenceRevision ?? 0,
+      expectedPopulationRevision: draft.populationRevision ?? 0,
+      expectedWorkflowRevision: draft.workflowRevision ?? 0,
+      expectedPendingCount: allocationRequired,
+    });
   };
 
   if (workbench.isPending) {
@@ -811,21 +864,25 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
             <StatusBadge tone={toneOf(SETTLEMENT_RUN_STATUS, status)} size="md">
               {labelOf(SETTLEMENT_RUN_STATUS, status)}
             </StatusBadge>
-            {draft && <Tag>结算草稿 v{draft.version}</Tag>}
+            {draft && (
+              <Tag>
+                {submittedReadOnly ? '送审依据' : '结算草稿'} v{draft.version}
+              </Tag>
+            )}
             {draft && !draft.sealCurrent && <Tag>封场凭证已过期</Tag>}
             {latest && <Tag>{`${labelOf(TIME_REVISION_KIND, latest.kindCode)} r${latest.revision}`}</Tag>}
           </div>
           <p className="text-sm text-ink-2">
-            {status !== 'drafting'
-              ? '现在只能查看。等结算回到「整理草稿」后，才能继续认定分类时长。'
+            {submittedReadOnly
+              ? '分类时长已随结算送审。当前只能查看，审核和入账结果请到「活动结算」核对。'
+              : status !== 'drafting'
+              ? '只有整理结算草稿时才能认定分类时长。'
               : allocationRequired > 0
                 ? `还有 ${allocationRequired} 条服务段没做时长认定。`
                 : draftRevision && !dirty
                   ? '认定已整理成草稿修订，可以随结算一起送审。'
                   : '认定已齐，准备后生成一份草稿修订。'}
           </p>
-          {sourceWarning && <p role="alert" className="text-sm text-warn-ink">{SOURCE_NOT_READY_HINT} 已完成的认定会保留。</p>}
-
           {latest && buckets.length > 0 && (
             <HeroFigure
               label={canShowBucketTotal ? '已认定分类时长' : '已加载分类时长小计'}
@@ -835,9 +892,9 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
             />
           )}
 
-          {blockers.length > 0 && (
+          {visibleBlockers.length > 0 && (
             <List>
-              {blockers.map((blocker) => (
+              {visibleBlockers.map((blocker) => (
                 // 指引要能完整显示（ListRow 的副标题只占一行，会把「下一步怎么做」截掉）。
                 <div key={blocker.code} className="flex items-start justify-between gap-3 px-4 py-3.5">
                   <div className="min-w-0">
@@ -865,6 +922,11 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
                   : '正在读取全部服务段'
                 : `一键自动认定 ${allocationRequired} 条服务段`}
             </Button>
+          )}
+          {allocateAll.isError && (
+            <p role="alert" className="text-sm text-warn-ink">
+              {allocationMessage(allocateAll.error, true)}
+            </p>
           )}
           {allocateAll.isError && (
             <p role="status" className="text-sm text-warn-ink">
@@ -925,14 +987,20 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
         hint={
           sourcesEnabled
             ? `共 ${sourcesQuery.data?.pages[0]?.total ?? sources.length} 条服务段`
-            : '需要结算草稿与有效封场凭证'
+            : submittedReadOnly
+              ? '已送审，只读'
+              : '需要结算草稿与有效封场凭证'
         }
       >
         {!sourcesEnabled ? (
           <Card>
             <EmptyState
-              title="现在不能认定分类时长"
-              description="先在「活动结算」生成草稿，并保持封场凭证有效。"
+              title={submittedReadOnly ? '已完成分类认定' : '现在不能认定分类时长'}
+              description={
+                submittedReadOnly
+                  ? '可在本页查看已送审的分类汇总。'
+                  : '先在「活动结算」生成草稿，并保持封场凭证有效。'
+              }
               className="py-8"
             />
           </Card>
@@ -1004,7 +1072,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
                           revisionId
                             ? () => setDetailRevisionId(revisionId)
                             : editable
-                              ? () => setEditing(source)
+                              ? () => setEditing({ source, evidence: [] })
                               : undefined
                         }
                         className={revisionId || editable ? '' : 'cursor-default'}
@@ -1104,9 +1172,9 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
           onClose={() => setDetailRevisionId(null)}
           onEdit={
             allocateReady && !selectedSource.blockerCode && selectedSource.resultCode === 'valid'
-              ? () => {
+              ? (evidence) => {
                   setDetailRevisionId(null);
-                  setEditing(selectedSource);
+                  setEditing({ source: selectedSource, evidence });
                 }
               : undefined
           }
@@ -1115,12 +1183,19 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
 
       {draft && (
         <AllocationSheet
-          source={editing}
+          source={editing?.source ?? null}
+          initialEvidence={editing?.evidence ?? []}
           draft={draft}
           open={!!editing}
           onClose={() => setEditing(null)}
           activityId={activityId}
-          onSaved={() => setDirty(true)}
+          onSaved={() => {
+            setDirty(true);
+            if (allocateAll.isError) {
+              allocateAll.reset();
+              setProgress(null);
+            }
+          }}
         />
       )}
 

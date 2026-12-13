@@ -441,7 +441,7 @@ function syncClosure(db: MockDb, activity: MockActivity, now: Date): void {
   const reviewStatus = activity.publishReview?.status ?? null;
   if (activity.statusCode === 'draft') {
     activity.closureStatus = reviewStatus === 'pending' ? 'publish-review-pending' : 'draft';
-    activity.nextAction = reviewStatus === 'pending' ? '等待发布审核' : '提交发布审核';
+    activity.nextAction = activity.origin === 'emergency' ? '完善应急草稿（不可发布）' : reviewStatus === 'pending' ? '等待发布审核' : '提交发布审核';
     return;
   }
   if (activity.statusCode === 'cancelled') {
@@ -543,6 +543,7 @@ function toDetail(
         }
       : undefined,
     publishReview: {
+      ...(activity.statusCode === 'draft' && activity.origin === 'emergency' ? { emergencyDraft: true } : {}),
       latestRequestId: review?.requestId ?? null,
       requestType: review?.requestType ?? null,
       status: review?.status ?? null,
@@ -558,8 +559,6 @@ function toDetail(
       waitlistedRegistrations: registrations.filter(
         (registration) => registration.statusCode === 'waitlisted',
       ).length,
-      attendanceSheets: 0,
-      unresolvedAttendanceSheets: 0,
     },
     closure: {
       attendanceDeclaredCompleteAt: activity.attendanceDeclaredCompleteAt,
@@ -587,7 +586,6 @@ function toListItem(
     pendingRegistrations: activeRegistrations(db, activity.id).filter(
       (registration) => registration.statusCode === 'pending',
     ).length,
-    unresolvedAttendanceSheets: 0,
     nextAction: activity.nextAction,
     staleDraft: isStaleDraft(activity, now),
   };
@@ -738,7 +736,7 @@ function newActivity(
     publishReview: null,
     attendanceDeclaredCompleteAt: null,
     closureStatus: 'draft',
-    nextAction: '提交发布审核',
+    nextAction: origin === 'emergency' ? '完善应急草稿（不可发布）' : '提交发布审核',
     createdAt: now,
     updatedAt: now,
     deletedAt: null,
@@ -877,7 +875,7 @@ function createSessions(ctx: RouteContext, activity: MockActivity, raw: unknown)
       Date.parse(checkInOpenAt) >= Date.parse(checkInCloseAt) ||
       Date.parse(checkOutOpenAt) >= Date.parse(checkOutCloseAt)
     ) {
-      throw fail.badRequest('场次签到或签退窗口无效', 20135);
+      throw fail.badRequest('场次考勤时间配置无效', 20135);
     }
     const locationRequired = typeof source.locationRequired === 'boolean' ? source.locationRequired : true;
     const radiusMeters = optionalInt(source.radiusMeters, 1, null, '场次定位策略无效', 20136);
@@ -1590,7 +1588,7 @@ export const managedRoutes: RouteDef[] = [
       activeRegistrations(ctx.db, activity.id).length > 0 ||
       ctx.db.participations.some((participation) => participation.activityId === activity.id)
     ) {
-      throw fail.conflict('活动已有报名或考勤记录，请先取消活动', 20127);
+      throw fail.conflict('该项已关联报名或考勤记录，不能删除。', 20127);
     }
     activity.deletedAt = ctx.now.toISOString();
     touch(activity, ctx.now);

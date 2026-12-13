@@ -1,9 +1,10 @@
+import { activityTypeLabel } from '@/lib/labels';
 import { useState } from 'react';
 import { expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { AppActivityDetailSessionDto, AppActivityDetailSessionPositionDto } from '@/api/generated/app/types';
 import { toNullable } from '@/lib/nullable';
-import { buildPreferences, PreferencePicker, type PreferenceValue } from '@/features/activities/components/PreferencePicker';
+import { buildPreferences, PreferencePicker, validatePreferences, type PreferenceValue } from '@/features/activities/components/PreferencePicker';
 import { SessionList } from '@/features/activities/components/SessionList';
 
 const passed: AppActivityDetailSessionDto['qualification'] = { resultCode: 'pass', unmetRules: [] };
@@ -100,4 +101,46 @@ it('同一场显示真实志愿名次，重勾后更新顺序且不选入资格�
   expect(consult).toHaveAccessibleName(/第 2 志愿/);
   fireEvent.click(screen.getByRole('button', { name: '核对志愿' }));
   expect(submitted).toHaveBeenCalledWith([{ sessionId: 'same', positionIds: ['guide', 'consult'] }]);
+});
+
+it('不合格的场次不能误选，提示型场次仍可选择', () => {
+  const change = vi.fn();
+  const choices = [
+    { ...sessions[0]!, qualification: { resultCode: 'fail' as const, unmetRules: [] } },
+    { ...sessions[1]!, qualification: { resultCode: 'warn' as const, unmetRules: [] } },
+  ];
+  render(<PreferencePicker sessions={choices} value={{}} onChange={change} />);
+  const bad = screen.getByRole('checkbox', { name: /第一场/ });
+  expect(bad).toBeDisabled();
+  fireEvent.click(bad);
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /第二场/ }));
+  expect(change).toHaveBeenCalledWith({ evening: [] });
+});
+
+it('预选后资格失效须能移除，不把已拒绝的场次或岗位送出', () => {
+  const change = vi.fn();
+  const failed = { resultCode: 'fail' as const, unmetRules: [] };
+  const invalid = [
+    { ...sessions[0]!, qualification: failed },
+    { ...sessions[1]!, positions: [{ ...sessions[1]!.positions[0]!, qualification: failed }] },
+  ];
+  const picked = { morning: ['first'], evening: ['second'] };
+  render(<PreferencePicker sessions={invalid} value={picked} onChange={change} />);
+  expect(validatePreferences(invalid, picked)).toContain('第一场');
+  fireEvent.click(screen.getByRole('checkbox', { name: /第一场/ }));
+  expect(change).toHaveBeenCalledWith({ evening: ['second'] });
+  expect(validatePreferences(invalid, { evening: ['second'] })).toContain('协作岗位');
+  const button = screen.getAllByRole('checkbox', { name: /协作岗位/ }).at(-1)!;
+  expect(button).not.toBeDisabled();
+  fireEvent.click(button);
+  expect(change).toHaveBeenCalledWith({ morning: ['first'], evening: [] });
+  expect(validatePreferences(sessions, picked)).toBeNull();
+});
+
+it('实际活动使用一级类型时显示中文名，子类保留父子关系，未知类型不冒充已知类型', () => {
+  expect(activityTypeLabel('training')).toBe('训练');
+  expect(activityTypeLabel('team_training')).toBe('训练 · 队伍训练');
+  expect(activityTypeLabel('unknown_code')).toBe('unknown_code');
+  expect(activityTypeLabel(null)).toBe('—');
 });

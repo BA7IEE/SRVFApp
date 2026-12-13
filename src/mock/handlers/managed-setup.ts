@@ -196,7 +196,7 @@ interface SessionInput {
 }
 
 const SESSION_TIME_MESSAGE = '场次时间范围无效';
-const SESSION_WINDOW_MESSAGE = '场次签到或签退窗口无效';
+const SESSION_WINDOW_MESSAGE = '场次考勤时间配置无效';
 
 function sessionCreateInput(body: CreateAppManagedActivitySessionDto): SessionInput {
   return {
@@ -1898,7 +1898,7 @@ export const managedSetupRoutes: RouteDef[] = [
     const hasParticipation = ctx.db.participations.some(
       (participation) => participation.activityId === activity.id && participation.sessionId === session.id,
     );
-    if (hasParticipation) throw fail.conflict('活动已有报名或考勤记录，请先取消活动', 20127);
+    if (hasParticipation) throw fail.conflict('该项已关联报名或考勤记录，不能删除。', 20127);
     const now = ctx.now.toISOString();
     session.deletedAt = now;
     session.updatedAt = now;
@@ -2111,7 +2111,7 @@ export const managedSetupRoutes: RouteDef[] = [
         participation.sessionId === session.id &&
         participation.positionId === current.id,
     );
-    if (hasParticipation) throw fail.conflict('活动已有报名或考勤记录，请先取消活动', 20127);
+    if (hasParticipation) throw fail.conflict('该项已关联报名或考勤记录，不能删除。', 20127);
     current.deletedAt = ctx.now.toISOString();
     current.updatedAt = current.deletedAt;
     return toSessionPositionDto(current);

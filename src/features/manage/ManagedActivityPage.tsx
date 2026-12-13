@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { api } from '@/api/client';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
-import { isApiError, isResultUnknown } from '@/api/errors';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityEndingNoticeDto,
   AppManagedActivityDetailDto,
@@ -16,9 +16,10 @@ import { fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib
 import { useDebouncedValue, useNow } from '@/lib/hooks';
 import {
   ACTIVITY_STATUS,
-  ACTIVITY_TYPE,
+  ACTIVITY_TYPE_NAMES,
   ALLOCATION_MODE,
   CLOSURE_STATUS,
+  closureBadge,
   GENDER_REQUIREMENT,
   REGISTRATION_MODE,
   VISIBILITY,
@@ -61,7 +62,7 @@ import { PhaseBadge } from '@/features/activities/components/ActivityCard';
 import { ActivityMarkdown, markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
 import { MapLocationPicker } from './MapLocationPicker';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
-import { ActivityImageInput, uploadActivityImage } from './activity-media';
+import { ActivityImageInput, type ImageFeedback, uploadActivityImage } from './activity-media';
 import {
   manageKeys,
   useActivityTypeOptions,
@@ -190,17 +191,20 @@ function OverviewCard({
   passed: CountQuery;
 }) {
   const { activity, closure, counts } = detail;
+  const badge = closureBadge(activity.statusCode, closure.status);
   return (
     <Card className="space-y-4">
       <div className="flex flex-wrap items-center gap-1.5">
         <StatusBadge tone={toneOf(ACTIVITY_STATUS, activity.statusCode)}>
           {labelOf(ACTIVITY_STATUS, activity.statusCode)}
         </StatusBadge>
-        <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
+        {(activity.statusCode === 'published' || activity.statusCode === 'draft') && (
+          <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
+        )}
         {/* 收尾状态与活动状态同名时不重复展示（例如都叫「已发布」）。 */}
         {closure.status !== String(activity.statusCode) && (
-          <StatusBadge tone={toneOf(CLOSURE_STATUS, closure.status)}>
-            {labelOf(CLOSURE_STATUS, closure.status)}
+          <StatusBadge tone={badge.tone}>
+            {badge.label}
           </StatusBadge>
         )}
       </div>
@@ -260,7 +264,9 @@ function LifecycleCard({
   const isOwner = ownerMemberId === meId;
   const started = Date.parse(activity.startAt) <= now.getTime();
   const ended = Date.parse(activity.endAt) < now.getTime();
-  const settlementDue = status === 'published' && ended && closure.status !== 'closed';
+  const settlementDue = closure.status !== 'closed' && (
+    (status === 'published' && ended) || status === 'terminated' || status === 'completed'
+  );
   const reviewDue = status === 'published' && detail.counts.pendingRegistrations > 0;
   // 「下一步」说的是哪件事，主按钮就是哪件事：先结算，再审核报名，其余才是提交变更审核。
   const primaryStep = settlementDue ? 'settlement' : reviewDue ? 'registrations' : 'review';
@@ -298,7 +304,10 @@ function LifecycleCard({
         </div>
       )}
 
-      {status === 'draft' && !isInitiator && (
+      {status === 'draft' && publishReview.emergencyDraft && (
+        <p className="text-sm text-ink-2">紧急呼叫只用于通知。可以补充场次和岗位，本草稿不能发布。</p>
+      )}
+      {status === 'draft' && !publishReview.emergencyDraft && !isInitiator && (
         <p className="text-sm text-ink-2">
           草稿由发起人推进；发起人提交发布审核后，你可以在「报名与审核」里处理报名。
         </p>
@@ -308,7 +317,7 @@ function LifecycleCard({
       )}
 
       <div className="flex flex-wrap gap-2">
-        {status === 'draft' && isInitiator && !reviewPending && (
+        {status === 'draft' && !publishReview.emergencyDraft && isInitiator && !reviewPending && (
           <Button onClick={() => onOpen({ kind: 'submit-review' })} disabled={busy}>
             提交发布审核
           </Button>
@@ -318,7 +327,7 @@ function LifecycleCard({
             撤回审核
           </Button>
         )}
-        {status === 'draft' && isInitiator && publishReview.canDirectPublish && (
+        {status === 'draft' && !publishReview.emergencyDraft && isInitiator && publishReview.canDirectPublish && (
           <Button variant="secondary" onClick={onDirectPublish} disabled={busy}>
             直接发布
           </Button>
@@ -428,7 +437,7 @@ function BasicInfoCard({
   const items = [
     { label: '时间', value: fmtRange(activity.startAt, activity.endAt) },
     { label: '地点', value: activity.location },
-    { label: '类型', value: labelOf(ACTIVITY_TYPE, activity.activityTypeCode) },
+    { label: '类型', value: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode) },
     { label: '分配方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
     { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
     { label: '报名方式', value: labelOf(REGISTRATION_MODE, activity.registrationModeCode) },
@@ -470,16 +479,17 @@ function BasicInfoCard({
 function EditForm({
   detail,
   busy,
-  conflict,
+  error,
   onCancel,
   onSubmit,
 }: {
   detail: Detail;
   busy: boolean;
-  conflict: boolean;
+  error: unknown;
   onCancel: () => void;
   onSubmit: (patch: PatchAppManagedActivityDto) => Promise<boolean>;
 }) {
+  const conflict = isDraftEditConflict(error);
   const [activity] = useState(detail.activity);
   const published = activity.statusCode === 'published';
   const activityTypes = useActivityTypeOptions(!published);
@@ -634,7 +644,7 @@ function EditForm({
               value={activityTypeCode}
               existing={{
                 code: activity.activityTypeCode,
-                label: labelOf(ACTIVITY_TYPE, activity.activityTypeCode),
+                label: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode),
               }}
               onChange={setActivityTypeCode}
               error={errors.activityType}
@@ -787,9 +797,11 @@ function EditForm({
           </>
         )}
       </div>
-      {conflict && (
+      {!!error && !(error instanceof IdentityChangedError) && (
         <p role="alert" className="mt-5 text-sm text-danger-ink">
-          草稿已更新或正在审核，这次没有保存。你填写的内容仍在这里。请先复制要保留的文字，再关闭编辑查看最新状态。
+          {conflict
+            ? '草稿已更新或正在审核，这次没有保存。你填写的内容仍在这里。请先复制要保留的文字，再关闭编辑查看最新状态。'
+            : errorMessage(error)}
         </p>
       )}
       <div className="mt-5 flex gap-2">
@@ -1192,6 +1204,20 @@ function ResponsibilitiesCard({
 
 // ───────────────────────── 封面与相册 ─────────────────────────
 
+function coverError(error: unknown): string {
+  if (isApiError(error)) {
+    if (error.code === 13012) return '封面仅支持 JPG、PNG、GIF 或 WebP 图片，请重新选择。';
+    if (error.code === 13013) return '封面图片过大，请压缩后重新选择。';
+    if (isResultUnknown(error)) {
+      return error.path.endsWith('/cover')
+        ? '未收到封面保存结果，请刷新核对后再操作。'
+        : '图片上传结果未确认，尚未设置封面。请先刷新核对。';
+    }
+  }
+  if (error instanceof TypeError) return '图片传输中断，请检查网络后重新选择。';
+  return errorMessage(error);
+}
+
 function MediaCard({
   detail,
   canManage,
@@ -1204,6 +1230,7 @@ function MediaCard({
   onOpen: (dialog: DialogState) => void;
 }) {
   const { coverImageUrl, galleryImageUrls } = detail.activity;
+  const [feedback, setFeedback] = useState<ImageFeedback | null>(null);
   return (
     <Card className="space-y-3">
       <CardHeader title="封面与相册" subtitle="队员在活动详情里看到的图片" />
@@ -1233,7 +1260,17 @@ function MediaCard({
         <p className="text-sm text-ink-2">相册里还没有图片。</p>
       )}
       {canManage && (
-        <ActivityImageInput label={coverImageUrl ? '更换封面' : '上传封面'} upload={onSetCover} />
+        <ActivityImageInput
+          label={coverImageUrl ? '更换封面' : '上传封面'}
+          upload={onSetCover}
+          onFeedback={setFeedback}
+        />
+      )}
+      {canManage && feedback?.state === 'error' && (
+        <p role="alert" className="text-sm text-danger">{coverError(feedback.error)}</p>
+      )}
+      {canManage && feedback?.state === 'saved' && (
+        <p role="status" className="text-sm text-ink-2">封面已保存</p>
       )}
       {canManage && (coverImageUrl || galleryImageUrls.length > 0) && (
         <div className="flex flex-wrap gap-2">
@@ -1242,7 +1279,11 @@ function MediaCard({
               variant="ghost"
               size="sm"
               icon={<Trash2 size={15} />}
-              onClick={() => onOpen({ kind: 'clear-cover' })}
+              disabled={feedback?.state === 'uploading'}
+              onClick={() => {
+                setFeedback(null);
+                onOpen({ kind: 'clear-cover' });
+              }}
             >
               移除封面
             </Button>
@@ -1299,7 +1340,7 @@ function WorkbenchCard({
     status === 'cancelled'
       ? { state: 'todo', note: '活动已取消' }
       : status === 'draft'
-        ? { state: 'todo', note: '活动发布后再开始' }
+        ? { state: 'todo', note: detail.publishReview.emergencyDraft ? '应急草稿不进入结算' : '活动发布后再开始' }
         : closed || status === 'archived'
           ? { state: 'done', note: '结算已闭环' }
           : ATTENDANCE_CLOSURE.includes(closure.status)
@@ -1445,6 +1486,7 @@ export default function ManagedActivityPage() {
   }
 
   const command = useAppMutation({
+    showErrorToast: dialog.kind !== 'edit',
     mutationFn: (run: () => Promise<unknown>) => run(),
     onSuccess: () => void invalidate(),
     onError: (error) => {
@@ -1499,7 +1541,7 @@ export default function ManagedActivityPage() {
       toast.success(success);
       return true;
     } catch {
-      // useAppMutation 已经弹出服务端消息。
+      // 基本信息保存失败时在表单内提示，其他操作沿用浮层。
       return false;
     }
   };
@@ -1794,6 +1836,7 @@ export default function ManagedActivityPage() {
         />
 
         <MediaCard
+          key={activity.id}
           detail={data}
           canManage={canEdit}
           onOpen={setDialog}
@@ -1801,7 +1844,6 @@ export default function ManagedActivityPage() {
             const attachmentId = await uploadActivityImage(activity.id, file);
             await api.app.AppManagedActivitiesControllerSetCover(activity.id, { attachmentId });
             await invalidate();
-            toast.success('封面已保存');
           }}
         />
         {displayBody && (
@@ -1926,7 +1968,7 @@ export default function ManagedActivityPage() {
           <EditForm
             detail={data}
             busy={busy}
-            conflict={isDraftEditConflict(command.error)}
+            error={command.error}
             onCancel={close}
             onSubmit={(patch) => perform({ kind: 'edit', patch })}
           />
@@ -1988,7 +2030,7 @@ export default function ManagedActivityPage() {
         open={dialog.kind === 'transfer-initiator'}
         onClose={close}
         title="移交发起人"
-        description="移交后由新发起人继续完善草稿并提交审核"
+        description={data.publishReview.emergencyDraft ? '移交后由新发起人继续完善应急草稿，仍不能发布' : '移交后由新发起人继续完善草稿并提交审核'}
       >
         {dialog.kind === 'transfer-initiator' && (
           <TransferForm

@@ -215,6 +215,27 @@ describe('已发布活动结构变更', () => {
     });
   });
 
+  it('取消最后一场不能提交，新增场次后恢复，移除新场次后须重新确认', () => {
+    const submit = vi.fn(async () => true);
+    show(submit);
+    click('申请取消场次');
+    expect(screen.getByRole('alert')).toHaveTextContent('变更后至少需要保留一个有效场次');
+    expect(screen.getByRole('checkbox')).toBeDisabled();
+    expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
+    click('新增场次');
+    fill('场次名称', '合成替换场次');
+    fill('场次编码', 'S2');
+    click('保存到变更申请');
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByRole('button', { name: '提交审核' })).toBeEnabled();
+    click('移除新增场次');
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
+    click('撤销场次改动');
+    expect(screen.queryByText(/变更后至少需要保留一个有效场次/)).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('把新岗位挂在新场次的本次申请引用上，取消旧场次不重复提交岗位取消', async () => {
     const submit = vi.fn(async (_proposal: ChangeProposal) => true);
     show(submit);

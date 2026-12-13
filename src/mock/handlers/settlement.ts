@@ -124,11 +124,6 @@ export const CODE = {
   draftUpdateRunStatusInvalid: 20128,
   resubmitVersionNotReturned: 20129,
   submitActivityNotEnded: 20160,
-  timeAllocationInvalid: 20213,
-  timeAllocationReferenceUnavailable: 20214,
-  timeAllocationStale: 20215,
-  timeAllocationCommandConflict: 20216,
-  timeAllocationPolicyUnavailable: 20217,
   timeSettlementInvalid: 20218,
   timeSettlementReferenceUnavailable: 20219,
   timeSettlementStale: 20220,
@@ -699,9 +694,24 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
   const state = ensureSettlement(db, activity.id);
   const now = ctx.now;
 
-  const sessions = db.sessions.filter((session) => session.activityId === activity.id && !session.deletedAt);
-  const stillOpen = sessions.some((session) => Date.parse(session.checkOutCloseAt) >= now.getTime());
-  if (stillOpen) throw fail.conflict('仍有场次的签退窗口未结束，不可封场', CODE.sealCheckoutWindowOpen);
+  const sessions = db.sessions.filter(
+    (session) =>
+      session.activityId === activity.id && !session.deletedAt && session.statusCode !== 'cancelled',
+  );
+  // 演练库没有独立终止截止，已终止场次沿用其签退截止。普通场次随活动改期。
+  const deadlines = sessions.map((session) =>
+    Date.parse(
+      activity.statusCode === 'terminated' || session.statusCode === 'terminated'
+        ? session.checkOutCloseAt
+        : activity.endAt,
+    ),
+  );
+  if (deadlines.some((deadline) => deadline >= now.getTime())) {
+    throw fail.conflict(
+      '尚未到封场时间。请等活动结束，提前终止的场次请等到签退截止后再试。',
+      CODE.sealCheckoutWindowOpen,
+    );
+  }
 
   const openSegmentCount = buildSegments(db, activity.id).filter(
     (segment) => segment.checkOutAt === null,
@@ -740,7 +750,6 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
       (populationCountBySession[participation.sessionId] ?? 0) + 1;
   }
   const populationCountDistinct = new Set(population.map((participation) => participation.memberId)).size;
-  const deadlines = sessions.map((session) => Date.parse(session.checkOutCloseAt));
   const allWindowsClosedAt =
     deadlines.length === 0 ? now.toISOString() : new Date(Math.max(...deadlines)).toISOString();
   const sealRevision = state.seals.reduce((max, seal) => Math.max(max, seal.sealRevision), 0) + 1;

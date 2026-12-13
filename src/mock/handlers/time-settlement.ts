@@ -104,8 +104,10 @@ function policyErrorCode(reason: PolicyReason): number {
 
 /** 政策评估失败一律转成后端错误码（`timeSettlementError`）。 */
 function toBizError(error: unknown): never {
-  if (error instanceof TimePolicyError)
+  if (error instanceof TimePolicyError) {
+    if (error.reason === 'invalid') throw fail.badRequest('活动分类结算请求无效', CODE.timeSettlementInvalid);
     throw fail.conflict('分类时长结算条件不满足', policyErrorCode(error.reason));
+  }
   throw error;
 }
 
@@ -182,7 +184,7 @@ export function resolveTimePolicy(db: MockDb, activity: MockActivity): ResolvedT
   const policyId = item?.selection.pointer.policyId ?? 'tp-default';
   const definition = TIME_POLICY_DEFINITIONS[policyId];
   if (!definition)
-    throw fail.conflict('冻结时长政策不可用于参与时长认定', CODE.timeAllocationPolicyUnavailable);
+    throw fail.conflict('冻结时长政策不可用于参与时长认定', CODE.timeSettlementSourceNotReady);
   const catalog = db.catalog.timePolicies.find((row) => row.policyId === policyId);
   return {
     policyId,
@@ -950,7 +952,7 @@ function currentSources(ctx: RouteContext, activity: MockActivity) {
 function parseOperationKey(body: Record<string, unknown>, code: number): string {
   const key = body.operationKey;
   if (typeof key !== 'string' || key.length < 8 || key.length > 128) {
-    throw fail.conflict('操作标识长度需在 8 到 128 个字符之间', code);
+    throw fail.badRequest('操作标识长度需在 8 到 128 个字符之间', code);
   }
   return key;
 }
@@ -992,7 +994,7 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
   const body = ctx.body;
   const mode = body.recognitionModeCode;
   if (mode !== 'automatic' && mode !== 'manual')
-    throw fail.conflict('未知的认定方式', CODE.timeAllocationInvalid);
+    throw fail.badRequest('未知的认定方式', CODE.timeSettlementInvalid);
   const baseKeys = [
     'operationKey',
     'sourceSegmentId',
@@ -1006,16 +1008,16 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
     'expectedWorkflowRevision',
   ];
   if (!exactKeys(body, mode === 'manual' ? [...baseKeys, 'manualReason', 'slices'] : baseKeys)) {
-    throw fail.conflict('请求参数不正确', CODE.timeAllocationInvalid);
+    throw fail.badRequest('请求参数不正确', CODE.timeSettlementInvalid);
   }
-  const operationKey = parseOperationKey(body, CODE.timeAllocationInvalid);
+  const operationKey = parseOperationKey(body, CODE.timeSettlementInvalid);
   const sourceSegmentId = body.sourceSegmentId;
   if (typeof sourceSegmentId !== 'string' || sourceSegmentId.length === 0 || sourceSegmentId.length > 64) {
-    throw fail.conflict('请求参数不正确', CODE.timeAllocationInvalid);
+    throw fail.badRequest('请求参数不正确', CODE.timeSettlementInvalid);
   }
   const expectedRevision = body.expectedRevision;
   if (typeof expectedRevision !== 'number' || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
-    throw fail.conflict('请求参数不正确', CODE.timeAllocationInvalid);
+    throw fail.badRequest('请求参数不正确', CODE.timeSettlementInvalid);
   }
   const evidenceAttachmentIds = body.evidenceAttachmentIds;
   if (
@@ -1024,7 +1026,7 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
     evidenceAttachmentIds.some((id) => typeof id !== 'string' || id.length === 0 || id.length > 128) ||
     new Set(evidenceAttachmentIds).size !== evidenceAttachmentIds.length
   ) {
-    throw fail.conflict('请求参数不正确', CODE.timeAllocationInvalid);
+    throw fail.badRequest('请求参数不正确', CODE.timeSettlementInvalid);
   }
   let manualReason: string | null = null;
   let requestedSlices: MockTimeAllocationSlice[] = [];
@@ -1034,13 +1036,13 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
       body.manualReason.trim().length === 0 ||
       body.manualReason.length > 1024
     ) {
-      throw fail.conflict('手工认定必须填写原因', CODE.timeAllocationInvalid);
+      throw fail.badRequest('手工认定必须填写原因', CODE.timeSettlementInvalid);
     }
     manualReason = body.manualReason;
     try {
       requestedSlices = parseSlices(body.slices);
     } catch {
-      throw fail.conflict('手工认定的切片不正确', CODE.timeAllocationInvalid);
+      throw fail.badRequest('手工认定的切片不正确', CODE.timeSettlementInvalid);
     }
   }
 
@@ -1059,7 +1061,7 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
       requestedSlices,
       evidenceAttachmentIds,
     },
-    CODE.timeAllocationCommandConflict,
+    CODE.timeSettlementCommandConflict,
     () => {
       const proof = requireTimeDraft(db, activity);
       if (
@@ -1079,7 +1081,7 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
         segment.checkOutAt === null ||
         Date.parse(segment.checkOutAt) <= Date.parse(segment.checkInAt)
       ) {
-        throw fail.conflict('该服务段当前不可认定', CODE.timeAllocationReferenceUnavailable);
+        throw fail.notFound('该服务段当前不可认定', CODE.timeSettlementReferenceUnavailable);
       }
 
       const policy = resolveTimePolicy(db, activity);
@@ -1095,20 +1097,20 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
           if (automatic === null) {
             throw fail.conflict(
               '当前时长政策不允许自动认定，请改为手工认定',
-              CODE.timeAllocationPolicyUnavailable,
+              CODE.timeSettlementSourceNotReady,
             );
           }
           slices = automatic;
         } else {
           if (!policy.definition.manualAdjustment.enabled) {
-            throw fail.conflict('当前时长政策不允许手工认定', CODE.timeAllocationPolicyUnavailable);
+            throw fail.conflict('当前时长政策不允许手工认定', CODE.timeSettlementSourceNotReady);
           }
           slices = requestedSlices;
         }
         assertSlicesWithinSource(slices, segment.checkInAt, segment.checkOutAt, policy.definition.allowSplit);
       } catch (error) {
         if (error instanceof TimePolicyError)
-          throw fail.conflict('认定切片超出服务段范围', CODE.timeAllocationInvalid);
+          throw fail.badRequest('认定切片超出服务段范围', CODE.timeSettlementInvalid);
         throw error;
       }
       const attachmentRequired = requiresAttachmentEvidence(policy.definition);
@@ -1117,12 +1119,12 @@ function allocate(ctx: RouteContext, activity: MockActivity): AppTimeSettlementA
         policy.definition.manualAdjustment.enabled &&
         policy.definition.manualAdjustment.evidenceRequired === true;
       if ((attachmentRequired || manualEvidenceRequired) && evidenceAttachmentIds.length < 1) {
-        throw fail.conflict('当前时长政策要求附认定凭证', CODE.timeAllocationInvalid);
+        throw fail.badRequest('当前时长政策要求附认定凭证', CODE.timeSettlementInvalid);
       }
 
       const previous = state.allocations.find((allocation) => allocation.sourceSegmentId === segment.id);
       if ((previous?.revision ?? 0) !== expectedRevision) {
-        throw fail.conflict('该服务段的认定已被他人更新，请刷新后重试', CODE.timeAllocationStale);
+        throw fail.conflict('该服务段的认定已被他人更新，请刷新后重试', CODE.timeSettlementStale);
       }
 
       const createdAt = ctx.now.toISOString();

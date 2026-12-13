@@ -170,6 +170,7 @@ function ProposalEditor({
     (session) => sessionEdits[session.sessionId] ?? { original: session, value: session },
   );
   currentSessions.push(...Object.values(sessionEdits).filter((edit) => !edit.original));
+  const hasLiveSession = currentSessions.some((session) => !session.cancelled);
   const currentPositions = positions.map(
     (position) => positionEdits[position.positionId] ?? { original: position, value: position },
   );
@@ -264,7 +265,7 @@ function ProposalEditor({
 
   const locked = busy || sending || uploadingImage;
   const submit = async () => {
-    if (locked || submitting.current || !confirmed || !hasChange) return;
+    if (locked || submitting.current || !confirmed || !hasChange || !hasLiveSession) return;
     submitting.current = true;
     setSending(true);
     try {
@@ -451,10 +452,15 @@ function ProposalEditor({
           </section>
         );
       })}
+      {!hasLiveSession && (
+        <p role="alert" className="text-sm text-warn-ink">
+          变更后至少需要保留一个有效场次。请撤销取消或新增场次。
+        </p>
+      )}
       <Checkbox
         checked={confirmed}
         onChange={setConfirmed}
-        disabled={locked || !hasChange}
+        disabled={locked || !hasChange || !hasLiveSession}
         label="我核对了申请差异，确认提交审核"
       />
       <div className="flex gap-2">
@@ -464,7 +470,7 @@ function ProposalEditor({
         <Button
           block
           onClick={() => void submit()}
-          disabled={!hasChange || !confirmed || locked}
+          disabled={!hasChange || !confirmed || !hasLiveSession || locked}
           loading={locked}
         >
           提交审核

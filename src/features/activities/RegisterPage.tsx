@@ -242,7 +242,7 @@ function RegisterForm({
               </p>
               {!insurance.data.eligible && (
                 <>
-                  <p className="mt-1">没有找到覆盖活动日期的已审核保险，补充后才能报名。</p>
+                  <p className="mt-1">当前保险不符合本次活动要求，请核对保障日期和审核状态。</p>
                   <Button
                     type="button"
                     onClick={onOpenInsurance}

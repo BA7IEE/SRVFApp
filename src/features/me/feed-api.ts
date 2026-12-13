@@ -29,6 +29,9 @@ export function useNotifications() {
 export function useNotificationDetail(id: string) {
   return useQuery({
     queryKey: feedKeys.notification(id),
+    // 关联活动可能已取消或不再可见。返回详情时按当前身份重新取入口。
+    staleTime: 0,
+    refetchOnMount: 'always',
     queryFn: async () => (await api.app.NotificationAppControllerDetail(id)).data,
     enabled: id !== '',
   });

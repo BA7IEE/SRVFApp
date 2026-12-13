@@ -119,7 +119,7 @@ test('review surfaces all differences against the complete effective report', as
     recognizedSeconds: index === 0 ? 1200 : index < 50 ? 1800 : 3600,
   }));
   const request = {
-    requestId: 'review-audit-0001', requestTypeCode: 'time', statusCode: 'pending',
+    requestId: 'review-audit-0001', viewerAction: 'review', requestTypeCode: 'time', statusCode: 'pending',
     requestVersion: 1, baseSettlementVersionId: 'version-1', submittedAt: '2026-12-01T00:00:00.000Z',
     evidenceStatusCode: 'frozen', reason: '核对第一人现场记录',
     requestedChangeJson: { schemaVersion: 2, results: [], segments: [], timeCorrection: {
@@ -132,7 +132,7 @@ test('review surfaces all differences against the complete effective report', as
   await detail.findAllByText(/当前 0.5 小时/);
   expect(detail.getAllByText(/当前 .* 小时 → 申请/)).toHaveLength(11);
   expect(detail.getAllByText(/当前 0.5 小时 → 申请 1 小时/)).toHaveLength(10);
-  expect(detail.getByRole('button', { name: '通过' })).toBeDefined();
+  expect(detail.getByRole('button', { name: '通过' })).toBeEnabled();
   expect(requestedItems.filter((x) => x.recognizedSeconds === 3600)).toHaveLength(10);
   expect(fullReport.filter((x) => x.entryTypeCode === 'credit').every((x) => x.secondsDelta === 1800)).toBe(true);
 });
@@ -178,7 +178,7 @@ test('a temporary workbench failure shows a retry and only a successful null ver
 test.each(['applied', 'pending'] as const)('an old correction baseline is shown according to request state %s', async (statusCode) => {
   const [root] = roots(1);
   const request = {
-    requestId: 'history-old-baseline', requestTypeCode: 'time', statusCode,
+    requestId: 'history-old-baseline', viewerAction: statusCode === 'pending' ? 'review' : null, requestTypeCode: 'time', statusCode,
     requestVersion: 1, baseSettlementVersionId: 'version-previous', submittedAt: '2026-12-01T00:00:00.000Z',
     evidenceStatusCode: 'frozen', reason: '原申请说明',
     requestedChangeJson: { schemaVersion: 2, results: [], segments: [], timeCorrection: {

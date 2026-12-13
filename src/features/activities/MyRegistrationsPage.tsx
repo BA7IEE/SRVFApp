@@ -90,7 +90,7 @@ export default function MyRegistrationsPage() {
                   }
                   trailing={
                     <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.statusCode)}>
-                      {labelOf(REGISTRATION_STATUS, item.statusCode)}
+                      报名{labelOf(REGISTRATION_STATUS, item.statusCode)}
                     </StatusBadge>
                   }
                 />

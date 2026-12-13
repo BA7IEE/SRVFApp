@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
+import { describePunchError } from '@/features/activities/components/punch-errors';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
 
 const state = vi.hoisted(() => ({
@@ -41,7 +42,9 @@ const unavailable = new ApiError({ code: -1, status: 503, message: '服务暂不
 const empty = (error: unknown) => ({ isPending: false, error });
 const ready = {
   isPending: false, error: null,
-  data: { isPresent: false, nextAllowedAction: 'check_in', serverTime: '2026-12-06T08:00:00Z' },
+  dataUpdatedAt: Date.parse('2026-12-06T08:00:00Z'),
+  data: { isPresent: false, attendanceStatus: 'not_checked_in', locationRequired: false, nextAllowedAction: 'check_in', serverTime: '2026-12-06T08:00:00Z',
+    actionAvailability: { action:'check_in', status:'open', opensAt:'2026-12-06T07:00:00Z', closesAt:'2026-12-06T10:00:00Z', reason:null } },
 };
 
 beforeEach(() => { state.invalidate.mockReset(); });
@@ -78,14 +81,14 @@ describe('场次考勤状态读取失败', () => {
     mount();
     expect(await screen.findByText('其他场次仍在加载，已显示的场次可以正常操作。')).toBeInTheDocument();
     expect(screen.getByText('场次 a')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码考勤' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeInTheDocument();
   });
 
   it('后台刷新失败时，即使有缓存也不允许按过期考勤状态操作', async () => {
     state.probes = { a: { ...ready, error: unavailable }, b: empty(noIdentity) };
     mount();
     expect(await screen.findByText('读取打卡状态失败')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '扫码考勤' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新加载' })).toBeInTheDocument();
   });
 
@@ -95,7 +98,7 @@ describe('场次考勤状态读取失败', () => {
     expect(await screen.findByText('有 1 个场次的状态没有读到。')).toBeInTheDocument();
     expect(screen.getByText('场次 a')).toBeInTheDocument();
     expect(screen.queryByText('场次 b')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码考勤' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeInTheDocument();
   });
 
   it.each(['closed', 'unavailable'])('已完成考勤不显示 %s 的操作提示', async (status) => {
@@ -133,5 +136,29 @@ describe('场次考勤状态读取失败', () => {
     mount();
     expect(await screen.findByText('你没有这个活动的参与身份')).toBeInTheDocument();
     expect(screen.queryByText('读取打卡状态失败')).not.toBeInTheDocument();
+  });
+});
+
+describe('现场打卡错误指引', () => {
+  function explain(code: number) {
+    return describePunchError(new ApiError({ code, status: 409, message: '现场提示' }));
+  }
+
+  it.each([22040, 22041, 22042, 22043, 22044, 22045, 22046, 22047, 22050, 22061, 22062])(
+    '不把 %i 当作当前打卡的专用错误码',
+    (code) => {
+      expect(explain(code)).toEqual(explain(29999));
+    },
+  );
+
+  it('按现行接口区分报名、重新扫码、定位、状态刷新和可打卡时间', () => {
+    expect(explain(22076).next).toContain('报名');
+    for (const code of [22084, 22085, 22086, 22087, 22088, 22101]) {
+      expect(explain(code).rescan).toBe(true);
+    }
+    expect(explain(22089).next).toMatch(/活动时间.*二维码/);
+    for (const code of [22090, 22091]) expect(explain(code).relocate).toBe(true);
+    for (const code of [22092, 22093]) expect(explain(code).refresh).toBe(true);
+    expect(explain(22094).next).toContain('稍后再签退');
   });
 });

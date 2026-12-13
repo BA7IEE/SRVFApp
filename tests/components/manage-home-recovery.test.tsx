@@ -24,7 +24,6 @@ const draft: AppManagedActivityListItemDto = {
   endAt: '2099-01-01T01:00:00Z',
   relationship: 'initiator',
   pendingRegistrations: 0,
-  unresolvedAttendanceSheets: 0,
   staleDraft: false,
 };
 const archived = { ...draft, activityId: 'archive-1', title: '合成归档活动', statusCode: 'archived' };
@@ -138,4 +137,30 @@ it('下一页失败仍显示已加载的活动，重试只请求失败页', asyn
   expect(first).toBeVisible();
   expect(screen.queryByRole('button', { name: '重试加载更多' })).not.toBeInTheDocument();
   expect(requests.list.mock.calls.map(([input]) => input.page)).toEqual([1, 2, 2]);
+});
+
+it('整场取消后不再显示根据原时间推断的未开始', async () => {
+  renderPage([{ ...draft, statusCode: 'cancelled' }], []);
+  requests.detail.mockResolvedValue(detail('cancelled'));
+  const item = await screen.findByRole('link', { name: /合成活动甲/ });
+  expect(item).toHaveTextContent('已取消');
+  expect(item).not.toHaveTextContent('未开始');
+});
+
+it('提前终止立即归入已结束，不需要等原结束时间', async () => {
+  renderPage([{ ...draft, statusCode: 'terminated', startAt: '2000-01-01T00:00:00Z' }], []);
+  requests.detail.mockResolvedValue(detail('terminated'));
+  await screen.findByRole('link', { name: /合成活动甲/ });
+  selectTab('已结束');
+  const item = await screen.findByRole('link', { name: /合成活动甲/ });
+  expect(item).toHaveTextContent('已终止');
+  expect(item).not.toHaveTextContent('进行中');
+});
+
+it.each(['terminated', 'completed'])('已结束的 %s 不再把未闭环的结算标成已发布', async (statusCode) => {
+  renderPage([{ ...draft, statusCode }], []);
+  requests.detail.mockResolvedValue(detail('published'));
+  const item = await screen.findByRole('link', { name: /合成活动甲/ });
+  expect(await within(item).findByText('结算未闭环')).toBeVisible();
+  expect(item).not.toHaveTextContent('已发布');
 });

@@ -625,7 +625,7 @@ describe('自购保险', () => {
       coverageStart: '2026-01-01',
       coverageEnd: '2026-12-31',
       createdAt: '2026-01-01T00:00:00.000Z',
-      reviewStatusCode: 'approved',
+      reviewStatusCode: 'verified',
       version: 1,
       reviewedAt: '2026-01-02T00:00:00.000Z',
       deletedAt: null,
@@ -1145,9 +1145,9 @@ describe('演示数据', () => {
 
     expect(
       (await visible('/api/app/v1/me/insurances', 'chenlan')).map((row) => row.reviewStatusCode),
-    ).toEqual(['approved']);
+    ).toEqual(['verified']);
     expect((await visible('/api/app/v1/me/insurances', 'zhoumo')).map((row) => row.reviewStatusCode)).toEqual(
-      ['pending', 'approved'],
+      ['pending', 'verified'],
     );
   });
 });

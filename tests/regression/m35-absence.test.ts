@@ -1,0 +1,277 @@
+import React from 'react';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, expect, test, vi } from 'vitest';
+import { ApiError } from '@/api/errors';
+import { api } from '@/api/client';
+import TimeCorrectionsPage from '@/features/settlement/TimeCorrectionsPage';
+
+let client: QueryClient;
+afterEach(() => {
+  cleanup();
+  client.clear();
+  vi.restoreAllMocks();
+});
+const envelope = (data: unknown) => ({ code: 0, data, message: 'ok' }) as never;
+const page = (items: unknown[]) => ({ items, total: items.length, page: 1, pageSize: 50 });
+const hash = 'b'.repeat(64);
+const slots = ['甲上午', '甲下午', '乙上午'];
+const sections = ['volunteer_service', 'organization', 'training', 'non_creditable'];
+const roots = slots.flatMap((id, i) =>
+  sections.map((categoryCode, j) => ({
+    id: id + categoryCode,
+    participationIdentityId: id,
+    categoryCode,
+    recognizedSeconds: j === 0 ? 2457 + i : j === 1 ? 61 : 0,
+  })),
+);
+const absence = {
+  participationIdentityId: slots[0],
+  resultCode: 'absent',
+  recognizedServiceHours: '0.00',
+  recognizedContributionPoints: '0.00',
+  lateFlag: true,
+  earlyLeaveFlag: false,
+  adjustmentReason: '现场核对缺席',
+};
+const corrected = (id: string) =>
+  roots.map((r) => ({
+    rootEntryId: r.id,
+    recognizedSeconds: r.participationIdentityId === id ? 0 : r.recognizedSeconds,
+  }));
+function request(statusCode = 'pending') {
+  return {
+    requestId: 'pending-original',
+    requestTypeCode: 'result',
+    statusCode,
+    requestVersion: 1,
+    baseSettlementVersionId: 'version-1',
+    submittedAt: '2026-12-01T00:00:00Z',
+    viewerAction: statusCode === 'returned' ? 'resubmit' : 'review',
+    reason: '组长核对',
+    participationIdentityId: slots[0],
+    requestedChangeJson: {
+      schemaVersion: 2,
+      results: [{ ...absence }],
+      segments: [],
+      timeCorrection: {
+        baseSettlementVersionId: 'version-1',
+        baseTimeLedgerHash: hash,
+        reason: absence.adjustmentReason,
+        items: corrected(slots[0]),
+      },
+    },
+  };
+}
+
+function setup(current?: ReturnType<typeof request>, mode = 'regular') {
+  const mock = api.app;
+  vi.spyOn(mock, 'AppManagedActivitiesControllerDetail').mockResolvedValue(
+    envelope({
+      myResponsibility: { responsibilityType: 'owner' },
+    }),
+  );
+  vi.spyOn(mock, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(
+    envelope({ run: { statusCode: 'closed' }, posted: { id: 'version-1' } }),
+  );
+  vi.spyOn(mock, 'AppManagedActivitiesControllerSettlementVersionDetail').mockResolvedValue(
+    envelope({
+      version: { id: mode === 'stale' ? 'version-0' : 'version-1' },
+      ...(mode === 'native' ? { contributionProof: { regimeCode: 'policy_v1' } } : {}),
+    }),
+  );
+  vi.spyOn(mock, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(
+    envelope({ latestRevision: { settlementVersionId: 'version-1', timeRevisionId: 'time-1' } }),
+  );
+  vi.spyOn(mock, 'AppManagedActivityTimeCorrectionControllerList').mockResolvedValue(
+    envelope(
+      page(
+        current
+          ? [
+              {
+                requestId: current.requestId,
+                requestVersion: current.requestVersion,
+                baseSettlementVersionId: current.baseSettlementVersionId,
+                statusCode: current.statusCode,
+                submittedAt: current.submittedAt,
+              },
+            ]
+          : [],
+      ),
+    ),
+  );
+  vi.spyOn(mock, 'AppManagedActivityTimeCorrectionControllerDetail').mockResolvedValue(envelope(current));
+  vi.spyOn(mock, 'AppManagedActivityTimeCorrectionJobsControllerList').mockResolvedValue(envelope(page([])));
+  const results = slots.map((identityId, i) => ({
+    identityId,
+    member: { label: identityId.slice(0, 1) },
+    session: { name: identityId.slice(1) },
+    decisionCode: 'determined',
+    resultCode: mode === 'absent' ? 'absent' : 'present',
+    lateFlag: i === 0,
+    earlyLeaveFlag: false,
+    recognizedContributionPoints: 2,
+  }));
+  vi.spyOn(mock, 'AppManagedActivitiesControllerSettlementItems').mockImplementation(async (_id, q) => {
+    const n = q?.page ?? 1;
+    if (mode === 'page2' && n === 2) throw new Error('第二页未返回');
+    return envelope({ items: results.slice((n - 1) * 2, n * 2), total: 3, page: n, pageSize: 2 });
+  });
+  const entries = mode === 'zero' ? roots.map((r) => ({ ...r, recognizedSeconds: 0 })) : roots;
+  vi.spyOn(mock, 'AppManagedActivityTimeSettlementControllerLedger').mockResolvedValue(
+    envelope({
+      contentHash: hash,
+      timeRevisionId: 'time-1',
+      manifestId: 'manifest',
+      entryCount: entries.length,
+      resultPage: page(entries),
+    }),
+  );
+  vi.spyOn(mock, 'AppManagedActivityTimeSettlementControllerCorrectionLedger').mockRejectedValue(
+    new ApiError({ code: 20230, status: 404, message: 'root only' }),
+  );
+  const submit = vi
+    .spyOn(mock, 'AppManagedActivityTimeCorrectionControllerSubmit')
+    .mockImplementation(() => new Promise(() => {}));
+  const resubmit = vi
+    .spyOn(mock, 'AppManagedActivityTimeCorrectionControllerResubmit')
+    .mockImplementation(() => new Promise(() => {}));
+  client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const ui = render(
+    React.createElement(
+      QueryClientProvider,
+      { client },
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/manage/activities/example/corrections'] },
+        React.createElement(
+          Routes,
+          null,
+          React.createElement(Route, {
+            path: '/manage/activities/:activityId/corrections',
+            element: React.createElement(TimeCorrectionsPage),
+          }),
+        ),
+      ),
+    ),
+  );
+  return { ui, submit, resubmit };
+}
+const open = async (ui: ReturnType<typeof render>) => {
+  const button = await ui.findByRole('button', { name: '发起更正' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  return within(ui.getByRole('dialog', { name: '发起时长更正' }));
+};
+const tick = /改为缺席/;
+const openRequest = async (ui: ReturnType<typeof render>) => {
+  fireEvent.click(await ui.findByText(/pending-/));
+  return within(await ui.findByRole('dialog', { name: '更正申请' }));
+};
+
+test('M35 负责人必须先选身份，明确确认后只更正该人该场，保留其他认定到秒', async () => {
+  const { ui, submit } = setup();
+  const sheet = await open(ui);
+  expect(sheet.queryByRole('checkbox', { name: tick })).toBeNull();
+  await sheet.findByRole('option', { name: '乙 · 上午' });
+  const target = sheet.getByLabelText('更正目标');
+  fireEvent.change(target, { target: { value: slots[2] } });
+  fireEvent.click(await sheet.findByRole('checkbox', { name: tick }));
+  fireEvent.change(target, { target: { value: slots[0] } });
+  const confirmed = await sheet.findByRole('checkbox', { name: tick });
+  expect(confirmed).not.toBeChecked();
+  fireEvent.click(confirmed);
+  expect(sheet.getByText(/认定贡献.*2 分.*0 分/)).toBeVisible();
+  fireEvent.change(sheet.getByLabelText(/变更说明/), { target: { value: '现场核对缺席' } });
+  fireEvent.change(sheet.getByLabelText(/申请理由/), { target: { value: '组长核对' } });
+  fireEvent.click(sheet.getByRole('button', { name: '提交更正申请' }));
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  const payload = submit.mock.calls[0][1];
+  expect(payload).toMatchObject({ requestTypeCode: 'result', participationIdentityId: slots[0] });
+  expect(payload.requestedChangeJson).toEqual(request().requestedChangeJson);
+});
+
+test('M35 仅把认定调为零，仍是时长申请，不代改出席和积分', async () => {
+  const { ui, submit } = setup();
+  const sheet = await open(ui);
+  fireEvent.change(sheet.getByLabelText('更正目标'), { target: { value: slots[0] } });
+  await sheet.findByRole('checkbox', { name: tick });
+  for (const input of sheet.getAllByLabelText('认定时长（分钟）').slice(0, 4)) {
+    fireEvent.change(input, { target: { value: '0' } });
+  }
+  fireEvent.change(sheet.getByLabelText(/变更说明/), { target: { value: '不计时长' } });
+  fireEvent.change(sheet.getByLabelText(/申请理由/), { target: { value: '组长核对' } });
+  fireEvent.click(sheet.getByRole('button', { name: '提交更正申请' }));
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0][1]).toMatchObject({
+    requestTypeCode: 'time',
+    requestedChangeJson: {
+      results: [],
+      segments: [],
+      timeCorrection: { items: corrected(slots[0]) },
+    },
+  });
+});
+
+test('M35 已认定零秒仍能明确纠正人的到场结果', async () => {
+  const { ui } = setup(undefined, 'zero');
+  const sheet = await open(ui);
+  fireEvent.change(sheet.getByLabelText('更正目标'), { target: { value: slots[0] } });
+  fireEvent.click(await sheet.findByRole('checkbox', { name: tick }));
+  fireEvent.change(sheet.getByLabelText(/变更说明/), { target: { value: '出席登记有误' } });
+  fireEvent.change(sheet.getByLabelText(/申请理由/), { target: { value: '复查名单' } });
+  expect(sheet.getByRole('button', { name: '提交更正申请' })).toBeEnabled();
+});
+test('M35 退回后仍锁定原人原场，重提不丢结果', async () => {
+  const { ui, resubmit } = setup(request('returned'));
+  const detail = await openRequest(ui);
+  const redo = await detail.findByRole('button', { name: '重新提交' });
+  await waitFor(() => expect(redo).toBeEnabled());
+  fireEvent.click(redo);
+  const sheet = within(ui.getByRole('dialog', { name: '重新提交更正' }));
+  expect(await sheet.findByRole('checkbox', { name: tick })).toBeChecked();
+  expect(sheet.queryByLabelText('更正目标')).toBeNull();
+  fireEvent.change(sheet.getByLabelText(/申请理由/), { target: { value: '再次确认' } });
+  fireEvent.click(sheet.getByRole('button', { name: '重新提交' }));
+  await waitFor(() => expect(resubmit).toHaveBeenCalledTimes(1));
+  expect(resubmit.mock.calls[0][2]).toMatchObject({
+    requestTypeCode: 'result',
+    participationIdentityId: slots[0],
+    requestedChangeJson: request().requestedChangeJson,
+  });
+});
+test('M35 终审人看到身份、缺席结果和认定贡献变化', async () => {
+  const { ui } = setup(request());
+  const detail = await openRequest(ui);
+  expect(await detail.findByText(/甲 · 上午.*到场.*缺席/)).toBeVisible();
+  expect(detail.getByText(/认定贡献.*2 分.*0 分/)).toBeVisible();
+  expect(detail.getByText('现场核对缺席')).toBeVisible();
+  expect(detail.getByRole('button', { name: '通过' })).toBeEnabled();
+});
+test.each(['native', 'stale', 'page2', 'absent', 'wrong-target', 'wrong-amount', 'extra'])(
+  'M35 无法核对的缺席申请不允许通过，保留退回操作 %s',
+  async (mode) => {
+    const doc = request();
+    if (mode === 'wrong-target') doc.participationIdentityId = slots[1];
+    if (mode === 'wrong-amount') doc.requestedChangeJson.timeCorrection.items.at(-1)!.recognizedSeconds += 5;
+    if (mode === 'extra')
+      doc.requestedChangeJson.results.push({ ...absence, participationIdentityId: slots[1] });
+    const { ui } = setup(doc, mode);
+    const detail = await openRequest(ui);
+    expect(await detail.findByText(/暂不可通过/)).toBeVisible();
+    expect(detail.getByRole('button', { name: '通过' })).toBeDisabled();
+    expect(detail.getByRole('button', { name: '退回' })).toBeEnabled();
+  },
+);
+
+test('M35 无类型的列表不冒称分类时长，打开详情才能展示服务端结算结果类型', async () => {
+  const { ui } = setup(request());
+  const item = await ui.findByRole('button', { name: /pending-/ });
+  expect(item).not.toHaveTextContent('分类时长');
+  expect(item).toHaveTextContent('更正单 · pending-');
+  fireEvent.click(item);
+  const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
+  expect(await detail.findByText(/结算结果 · pending-/)).toBeVisible();
+  expect(await detail.findByText(/甲 · 上午.*到场.*缺席/)).toBeVisible();
+});

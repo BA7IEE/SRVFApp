@@ -46,6 +46,19 @@ const testState = vi.hoisted(() => {
       checkOutAllowedAt: null,
     },
   };
+  // 使用稳定的场次响应，服务端明确返回是否定位，与详情中的默认设置可以不同。
+  let requiredSource: typeof probe.data | undefined;
+  let requiredData: typeof probe.data;
+  let optionalData: typeof probe.data;
+  function forSession(id: string) {
+    if (probe.data.locationRequired !== undefined) return probe;
+    if (requiredSource !== probe.data) {
+      requiredSource = probe.data;
+      optionalData = Object.create(probe.data, { locationRequired: { value: false } });
+      requiredData = Object.create(probe.data, { locationRequired: { value: true } });
+    }
+    return { ...probe, data: id === 'required' ? requiredData : optionalData };
+  }
   const sessions = [
     {
       id: 'optional',
@@ -65,7 +78,7 @@ const testState = vi.hoisted(() => {
     },
   ];
   const activity = { title: '测试活动', phase: 'ongoing', sessions };
-  return { requestGeo, mutate, read, resolveReference, queryClient, punch, probe, sessions, activity, geo, setAvailability: (value: Record<string, unknown> | 'legacy' | undefined) => { suppliedAvailability = value; }, setScanCallback: (callback: (value: string) => void) => { scanCallback = callback; }, getScanCallback: () => scanCallback, terminated: false, now: '2026-12-06T08:00:00Z' };
+  return { requestGeo, mutate, read, resolveReference, queryClient, punch, probe, forSession, sessions, activity, geo, setAvailability: (value: Record<string, unknown> | 'legacy' | undefined) => { suppliedAvailability = value; }, setScanCallback: (callback: (value: string) => void) => { scanCallback = callback; }, getScanCallback: () => scanCallback, terminated: false, now: '2026-12-06T08:00:00Z' };
 });
 
 vi.mock('@tanstack/react-query', () => ({
@@ -89,7 +102,7 @@ vi.mock('@/features/activities/api', () => ({
     isError: false,
     data: testState.activity,
   }),
-  usePunchState: () => testState.probe,
+  usePunchState: (_: string, id: string) => testState.forSession(id),
   useTerminatedCheckout: () => testState.terminated ? ({ isSuccess: true, isPending: false, isFetching: false, isError: false, data: { title: '已终止活动', sessions: [{ ...testState.sessions[0], checkOutOpenAt: '2026-12-06T07:00:00Z', checkOutCloseAt: '2026-12-06T09:00:00Z' }] } }) : ({ isSuccess: false, isFetching: false, isError: false }),
   usePunch: () => ({ checkIn: testState.punch, checkOut: testState.punch }),
 }));
@@ -138,6 +151,7 @@ function externalScanPage(hash = externalScanHash) {
 
 beforeEach(() => {
   Object.defineProperty(testState.probe.data, 'actionAvailability', availabilityDescriptor);
+  testState.probe.dataUpdatedAt = Date.parse('2026-12-06T08:00:00Z');
   testState.terminated = false;
   testState.setAvailability(undefined);
   testState.now = '2026-12-06T08:00:00Z';
@@ -161,8 +175,9 @@ beforeEach(() => {
     lastCheckInAt: null,
     lastCheckOutAt: null,
     lastEndedAt: null,
-    attendanceStatus: undefined,
+    attendanceStatus: 'not_checked_in',
     locationRequired: undefined,
+    serverTime: '2026-12-06T08:00:00Z',
     isPresent: false,
     nextAllowedAction: 'check_in',
     checkInAt: null,
@@ -192,6 +207,19 @@ describe('权威窗口与扫码', () => {
     expect(screen.queryByText('请扫描现场负责人展示的签到二维码。')).not.toBeInTheDocument();
     expect(testState.mutate).not.toHaveBeenCalled();
   });
+  it('签退后仍可再次到场时，说明仅回来才需要签到，读取状态不再打卡', async () => {
+    Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
+    testState.setAvailability(availability('open'));
+    render(page());
+    const completion = await screen.findByText('本次考勤已完成。', { exact: true });
+    expect(completion).toBeVisible();
+    expect(completion.parentElement).toHaveTextContent('已签退');
+    expect(screen.getByText('只有重新到场才需要再次签到。')).toBeVisible();
+    expect(screen.queryByText('请扫描现场负责人展示的签到二维码。')).not.toBeInTheDocument();
+    expect(screen.queryByText('扫码后自动签到，成功后显示回执。')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
   it.each(['checked_out', 'early_departed'] as const)('%s 在服务端确认开放时保留再次签到', async (status) => {
     Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: false, nextAllowedAction: 'check_in' });
     testState.setAvailability(availability('open'));
@@ -200,13 +228,15 @@ describe('权威窗口与扫码', () => {
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
     await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
   });
-  it('旧接口不声称可以签到，仍可中性扫码并由服务端最终校验', async () => {
+  it('扫码直达时缺少动作许可不定位、不提供操作、不提交', async () => {
     testState.setAvailability('legacy');
-    Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
+    testState.probe.data.locationRequired = true;
+    setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_in', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
     render(page());
-    expect(await screen.findByText('考勤时间以服务端核验为准。')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫码考勤' })).toBeEnabled();
-    expect(screen.queryByRole('button', { name: '扫码签到' })).not.toBeInTheDocument();
+    expect(await screen.findByText('考勤状态不一致，请刷新状态后再扫码。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^扫码/ })).not.toBeInTheDocument();
+    expect(testState.requestGeo).not.toHaveBeenCalled();
+    expect(testState.mutate).not.toHaveBeenCalled();
   });
   it('刚过截止的旧开放快照不能继续签到', async () => {
     testState.setAvailability(availability('open', undefined, '2026-12-06T08:00:01Z'));
@@ -273,6 +303,25 @@ describe('场次签到定位', () => {
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
     await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
   });
+  it('提前终止保留的签退时间结束时，退出扫码并忽略迟到的相册回调', async () => {
+    testState.terminated = true;
+    Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out' });
+    const interval = { action: 'check_out', opensAt: '2026-12-06T07:50:00Z', closesAt: '2026-12-06T08:20:00Z', reason: null };
+    testState.setAvailability({ ...interval, status: 'open' });
+    const renderSession = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
+    const view = render(renderSession());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签退' }));
+    expect(screen.getByRole('button', { name: '关闭扫码' })).toBeInTheDocument();
+    const late = testState.getScanCallback();
+    testState.now = '2026-12-06T08:21:00Z';
+    testState.setAvailability({ ...interval, status: 'closed' });
+    testState.probe.data = { ...testState.probe.data };
+    view.rerender(renderSession());
+    expect(await screen.findByText(/签退时间已结束/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '关闭扫码' })).not.toBeInTheDocument();
+    act(() => late?.('late-synthetic-qr'));
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
   it('打开相机后切换账号，旧相机的扫码结果不得提交', async () => {
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
@@ -281,15 +330,31 @@ describe('场次签到定位', () => {
     expect(await screen.findByText('登录状态已变化')).toBeInTheDocument();
     expect(testState.mutate).not.toHaveBeenCalled();
   });
+  it('短场次无法满足签退间隔，不向已签到队员承诺截止后的签退时间', async () => {
+    testState.setAvailability({ action: 'check_out', status: 'unavailable', opensAt: '2026-12-06T08:30:00Z', closesAt: '2026-12-06T08:06:00Z', reason: 'no_valid_window' });
+    Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkInAt: '2026-12-06T08:00:00Z', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
+    render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: '扫码签退' })).toBeDisabled();
+    expect(screen.getAllByText('已签到', { exact: true })[0]).toBeInTheDocument();
+    expect(screen.queryByText(/最早可于/)).not.toBeInTheDocument();
+    expect(screen.getByText(/签退截止前无法满足最短间隔，请联系负责人处理/)).toBeInTheDocument();
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+
   it('终止活动未到最早签退时不能扫码，到时可扫码且完成后保留回执', async () => {
     testState.terminated = true;
-    testState.setAvailability('legacy');
+    testState.setAvailability({ action: 'check_out', status: 'not_started', opensAt: '2026-12-06T08:30:00Z', closesAt: '2026-12-06T09:00:00Z', reason: 'minimum_duration' });
     Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
     testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_out', occurredAt: '2026-12-06T08:31:00Z' });
     const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
     const view = render(page());
     expect(await screen.findByRole('button', { name: '扫码签退' })).toBeDisabled();
     testState.now = '2026-12-06T08:31:00Z';
+    view.rerender(page());
+    expect(screen.getByRole('button', { name: '扫码签退' })).toBeDisabled();
+    testState.setAvailability({ action: 'check_out', status: 'open', opensAt: '2026-12-06T08:30:00Z', closesAt: '2026-12-06T09:00:00Z', reason: null });
+    testState.probe.data.serverTime = testState.now;
+    testState.probe.dataUpdatedAt = Date.parse(testState.now);
     view.rerender(page());
     expect(screen.getByRole('button', { name: '扫码签退' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '扫码签退' }));
@@ -299,15 +364,19 @@ describe('场次签到定位', () => {
     expect(screen.getByText('已签退', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText('已签到', { exact: true })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '正在核对考勤状态' })).toBeDisabled();
+    testState.setAvailability({ action: 'check_in', status: 'unavailable', opensAt: '2026-12-06T07:00:00Z', closesAt: '2026-12-06T09:00:00Z', reason: 'activity_unavailable' });
     Object.assign(testState.probe.data, { isPresent: false, attendanceStatus: 'checked_out', nextAllowedAction: 'check_in' });
     testState.probe.data = { ...testState.probe.data };
     view.rerender(page());
     expect(screen.getByText('签退已记录')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('button', { name: '扫码签退' })).toBeDisabled());
+    await waitFor(() => expect(screen.queryByRole('button', { name: '正在核对考勤状态' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /^扫码/ })).not.toBeInTheDocument();
+    expect(screen.getByText('已签退', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText(/考勤状态不一致/)).not.toBeInTheDocument();
   });
   it('终止活动提前扫签退码，到时也不会擅自补交旧码', async () => {
     testState.terminated = true;
-    testState.setAvailability('legacy');
+    testState.setAvailability({ action: 'check_out', status: 'not_started', opensAt: '2026-12-06T08:30:00Z', closesAt: '2026-12-06T09:00:00Z', reason: 'minimum_duration' });
     Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out', checkOutAllowedAt: '2026-12-06T08:30:00Z' });
     setDirectScan({ activityId: 'test', sessionId: 'optional', actionCode: 'check_out', token: 'synthetic-reference', userId: 'test-user', identityVersion: authBridge.getIdentityVersion() });
     const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
@@ -315,6 +384,11 @@ describe('场次签到定位', () => {
     expect(await screen.findByText('考勤状态已变化')).toBeInTheDocument();
     expect(testState.mutate).not.toHaveBeenCalled();
     testState.now = '2026-12-06T08:31:00Z';
+    view.rerender(page());
+    expect(screen.getByRole('button', { name: '扫码签退' })).toBeDisabled();
+    testState.setAvailability({ action: 'check_out', status: 'open', opensAt: '2026-12-06T08:30:00Z', closesAt: '2026-12-06T09:00:00Z', reason: null });
+    testState.probe.data.serverTime = testState.now;
+    testState.probe.dataUpdatedAt = Date.parse(testState.now);
     view.rerender(page());
     expect(testState.mutate).not.toHaveBeenCalled();
   });
@@ -427,7 +501,7 @@ describe('场次签到定位', () => {
   it('22096 读回本人状态一致后解锁，只能重新扫码生成新意图', async () => {
     testState.mutate.mockRejectedValueOnce(new ApiError({ code: 22096, status: 409, message: '记录已调整', method: 'POST', path: '/api/app/v1/activities/test/sessions/optional/punches/check-in', data: { code: 22096 } }));
     testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_in', occurredAt: '2026-12-06T08:00:00Z' });
-    testState.read.mockResolvedValueOnce({ data: { isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
+    testState.read.mockResolvedValueOnce({ data: { ...testState.probe.data, locationRequired: false, isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
@@ -448,7 +522,7 @@ describe('场次签到定位', () => {
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
     await waitFor(() => expect(testState.read).toHaveBeenCalledOnce());
     authBridge.invalidateIdentity();
-    finish({ data: { isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
+    finish({ data: { ...testState.probe.data, locationRequired: false, isPresent: false, attendanceStatus: 'not_checked_in', nextAllowedAction: 'check_in' } });
     expect(await screen.findByText('暂时无法核对当前状态，请联系现场负责人。')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新扫码' })).toBeDisabled();
     expect(testState.mutate).toHaveBeenCalledOnce();
@@ -514,7 +588,7 @@ describe('场次签到定位', () => {
     Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: present, nextAllowedAction: action });
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
     expect(await screen.findByText('考勤状态不一致，请刷新状态后再扫码。')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: `扫码${action === 'check_in' ? '签到' : '签退'}` })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /^扫码/ })).not.toBeInTheDocument();
     expect(testState.mutate).not.toHaveBeenCalled();
   });
   it('等待定位期间状态变得矛盾时，不自动提交旧扫码', async () => {
@@ -544,18 +618,20 @@ describe('场次签到定位', () => {
     ['checked_out', false, '已签退'],
     ['checked_out', true, '状态待确认'],
   ] as const)('按本人接口三态 %s 显示 %s', async (status, present, label) => {
-    Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: present });
+    Object.assign(testState.probe.data, { attendanceStatus: status, isPresent: present, nextAllowedAction: present ? 'check_out' : 'check_in' });
     render(<MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>);
     expect((await screen.findAllByText(label)).length).toBeGreaterThan(0);
   });
-  it('在场状态转为 false 后只显示当前未在场，不误报未签到', async () => {
-    Object.assign(testState.probe.data, { isPresent: true, nextAllowedAction: 'check_out' });
+  it('刷新时缺少考勤状态，不能靠在场标记推断签到或签退', async () => {
+    Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', nextAllowedAction: 'check_out' });
     const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
     const view = render(page());
     expect((await screen.findAllByText('已签到')).length).toBeGreaterThan(0);
-    Object.assign(testState.probe.data, { isPresent: false, nextAllowedAction: 'check_in' });
+    Object.assign(testState.probe.data, { isPresent: false, attendanceStatus: undefined, nextAllowedAction: 'check_in' });
     view.rerender(page());
-    expect((await screen.findAllByText('当前未在场')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('状态待确认')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('当前未在场')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^扫码/ })).not.toBeInTheDocument();
     expect(screen.queryByText('未签到')).not.toBeInTheDocument();
     expect(screen.queryByText('已签退')).not.toBeInTheDocument();
   });
@@ -637,7 +713,7 @@ describe('场次签到定位', () => {
 
     await screen.findByRole('button', { name: /无需定位场/ });
     expect(testState.requestGeo).not.toHaveBeenCalled();
-    expect(screen.getByText('场次未要求定位')).toBeInTheDocument();
+    expect(screen.getByText('无需定位')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '重新定位' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '扫码签到' }));
@@ -759,7 +835,7 @@ describe('场次签到定位', () => {
     [22094, 409, '时间未到', 'check_out', '签退'],
     [22084, 404, '二维码失效', 'check_in', '签到'],
   ])('明确业务拒绝 %s 后可按提示重新扫码', async (code, status, message, action, label) => {
-    Object.assign(testState.probe.data, { nextAllowedAction: action, isPresent: action === 'check_out' });
+    Object.assign(testState.probe.data, { nextAllowedAction: action, isPresent: action === 'check_out', attendanceStatus: action === 'check_out' ? 'present' : 'not_checked_in' });
     testState.mutate.mockRejectedValueOnce(
       new ApiError({
         code: code as number,
@@ -1030,6 +1106,7 @@ describe('场次考勤时间', () => {
     testState.activity.phase = phase as string;
     Object.assign(testState.probe.data, {
       isPresent: present,
+      attendanceStatus: present ? 'present' : 'not_checked_in',
       nextAllowedAction: action,
       checkInAt: present ? '2026-12-06T07:00:00Z' : null,
       checkOutAllowedAt: present ? '2026-12-06T07:30:00Z' : null,

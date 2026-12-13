@@ -102,7 +102,7 @@ export const TIME_BLOCKER_NEXT: Record<string, string> = {
 
 export const TIME_SOURCE_RESULT: Dict = {
   valid: d('有效', 'ok'),
-  early_departure_zero: d('早退零时长', 'warn'),
+  early_departure_zero: d('提前离场（零时长）', 'warn'),
   voided: d('已作废', 'neutral'),
   open: d('未闭合', 'warn'),
 };

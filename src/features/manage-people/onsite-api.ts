@@ -6,6 +6,7 @@ import { authBridge } from '@/api/auth-bridge';
 import { isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityPunchReceiptDto,
+  AppMyActivityBatchJobItemDto,
   AppManagedActivityCheckInDto,
   AppManagedOnsiteSessionDto,
   AppManagedActivitySessionPositionDto,
@@ -73,7 +74,17 @@ export function useOnsiteActivity(activityId: string | undefined) {
   });
 }
 
-export function useOnsiteSessions(activityId: string | undefined) {
+// 另一台设备可以作废、重签和终止。只刷新前台展示二维码所需的状态，不轮询图片或写命令。
+function liveQrStatus(visible: boolean) {
+  return {
+    refetchInterval: visible ? 12_000 : (false as const),
+    refetchOnWindowFocus: visible,
+    refetchOnReconnect: true,
+    staleTime: 0,
+  };
+}
+
+export function useOnsiteSessions(activityId: string | undefined, watchingQr = false) {
   const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
     queryKey: [...onsiteKeys.sessions(activityId ?? ''), accountId],
@@ -100,7 +111,7 @@ export function useOnsiteSessions(activityId: string | undefined) {
       }
     },
     gcTime: 0,
-    staleTime: 0,
+    ...liveQrStatus(watchingQr),
     enabled: !!activityId,
   });
 }
@@ -120,14 +131,15 @@ export function useOnsitePositions(activityId: string | undefined, sessionId: st
 }
 
 /** 场次签到码 / 签退码的版本与状态（不含可用 token）。 */
-export function useQrCredentials(activityId: string | undefined, sessionId: string | undefined) {
+export function useQrCredentials(activityId: string | undefined, sessionId: string | undefined, visible = true) {
   return useQuery({
+    ...liveQrStatus(visible),
     queryKey: onsiteKeys.qr(activityId ?? '', sessionId ?? ''),
     queryFn: async ({ signal }) =>
       withSignal(signal, () =>
         api.app.AppManagedActivityAttendanceQrControllerList(activityId ?? '', sessionId ?? ''),
       ).then((r) => r.data),
-    enabled: !!activityId && !!sessionId,
+    enabled: visible && !!activityId && !!sessionId,
   });
 }
 
@@ -221,8 +233,9 @@ export function useBulkJob(activityId: string | undefined, jobId: string | null)
 
 /** 批任务里失败的条目（导入执行、批量代签共用）。 */
 export function useJobFailures(jobId: string | null) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
-    queryKey: ['manage', 'onsite', 'job-failures', jobId ?? ''] as const,
+    queryKey: ['manage', 'onsite', 'job-failures', jobId ?? '', accountId] as const,
     queryFn: async ({ signal }) =>
       withSignal(signal, () =>
         api.app.AppMyActivityBatchJobsControllerListItems(jobId ?? '', {
@@ -230,7 +243,7 @@ export function useJobFailures(jobId: string | null) {
           pageSize: LIST_PAGE_SIZE,
           status: 'failed',
         }),
-      ).then((r) => r.data.items as { itemId: string; itemKey: string; safeMessage: unknown }[]),
+      ).then((r): AppMyActivityBatchJobItemDto[] => r.data.items),
     enabled: !!jobId,
     retry: false,
   });

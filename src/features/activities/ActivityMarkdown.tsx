@@ -22,7 +22,7 @@ function webUrl(value: string): string | null {
 }
 
 /** Keep receiver-side Markdown as React elements: HTML stays literal, executable links are discarded. */
-function inline(text: string) {
+function renderInline(text: string, imageUrls?: ReadonlySet<string>) {
   const fragments = text.split(
     /(!?\[[^\]\n]*\]\([^\s)]+\)|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\x60[^\x60\n]+\x60)/gu,
   );
@@ -31,7 +31,8 @@ function inline(text: string) {
     if (format) {
       const [, image, label, value] = format;
       const url = webUrl(value);
-      if (!url || value.startsWith('attachment:')) return <Fragment key={index}>{label}</Fragment>;
+      if (!url || value.startsWith('attachment:') || (image && imageUrls && !imageUrls.has(url)))
+        return <Fragment key={index}>{label}</Fragment>;
       return image ? (
         <img key={index} src={url} alt={label} loading="lazy" className="my-2 max-w-full rounded-control" />
       ) : (
@@ -54,7 +55,8 @@ function inline(text: string) {
   });
 }
 
-export function ActivityMarkdown({ body }: { body: string }) {
+export function ActivityMarkdown({ body, imageUrls }: { body: string; imageUrls?: ReadonlySet<string> }) {
+  const inline = (text: string) => renderInline(text, imageUrls);
   return (
     <div className="space-y-3 break-words text-base leading-relaxed text-ink">
       {body

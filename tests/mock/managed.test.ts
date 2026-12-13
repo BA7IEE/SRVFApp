@@ -479,6 +479,11 @@ describe('创建', () => {
     );
     const activityId = result.activity.activityId;
     expect(getDb().notifications.length).toBeGreaterThan(before);
+    const detail = await call('GET', `${BASE}/${activityId}`);
+    expect(detail.data).toMatchObject({
+      publishReview: { emergencyDraft: true, canDirectPublish: false },
+      closure: { nextAction: '完善应急草稿（不可发布）' },
+    });
     const calls = getDb().notifications.filter(
       (notification) => notification.title === '紧急呼叫：暴雨山体滑坡搜救',
     );

@@ -54,7 +54,7 @@ const ENTRY_TYPES = [
   'service_reversal',
   'contribution_reversal',
 ] as const;
-/** 图例顺序固定：四个分类在前，历史认定服务在最后；颜色跟着类别走。 */
+/** 图例顺序固定：四个分类在前，常规认定服务在最后；颜色跟着类别走。 */
 const CATEGORY_KEYS = [...TIME_CATEGORY_ORDER, 'legacy_recognized_service'] as const;
 
 interface Filters {
@@ -221,10 +221,15 @@ function EntryDetail({
               { label: '记账日', value: current.ledgerDate },
               { label: '类型', value: labelOf(LEDGER_ENTRY_TYPE, current.entryTypeCode) },
               ...(current.entryTypeCode.startsWith('service_')
-                ? [{ label: '正式时长', value: `${fmtDecimal(current.serviceHoursDelta)} 小时` }]
+                ? [{ label: '本笔时长变动', value: `${signed(current.serviceHoursDelta)} 小时` }]
                 : [{ label: '贡献分', value: `${fmtDecimal(current.creditedPointsDelta)} 分` }]),
             ]}
           />
+          {current.entryTypeCode.startsWith('service_') && (
+            <p className="text-sm text-ink-2">
+              这里保留每次入账和冲销的原值。当前服务时长以更正后的认定结果为准，培训、组织和不计分时长单独统计。
+            </p>
+          )}
           {current.entryTypeCode === 'service_credit' && (
             <div>
               <h3 className="text-md font-semibold text-ink">出勤时间</h3>
@@ -251,7 +256,7 @@ function EntryDetail({
                       ]}
                     />
                   ))}
-                  <p className="mt-2 text-sm text-ink-2">正式时长以结算结果为准，跨日出勤按记账日入账。</p>
+                  <p className="mt-2 text-sm text-ink-2">出勤间隔和分录保留原记录。更正后的认定时长请查看「时长明细」。</p>
                 </>
               ) : (
                 <p className="mt-2 text-sm text-ink-2">这笔工时暂无可核对的签到、签退时间。</p>
@@ -393,7 +398,7 @@ export default function LedgerPage() {
   }, [entries.items, filters]);
 
   const totals = summary.data?.ledgerTotals;
-  const committedHours = asNumber(totals?.committedServiceHours) ?? 0;
+  const committedHours = asNumber(summary.data?.totalServiceHours);
   const committedPoints = asNumber(totals?.committedContributionPoints) ?? 0;
   const inFlightHours = asNumber(totals?.inFlightServiceHours) ?? 0;
   const inFlightPoints = asNumber(totals?.inFlightContributionPoints) ?? 0;
@@ -423,7 +428,7 @@ export default function LedgerPage() {
             <>
               <HeroFigure
                 label="已入账服务时长"
-                value={fmtDecimal(committedHours)}
+                value={committedHours == null ? '—' : fmtDecimal(committedHours)}
                 unit="小时"
                 caption={`来自 ${summary.data.activityCount} 场活动，共 ${summary.data.recordCount} 条服务记录`}
               />
@@ -468,7 +473,7 @@ export default function LedgerPage() {
 
       <Section
         title="分录"
-        hint="按账本日倒序；冲销为负值"
+        hint="分录保留入账和冲销记录。当前认定时长请看上方汇总。"
         action={
           <Button
             variant="secondary"

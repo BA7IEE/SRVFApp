@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   prepare: vi.fn(),
   commit: vi.fn(),
   reset: vi.fn(),
+  readOnly: false,
+  role: 'owner',
   changeSet: null as Record<string, unknown> | null,
 }));
 
@@ -27,6 +29,7 @@ vi.mock('@/features/settlement/api', async (importOriginal) => {
   const request = () => ({
     requestId: 'correction-request-test',
     requestTypeCode: 'time',
+    viewerAction: state.readOnly ? null : ({approved: 'prepare', applying: 'resume', returned: 'resubmit', pending: 'review'} as Record<string,string>)[state.statusCode],
     statusCode: state.statusCode,
     baseSettlementVersionId: 'settlement-base',
     submittedAt: '2026-12-11T09:00:00Z',
@@ -35,7 +38,7 @@ vi.mock('@/features/settlement/api', async (importOriginal) => {
   });
   return {
     ...original,
-    useSettlementActivity: () => ({ data: { myResponsibility: { responsibilityType: 'owner' } } }),
+    useSettlementActivity: () => ({ data: { myResponsibility: { responsibilityType: state.role } } }),
     useSettlementWorkbench: () => ({ data: {
       posted: { id: 'settlement-base' }, run: { statusCode: state.runStatus },
       gaps: state.backgroundDisabled ? [{ gapCode: 'human_correction_background_disabled', count: 1 }] : [],
@@ -53,6 +56,7 @@ vi.mock('@/features/settlement/api', async (importOriginal) => {
       return empty;
     },
     useSettlementItems: () => empty,
+    useSettlementVersion: () => ({ isSuccess: false }),
     useSubmitCorrection: () => idle,
     useResubmitCorrection: () => idle,
     useReviewCorrection: () => idle,
@@ -65,6 +69,8 @@ vi.mock('@/features/settlement/api', async (importOriginal) => {
 afterEach(() => {
   cleanup();
   state.statusCode = 'approved';
+  state.role = 'owner';
+  state.readOnly = false;
   state.runStatus = 'correction_open';
   state.detailFetching = false;
   state.backgroundDisabled = false;
@@ -111,7 +117,7 @@ it.each([false, true])('更正 20084 恢复后只生效新批次，后台功能�
     </MemoryRouter>
   );
   const view = render(page());
-  fireEvent.click(screen.getByRole('button', { name: /分类时长 ·/ }));
+  fireEvent.click(screen.getByRole('button', { name: /更正单 · correcti/ }));
   fireEvent.click(screen.getByRole('button', { name: '准备生效' }));
   expect(screen.queryAllByRole('button', { name: '后台生效' })).toHaveLength(disabled ? 0 : 1);
   expect(screen.getByText('活动已有入账记录，当前更正还在处理中。')).toBeInTheDocument();
@@ -128,6 +134,8 @@ it.each([false, true])('更正 20084 恢复后只生效新批次，后台功能�
   expect(screen.queryByRole('button', { name: '准备生效' })).not.toBeInTheDocument();
 
   state.statusCode = 'approved';
+  state.role = 'owner';
+  state.readOnly = false;
   view.rerender(page());
   expect(screen.getByText('入账基线已经变化。原入账仍有效，请重新准备更正。')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '准备生效' }));
@@ -150,7 +158,7 @@ it('后台功能没有明确关闭时，读后台任务失败仍拦同步应用'
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('button', { name: /分类时长 ·/ }));
+  fireEvent.click(screen.getByRole('button', { name: /更正单 · correcti/ }));
   fireEvent.click(screen.getByRole('button', { name: '准备生效' }));
   expect(screen.getByText('无法确认是否已有任务')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '立即生效' })).not.toBeInTheDocument();
@@ -167,7 +175,76 @@ it('退回详情缺原目标时，即使存在变更内容也不能猜测重提'
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('button', { name: /分类时长 ·/ }));
+  fireEvent.click(screen.getByRole('button', { name: /更正单 · correcti/ }));
   expect(screen.getByText('无法核对原申请的更正目标，暂不能重新提交。')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '重新提交' })).not.toBeInTheDocument();
+});
+
+it('重开已准备的申请时说明尚未生效，先读回原准备结果', () => {
+  state.statusCode = 'applying';
+  state.backgroundDisabled = true;
+  state.prepare.mockImplementationOnce((_vars, callbacks) => {
+    callbacks.onSuccess({ applicationId: 'existing', postingBatchId: 'batch', settlementVersionId: 'version' });
+  });
+  render(
+    <MemoryRouter initialEntries={['/manage/activities/activity-one/time-corrections']}>
+      <Routes>
+        <Route path="/manage/activities/:activityId/time-corrections" element={<TimeCorrectionsPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const item = screen.getByRole('button', { name: /更正单 · correcti/ });
+  expect(item).toHaveTextContent('生效处理中');
+  fireEvent.click(item);
+  const sheet = within(screen.getByRole('dialog', { name: '更正申请' }));
+  expect(sheet.getByText('生效处理中')).toBeInTheDocument();
+  expect(sheet.queryByRole('button', { name: '立即生效' })).not.toBeInTheDocument();
+  fireEvent.click(sheet.getByRole('button', { name: '读取已准备结果' }));
+  expect(state.prepare).toHaveBeenCalledTimes(1);
+  expect(state.commit).not.toHaveBeenCalled();
+  expect(sheet.getByRole('button', { name: '立即生效' })).toBeInTheDocument();
+  expect(sheet.getByText('更正已准备，确认后才会生效。')).toBeInTheDocument();
+  expect(screen.queryByText('applying')).not.toBeInTheDocument();
+});
+
+function openForReview() {
+  render(
+    <MemoryRouter initialEntries={['/manage/activities/activity-one/time-corrections']}>
+      <Routes>
+        <Route path="/manage/activities/:activityId/time-corrections" element={<TimeCorrectionsPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /更正单 · correcti/ }));
+}
+
+it.each(['owner','reviewer'])('待审核时 %s 只能读，不能点退回或拒绝', (role) => {
+  state.role = role;
+  state.statusCode = 'pending';
+  state.readOnly = true;
+  state.changeSet = role === 'owner' ? {timeCorrection: { items: [] }} : null;
+  openForReview();
+  expect(screen.queryByRole('button', {name:'拒绝'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', {name:'退回'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', {name:'通过'})).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('审核意见')).not.toBeInTheDocument();
+  if (role === 'reviewer') expect(screen.queryByRole('button', { name: '发起更正' })).not.toBeInTheDocument();
+});
+it.each(['approved','applying'])('只读 %s 不能准备或启动生效', (stage) => {
+  state.readOnly = true;
+  state.statusCode = stage;
+  openForReview();
+  for (const name of ['准备生效','读取已准备结果','立即生效','后台生效']) {
+    expect(screen.queryByRole('button',{name})).not.toBeInTheDocument();
+  }
+});
+it('能审核但没有完整差异时，仍能退回，不能批准', () => {
+  state.statusCode = 'pending';
+  state.role = 'reviewer';
+  state.changeSet = {timeCorrection:{items:[]}};
+  openForReview();
+  expect(screen.getByRole('button',{name:'通过'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'退回'})).toBeEnabled();
+  expect(screen.getByRole('button',{name:'拒绝'})).toBeEnabled();
+  expect(screen.queryByRole('button',{name:'发起更正'})).not.toBeInTheDocument();
 });

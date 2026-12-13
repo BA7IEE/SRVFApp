@@ -3,7 +3,7 @@
 // surface: App 小程序
 // contractVersion: 0.72.0
 // generatorVersion: 1.0.0
-// inputDigest: sha256:c9d8f8e938cebe728148626ff6d3eeee84d1c4dff7ca83776702a77462209a25
+// inputDigest: sha256:23c24bf2ecfb19b6c14cc93809304862610d1e841e5d98e9f359c8ffa141b908
 
 // 共用类型不在本文件重复定义 —— 从 shared 引入并再导出,保证仓内每个类型只有一份定义。
 import type { ApiEnvelope, PageResult, FetchRequest, Fetcher, ActivityPublishReviewResponseDto, AdminMetricBooleanConfigurationDto, AdminMetricChoiceConfigurationDto, AdminMetricChoiceOptionDto, AdminMetricDecimalConfigurationDto, AdminMetricDefinitionV1Dto, AdminMetricIntegerConfigurationDto, AdminMetricSetDefinitionV1Dto, AdminMetricSetItemDto, AdminMetricTextConfigurationDto, AppManagedRegistrationFormDto, AppManagedRegistrationFormFieldDto, AppManagedRegistrationFormFieldGovernanceDto, AppRegistrationFormChoiceDto, ConfirmUploadDto, ContentAttachmentDto, ContentReadDetailDto, ContentReadListItemDto, ManagedRegistrationFormDefinitionInputDto, ManagedRegistrationFormFieldGovernanceInputDto, ManagedRegistrationFormFieldInputDto, PageResultDto, PutAppManagedRegistrationFormDto, RegistrationAttachmentDto, RegistrationFormChoiceInputDto, ReviewMetricDefinitionDto, ReviewMetricSetDto, UploadUrlResponseDto, UserLinkedMemberDto, UserResponseDto } from '../shared/types';
@@ -791,6 +791,7 @@ export interface AppActivityTimeCorrectionDetailDto {
   "statusCode": string;
   "submittedAt": string;
   "reviewedAt"?: Record<string, unknown> | null;
+  "viewerAction": "review" | "resubmit" | "prepare" | "resume" | null;
   "participationIdentityId"?: string | null;
   "requestTypeCode": string;
   "requestedChangeJson": Record<string, unknown> | null;
@@ -1289,8 +1290,6 @@ export interface AppManagedActivityCountsDto {
   "sessions"?: number;
   "pendingRegistrations": number;
   "waitlistedRegistrations": number;
-  "attendanceSheets": number;
-  "unresolvedAttendanceSheets": number;
 }
 
 export interface AppManagedActivityDetailDto {
@@ -1313,7 +1312,6 @@ export interface AppManagedActivityListItemDto {
   "endAt": string;
   "relationship": "initiator" | "owner" | "collaborator";
   "pendingRegistrations": number;
-  "unresolvedAttendanceSheets": number;
   "nextAction"?: string | null;
   "staleDraft": boolean;
 }
@@ -1703,6 +1701,7 @@ export interface AppManagedProxyPunchReceiptQueryDto {
 }
 
 export interface AppManagedPublishReviewSummaryDto {
+  "emergencyDraft"?: boolean;
   "latestRequestId"?: string | null;
   "requestType"?: "initial" | "change" | null;
   "status"?: "pending" | "approved" | "returned" | "withdrawn" | "cancelled" | null;
@@ -1908,6 +1907,7 @@ export interface AppMyActivityBatchJobDetailDto {
 export interface AppMyActivityBatchJobItemDto {
   "itemId": string;
   "itemKey": string;
+  "memberLabel"?: string;
   "statusCode": string;
   "attempts": number;
   "lastErrorCode": Record<string, unknown> | null;
@@ -3362,6 +3362,7 @@ export interface MarkNotificationReadResponseDto {
 }
 
 export interface NotificationReadDetailDto {
+  "activityId"?: string;
   "id": string;
   "title": string;
   "body": string;

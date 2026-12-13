@@ -4,6 +4,8 @@ import { MapLocationPicker } from './MapLocationPicker';
 import { MetricSelectionSection } from '@/features/outcomes/MetricSelectionSection';
 import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
+import { IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage } from '@/api/errors';
 import type {
   ActivityTemplateResolutionResponseDto,
   AppActivityContributionPolicyOptionDto,
@@ -187,6 +189,16 @@ function textOrNull(value: string): string | null {
 
 function capacityText(capacity: number | null | undefined): string {
   return capacity === null || capacity === undefined ? '不限名额' : `${capacity} 人`;
+}
+
+// 保存失败只跟随当前表单，重试或放弃修改时不影响其他操作的提示。
+function SaveFeedback({ error }: { error: unknown }) {
+  if (error == null || error instanceof IdentityChangedError) return null;
+  return (
+    <p role="alert" className="px-4 text-sm text-danger-ink">
+      {errorMessage(error)}
+    </p>
+  );
 }
 
 function Notice({ tone = 'neutral', children }: { tone?: 'neutral' | 'warn'; children: ReactNode }) {
@@ -446,6 +458,7 @@ export function SessionSheet({
         })
       ).data;
     },
+    showErrorToast: false,
     successMessage: session ? '场次已更新' : '场次已新增',
     onSuccess: () => {
       void invalidate();
@@ -480,12 +493,15 @@ export function SessionSheet({
       title={session ? '编辑场次' : '新增场次'}
       description={`场次时间必须在活动时间内：${fmtRange(activity.startAt, activity.endAt)}`}
       footer={
-        <SheetFooter
-          onClose={onClose}
-          onSubmit={submit}
-          submitLabel={onStage ? '保存到变更申请' : session ? '保存场次修改' : '新增场次'}
-          loading={mutation.isPending}
-        />
+        <div className="space-y-2">
+          {!error && <SaveFeedback error={mutation.error} />}
+          <SheetFooter
+            onClose={onClose}
+            onSubmit={submit}
+            submitLabel={onStage ? '保存到变更申请' : session ? '保存场次修改' : '新增场次'}
+            loading={mutation.isPending}
+          />
+        </div>
       }
     >
       <div className="space-y-4">
@@ -782,6 +798,7 @@ export function PositionSheet({
         })
       ).data;
     },
+    showErrorToast: false,
     successMessage: position ? '岗位已更新' : '岗位已新增',
     onSuccess: () => {
       void invalidate();
@@ -824,12 +841,15 @@ export function PositionSheet({
       title={position ? '编辑岗位' : '新增岗位'}
       description={session ? `所属场次：${session.name}` : '活动级岗位：不属于任何场次'}
       footer={
-        <SheetFooter
-          onClose={onClose}
-          onSubmit={submit}
-          submitLabel={onStage ? '保存到变更申请' : position ? '保存岗位修改' : '新增岗位'}
-          loading={mutation.isPending}
-        />
+        <div className="space-y-2">
+          {!error && <SaveFeedback error={mutation.error} />}
+          <SheetFooter
+            onClose={onClose}
+            onSubmit={submit}
+            submitLabel={onStage ? '保存到变更申请' : position ? '保存岗位修改' : '新增岗位'}
+            loading={mutation.isPending}
+          />
+        </div>
       }
     >
       <div className="space-y-4">
@@ -1725,13 +1745,14 @@ function FieldSheet({
             {form.options.map((option, index) => (
               <div key={index} className="flex items-center gap-2">
                 <Input
-                  className="w-28 shrink-0"
+                  className="min-w-0 flex-[2]"
                   value={option.value}
                   aria-label={`选项 ${index + 1} 的取值`}
                   placeholder="取值"
                   onChange={(event) => updateOption(index, 'value', event.target.value)}
                 />
                 <Input
+                  className="min-w-0 flex-[3]"
                   value={option.label}
                   aria-label={`选项 ${index + 1} 的名称`}
                   placeholder="显示名称"
@@ -1861,6 +1882,7 @@ function FormEditor({
           form: { fields: drafts.map((draft, index) => fromFieldDraft(draft, index)) },
         })
       ).data,
+    showErrorToast: false,
     successMessage: '报名表已保存',
     onSuccess: async () => {
       await invalidate();
@@ -2070,6 +2092,7 @@ function FormEditor({
         )}
       </Section>
 
+      {canEdit && <SaveFeedback error={save.error} />}
       {canEdit && (
         <div className="flex gap-2 px-4">
           <Button
@@ -2077,6 +2100,7 @@ function FormEditor({
             block
             disabled={!dirty || save.isPending}
             onClick={() => {
+              save.reset();
               clearDraft();
               setEditing(null);
               setDeleting(null);
@@ -2091,7 +2115,7 @@ function FormEditor({
         </div>
       )}
 
-      {editing && (
+      {canEdit && editing && (
         <FieldSheet
           draft={editing.draft}
           isNew={editing.index === -1}
@@ -2101,7 +2125,7 @@ function FormEditor({
         />
       )}
       <ConfirmDialog
-        open={deletingDraft !== null}
+        open={canEdit && deletingDraft !== null}
         title={deletingDraft ? `删除字段「${deletingDraft.label}」` : '删除字段'}
         description="删除后保存，新报名不再看到该字段。已提交的报名仍保留原来的填写内容。"
         confirmLabel="删除字段"
@@ -2686,6 +2710,7 @@ function RulesEditor({
         await api.app.AppManagedActivitiesControllerPutQualificationRules(activityId, { ruleSets: sets })
       ).data;
     },
+    showErrorToast: false,
     successMessage: '资格规则已保存',
     onSuccess: async () => {
       await invalidate();
@@ -2899,6 +2924,7 @@ function RulesEditor({
         )}
       </Section>
 
+      {canEdit && <SaveFeedback error={save.error} />}
       {canEdit && (
         <div className="flex gap-2 px-4">
           <Button
@@ -2906,6 +2932,7 @@ function RulesEditor({
             block
             disabled={!dirty || save.isPending}
             onClick={() => {
+              save.reset();
               clearDraft();
               setEditingRule(null);
               setDeletingSet(null);
@@ -3098,6 +3125,11 @@ function readResolvedContributionPolicy(
   return undefined;
 }
 
+function policyOptionLabel(option: PolicyOptionView) {
+  const until = option.effectiveUntil ? ` – ${fmtDateTime(option.effectiveUntil)}` : ' 起';
+  return `${option.policyName} · ${fmtDateTime(option.effectiveFrom)}${until}`;
+}
+
 function PolicyScopeSheet({
   kind,
   activityId,
@@ -3130,6 +3162,7 @@ function PolicyScopeSheet({
   );
   const [versionId, setVersionId] = useState(current?.pointer?.versionId ?? '');
   const [error, setError] = useState<string | null>(null);
+  const selectedOption = options.find((option) => option.versionId === versionId);
   const currentPointer = current?.pointer ?? null;
   const currentMissing =
     currentPointer !== null && !options.some((option) => option.versionId === currentPointer.versionId);
@@ -3274,7 +3307,11 @@ function PolicyScopeSheet({
             label="政策版本"
             htmlFor={`${id}-version`}
             required
-            hint={optionsLoading ? '正在读取可选政策…' : '只列出在活动日期内生效的版本'}
+            hint={
+              optionsLoading ? '正在读取可选政策…' : selectedOption ? (
+                <span className="break-words">已选：{policyOptionLabel(selectedOption)}</span>
+              ) : '只列出在活动日期内生效的版本'
+            }
           >
             <Select
               id={`${id}-version`}
@@ -3289,7 +3326,7 @@ function PolicyScopeSheet({
               )}
               {options.map((option) => (
                 <option key={option.versionId} value={option.versionId}>
-                  {option.policyName} · {fmtRange(option.effectiveFrom, option.effectiveUntil)}
+                  {policyOptionLabel(option)}
                 </option>
               ))}
             </Select>
@@ -3387,6 +3424,8 @@ function PolicyCard({
             const resolved = kind === 'time'
               ? resolveTimePolicy(items, targets, target)
               : readResolvedContributionPolicy(contributionSelection, target);
+            // 保存「继承上级」时会移除本级覆盖行。仅有实际解析结果时，缺行才代表有效继承。
+            const unset = item === null && !resolved;
             return (
               <div
                 key={`${target.layerCode}:${target.sessionId ?? ''}:${target.positionId ?? ''}`}
@@ -3395,14 +3434,14 @@ function PolicyCard({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-base font-medium text-ink">{target.label}</span>
-                    <Tag>{item === null ? '未设置' : item.mode === 'explicit' ? '指定政策' : '继承上级'}</Tag>
+                    <Tag>{unset ? '未设置' : item?.mode === 'explicit' ? '指定政策' : '继承上级'}</Tag>
                   </div>
                   <p className="mt-0.5 text-sm text-ink-2">
                     {item?.mode === 'explicit' && item.pointer
                       ? `${optionName(item.pointer.versionId)} · 定义 ${shortId(item.pointer.definitionHash, 6, 4)}`
-                      : item
-                        ? '这个范围不单独指定政策'
-                        : '还没有选择'}
+                      : unset
+                        ? '还没有选择'
+                        : '这个范围不单独指定政策'}
                   </p>
                   <p className="mt-0.5 text-sm text-ink-2">
                     {resolved
@@ -3767,7 +3806,7 @@ export default function ActivitySetupPage() {
             )}
             {canEdit && pendingReview && (
               <Notice tone="warn">
-                活动已有待处理的发布审核：活动级岗位与政策选择暂时不能修改，其余内容仍可调整。
+                报名表、活动级岗位和政策在审核期间只读，修改前请先撤回审核。调整场次、场次岗位或资格规则后，需要重新提审。
               </Notice>
             )}
           </div>
@@ -3787,7 +3826,7 @@ export default function ActivitySetupPage() {
                 canEditActivityPositions={canEditActivityPositions}
               />
             )}
-            {tab === 'form' && <FormTab activityId={activityId} canEdit={canEdit} />}
+            {tab === 'form' && <FormTab activityId={activityId} canEdit={canEdit && !pendingReview} />}
             {tab === 'rules' && <RulesTab activityId={activityId} canEdit={canEdit} />}
             {tab === 'policy' && (
               <>

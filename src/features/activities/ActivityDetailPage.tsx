@@ -14,6 +14,7 @@ import {
   GENDER_REQUIREMENT,
   REGISTRATION_MODE,
   REGISTRATION_STATUS,
+  activityStopLabel,
   activityTypeLabel,
   labelOf,
   toneOf,
@@ -156,7 +157,12 @@ export default function ActivityDetailPage() {
     );
   };
 
-  if (detail.isPending) {
+  // 负责人可从另一台设备终止活动。重新进入时，等本次读取后再显示现场操作。
+  if (
+    detail.isPending ||
+    (detail.isFetching && !detail.isFetchedAfterMount) ||
+    (mine.isFetching && !mine.isFetchedAfterMount && mine.data)
+  ) {
     return (
       <div>
         <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
@@ -169,7 +175,8 @@ export default function ActivityDetailPage() {
     const gone = isApiError(detail.error) && detail.error.isNotFound;
     const row = mine.data;
     if (gone && row) {
-      // 已结束 / 已取消的活动不再对外展示详情，但本人的报名与评价入口仍然可用。
+      const cancelled = row.statusCode === 'cancelled';
+      const stopLabel = activityStopLabel(row.statusCode);
       return (
         <div>
           <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
@@ -178,14 +185,15 @@ export default function ActivityDetailPage() {
               <Card>
                 <div className="flex items-start justify-between gap-2">
                   <h2 className="text-lg font-semibold text-ink">{row.title}</h2>
-                  <StatusBadge tone={toneOf(REGISTRATION_STATUS, row.myRegistrationStatusCode)}>
+                  <StatusBadge tone={stopLabel ? 'neutral' : toneOf(REGISTRATION_STATUS, row.myRegistrationStatusCode)}>
+                    {stopLabel && '原报名'}
                     {labelOf(REGISTRATION_STATUS, row.myRegistrationStatusCode)}
                   </StatusBadge>
                 </div>
                 <p className="mt-2 text-sm text-ink-2 tabular">{fmtRange(row.startAt, row.endAt)}</p>
                 <p className="mt-1 text-sm text-ink-2">{row.location}</p>
-                <p className="mt-3 text-sm text-ink-2">活动已结束或已下线，详情不再展示。</p>
-                {terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0 && (
+                <p className="mt-3 text-sm text-ink-2">{stopLabel ?? '活动已结束或已下线，详情不再展示。'}</p>
+                {!cancelled && terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0 && (
                   <ButtonLink to={`/activities/${activityId}/scan`} variant="primary" block className="mt-3">查看签退</ButtonLink>
                 )}
                 <ButtonLink
@@ -198,7 +206,7 @@ export default function ActivityDetailPage() {
                 </ButtonLink>
               </Card>
             </Section>
-            {feedback.data && (feedback.data.canSubmit || existingFeedback) && (
+            {!cancelled && feedback.data && (feedback.data.canSubmit || existingFeedback) && (
               <FeedbackEntry
                 activityId={activityId}
                 canSubmit={feedback.data.canSubmit}
@@ -430,7 +438,7 @@ export default function ActivityDetailPage() {
                     </p>
                     {!insurance.data.eligible && (
                       <>
-                        <p className="mt-1">没有找到覆盖活动日期的已审核保险，补充后才能报名。</p>
+                        <p className="mt-1">当前保险不符合本次活动要求，请核对保障日期和审核状态。</p>
                         <ButtonLink to="/my/insurances" state={{ returnTo: location.pathname + location.search }} variant="ghost" size="sm" className="mt-1 -ml-3">
                           去我的保险
                         </ButtonLink>

@@ -64,7 +64,7 @@ test('a completed outcome can be confirmed by a current owner without record per
     priorRevisionId: null, createdAt: '2026-12-06T01:00:00Z', values: [{ valueRevisionId: 'scope-confirm-value',
       metricDefinitionId: metricId, definition, value: false, sourceCode: 'manual', evidence: [{ attachmentId: evidenceId, sortOrder: 0 }] }] };
   vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { title: 'synthetic activity' } }));
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue(envelope({ activityStatusCode: 'completed', metricRequirementCode: 'required', metricSelectionRevision: 1 }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue(envelope({ activityStatusCode: 'completed', metricRequirementCode: 'required', metricSelectionRevision: 1, actions: { canConfirm: true, canCorrect: false } }));
   vi.spyOn(api.app, 'AppManagedActivityOutcomeFinalizationsControllerGet').mockResolvedValue(envelope(null));
   vi.spyOn(api.app, 'AppManagedActivityMetricsControllerGet').mockResolvedValue(envelope({ metricSetName: 'synthetic set' }));
   vi.spyOn(api.app, 'AppManagedActivityOutcomesControllerList').mockResolvedValue(envelope({ items: [detail], total: 1, page: 1, pageSize: 20 }));
@@ -79,6 +79,7 @@ test('a completed outcome can be confirmed by a current owner without record per
     React.createElement(MemoryRouter, { initialEntries: ['/manage/activities/synthetic/outcomes'] },
       React.createElement(Routes, null, React.createElement(Route, { path: '/manage/activities/:activityId/outcomes', element: React.createElement(OutcomesPage) })))));
   expect(await ui.findByRole('button', { name: '重新录入' })).toBeDisabled();
+  expect(ui.queryByRole('button', { name: /添加.+证据图片/ })).toBeNull();
   fireEvent.click(ui.getByRole('button', { name: '确认成果' }));
   const dialog = within(ui.getByRole('dialog', { name: '确认成果' }));
   fireEvent.click(dialog.getByRole('button', { name: '确认成果' }));
@@ -125,7 +126,7 @@ test('first outcome draft uses the selected set and preserves false, zero and ex
   fireEvent.click(await ui.findByRole('button', { name: '录入草稿' }));
   const sheet = within(ui.getByRole('dialog', { name: '录入草稿' }));
   fireEvent.change(sheet.getByLabelText(/服务人次（人）/), { target: { value: '0' } });
-  fireEvent.change(sheet.getByLabelText(/恶劣天气/), { target: { value: 'false' } });
+  fireEvent.change(sheet.getByRole('combobox', { name: /恶劣天气/ }), { target: { value: 'false' } });
   fireEvent.change(sheet.getByLabelText(/水量（升）/), { target: { value: '01.20' } });
   expect(sheet.getByLabelText('救援方式')).toBeInTheDocument();
   fireEvent.click(sheet.getByRole('button', { name: '保存草稿' }));

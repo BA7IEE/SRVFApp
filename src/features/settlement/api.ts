@@ -1,7 +1,8 @@
 import { useCallback, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { api } from '@/api/client';
-import { isApiError } from '@/api/errors';
+import { qk } from '@/api/query';
+import { errorMessage, isApiError } from '@/api/errors';
 import { batchJobKeys } from '@/features/outcomes/api';
 import type {
   AppActivityTimeCorrectionCommitResultDto,
@@ -56,8 +57,8 @@ import { toast } from '@/ui/Toast';
 export const settlementKeys = {
   all: ['settlement'] as const,
   workbench: (activityId: string) => ['settlement', activityId, 'workbench'] as const,
-  items: (activityId: string, filters: SettlementItemFilters, draftId?: string) =>
-    ['settlement', activityId, 'items', filters, draftId] as const,
+  items: (activityId: string, filters: SettlementItemFilters, selectedVersionId?: string) =>
+    ['settlement', activityId, 'items', filters, selectedVersionId] as const,
   version: (activityId: string, versionId: string) =>
     ['settlement', activityId, 'version', versionId] as const,
   timeWorkbench: (activityId: string) => ['settlement', activityId, 'time', 'workbench'] as const,
@@ -141,6 +142,9 @@ export function useSettlementWorkbench(activityId: string | undefined) {
       ).then((response) => response.data as AppSettlementWorkbenchResponseDto),
     enabled: !!activityId,
     refetchInterval: ({ state: { data } }) => {
+      // Preparing a draft and committing its posting batch finish independently.
+      // Stay on the current activity until the worker posts or returns it for review.
+      if (data?.run?.statusCode === 'posting') return 3000;
       const job = data?.draftGenerationJob;
       if (job?.statusCode === 'pending' || job?.statusCode === 'processing') return 1500;
       if (job?.statusCode === 'succeeded' && job.settlementVersionId &&
@@ -150,15 +154,15 @@ export function useSettlementWorkbench(activityId: string | undefined) {
   });
 }
 
-/** 当前草稿版本的逐人结果。 */
+/** 整理阶段看草稿，入账后看当前生效的逐场次结果。 */
 export function useSettlementItems(
   activityId: string | undefined,
   filters: SettlementItemFilters = {},
   enabled = true,
-  draftId?: string,
+  selectedVersionId?: string,
 ) {
   return useInfiniteList<AppSettlementItemDto>(
-    settlementKeys.items(activityId ?? '', filters, draftId),
+    settlementKeys.items(activityId ?? '', filters, selectedVersionId),
     (page: number) =>
       api.app
         .AppManagedActivitiesControllerSettlementItems(activityId ?? '', {
@@ -424,6 +428,7 @@ export function useInvalidateSettlement() {
 export function useInvalidateFacts(activityId: string | undefined) {
   const queryClient = useQueryClient();
   return useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: qk.participationSummary });
     void queryClient.invalidateQueries({ queryKey: ['ledger'] });
     void queryClient.invalidateQueries({ queryKey: ['manage', 'activity', activityId ?? ''] });
     void queryClient.invalidateQueries({ queryKey: ['manage', 'activities'] });
@@ -460,12 +465,19 @@ export function useIntentKeys() {
 
 /** 封场：冻结现场证据版本。 */
 export function useSealEvidence(activityId: string | undefined) {
+  const client = useQueryClient();
   const invalidate = useInvalidateSettlement();
   return useAppMutation<AppEvidenceSealResultDto, void>({
     mutationFn: () =>
       api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '').then((response) => response.data),
     successMessage: '现场证据已封场',
     onSuccess: () => invalidate(),
+    onError: (error) => {
+      // 另一窗口已封场或本次响应丢失。只重读工作台，不重放封场命令。
+      if (isApiError(error) && (error.code === 20046 || error.isNetwork)) {
+        void client.invalidateQueries({ queryKey: settlementKeys.workbench(activityId ?? ''), exact: true });
+      }
+    },
   });
 }
 
@@ -588,13 +600,14 @@ export function useCloseSettlement(activityId: string | undefined) {
 type AllocateVars = Omit<AppRecognizeTimeSettlementDto, 'operationKey'>;
 
 const allocateIntent = (vars: AllocateVars) =>
-  `allocate:${vars.sourceSegmentId}:${vars.expectedRevision}:${vars.recognitionModeCode}:${vars.expectedEvidenceSealId}:${JSON.stringify(vars.slices ?? [])}:${vars.manualReason ?? ''}`;
+  `allocate:${vars.sourceSegmentId}:${vars.expectedRevision}:${vars.recognitionModeCode}:${vars.expectedEvidenceSealId}:${JSON.stringify([vars.slices ?? [], vars.manualReason ?? '', [...vars.evidenceAttachmentIds].sort()])}`;
 
 /** 单条服务段的时长认定（自动或手工）。 */
 export function useAllocateTime(activityId: string | undefined) {
   const { next, reset } = useIntentKeys();
   const invalidate = useInvalidateSettlement();
   return useAppMutation<AppTimeSettlementAllocationResultDto, AllocateVars>({
+    showErrorToast: false, // 认定页就地呈现错误，补正成功后不残留上一次失败提示。
     mutationFn: (vars) =>
       api.app
         .AppManagedActivityTimeSettlementControllerAllocate(activityId ?? '', {
@@ -627,6 +640,7 @@ export function useAllocateAllTime(
   const { next, reset } = useIntentKeys();
   const invalidate = useInvalidateSettlement();
   return useAppMutation<number, AllocateAllVars>({
+    showErrorToast: false, // 认定页就地呈现错误，补正成功后不残留上一次失败提示。
     mutationFn: async ({ expectedPendingCount, ...proof }) => {
       const id = activityId ?? '';
       const first = await readTimeSourcesPage(id, 1);
@@ -849,7 +863,6 @@ export function usePrepareCorrection(activityId: string | undefined) {
           operationKey: next(intentOf(vars)),
         })
         .then((response) => response.data),
-    successMessage: '更正已准备，可以生效',
     onSuccess: (_data, vars) => {
       reset(intentOf(vars));
       invalidate();
@@ -879,8 +892,13 @@ export function useCommitCorrection(activityId: string | undefined) {
         })
         .then((response) => response.data),
     successMessage: '更正已生效',
+    // 基线变化由本张申请显示恢复提示，避免重备成功后仍留下旧错误。
+    showErrorToast: false,
     onError: (error, vars) => {
-      if (!isCorrectionCommitBaselineChanged(error)) return;
+      if (!isCorrectionCommitBaselineChanged(error)) {
+        toast.error(errorMessage(error));
+        return;
+      }
       reset(intentOf(vars));
       void invalidate();
     },

@@ -1296,15 +1296,20 @@ function correctionDetail(
   assertSettlementRead(ctx, activity);
   const request = findRequest(db, activity.id, requestId);
   const actorId = ctx.user?.id ?? '';
-  let fullDetail = request.submittedByUserId === actorId && !!ctx.member && isOwner(activity, ctx.member.id);
-  if (!fullDetail) {
-    try {
-      assertSettlementReviewer(ctx, activity);
-      fullDetail = true;
-    } catch {
-      fullDetail = false;
-    }
+  const author = request.submittedByUserId === actorId && !!ctx.member && isOwner(activity, ctx.member.id);
+  let reviewer = false;
+  try {
+    assertSettlementReviewer(ctx, activity);
+    reviewer = true;
+  } catch {
+    // A summary-only viewer may still read this request.
   }
+  const fullDetail = author || reviewer;
+  let viewerAction: AppActivityTimeCorrectionDetailDto['viewerAction'] = null;
+  if (request.statusCode === 'pending' && reviewer && request.submittedByUserId !== actorId) viewerAction = 'review';
+  if (request.statusCode === 'returned' && author && !request.resubmittedSuccessorRequestId) viewerAction = 'resubmit';
+  if (request.statusCode === 'approved' && reviewer) viewerAction = 'prepare';
+  if (request.statusCode === 'applying' && reviewer && request.application?.preparedByUserId === actorId) viewerAction = 'resume';
   const state = settlementOf(db, activity.id);
   const baseVersion = state ? versionById(state, request.baseSettlementVersionId) : undefined;
   const time = db.timeSettlement[activity.id];
@@ -1326,6 +1331,7 @@ function correctionDetail(
   );
   const page = pageOf(sourceRows, ctx.query);
   return {
+    viewerAction,
     requestId: request.requestId,
     requestVersion: request.requestVersion,
     baseSettlementVersionId: request.baseSettlementVersionId,

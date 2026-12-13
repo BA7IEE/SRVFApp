@@ -5,7 +5,7 @@ import { Plus } from 'lucide-react';
 import type { AppManagedActivityDetailDto, AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
-import { ACTIVITY_STATUS, CLOSURE_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { ACTIVITY_STATUS, closureBadge, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
   Button,
@@ -66,7 +66,7 @@ function inTab(
     case 'published':
       return item.statusCode === 'published' && !ended;
     case 'ended':
-      return ended && ['published', 'completed', 'terminated'].includes(item.statusCode);
+      return item.statusCode === 'terminated' || item.statusCode === 'completed' || (ended && item.statusCode === 'published');
     case 'cancelled':
       return item.statusCode === 'cancelled';
   }
@@ -84,6 +84,7 @@ function ManagedActivityCard({
   listSearch: string;
 }) {
   const closureStatus = detail?.closure.status;
+  const badge = closureStatus ? closureBadge(item.statusCode, closureStatus) : null;
   const waitlisted = detail?.counts.waitlistedRegistrations ?? 0;
   return (
     <Link
@@ -107,11 +108,15 @@ function ManagedActivityCard({
         )}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
-        {closureStatus ? (
-          <StatusBadge tone={toneOf(CLOSURE_STATUS, closureStatus)}>
-            {labelOf(CLOSURE_STATUS, closureStatus)}
-          </StatusBadge>
+        {(item.statusCode === 'published' || item.statusCode === 'draft') && (
+          <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
+        )}
+        {badge ? (
+          closureStatus !== item.statusCode && (
+            <StatusBadge tone={badge.tone}>
+              {badge.label}
+            </StatusBadge>
+          )
         ) : detailPending ? (
           <Skeleton className="h-5 w-20" />
         ) : (

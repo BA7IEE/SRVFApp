@@ -83,6 +83,7 @@ function response(activityId: string, sourceSegmentId: 'a' | 'b', manual: boolea
       revision: sourceSegmentId === 'a' ? 1 : 2,
       recognitionModeCode: manual ? 'manual' : 'automatic',
       manualReason: manual ? '按现场记录补计培训' : null,
+      evidence: manual ? [{ attachmentId: 'proof-a', ordinal: 1 }] : [],
       slices: empty ? [] : [{ categoryCode: 'training', startAt, endAt }],
     },
   };
@@ -109,8 +110,13 @@ it('按需读取选定版本，展示手工原因、跨日分类时段，并保�
   expect(sheet.getByText('按现场记录补计培训')).toBeInTheDocument();
   expect(sheet.getByText('培训')).toBeInTheDocument();
   expect(sheet.getByText('2026-12-06 23:50:12 至 2026-12-07 00:10:34')).toBeInTheDocument();
+  expect(sheet.getByText('共 1 份')).toBeInTheDocument();
   fireEvent.click(sheet.getByRole('button', { name: '调整认定' }));
   expect(screen.getByRole('dialog', { name: '时长认定' })).toBeInTheDocument();
+  expect(screen.getByText('原认定凭证 1')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: /身份 c/ }));
+  expect(screen.queryByText('原认定凭证 1')).toBeNull();
 });
 
 it('显示自动认定原因及无分类时段空态', async () => {

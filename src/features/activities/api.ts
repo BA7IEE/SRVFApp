@@ -25,8 +25,6 @@ export const activityKeys = {
   directory: (params: { q?: string; type?: string; date?: string }) => ['activities', 'directory', params] as const,
   mine: (status?: string) => ['activities', 'mine', status ?? 'all'] as const,
   detail: (activityId: string) => ['activities', 'detail', activityId] as const,
-  // Keep this context during the current checkout so the confirmed result remains visible;
-  // each subsequent mount revalidates the server's eligibility and deadline.
   terminatedCheckout: (activityId: string, identityVersion: number) => ['terminated-checkout', activityId, identityVersion] as const,
   positions: (activityId: string) => ['activities', 'positions', activityId] as const,
   insurance: (activityId: string) => ['activities', 'insurance', activityId] as const,
@@ -78,14 +76,20 @@ export function useActivityDetail(activityId: string | undefined) {
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppActivitiesControllerFindOne(activityId ?? '')).then((r) => r.data),
     enabled: !!activityId,
+    refetchOnMount: 'always',
   });
 }
 
 /** 仅在公开详情不存在时查询本人仍有开放服务段的终止活动。 */
-export function useTerminatedCheckout(activityId: string | undefined, enabled: boolean) {
+export function useTerminatedCheckout(activityId: string | undefined, enabled: boolean, view: 'entry' | 'scan' = 'entry') {
   const identityVersion = authBridge.getIdentityVersion();
+  const key = activityKeys.terminatedCheckout(activityId ?? '', identityVersion);
   return useQuery({
-    queryKey: activityKeys.terminatedCheckout(activityId ?? '', identityVersion),
+    // 详情页通常先挂载，公开详情返回 404 后才启用查询，此时必须复核在场资格。
+    // 扫码页独立保留当次上下文，避免签退后的活动刷新冲掉成功回执。
+    queryKey: view === 'scan' ? [...key, 'scan'] : key,
+    gcTime: 0,
+    staleTime: view === 'scan' ? Infinity : 0,
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppTerminatedCheckoutControllerContext(activityId ?? '')).then((r) => {
         if (authBridge.getIdentityVersion() !== identityVersion) throw new Error('登录状态已变化');
@@ -147,6 +151,7 @@ export function useMyActivity(activityId: string | undefined, enabled = true) {
     queryKey: activityKeys.myActivity(activityId ?? ''),
     queryFn: ({ signal }) => withSignal(signal, () => findMyActivity(activityId ?? '')),
     enabled: enabled && !!activityId,
+    refetchOnMount: 'always',
   });
 }
 
@@ -171,6 +176,7 @@ export function useMyRegistration(registrationId: string | undefined) {
         (r) => r.data,
       ),
     enabled: !!registrationId,
+    refetchOnMount: 'always',
   });
 }
 
