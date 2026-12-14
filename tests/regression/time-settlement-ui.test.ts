@@ -548,3 +548,17 @@ test('an unconfirmed individual write keeps an inline warning until the user che
   expect(failNotice).not.toHaveBeenCalled();
   expect(success).not.toHaveBeenCalled();
 });
+
+test('待计算的初分允许准备，其他缺口仍然阻止准备，待计算时不能送审', async () => {
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(
+    envelope({run:{statusCode:'drafting'},draft,latestRevision:null,blockers:[{code:'contribution_pending',count:1}],
+      contributionProof:{regimeCode:'policy_v1',pending:true,recognizedPointsTotal:null}}),
+  );
+  vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerSources').mockResolvedValue(envelope(page([])));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+  const ui = mount(React.createElement(TimeSettlementPage));
+  const button = await ui.findByRole('button',{name:'准备分类时长'});
+  expect((button as HTMLButtonElement).disabled).toBe(false);
+  expect(ui.queryByRole('button',{name:'随结算送审'})).toBeNull();
+  expect(ui.getByText('贡献初分待计算')).toBeTruthy();
+});

@@ -23,6 +23,7 @@ export const SETTLEMENT_RUN_STATUS: Dict = {
 
 /** 工作台缺口：还差什么才能提交。 */
 export const SETTLEMENT_GAP: Dict = {
+  contribution_pending: d('贡献初分待计算', 'warn'),
   settlement_run_missing: d('还没有结算记录', 'neutral'),
   evidence_seal_missing: d('现场证据尚未封场', 'warn'),
   evidence_seal_stale: d('现场证据已变化，封场凭证过期', 'danger'),
@@ -37,6 +38,7 @@ export const SETTLEMENT_GAP: Dict = {
 
 /** 缺口对应的下一步。 */
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
+  contribution_pending: '到「分类时长结算」准备分类时长，再核对贡献分',
   settlement_run_missing: '先封场，再生成草稿',
   evidence_seal_missing: '确认现场作业已全部结束后封场',
   evidence_seal_stale: '确认现场记录后重新封场',
@@ -77,6 +79,7 @@ export const EDITABLE_RESULT_CODES = [
 // ───────────────────────── 分类时长结算 ─────────────────────────
 
 export const TIME_BLOCKER: Dict = {
+  contribution_pending: d('贡献初分待计算', 'warn'),
   pending_result: d('还有人员结果待认定', 'warn'),
   open_segment: d('还有未闭合的服务段', 'warn'),
   allocation_required: d('还有服务段没做时长认定', 'warn'),
@@ -89,6 +92,7 @@ export const TIME_BLOCKER: Dict = {
 };
 
 export const TIME_BLOCKER_NEXT: Record<string, string> = {
+  contribution_pending: '先完成服务段认定，再点「准备分类时长」计算建议分。已人工核定的分值会保留',
   pending_result: '到「活动结算」把待认定的人员结果认定完',
   open_segment: '到「现场作业」补签退或闭合服务段',
   allocation_required: '在下方服务段列表里逐条认定，或一键自动认定',

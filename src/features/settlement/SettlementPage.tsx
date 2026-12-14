@@ -185,7 +185,7 @@ function EditItemSheet({
       item.resultCode && item.resultCode !== 'early_departure_zero' ? item.resultCode : 'present',
     );
     setHours(String(item.recognizedServiceHours ?? item.calculatedServiceHours ?? 0));
-    setPoints(String(item.recognizedContributionPoints ?? item.calculatedContributionPoints ?? 0));
+    setPoints(String(item.recognizedContributionPoints ?? item.calculatedContributionPoints ?? ''));
     setReason(item.adjustmentReason ?? '');
   }
 
@@ -203,15 +203,17 @@ function EditItemSheet({
   const pointsError =
     present && points.trim() === ''
       ? '请填写认定贡献分，零分请填 0'
-      : !Number.isFinite(pointsValue) || pointsValue < 0 || pointsValue > 999
-        ? '贡献分需在 0 到 999 之间'
-        : undefined;
+      : !Number.isFinite(pointsValue) || pointsValue < 0 || pointsValue > 999.99
+        ? '贡献分需在 0 到 999.99 之间'
+        : Number(pointsValue.toFixed(2)) !== pointsValue
+          ? '贡献分最多保留两位小数'
+          : undefined;
   const invalid = !!reasonError || !!hoursError || !!pointsError;
 
   const fillCalculated = () => {
     setResultCode('present');
     setHours(String(item.calculatedServiceHours ?? 0));
-    setPoints(String(item.calculatedContributionPoints ?? 0));
+    setPoints(String(item.calculatedContributionPoints ?? ''));
   };
   const submit = () => {
     if (invalid) return;
@@ -255,7 +257,7 @@ function EditItemSheet({
               { label: '系统建议贡献分', value: fmtDecimal(item.calculatedContributionPoints) },
             ]}
           />
-          <Button variant="ghost" size="sm" className="mt-2" onClick={fillCalculated}>
+          <Button variant="ghost" size="sm" className="mt-2" onClick={fillCalculated} disabled={item.calculatedContributionPoints == null}>
             按现场计算值填入
           </Button>
         </Card>
@@ -301,7 +303,7 @@ function EditItemSheet({
             inputMode="decimal"
             step="0.01"
             min="0"
-            max="999"
+            max="999.99"
             value={present ? points : '0'}
             disabled={!present}
             invalid={!!pointsError}
@@ -407,7 +409,9 @@ export default function SettlementPage() {
   const editable = status === 'drafting' && !!draft;
 
   const isPosted = status === 'posted' || status === 'closed' || status === 'correction_open';
-  const selected = isPosted ? posted : draft;
+  const reviewing = ['pending_first_review', 'pending_final_review', 'posting'].includes(status);
+  const selected = isPosted ? posted : reviewing ? submitted : draft;
+  const usesPolicy = data?.contributionProof?.regimeCode === 'policy_v1';
   const itemsQuery = useSettlementItems(
     activityId,
     { q: debounced || undefined },
@@ -432,11 +436,13 @@ export default function SettlementPage() {
     const pending = items.filter((item) => item.decisionCode === 'pending').length;
     const determined = items.length - pending;
     const hours = items.reduce((sum, item) => sum + (item.recognizedServiceHours ?? 0), 0);
-    const points = items.reduce((sum, item) => sum + (item.recognizedContributionPoints ?? 0), 0);
+    const points = items.some((item) => item.resultCode === 'present' && item.recognizedContributionPoints == null)
+      ? null
+      : items.reduce((sum, item) => sum + (item.recognizedContributionPoints ?? 0), 0);
     return { pending, determined, hours, points };
   }, [items]);
   const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
-  const canSubmit = editable && !!seal && blocking.length === 0;
+  const canSubmit = editable && !!seal && blocking.length === 0 && !usesPolicy;
   const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
   const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
   const canSeal = status === 'not_started' || status === 'drafting';
@@ -650,7 +656,7 @@ export default function SettlementPage() {
               label={canShowTotal ? (isPosted ? '已入账服务时长' : '草稿认定服务时长') : debounced ? '已加载搜索人次时长小计' : '已加载人次时长小计'}
               value={displayHours(counts.hours)}
               unit="小时"
-              caption={`${canShowTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `}已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · ${isPosted ? '认定' : ''}贡献分${canShowTotal ? '合计' : '小计'} ${fmtDecimal(counts.points)}`}
+              caption={`${canShowTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `}已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · ${isPosted ? '认定' : ''}贡献分${canShowTotal ? '合计' : '小计'} ${counts.points == null ? '待核算' : fmtDecimal(counts.points)}`}
             />
           )}
 
@@ -675,7 +681,12 @@ export default function SettlementPage() {
               重新生成结算草稿
             </Button>
           )}
-          {editable && (
+          {editable && usesPolicy && (
+            <Link to={`/manage/activities/${activityId}/time-settlement`} className="block text-center font-medium text-navy">
+              前往分类时长结算，核对贡献分后{returned ? '重新送审' : '送审'}
+            </Link>
+          )}
+          {editable && !usesPolicy && (
             <Button
               variant="primary"
               block
@@ -685,7 +696,7 @@ export default function SettlementPage() {
               {returned ? '重新提交送审' : '提交送审'}
             </Button>
           )}
-          {editable && !canSubmit && <p className="text-sm text-ink-2">还有缺口没处理完，处理完才能提交。</p>}
+          {editable && !usesPolicy && !canSubmit && <p className="text-sm text-ink-2">还有缺口没处理完，处理完才能提交。</p>}
           {status === 'posted' && (
             <>
               <Button
@@ -797,7 +808,7 @@ export default function SettlementPage() {
       <Section
         title="逐人结果"
         hint={selected
-          ? `${isPosted ? '已入账' : '草稿'} v${selected.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
+          ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} v${selected.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
           : '生成草稿后在这里逐人认定'}
         action={
           editable ? (

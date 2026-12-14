@@ -766,9 +766,11 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
     latest && latest.kindCode === 'draft' && latest.settlementVersionId === draft?.settlementVersionId
       ? latest
       : null;
-  const canPrepare = allocateReady && draft !== null && blockers.length === 0;
-  const canSubmit = allocateReady && !!draftRevision && !dirty && blockers.length === 0;
-  const showPrepare = canPrepare && (!draftRevision || dirty);
+  // 准备分类时长时才会生成政策初分。缺少初分时允许准备，继续拦截送审。
+  const pendingPoints = blockers.some((blocker) => blocker.code === 'contribution_pending') || data?.contributionProof?.pending === true;
+  const canPrepare = allocateReady && draft !== null && blockers.every((blocker) => blocker.code === 'contribution_pending');
+  const canSubmit = allocateReady && !!draftRevision && !dirty && !pendingPoints && blockers.length === 0;
+  const showPrepare = canPrepare && (!draftRevision || dirty || pendingPoints);
 
   const visible = useMemo(
     () =>
@@ -879,10 +881,20 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               ? '只有整理结算草稿时才能认定分类时长。'
               : allocationRequired > 0
                 ? `还有 ${allocationRequired} 条服务段没做时长认定。`
-                : draftRevision && !dirty
+                : draftRevision && !dirty && !pendingPoints
                   ? '认定已整理成草稿修订，可以随结算一起送审。'
                   : '认定已齐，准备后生成一份草稿修订。'}
           </p>
+          {data?.contributionProof?.recognizedPointsTotal != null && !dirty && !pendingPoints && (
+            <p className="text-sm text-ink">
+              {submittedReadOnly ? '送审' : '本次'}认定贡献分合计 {fmtDecimal(data.contributionProof.recognizedPointsTotal)} 分，入账时按日封顶。
+              {!submittedReadOnly && (
+                <Link to={`/manage/activities/${activityId}/settlement`} className="font-medium text-navy">
+                  逐人核对或调整
+                </Link>
+              )}
+            </p>
+          )}
           {latest && buckets.length > 0 && (
             <HeroFigure
               label={canShowBucketTotal ? '已认定分类时长' : '已加载分类时长小计'}
@@ -1205,7 +1217,9 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
         description={
           <>
             分类时长修订 r{draftRevision?.revision} 会随结算草稿 v{draft?.version}{' '}
-            一起送审，由审核人初审与终审；终审通过后按分类时长入账。 提交后认定不能再改。
+            一起送审，由审核人初审与终审。提交后认定不能再改。
+            {data?.contributionProof?.recognizedPointsTotal != null &&
+              `本次认定贡献分共 ${fmtDecimal(data.contributionProof.recognizedPointsTotal)} 分，入账时按日封顶。`}
           </>
         }
         confirmLabel="提交送审"

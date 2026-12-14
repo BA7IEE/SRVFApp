@@ -713,7 +713,7 @@ export function usePrepareTimeSettlement(activityId: string | undefined) {
 /** 随结算送审：连带把结算草稿提交为一版送审版本。 */
 export function useSubmitTimeSettlement(activityId: string | undefined) {
   const { next, reset } = useIntentKeys();
-  const invalidate = useInvalidateSettlement();
+  const client = useQueryClient();
   const invalidateFacts = useInvalidateFacts(activityId);
   const intentOf = (vars: {
     expectedDraftVersion: number;
@@ -744,7 +744,13 @@ export function useSubmitTimeSettlement(activityId: string | undefined) {
     successMessage: '分类时长已随结算送审',
     onSuccess: (_data, vars) => {
       reset(intentOf(vars));
-      invalidate();
+      // 送审后来源只在退回草稿时可读。标记过期，但不再请求刚失效的草稿接口。
+      const sources = settlementKeys.timeSources(activityId ?? '');
+      void client.invalidateQueries({ queryKey: sources, refetchType: 'none' });
+      void client.invalidateQueries({
+        queryKey: settlementKeys.all,
+        predicate: ({ queryKey }) => !sources.every((part, i) => queryKey[i] === part),
+      });
       invalidateFacts();
     },
   });
