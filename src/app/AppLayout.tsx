@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { normalizeEncodedScanHash } from './scan-hash-compat';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
@@ -118,6 +119,13 @@ export function AppLayout() {
 }
 
 export function NotFoundPage() {
+  const { pathname, search, hash } = useLocation();
+  // 相机复用已打开的标签页时只改变 hash，不会再次执行启动时的扫码地址恢复。
+  if (import.meta.env.VITE_HASH_ROUTER === 'true' && window.location.pathname === import.meta.env.BASE_URL) {
+    const raw = `#${pathname}${search}${hash}`;
+    const restored = raw === window.location.hash ? normalizeEncodedScanHash(raw) : null;
+    if (restored) return <Navigate to={restored.slice(1)} replace />;
+  }
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
       <p className="text-hero font-semibold text-ink">404</p>
