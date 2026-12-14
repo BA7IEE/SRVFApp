@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Building2, KeyRound, MessageCircle, Smartphone, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
+import { errorMessage, isApiError } from '@/api/errors';
 import type { AccountAvatarDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useAppMutation } from '@/lib/query';
@@ -147,7 +148,8 @@ function StepUpPanel({ action, onVerified }: { action: StepUpAction; onVerified:
 }
 
 /** 换绑手机号：先 step-up，再对新号码发码并验证。关闭后重新打开会从头开始。 */
-function PhoneBindSheet({ onClose }: { onClose: () => void }) {
+function PhoneBindSheet({ onClose, bound }: { onClose: () => void; bound: boolean }) {
+  const actionLabel = bound ? '换绑手机号' : '绑定手机号';
   const queryClient = useQueryClient();
   const hint = useDemoHint();
   const [token, setToken] = useState<string | null>(null);
@@ -158,40 +160,56 @@ function PhoneBindSheet({ onClose }: { onClose: () => void }) {
   const send = useAppMutation({
     mutationFn: async () => (await api.app.AppMeControllerSendMyPhoneCode({ phone: phone.trim() })).data,
     successMessage: '验证码已发送',
-    onSuccess: start,
+    onSuccess: () => {
+      setCode('');
+      start();
+    },
   });
   const bind = useAppMutation({
-    mutationFn: async () =>
-      (
-        await api.app.AppMeControllerBindMyPhone({
-          phone: phone.trim(),
-          code: code.trim(),
-          stepUpToken: token ?? '',
-        })
-      ).data,
-    successMessage: '手机号已更新',
-    onSuccess: async () => {
+    mutationFn: async () => {
+      await api.app.AppMeControllerBindMyPhone({
+        phone: phone.trim(),
+        code: code.trim(),
+        stepUpToken: token ?? '',
+      });
+      // 回读本人资料期间也保持提交按钮禁用，避免重复换绑。
       await queryClient.invalidateQueries({ queryKey: meKeys.account });
-      onClose();
     },
+    showErrorToast: false,
+    onError: (error) => {
+      if (isApiError(error) && error.code === 10008) {
+        setToken(null);
+        setCode('');
+        toast.error('身份验证已失效，请重新验证身份。');
+        return;
+      }
+      if (isApiError(error) && error.code === 24010) setCode('');
+      toast.error(errorMessage(error));
+    },
+    successMessage: '手机号已更新',
+    onSuccess: onClose,
   });
 
   return (
     <Sheet
       open
       onClose={onClose}
-      title="换绑手机号"
-      description="换绑后其他设备会退出登录，本机在下次续登时需要重新登录。"
+      title={actionLabel}
+      description="手机号更新后，其他设备会退出登录，本机在下次续登时需要重新登录。"
     >
       {token ? (
         <div className="space-y-4">
           <Field label="新手机号" htmlFor="bind-phone">
             <Input
               id="bind-phone"
+              disabled={send.isPending || bind.isPending}
               type="tel"
               inputMode="tel"
               value={phone}
-              onChange={(event) => setPhone(event.target.value)}
+              onChange={(event) => {
+                setPhone(event.target.value);
+                setCode('');
+              }}
               autoComplete="tel"
               placeholder="11 位手机号"
             />
@@ -200,6 +218,7 @@ function PhoneBindSheet({ onClose }: { onClose: () => void }) {
             <div className="flex gap-2">
               <Input
                 id="bind-phone-code"
+                disabled={send.isPending || bind.isPending}
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 value={code}
@@ -209,7 +228,7 @@ function PhoneBindSheet({ onClose }: { onClose: () => void }) {
               <Button
                 variant="secondary"
                 className="shrink-0"
-                disabled={send.isPending || cooldown > 0 || !PHONE_SHAPE.test(phone.trim())}
+                disabled={send.isPending || bind.isPending || cooldown > 0 || !PHONE_SHAPE.test(phone.trim())}
                 onClick={() => send.mutate()}
               >
                 {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
@@ -219,10 +238,10 @@ function PhoneBindSheet({ onClose }: { onClose: () => void }) {
           <Button
             block
             loading={bind.isPending}
-            disabled={!PHONE_SHAPE.test(phone.trim()) || code.trim().length < 6}
+            disabled={send.isPending || !PHONE_SHAPE.test(phone.trim()) || code.trim().length !== 6}
             onClick={() => bind.mutate()}
           >
-            换绑手机号
+            {actionLabel}
           </Button>
         </div>
       ) : (
@@ -581,6 +600,8 @@ export default function AccountPage() {
   const navigate = useNavigate();
   const demo = useSettings((state) => state.source) === 'mock';
   const account = useMyAccount();
+  const phone = account.data?.phoneMasked;
+  const maskedPhone = phone && /^(?:1\d{2}\*{4}\d{4}|\*{3})$/.test(phone) ? phone : undefined;
   const wechat = useMyWechat();
   const wecom = useMyWecom();
   const [wecomPending, setWecomPending] = useState<WecomBindPending | null>(
@@ -687,9 +708,17 @@ export default function AccountPage() {
               />
               <ListRow
                 title="手机号"
-                subtitle="用于登录与找回密码"
+                subtitle={
+                  phone === null
+                    ? '绑定后可用于登录和找回密码'
+                    : maskedPhone ?? '暂时无法确认绑定状态'
+                }
                 leading={<Smartphone size={18} className="text-ink-2" />}
-                meta="换绑"
+                meta={
+                  phone === null
+                    ? '未绑定'
+                    : maskedPhone && (account.data.phoneVerified ? '已验证' : '未验证')
+                }
                 onClick={() => setSheet('phone')}
               />
               <ListRow
@@ -729,7 +758,9 @@ export default function AccountPage() {
       )}
 
       {sheet === 'password' && <PasswordSheet onClose={() => setSheet(null)} />}
-      {sheet === 'phone' && <PhoneBindSheet onClose={() => setSheet(null)} />}
+      {sheet === 'phone' && account.data && (
+        <PhoneBindSheet bound={phone !== null} onClose={() => setSheet(null)} />
+      )}
       {sheet === 'wechat' && demo && <DemoWechatBindSheet onClose={() => setSheet(null)} />}
       {sheet === 'wecom' && (
         <WecomBindSheet

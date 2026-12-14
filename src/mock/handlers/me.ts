@@ -145,6 +145,10 @@ export const meRoutes: RouteDef[] = [
       status: user.status,
       lastLoginAt: toNullable(user.lastLoginAt),
       linkedMemberId: toNullable(user.memberId),
+      phoneMasked: user.phone
+        ? PHONE_SHAPE.test(user.phone) ? user.phone.slice(0, 3) + '****' + user.phone.slice(-4) : '***'
+        : null,
+      phoneVerified: Boolean(user.phone && user.phoneVerifiedAt),
       canUseApp: canUseApp(ctx, user),
       appAccessReason: accessReason(ctx, user),
     };
