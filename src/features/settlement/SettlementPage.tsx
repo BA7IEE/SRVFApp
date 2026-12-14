@@ -746,7 +746,7 @@ export default function SettlementPage() {
               to={`/manage/activities/${activityId}/time-corrections`}
               iconRight={<ArrowRight size={16} />}
             >
-              发起时长更正
+              {usesPolicy ? '查看时长更正' : '发起时长更正'}
             </ButtonLink>
           )}
         </Card>

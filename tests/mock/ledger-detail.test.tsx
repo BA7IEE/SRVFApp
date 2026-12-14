@@ -58,7 +58,7 @@ describe('参与记录详情', () => {
     expect(panel.getByText('救援演练')).toBeInTheDocument();
     expect(panel.getByText('上午场')).toBeInTheDocument();
   });
-  it('点击工时后显示活动、场次、签到签退、间隔和正式工时', () => {
+  it('点击工时后显示活动、场次、签到签退、间隔和本笔变动，明确更正后口径', () => {
     detail.segments = [
       {
         checkInAt: '2026-12-05T05:09:38.419Z',
@@ -80,7 +80,10 @@ describe('参与记录详情', () => {
     expect(panel.getByText('签退时间')).toBeInTheDocument();
     expect(panel.getByText('2026-12-05 13:40:40')).toBeInTheDocument();
     expect(panel.getByText('31 分 1 秒')).toBeInTheDocument();
-    expect(panel.getByText('0.52 小时')).toBeInTheDocument();
+    expect(panel.getByText('本笔时长变动')).toBeInTheDocument();
+    expect(panel.getByText('+0.52 小时')).toBeInTheDocument();
+    expect(panel.getByText(/当前服务时长以更正后的认定结果为准/)).toBeInTheDocument();
+    expect(panel.queryByText('正式时长')).toBeNull();
     expect(panel.getByRole('link', { name: '查看活动详情' })).toHaveAttribute(
       'href',
       '/activities/activity-one',

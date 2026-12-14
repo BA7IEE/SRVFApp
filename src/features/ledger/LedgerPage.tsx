@@ -151,6 +151,7 @@ function EntryRow({
   title: string;
   onOpen: () => void;
 }) {
+  const pointsEntry = entry.entryTypeCode === 'contribution_credit' || entry.entryTypeCode === 'contribution_reversal';
   const negative = entry.serviceHoursDelta < 0 || entry.creditedPointsDelta < 0;
   const amountClass = cn('text-md font-semibold', negative ? 'text-danger-ink' : 'text-ink');
   return (
@@ -177,7 +178,7 @@ function EntryRow({
         {entry.serviceHoursDelta !== 0 && (
           <div className={amountClass}>{signed(entry.serviceHoursDelta)} 小时</div>
         )}
-        {entry.creditedPointsDelta !== 0 && (
+        {(pointsEntry || entry.creditedPointsDelta !== 0) && (
           <div className={amountClass}>{signed(entry.creditedPointsDelta)} 分</div>
         )}
       </div>

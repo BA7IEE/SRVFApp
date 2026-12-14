@@ -65,7 +65,39 @@ function request(statusCode = 'pending') {
   };
 }
 
-function setup(current?: ReturnType<typeof request>, mode = 'regular') {
+function segmentRequest(state = 'pending') {
+  const doc = request(state);
+  const checkInAt = '2026-12-01T01:00:00Z';
+  const checkOutAt = '2026-12-01T01:40:00Z';
+  const key = { participationIdentityId: slots[0], segmentKey: 'morning' };
+  return {
+    ...doc,
+    requestTypeCode: 'time',
+    requestedChangeJson: {
+      ...doc.requestedChangeJson,
+      schemaVersion: 3,
+      results: [],
+      segments: [{ ...key, checkInAt, checkOutAt, resultCode: 'valid', serviceHours: '0.67' }],
+      allocations: [{
+        ...key, baseSegmentRevisionId: 'rev', baseAllocationRevisionId: 'allocation',
+        recognitionModeCode: 'manual', manualReason: '核实结束时间', evidenceAttachmentIds: [],
+        slices: [{ categoryCode: 'volunteer_service', intervalKindCode: 'service_segment',
+          startAt: checkInAt, endAt: checkOutAt }],
+      }],
+      timeCorrection: {
+        ...doc.requestedChangeJson.timeCorrection,
+        items: roots.map((r) => ({
+          rootEntryId: r.id,
+          recognizedSeconds: r.participationIdentityId === slots[0]
+            ? r.categoryCode === 'volunteer_service' ? 2400 : 0
+            : r.recognizedSeconds,
+        })),
+      },
+    },
+  };
+}
+
+function setup(current?: ReturnType<typeof request> | ReturnType<typeof segmentRequest>, mode = 'regular') {
   const mock = api.app;
   vi.spyOn(mock, 'AppManagedActivitiesControllerDetail').mockResolvedValue(
     envelope({
@@ -73,7 +105,11 @@ function setup(current?: ReturnType<typeof request>, mode = 'regular') {
     }),
   );
   vi.spyOn(mock, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(
-    envelope({ run: { statusCode: 'closed' }, posted: { id: 'version-1' } }),
+    envelope({
+      run: { statusCode: 'closed' },
+      posted: { id: 'version-1' },
+      ...(mode === 'native' ? { contributionProof: { regimeCode: 'policy_v1' } } : {}),
+    }),
   );
   vi.spyOn(mock, 'AppManagedActivitiesControllerSettlementVersionDetail').mockResolvedValue(
     envelope({
@@ -169,6 +205,32 @@ const openRequest = async (ui: ReturnType<typeof render>) => {
   fireEvent.click(await ui.findByText(/pending-/));
   return within(await ui.findByRole('dialog', { name: '更正申请' }));
 };
+
+test('M28 已按贡献政策入账时，在填写前说明需要逐段分摊，不再发起 V2 申请', async () => {
+  const { ui, submit } = setup(undefined, 'native');
+  expect(await ui.findByText(/更正需要核对原始打卡时段和分摊记录/)).toBeVisible();
+  expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
+  expect(ui.queryByText(/此处只支持修改分类时长|在这里发起更正/)).toBeNull();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('M28 即使原结算允许普通更正，已退回的逐段申请也不能用 V2 表单重提', async () => {
+  const doc = segmentRequest('returned');
+  const { ui, resubmit } = setup(doc);
+  const detail = await openRequest(ui);
+  expect(await detail.findByText(/不能用普通表单重新提交/)).toBeVisible();
+  expect(detail.queryByRole('button', { name: '重新提交' })).toBeNull();
+  expect(resubmit).not.toHaveBeenCalled();
+});
+
+test('M28 逐段更正不能只凭合计时长通过，保留退回核对能力', async () => {
+  const doc = segmentRequest();
+  const { ui } = setup(doc, 'native');
+  const detail = await openRequest(ui);
+  expect(await detail.findByText(/无法逐段核对.*暂不可通过/)).toBeVisible();
+  expect(detail.getByRole('button', { name: '通过' })).toBeDisabled();
+  expect(detail.getByRole('button', { name: '退回' })).toBeEnabled();
+});
 
 test('M35 负责人必须先选身份，明确确认后只更正该人该场，保留其他认定到秒', async () => {
   const { ui, submit } = setup();

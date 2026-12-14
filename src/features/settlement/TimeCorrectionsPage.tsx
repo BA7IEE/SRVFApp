@@ -87,6 +87,9 @@ interface FormInitial {
   reason: string;
 }
 
+const segmentCorrectionNotice =
+  '本次结算按贡献政策计分。更正需要核对原始打卡时段和分摊记录，本页暂不支持发起这类更正。';
+
 const minutesOf = (seconds: number) => fmtDecimal(seconds / 60);
 const hoursOf = (seconds: number) => fmtDecimal(seconds / 3600);
 
@@ -523,8 +526,6 @@ export default function TimeCorrectionsPage() {
     (!!baseVersionId && (report.isPending || report.isFetching || (report.hasNextPage && !report.isError))) ||
     settlement.isFetching || timeWorkbench.isFetching;
   const rootsReady = !rootsLoading && entries.length > 0;
-  const canSubmitForm = rootsReady && formBaseline?.baseVersionId === baseVersionId &&
-    formBaseline.baseHash === baseHash;
   const rereadLedger = () => {
     void Promise.all([settlement.refetch(), timeWorkbench.refetch(),
       ...(rootRevisionId ? [ledger.refetch()] : []), ...(baseVersionId ? [report.refetch()] : [])]);
@@ -533,6 +534,15 @@ export default function TimeCorrectionsPage() {
   const resultChange = !!selected && hasResultChange(selected);
   const needResults = creating || resubmitting || resultChange;
   const version = useSettlementVersion(activityId, baseVersionId, needResults);
+  // 本页只构造 V2。已入账的政策版本需要逐段来源，重提也不能丢掉原来的分摊。
+  const policyVersion = !!baseVersionId && (
+    settlement.data?.contributionProof?.regimeCode === 'policy_v1' ||
+    (version.data?.version?.id === baseVersionId && version.data.contributionProof?.regimeCode === 'policy_v1')
+  );
+  const segmentRequest = selected?.requestedChangeJson?.schemaVersion === 3;
+  const canStart = canCreate && !policyVersion;
+  const canSubmitForm = !policyVersion && rootsReady && formBaseline?.baseVersionId === baseVersionId &&
+    formBaseline.baseHash === baseHash && !(resubmitting && segmentRequest);
   const itemsQuery = useSettlementItems(activityId, {}, !!baseVersionId, baseVersionId);
   const pages = itemsQuery.data?.pages;
   const pagesAligned = !!pages?.length && pages.every((page, i) =>
@@ -548,7 +558,7 @@ export default function TimeCorrectionsPage() {
     : itemsQuery.isError || version.isError || !pagesAligned || version.data?.version?.id !== baseVersionId
       ? '到场结果还未核实。需要更正出席时，请关闭后重新加载。'
       : version.data?.contributionProof
-        ? '该版本按贡献政策结算，此处只支持修改分类时长。'
+        ? segmentCorrectionNotice
         : '';
   const targets = useMemo(() => {
     const none = new Map<string, AttendanceTarget>();
@@ -621,7 +631,7 @@ export default function TimeCorrectionsPage() {
     rootEntryId?: unknown; recognizedSeconds?: unknown;
   } | null> : [];
   const reviewIds = new Set(reviewRows.map((row) => row?.rootEntryId));
-  const canReviewFullChange = rootsReady && (!resultChange || !!reviewedAbsence) &&
+  const canReviewFullChange = !segmentRequest && rootsReady && (!resultChange || !!reviewedAbsence) &&
     selected?.baseSettlementVersionId === baseVersionId &&
     reviewChange?.baseTimeLedgerHash === baseHash && reviewRows.length === entries.length &&
     reviewIds.size === entries.length && entries.every((entry) => reviewIds.has(entry.id)) &&
@@ -697,7 +707,9 @@ export default function TimeCorrectionsPage() {
       <Section title="当前状态">
         <Card className="space-y-3">
           <p className="text-sm text-ink-2">
-            {canCreate
+            {canCreate && policyVersion
+              ? segmentCorrectionNotice
+              : canStart
               ? '更正会冲销已入账的分类时长并补记新金额，生成新的已入账版本；旧关账随之失效，需要重新关账。'
               : baseVersionId && !isOwner
                 ? '本场更正由活动负责人发起。'
@@ -707,7 +719,7 @@ export default function TimeCorrectionsPage() {
                   : '活动已有入账记录，当前状态不能发起更正。'
                 : '活动还没有已入账的结算版本，现在不能发起更正。'}
           </p>
-          {canCreate && (
+          {canStart && (
             <Button variant="primary" block disabled={!rootsReady} onClick={() => {
               if (!rootsReady) return;
               setFormBaseline({ baseVersionId, baseHash, entries, initial: null });
@@ -716,7 +728,7 @@ export default function TimeCorrectionsPage() {
               发起更正
             </Button>
           )}
-          {canCreate && !rootsReady && (
+          {canStart && !rootsReady && (
             <div className="space-y-2">
               <p className="text-sm text-ink-2">{rootsLoading
                 ? '正在读取已入账版本的完整时长分录'
@@ -789,7 +801,7 @@ export default function TimeCorrectionsPage() {
             <EmptyState
               title="还没有更正申请"
               description={
-                canCreate ? '已入账的分类时长需要修改时，在这里发起更正。' : baseVersionId ? '当前版本还没有更正申请。' : '等活动结算入账后再来。'
+                canStart ? '已入账的分类时长需要修改时，在这里发起更正。' : baseVersionId ? '当前版本还没有更正申请。' : '等活动结算入账后再来。'
               }
               className="py-8"
             />
@@ -945,7 +957,9 @@ export default function TimeCorrectionsPage() {
                     <Card>
                       <p className="text-sm text-ink-2">
                         {selectedStatus === 'pending' && viewerAction === 'review'
-                          ? '无法与当前完整账本核对这份申请，暂不可通过。'
+                          ? segmentRequest
+                            ? '本页无法逐段核对打卡时段和分摊记录，暂不可通过。'
+                            : '无法与当前完整账本核对这份申请，暂不可通过。'
                           : '当前账本无法核对原申请的变更。'}
                       </p>
                     </Card>
@@ -1057,7 +1071,11 @@ export default function TimeCorrectionsPage() {
               </div>
             )}
 
-            {selectedStatus === 'returned' && viewerAction === 'resubmit' && (resubmitInitial ? (
+            {selectedStatus === 'returned' && viewerAction === 'resubmit' && (segmentRequest || policyVersion ? (
+              <p role="status" className="text-sm text-ink-2">
+                这份更正需要逐段核对打卡时段和分摊记录，不能用普通表单重新提交。
+              </p>
+            ) : resubmitInitial ? (
               <Button variant="primary" block disabled={!rootsReady} onClick={() => {
                 if (!rootsReady) return;
                 setFormBaseline({ baseVersionId, baseHash, entries, initial: resubmitInitial });

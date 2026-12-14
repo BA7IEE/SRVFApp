@@ -32,6 +32,34 @@ function response(page: number, items: typeof entry[]) {
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+it('AM-P06 贡献入账和冲销均显示零分，保留封顶差额和正负号，不给时长行补分', async () => {
+  const credit = { ...entry, serviceHoursDelta: 0, entryTypeCode: 'contribution_credit' };
+  const reversal = { ...credit, entryTypeCode: 'contribution_reversal' };
+  const items = [
+    entry,
+    { ...credit, entryKey: 'zero', activityTitle: '明确核零' },
+    { ...credit, entryKey: 'cap', activityTitle: '当天满额', recognizedPointsDelta: 2, cappedOutPointsDelta: 2 },
+    { ...credit, entryKey: 'credit', activityTitle: '核定正分', creditedPointsDelta: 1.25 },
+    { ...reversal, entryKey: 'reverse-zero', activityTitle: '零分冲销' },
+    { ...reversal, entryKey: 'reverse', activityTitle: '正分冲销', creditedPointsDelta: -1.25 },
+  ];
+  vi.spyOn(api.app, 'AppMyParticipationLedgerControllerList').mockResolvedValue({
+    code: 0, message: 'ok', data: { page: 1, pageSize: 100, total: items.length, items },
+  } as never);
+  renderLedger();
+  const row = (name: string) => within(screen.getByRole('button', { name: new RegExp(name) }));
+  await screen.findByText('明确核零');
+  for (const title of ['明确核零', '当天满额', '零分冲销']) {
+    expect(row(title).getByText('0 分')).toBeVisible();
+    expect(row(title).queryByText(/小时/)).toBeNull();
+  }
+  expect(row('当天满额').getByText(/另有 2 分因每日封顶未计入/)).toBeVisible();
+  expect(row('核定正分').getByText('+1.25 分')).toBeVisible();
+  expect(row('正分冲销').getByText('−1.25 分')).toBeVisible();
+  expect(row('救援训练').queryByText('0 分')).toBeNull();
+  expect(row('救援训练').getByText('+1 小时')).toBeVisible();
+});
+
 describe('参与账本分页失败恢复', () => {
   it('最新一页失败时停止自动重试，展示错误，用户可手动恢复', async () => {
     let failures = true;
