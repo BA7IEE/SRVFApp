@@ -10,6 +10,7 @@ import type {
   AppActivityTimeCorrectionJobDto,
   AppActivityTimeCorrectionJobLinkDto,
   AppActivityTimeCorrectionListItemDto,
+  AppActivityTimeCorrectionSourceDto,
   AppActivityTimeCorrectionPrepareResultDto,
   AppActivityTimeCorrectionResubmitResultDto,
   AppActivityTimeCorrectionReviewResultDto,
@@ -345,6 +346,16 @@ export function useTimeCorrections(
         })
         .then((response) => response.data),
     !!activityId && enabled,
+  );
+}
+
+export function useCorrectionSources(activityId: string, baseSettlementVersionId: string, participationIdentityId: string) {
+  return useInfiniteList<AppActivityTimeCorrectionSourceDto>(
+    [...settlementKeys.all, 'correction-sources', activityId, baseSettlementVersionId, participationIdentityId],
+    (page) => api.app.AppManagedActivityTimeCorrectionControllerSources(activityId, {
+      page, pageSize: LIST_PAGE_SIZE, baseSettlementVersionId, participationIdentityId,
+    }).then(response => response.data),
+    !!activityId && !!baseSettlementVersionId && !!participationIdentityId,
   );
 }
 

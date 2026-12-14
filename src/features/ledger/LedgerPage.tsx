@@ -170,7 +170,9 @@ function EntryRow({
         <div className="mt-1 truncate text-base text-ink">{title}</div>
         {entry.cappedOutPointsDelta !== 0 && (
           <div className="mt-0.5 text-xs text-ink-3">
-            另有 {fmtDecimal(entry.cappedOutPointsDelta)} 分因每日封顶未计入
+            {entry.cappedOutPointsDelta < 0
+              ? `同步冲销原先因每日封顶未计入的 ${fmtDecimal(-entry.cappedOutPointsDelta)} 分`
+              : `另有 ${fmtDecimal(entry.cappedOutPointsDelta)} 分因每日封顶未计入`}
           </div>
         )}
       </div>
@@ -431,7 +433,7 @@ export default function LedgerPage() {
                 label="已入账服务时长"
                 value={committedHours == null ? '—' : fmtDecimal(committedHours)}
                 unit="小时"
-                caption={`来自 ${summary.data.activityCount} 场活动，共 ${summary.data.recordCount} 条服务记录`}
+                caption={`来自 ${summary.data.activityCount} 场活动，共 ${summary.data.recordCount} 条账本日记录（含更正）`}
               />
               <div className="mt-4 grid grid-cols-3 gap-3 border-t border-hairline pt-4">
                 <Stat label="贡献分" value={fmtDecimal(committedPoints)} />

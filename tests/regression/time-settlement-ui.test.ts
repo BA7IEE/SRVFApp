@@ -562,3 +562,54 @@ test('待计算的初分允许准备，其他缺口仍然阻止准备，待计�
   expect(ui.queryByRole('button',{name:'随结算送审'})).toBeNull();
   expect(ui.getByText('贡献初分待计算')).toBeTruthy();
 });
+
+test('M28 更正后的分类汇总和更正账本使用生效版本，原时长分录仍属于首次修订',async()=>{
+  vi.spyOn(api.app,'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({
+    run:{statusCode:'posted',currentPostedVersionId:'corrected-version',viewerIsOwner:true},draft:null,
+    latestRevision:{timeRevisionId:'time-1',settlementVersionId:'version-1',kindCode:'submitted',revision:1,
+      bucketCount:1,sourceCount:1,createdAt:'2026-12-06T03:00:00Z'},blockers:[]}));
+  vi.spyOn(api.app,'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+  vi.spyOn(api.app,'AppManagedActivityTimeSettlementControllerBuckets').mockResolvedValue(envelope(page([
+    {bucketId:'b1',participationIdentityId:'person-1',categoryCode:'volunteer_service',recognizedSeconds:3600,calculatedSeconds:3600},
+  ])));
+  const rows=['reversal','credit'].map((entryTypeCode,i)=>({id:'item'+i,entryTypeCode,
+    secondsDelta:i===1?3540:-3600,rootEntryId:'root1',participationIdentityId:'person-1',categoryCode:'volunteer_service'}));
+  const current=vi.spyOn(api.app,'AppManagedActivityTimeSettlementControllerCorrectionLedger').mockResolvedValue(envelope({
+    manifestId:'manifest2',settlementVersionId:'corrected-version',replacementSecondsTotal:'3540',
+    reversalSecondsTotal:'-3600',netSecondsDelta:'-60',contentHash:'a'.repeat(64),resultPage:page(rows),
+  }));
+  const ui=mount(React.createElement(TimeSettlementPage));
+  expect((await ui.findByText('已认定分类时长')).parentElement?.textContent).toContain('0.98小时');
+  expect(current).toHaveBeenCalledWith('synthetic','corrected-version',expect.anything());
+  expect((await ui.findAllByTitle('志愿服务 0.98 小时')).length).toBe(2);
+  expect(ui.getByText(/原始修订/)).toBeVisible();
+  expect(ui.getByText('按最新生效的更正汇总')).toBeVisible();
+  expect(ui.queryByText(/修订 r1 的认定结果|可在本页查看已送审的分类汇总/)).toBeNull();
+});
+
+test.each(['current','changed','unbalanced'])('M28 分页冲销后读取完整补记，版本和合计必须吻合 %s', async mode=>{
+  vi.spyOn(api.app,'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({
+    run:{statusCode:'posted',currentPostedVersionId:'v3',viewerIsOwner:true},draft:null,
+    latestRevision:{timeRevisionId:'time-1',settlementVersionId:'v1',kindCode:'submitted',revision:1,
+      bucketCount:1,sourceCount:1,createdAt:'2026-12-06T03:00:00Z'},blockers:[]}));
+  vi.spyOn(api.app,'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page([settlementItem])));
+  const original=vi.spyOn(api.app,'AppManagedActivityTimeSettlementControllerBuckets').mockResolvedValue(envelope(page([])));
+  const current=vi.spyOn(api.app,'AppManagedActivityTimeSettlementControllerCorrectionLedger')
+    .mockImplementation(async(_activity,_version,q)=>{
+      const first=q?.page===1;
+      const row={id:first?'reversal-1':'new-1',entryTypeCode:first?'reversal':'credit',rootEntryId:'root',
+        categoryCode:'volunteer_service',secondsDelta:first?-3600:3540,participationIdentityId:'person-1'};
+      return envelope({contentHash:'f'.repeat(64),settlementVersionId:mode==='changed'&&!first?'v2':'v3',
+        replacementSecondsTotal:mode==='unbalanced'?'3600':'3540',resultPage:{...page([row],2,1),page:q?.page}});
+    });
+  const ui=mount(React.createElement(TimeSettlementPage));
+  if(mode==='current'){
+    expect((await ui.findByText('已认定分类时长')).parentElement?.textContent).toContain('0.98小时');
+  }else{
+    expect(await ui.findByText('更正账本与当前入账版本不一致')).toBeVisible();
+    expect(ui.queryByText('已认定分类时长')).toBeNull();
+  }
+  expect(current).toHaveBeenCalledTimes(2);
+  // 只允许展开原始修订时读取原桶，分类合计不能尝试从原桶兜底。
+  expect(original.mock.calls.every(([,revision])=>revision==='time-1')).toBe(true);
+});

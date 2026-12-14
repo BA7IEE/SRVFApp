@@ -42,6 +42,8 @@ it('AM-P06 贡献入账和冲销均显示零分，保留封顶差额和正负号
     { ...credit, entryKey: 'credit', activityTitle: '核定正分', creditedPointsDelta: 1.25 },
     { ...reversal, entryKey: 'reverse-zero', activityTitle: '零分冲销' },
     { ...reversal, entryKey: 'reverse', activityTitle: '正分冲销', creditedPointsDelta: -1.25 },
+    { ...reversal, entryKey: 'cap-reversal', activityTitle: '封顶冲销', recognizedPointsDelta: -4.25,
+      creditedPointsDelta: -3, cappedOutPointsDelta: -1.25 },
   ];
   vi.spyOn(api.app, 'AppMyParticipationLedgerControllerList').mockResolvedValue({
     code: 0, message: 'ok', data: { page: 1, pageSize: 100, total: items.length, items },
@@ -54,6 +56,9 @@ it('AM-P06 贡献入账和冲销均显示零分，保留封顶差额和正负号
     expect(row(title).queryByText(/小时/)).toBeNull();
   }
   expect(row('当天满额').getByText(/另有 2 分因每日封顶未计入/)).toBeVisible();
+  expect(row('封顶冲销').getByText('−3 分')).toBeVisible();
+  expect(row('封顶冲销').getByText('同步冲销原先因每日封顶未计入的 1.25 分')).toBeVisible();
+  expect(row('封顶冲销').queryByText(/另有 -/)).toBeNull();
   expect(row('核定正分').getByText('+1.25 分')).toBeVisible();
   expect(row('正分冲销').getByText('−1.25 分')).toBeVisible();
   expect(row('救援训练').queryByText('0 分')).toBeNull();

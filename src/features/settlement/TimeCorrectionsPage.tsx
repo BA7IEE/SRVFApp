@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useMemo, useState } from 'react';
+import { useHref, useParams } from 'react-router-dom';
+import { useCopyToClipboard } from '@/lib/hooks';
+import { completeSnapshot, useReadRemainingPages } from './correction-snapshot';
 import { isApiError } from '@/api/errors';
 import type {
   AppActivityTimeCorrectionJobLinkDto,
@@ -39,6 +41,7 @@ import {
   useCommitJob,
   useCorrectionLedger,
   useCorrectionJobs,
+  useCorrectionSources,
   useEnqueueCommitJob,
   usePrepareCorrection,
   useResubmitCorrection,
@@ -58,15 +61,8 @@ import {
   absenceResult, absenceTargets, hasResultChange, verifyAbsence, type AttendanceTarget,
 } from './correction-absence';
 import { CORRECTION_ACTION, CORRECTION_JOB_STAGE } from './dict';
-
-type TimeCategory = 'volunteer_service' | 'training' | 'organization' | 'non_creditable';
-
-interface RootEntry {
-  id: string;
-  identityId: string;
-  categoryCode: TimeCategory;
-  effectiveSeconds: number;
-}
+import { segmentContext, verifySegments, type CorrectionEntry as RootEntry } from './segment-correction';
+import { SegmentComparison, SegmentEditor } from './SegmentEditor';
 
 interface IdentityOption {
   id: string;
@@ -88,7 +84,7 @@ interface FormInitial {
 }
 
 const segmentCorrectionNotice =
-  '本次结算按贡献政策计分。更正需要核对原始打卡时段和分摊记录，本页暂不支持发起这类更正。';
+  '本次结算按贡献政策计分。更正需要核对原始打卡时段和分摊记录。修改时段后需重新审核，已核定的贡献分保留。';
 
 const minutesOf = (seconds: number) => fmtDecimal(seconds / 60);
 const hoursOf = (seconds: number) => fmtDecimal(seconds / 3600);
@@ -115,29 +111,6 @@ function changeSetOf(
       })),
     },
   };
-}
-
-function useReadRemainingPages({ hasNextPage, isFetching, isError, fetchNextPage }: {
-  hasNextPage: boolean;
-  isFetching: boolean;
-  isError: boolean;
-  fetchNextPage: () => Promise<unknown>;
-}) {
-  useEffect(() => {
-    if (hasNextPage && !isFetching && !isError) void fetchNextPage();
-  }, [hasNextPage, isFetching, isError, fetchNextPage]);
-}
-
-function completeSnapshot<T extends { id: string }, R extends { contentHash: string }>(
-  pages: { report: R; page: number; pageSize: number; total: number; items: T[] }[] | undefined,
-) {
-  const first = pages?.[0];
-  if (!first || !/^[a-f0-9]{64}$/.test(first.report.contentHash)) return null;
-  if (pages.some((page, index) => page.page !== index + 1 || page.pageSize !== first.pageSize ||
-      page.total !== first.total || page.report.contentHash !== first.report.contentHash)) return null;
-  const rows = flattenPages(pages);
-  if (rows.length !== first.total || new Set(rows.map((row) => row.id)).size !== first.total) return null;
-  return { head: first.report, rows };
 }
 
 function AbsenceEffect({ name, points }: { name: string; points: number }) {
@@ -453,19 +426,28 @@ function JobPanel({
 
 export default function TimeCorrectionsPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
-  const activity = useSettlementActivity(activityId);
-  const settlement = useSettlementWorkbench(activityId);
+  const reviewHref = useHref(`/manage/activities/${activityId}/time-corrections`);
+  const { copy, copied } = useCopyToClipboard();
   const timeWorkbench = useTimeSettlementWorkbench(activityId);
+  const posted = timeWorkbench.data?.run?.currentPostedVersionId;
+  // 终审人按已入账版本查看这一笔更正，无须生成草稿或打开负责人名单。
+  const reviewerOnly = !!posted && timeWorkbench.data?.run?.viewerIsOwner === false;
+  const ownerScope = !timeWorkbench.isPending && !reviewerOnly ? activityId : undefined;
+  const activity = useSettlementActivity(ownerScope);
+  const settlement = useSettlementWorkbench(ownerScope);
 
-  const workbenchUnavailable = settlement.isPending || settlement.isError;
-  const isOwner = activity.data?.myResponsibility?.responsibilityType === 'owner';
-  const baseVersionId = workbenchUnavailable ? '' : (settlement.data?.posted?.id ?? '');
+  const access = reviewerOnly || timeWorkbench.isPending ? timeWorkbench : settlement;
+  const workbenchUnavailable = access.isPending || access.isError;
+  const isOwner = !!ownerScope && activity.data?.myResponsibility?.responsibilityType === 'owner';
+  const baseVersionId = workbenchUnavailable ? '' : reviewerOnly ? posted : (settlement.data?.posted?.id ?? '');
   const runStatus = settlement.data?.run?.statusCode ?? 'not_started';
   const canCreate = isOwner && (runStatus === 'posted' || runStatus === 'closed' || runStatus === 'correction_open');
-  const backgroundDisabled = settlement.data?.gaps?.some(
+  const backgroundDisabled = reviewerOnly
+    ? timeWorkbench.data?.run?.correctionBackgroundDisabled === true
+    : settlement.data?.gaps?.some(
     (gap) => gap.gapCode === 'human_correction_background_disabled',
   ) === true;
-  const queryBackgroundJobs = !workbenchUnavailable && !!settlement.data && !backgroundDisabled;
+  const queryBackgroundJobs = !workbenchUnavailable && (!!settlement.data || reviewerOnly) && !backgroundDisabled;
 
   const listEnabled = !workbenchUnavailable && (isOwner || !!baseVersionId);
   const list = useTimeCorrections(activityId, isOwner ? '' : baseVersionId, listEnabled);
@@ -474,6 +456,12 @@ export default function TimeCorrectionsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [resubmitting, setResubmitting] = useState(false);
+  const [editor, setEditor] = useState<{
+    baseVersionId: string;
+    baseHash: string;
+    identityId: string;
+    requestId?: string;
+  } | null>(null);
   const [formBaseline, setFormBaseline] = useState<{
     baseVersionId: string; baseHash: string; entries: RootEntry[]; initial: FormInitial | null;
   } | null>(null);
@@ -481,7 +469,7 @@ export default function TimeCorrectionsPage() {
   const [confirmCommit, setConfirmCommit] = useState(false);
   const [applications, setApplications] = useState<Record<string, CorrectionApplication>>({});
   const [openedJob, setOpenedJob] = useState<AppActivityTimeCorrectionJobLinkDto | null>(null);
-  const jobs = useCorrectionJobs(activityId, undefined, queryBackgroundJobs);
+  const jobs = useCorrectionJobs(activityId, undefined, queryBackgroundJobs && !reviewerOnly);
 
   const detail = useTimeCorrection(activityId, selectedId ?? undefined, !!selectedId);
   const selected = detail.data ?? null;
@@ -500,7 +488,7 @@ export default function TimeCorrectionsPage() {
     const absent = report.data === undefined && isApiError(report.error) &&
       report.error.status === 404 && report.error.code === 20230;
     const empty = { entries: [] as RootEntry[], baseHash: '' };
-    if (!root || root.head.timeRevisionId !== rootRevisionId || root.head.entryCount !== root.rows.length) return empty;
+    if ((posted && posted !== baseVersionId) || !root || root.head.timeRevisionId !== rootRevisionId || root.head.entryCount !== root.rows.length) return empty;
     // The root ledger is sufficient for the first correction only. A corrected version must
     // explicitly refer to this exact root, and its complete report must include every replacement.
     if (!corrections && (!absent || latestRevision?.settlementVersionId !== baseVersionId)) return empty;
@@ -521,34 +509,35 @@ export default function TimeCorrectionsPage() {
       baseHash: corrections?.head.contentHash ?? root.head.contentHash,
     };
   }, [ledger.isSuccess, ledger.hasNextPage, ledger.data, report.isSuccess, report.hasNextPage,
-    report.data, report.error, rootRevisionId, latestRevision?.settlementVersionId, baseVersionId]);
+    report.data, report.error, rootRevisionId, latestRevision?.settlementVersionId, baseVersionId, posted]);
   const rootsLoading = (!!rootRevisionId && (ledger.isPending || ledger.isFetching || (ledger.hasNextPage && !ledger.isError))) ||
     (!!baseVersionId && (report.isPending || report.isFetching || (report.hasNextPage && !report.isError))) ||
     settlement.isFetching || timeWorkbench.isFetching;
   const rootsReady = !rootsLoading && entries.length > 0;
   const rereadLedger = () => {
-    void Promise.all([settlement.refetch(), timeWorkbench.refetch(),
+    void Promise.all([...(ownerScope ? [settlement.refetch()] : []), timeWorkbench.refetch(),
       ...(rootRevisionId ? [ledger.refetch()] : []), ...(baseVersionId ? [report.refetch()] : [])]);
   };
 
   const resultChange = !!selected && hasResultChange(selected);
   const needResults = creating || resubmitting || resultChange;
   const version = useSettlementVersion(activityId, baseVersionId, needResults);
-  // 本页只构造 V2。已入账的政策版本需要逐段来源，重提也不能丢掉原来的分摊。
+  // 政策计分的版本只能走逐段更正。普通结算仍可按原分类更正。
   const policyVersion = !!baseVersionId && (
     settlement.data?.contributionProof?.regimeCode === 'policy_v1' ||
     (version.data?.version?.id === baseVersionId && version.data.contributionProof?.regimeCode === 'policy_v1')
   );
   const segmentRequest = selected?.requestedChangeJson?.schemaVersion === 3;
   const canStart = canCreate && !policyVersion;
+  const needSegmentTargets = !!editor || (segmentRequest && selected?.baseSettlementVersionId === baseVersionId);
   const canSubmitForm = !policyVersion && rootsReady && formBaseline?.baseVersionId === baseVersionId &&
     formBaseline.baseHash === baseHash && !(resubmitting && segmentRequest);
-  const itemsQuery = useSettlementItems(activityId, {}, !!baseVersionId, baseVersionId);
+  const itemsQuery = useSettlementItems(activityId, {}, !!baseVersionId && (!reviewerOnly || resultChange), baseVersionId);
   const pages = itemsQuery.data?.pages;
   const pagesAligned = !!pages?.length && pages.every((page, i) =>
     page.page === i + 1 && page.pageSize === pages[0].pageSize && page.total === pages[0].total);
   useReadRemainingPages({
-    hasNextPage: needResults && pagesAligned && itemsQuery.hasNextPage,
+    hasNextPage: (needResults || needSegmentTargets) && pagesAligned && itemsQuery.hasNextPage,
     isFetching: itemsQuery.isFetching, isError: itemsQuery.isError, fetchNextPage: itemsQuery.fetchNextPage,
   });
   const checkingResults = needResults && (itemsQuery.isFetching || version.isFetching ||
@@ -572,12 +561,15 @@ export default function TimeCorrectionsPage() {
     version.isSuccess, version.isFetching, version.data, baseVersionId, pages, entries]);
   const reviewedAbsence = resultChange ? verifyAbsence(selected, entries, targets) : null;
   const identityOptions = useMemo<IdentityOption[]>(
-    () =>
-      flattenPages(itemsQuery.data?.pages).map((item) => ({
+    () => reviewerOnly && !resultChange
+      ? selected?.participationIdentityId && selected.reviewTargetLabel?.trim()
+        ? [{ id: selected.participationIdentityId, label: selected.reviewTargetLabel }]
+        : []
+      : flattenPages(itemsQuery.data?.pages).map((item) => ({
         id: item.identityId,
         label: `${item.member.label} · ${item.session.name}`,
       })),
-    [itemsQuery.data],
+    [itemsQuery.data, reviewerOnly, resultChange, selected],
   );
 
   const submit = useSubmitCorrection(activityId);
@@ -590,7 +582,7 @@ export default function TimeCorrectionsPage() {
   const labelOfIdentity = (identityId: string) =>
     identityOptions.find((option) => option.id === identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`;
 
-  /** 申请里改了哪些分录：与当前有效金额逐条比对。 */
+  /** 申请里改了哪些分录：与当前有效时长逐条比对。 */
   const changedRows = useMemo(() => {
     const changeSet = selected?.requestedChangeJson;
     const timeCorrection = changeSet?.timeCorrection;
@@ -626,12 +618,36 @@ export default function TimeCorrectionsPage() {
   const jobsForbidden = isApiError(jobs.error) && [401, 403].includes(jobs.error.status);
   const selectedStatus = selected?.statusCode ?? '';
   const reviewChange = selected?.requestedChangeJson?.timeCorrection as
-    { baseTimeLedgerHash?: unknown; items?: unknown } | undefined;
+    { baseTimeLedgerHash?: unknown; items?: unknown; reason?: unknown } | undefined;
+  const changeNote = asText(reviewChange?.reason);
+  const showChangeNote = selected?.requestedChangeJson?.schemaVersion === 2 && !!changeNote &&
+    changeNote !== asText(selected.reason) &&
+    !(reviewedAbsence && selectedStatus !== 'applied' && changeNote === reviewedAbsence.reason);
   const reviewRows = Array.isArray(reviewChange?.items) ? reviewChange.items as Array<{
     rootEntryId?: unknown; recognizedSeconds?: unknown;
   } | null> : [];
   const reviewIds = new Set(reviewRows.map((row) => row?.rootEntryId));
-  const canReviewFullChange = !segmentRequest && rootsReady && (!resultChange || !!reviewedAbsence) &&
+  const segmentIdentity = editor?.identityId ?? (needSegmentTargets ? selected?.participationIdentityId ?? '' : '');
+  const sourceQuery = useCorrectionSources(activityId, baseVersionId, segmentIdentity);
+  useReadRemainingPages(sourceQuery);
+  const segmentLoading = needSegmentTargets && (rootsLoading || itemsQuery.isFetching ||
+    (pagesAligned && itemsQuery.hasNextPage && !itemsQuery.isError) ||
+    (!!segmentIdentity && (sourceQuery.isFetching || (sourceQuery.hasNextPage && !sourceQuery.isError))));
+  const segmentTargets = useMemo(() => {
+    if (reviewerOnly) return identityOptions;
+    if (!pagesAligned || !itemsQuery.isSuccess || itemsQuery.hasNextPage || !pages ||
+      identityOptions.length !== pages[0].total || new Set(identityOptions.map(o => o.id)).size !== identityOptions.length) return [];
+    const ids = new Set(entries.map(e => e.identityId));
+    return identityOptions.filter(o => ids.has(o.id));
+  },[pagesAligned, itemsQuery.isSuccess, itemsQuery.hasNextPage, pages, identityOptions, entries, reviewerOnly]);
+  const source = useMemo(() => !sourceQuery.isSuccess || sourceQuery.hasNextPage || !segmentIdentity ||
+    !segmentTargets.some(option => option.id === segmentIdentity) ? null :
+    segmentContext({ activityId, identityId: segmentIdentity, baseVersionId, baseHash, entries }, sourceQuery.data.pages),
+    [sourceQuery.isSuccess, sourceQuery.hasNextPage, sourceQuery.data, segmentIdentity, segmentTargets,
+     activityId, baseVersionId, baseHash, entries]);
+  const verified = useMemo(() => (source && selected && segmentRequest ? verifySegments(source, selected) : null),
+    [source, selected, segmentRequest]);
+  const canReviewFullChange = (!segmentRequest || (!!verified && !segmentLoading)) && rootsReady && (!resultChange || !!reviewedAbsence) &&
     selected?.baseSettlementVersionId === baseVersionId &&
     reviewChange?.baseTimeLedgerHash === baseHash && reviewRows.length === entries.length &&
     reviewIds.size === entries.length && entries.every((entry) => reviewIds.has(entry.id)) &&
@@ -678,20 +694,20 @@ export default function TimeCorrectionsPage() {
   }, [selected, resultChange, canReviewFullChange, reviewedAbsence]);
 
   if (workbenchUnavailable) {
-    const forbidden = isApiError(settlement.error) && settlement.error.isForbidden;
+    const forbidden = isApiError(access.error) && access.error.isForbidden;
     return (
       <div className="space-y-6 pb-8">
-        <TopBar title="时长更正" back={`/manage/activities/${activityId}`} />
+        <TopBar title="时长更正" back={reviewerOnly ? "/" : `/manage/activities/${activityId}`} />
         <Section title="当前状态">
           <Card>
-            {settlement.isPending ? (
+            {access.isPending ? (
               <SkeletonList rows={1} />
             ) : (
               <ErrorState
                 title={forbidden ? '没有权限读取结算状态' : '暂时读不到结算状态'}
                 description={forbidden ? '如需查看，请联系管理员核对权限。' : undefined}
-                error={settlement.error}
-                onRetry={forbidden ? undefined : () => void settlement.refetch()}
+                error={access.error}
+                onRetry={forbidden ? undefined : () => void access.refetch()}
               />
             )}
           </Card>
@@ -702,7 +718,7 @@ export default function TimeCorrectionsPage() {
 
   return (
     <div className="space-y-6 pb-8">
-      <TopBar title="时长更正" back={`/manage/activities/${activityId}`} />
+      <TopBar title="时长更正" back={reviewerOnly ? "/" : `/manage/activities/${activityId}`} />
 
       <Section title="当前状态">
         <Card className="space-y-3">
@@ -710,7 +726,7 @@ export default function TimeCorrectionsPage() {
             {canCreate && policyVersion
               ? segmentCorrectionNotice
               : canStart
-              ? '更正会冲销已入账的分类时长并补记新金额，生成新的已入账版本；旧关账随之失效，需要重新关账。'
+              ? '更正会冲销已入账的分类时长并补记更正后的时长，生成新的已入账版本；旧关账随之失效，需要重新关账。'
               : baseVersionId && !isOwner
                 ? '本场更正由活动负责人发起。'
                 : baseVersionId
@@ -728,7 +744,13 @@ export default function TimeCorrectionsPage() {
               发起更正
             </Button>
           )}
-          {canStart && !rootsReady && (
+          {canCreate && (
+            <Button variant={policyVersion ? 'primary' : 'secondary'} block disabled={!rootsReady}
+              onClick={() => setEditor({ baseVersionId, baseHash, identityId: '' })}>
+              发起逐段更正
+            </Button>
+          )}
+          {canCreate && !rootsReady && (
             <div className="space-y-2">
               <p className="text-sm text-ink-2">{rootsLoading
                 ? '正在读取已入账版本的完整时长分录'
@@ -739,7 +761,7 @@ export default function TimeCorrectionsPage() {
         </Card>
       </Section>
 
-      {queryBackgroundJobs && !jobsForbidden && (
+      {queryBackgroundJobs && !reviewerOnly && !jobsForbidden && (
         <Section title="我提交的后台更正任务">
           {jobs.isPending ? (
             <SkeletonList rows={1} />
@@ -891,8 +913,51 @@ export default function TimeCorrectionsPage() {
         />
       )}
 
+      {editor && (
+        <SegmentEditor
+          available={canCreate && rootsReady && editor.baseVersionId === baseVersionId && editor.baseHash === baseHash &&
+            (!editor.requestId || (!!verified && editor.requestId === selected?.requestId &&
+              selectedStatus === 'returned' && viewerAction === 'resubmit' && !detail.isFetching))}
+          context={source}
+          targets={segmentTargets}
+          identityId={editor.identityId}
+          loading={segmentLoading}
+          pending={submit.isPending || resubmit.isPending}
+          prior={editor.requestId && verified && selected ? {
+            verified, reason: asText(selected.reason) ?? '', attachmentIds: selected.attachmentIds ?? [],
+          } : null}
+          onClose={() => setEditor(null)}
+          onChoose={identityId => { if (!editor.requestId) setEditor({ ...editor, identityId }); }}
+          onRetry={() => {
+            rereadLedger();
+            void itemsQuery.refetch();
+            if (segmentIdentity) void sourceQuery.refetch();
+          }}
+          onSubmit={vars => {
+            if (editor.requestId) {
+              resubmit.mutate({ ...vars, requestId: editor.requestId }, {
+                onSuccess: result => {
+                  setEditor(null);
+                  if (result.outcome === 'voided') {
+                    toast.info('基础版本已经变化，原申请已作废');
+                    setSelectedId(null);
+                    return;
+                  }
+                  openDetail(result.requestId);
+                },
+              });
+            } else {
+              submit.mutate(vars, { onSuccess: result => {
+                setEditor(null);
+                openDetail(result.requestId);
+              } });
+            }
+          }}
+        />
+      )}
+
       <Sheet
-        open={!!selectedId}
+        open={!!selectedId && !editor}
         onClose={() => setSelectedId(null)}
         title="更正申请"
         description={
@@ -947,11 +1012,14 @@ export default function TimeCorrectionsPage() {
                       <p className="mb-2 text-sm text-ink-2">{reviewedAbsence.reason}</p>
                     </>
                   )}
+                  {verified && canReviewFullChange && (
+                    <SegmentComparison verified={verified} label={labelOfIdentity(segmentIdentity)} />
+                  )}
                   {selectedStatus === 'applied' ? (
                     <Card>
                       <p className="text-sm text-ink-2">这是已生效的历史申请。可在「活动结算」查看当前入账版本。</p>
                     </Card>
-                  ) : rootsLoading || (resultChange && checkingResults) ? (
+                  ) : rootsLoading || (resultChange && checkingResults) || (segmentRequest && segmentLoading) ? (
                     <SkeletonList rows={2} />
                   ) : !canReviewFullChange ? (
                     <Card>
@@ -965,15 +1033,15 @@ export default function TimeCorrectionsPage() {
                     </Card>
                   ) : changedRows.length === 0 ? (
                     <Card>
-                      <p className="text-sm text-ink-2">{reviewedAbsence ? '本场次当前认定时长已为零。' : '与当前有效金额没有差别。'}</p>
+                      <p className="text-sm text-ink-2">{reviewedAbsence ? '本场次当前认定时长已为零。' : '与当前有效时长没有差别。'}</p>
                     </Card>
                   ) : (
                     <List>
                       {changedRows.map(({ entry, requested }) => (
                         <ListRow
                           key={entry.id}
-                          title={`${labelOfIdentity(entry.identityId)} · ${labelOf(TIME_CATEGORY, entry.categoryCode)}`}
-                          subtitle={`当前 ${hoursOf(entry.effectiveSeconds)} 小时 → 申请 ${hoursOf(requested)} 小时`}
+                          title={<span className="block whitespace-normal break-words">{`${labelOfIdentity(entry.identityId)} · ${labelOf(TIME_CATEGORY, entry.categoryCode)}`}</span>}
+                          subtitle={<span className="block whitespace-normal break-words">{`当前 ${hoursOf(entry.effectiveSeconds)} 小时 → 申请 ${hoursOf(requested)} 小时`}</span>}
                           meta={
                             <span
                               className={
@@ -997,6 +1065,12 @@ export default function TimeCorrectionsPage() {
                     <div className="text-sm text-ink-2">申请理由</div>
                     <p className="mt-1 text-base text-ink">{asText(selected.reason) || '—'}</p>
                   </div>
+                  {showChangeNote && (
+                    <div className="border-t border-hairline pt-2">
+                      <div className="text-sm text-ink-2">变更说明</div>
+                      <p className="mt-1 whitespace-pre-wrap break-words text-base text-ink">{changeNote}</p>
+                    </div>
+                  )}
                   {selected.reviewNote && (
                     <div className="border-t border-hairline pt-2">
                       <div className="text-sm text-ink-2">审核意见</div>
@@ -1028,7 +1102,19 @@ export default function TimeCorrectionsPage() {
             )}
 
             {selectedStatus === 'pending' && viewerAction !== 'review' && (
-              <p className="text-sm text-ink-2">申请已提交，等待其他有权人员审核。</p>
+              <div className="space-y-2">
+                <p className="text-sm text-ink-2">申请已提交，等待其他有权人员审核。</p>
+                {isOwner && (
+                  <Button variant="secondary" block onClick={async () => {
+                    const url = new URL(reviewHref, window.location.origin + window.location.pathname);
+                    if (url.origin !== window.location.origin || !(await copy(url.href))) {
+                      toast.info('复制失败，请再试一次');
+                    }
+                  }}>
+                    {copied ? '已复制，请发给本场审核人' : '复制本场审核链接'}
+                  </Button>
+                )}
+              </div>
             )}
             {selectedStatus === 'pending' && viewerAction === 'review' && (
               <div className="space-y-3">
@@ -1071,7 +1157,12 @@ export default function TimeCorrectionsPage() {
               </div>
             )}
 
-            {selectedStatus === 'returned' && viewerAction === 'resubmit' && (segmentRequest || policyVersion ? (
+            {selectedStatus === 'returned' && viewerAction === 'resubmit' && (segmentRequest && verified && canReviewFullChange ? (
+              <Button variant="primary" block disabled={detail.isFetching || !canCreate}
+                onClick={() => setEditor({ baseVersionId, baseHash, identityId: segmentIdentity, requestId: selected.requestId })}>
+                修改逐段更正
+              </Button>
+            ) : segmentRequest || policyVersion ? (
               <p role="status" className="text-sm text-ink-2">
                 这份更正需要逐段核对打卡时段和分摊记录，不能用普通表单重新提交。
               </p>
@@ -1201,7 +1292,7 @@ export default function TimeCorrectionsPage() {
       <ConfirmDialog
         open={confirmCommit && canApply && !!application}
         title="立即生效"
-        description="会冲销已入账的分类时长并补记新金额，生成新的已入账版本。旧关账随之失效，之后需要重新关账。"
+        description="会冲销已入账的分类时长并补记更正后的时长，生成新的已入账版本。旧关账随之失效，之后需要重新关账。"
         confirmLabel="确认生效"
         danger
         loading={commit.isPending}

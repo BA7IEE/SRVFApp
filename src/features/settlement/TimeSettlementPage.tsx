@@ -16,6 +16,7 @@ import {
 } from '@/lib/format';
 import { TIME_CATEGORY, TIME_CATEGORY_COLOR, TIME_CATEGORY_ORDER, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
+import { completeSnapshot, useReadRemainingPages } from './correction-snapshot';
 import {
   Button,
   ButtonLink,
@@ -750,9 +751,29 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
     sourcesEnabled && sourcesQuery.isSuccess && detailRevisionId
       ? sources.find((source) => source.allocationRevisionId === detailRevisionId)
       : undefined;
-  const bucketsQuery = useTimeBuckets(activityId, latest?.timeRevisionId);
-  const buckets = useMemo(() => flattenPages(bucketsQuery.data?.pages), [bucketsQuery.data]);
-  const bucketTotal = bucketsQuery.data?.pages[0]?.total ?? latest?.bucketCount ?? 0;
+  const posted = run?.currentPostedVersionId;
+  const corrected = submittedReadOnly && !!posted && posted !== latest?.settlementVersionId;
+  const original = useTimeBuckets(activityId, latest?.timeRevisionId, !corrected);
+  const current = useCorrectionLedger(activityId, posted, corrected);
+  // 冲销与补记可在不同页。读取完整、同一版的补记后再汇总，不能混入首次送审的时长。
+  useReadRemainingPages(current);
+  const active = useMemo(() => {
+    if (!corrected || !current.isSuccess || current.hasNextPage) return null;
+    const report = completeSnapshot(current.data?.pages);
+    if (!report || report.head.settlementVersionId !== posted ||
+        current.data?.pages.some(p => p.report.settlementVersionId !== posted)) return null;
+    const credits = report.rows.filter(row => row.entryTypeCode === 'credit');
+    if (credits.length !== latest?.bucketCount ||
+        new Set(credits.map(row => row.rootEntryId)).size !== credits.length ||
+        credits.some(row => !Number.isSafeInteger(row.secondsDelta) || row.secondsDelta < 0) ||
+        String(credits.reduce((sum,row) => sum + row.secondsDelta, 0)) !== report.head.replacementSecondsTotal) return null;
+    return credits.map(row => ({participationIdentityId: row.participationIdentityId,
+      categoryCode: row.categoryCode, recognizedSeconds: row.secondsDelta}));
+  }, [corrected, current.isSuccess, current.hasNextPage, current.data, posted, latest?.bucketCount]);
+  const bucketsQuery = corrected ? current : original;
+  const buckets = useMemo(() => corrected ? active ?? [] : flattenPages(original.data?.pages),
+    [corrected, active, original.data]);
+  const bucketTotal = (corrected ? latest?.bucketCount : original.data?.pages[0]?.total) ?? latest?.bucketCount ?? 0;
   const canShowBucketTotal = bucketsQuery.isSuccess && !bucketsQuery.hasNextPage && buckets.length === bucketTotal;
 
   const allocateAll = useAllocateAllTime(activityId, (done, total) => {
@@ -875,7 +896,9 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
             {latest && <Tag>{`${labelOf(TIME_REVISION_KIND, latest.kindCode)} r${latest.revision}`}</Tag>}
           </div>
           <p className="text-sm text-ink-2">
-            {submittedReadOnly
+            {corrected
+              ? '更正已经入账。分类汇总按生效后的时长计算。'
+              : submittedReadOnly
               ? '分类时长已随结算送审。当前只能查看，审核和入账结果请到「活动结算」核对。'
               : status !== 'drafting'
               ? '只有整理结算草稿时才能认定分类时长。'
@@ -900,7 +923,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               label={canShowBucketTotal ? '已认定分类时长' : '已加载分类时长小计'}
               value={fmtHoursFromSeconds(recognizedTotal)}
               unit="小时"
-              caption={`修订 r${latest.revision} · ${canShowBucketTotal ? `${bucketTotal} 个桶` : `已加载 ${buckets.length} / ${bucketTotal} 个桶`} · ${latest.sourceCount} 条来源`}
+              caption={`${corrected ? "更正已入账" : `修订 r${latest.revision}`} · ${canShowBucketTotal ? `${bucketTotal} 个桶` : `已加载 ${buckets.length} / ${bucketTotal} 个桶`} · ${latest.sourceCount} 条来源`}
             />
           )}
 
@@ -1000,7 +1023,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
           sourcesEnabled
             ? `共 ${sourcesQuery.data?.pages[0]?.total ?? sources.length} 条服务段`
             : submittedReadOnly
-              ? '已送审，只读'
+              ? corrected ? '更正已入账，只读' : '已送审，只读'
               : '需要结算草稿与有效封场凭证'
         }
       >
@@ -1010,7 +1033,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               title={submittedReadOnly ? '已完成分类认定' : '现在不能认定分类时长'}
               description={
                 submittedReadOnly
-                  ? '可在本页查看已送审的分类汇总。'
+                  ? corrected ? '可在下方核对生效后的时长和更正账本。' : '可在本页查看已送审的分类汇总。'
                   : '先在「活动结算」生成草稿，并保持封场凭证有效。'
               }
               className="py-8"
@@ -1104,7 +1127,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
         )}
       </Section>
 
-      <Section title="分类汇总" hint={latest ? `修订 r${latest.revision} 的认定结果` : '准备后才有分类汇总'}>
+      <Section title="分类汇总" hint={corrected ? '按最新生效的更正汇总' : latest ? `修订 r${latest.revision} 的认定结果` : '准备后才有分类汇总'}>
         {!latest ? (
           <Card>
             <EmptyState
@@ -1113,7 +1136,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               className="py-8"
             />
           </Card>
-        ) : bucketsQuery.isPending ? (
+        ) : bucketsQuery.isPending || (corrected && current.hasNextPage && !current.isError) ? (
           <SkeletonList rows={4} />
         ) : bucketsQuery.isError ? (
           <Card>
@@ -1122,6 +1145,11 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               error={bucketsQuery.error}
               onRetry={() => void bucketsQuery.refetch()}
             />
+          </Card>
+        ) : corrected && !active ? (
+          <Card>
+            <ErrorState title="更正账本与当前入账版本不一致" description="请重新核对后再查看分类汇总。"
+              onRetry={() => { void workbench.refetch(); void current.refetch(); }} />
           </Card>
         ) : buckets.length === 0 ? (
           <Card>
@@ -1164,11 +1192,12 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
       </Section>
 
       {latest && (
-        <Section title="修订明细" hint={`修订 r${latest.revision} · ${fmtDateTime(latest.createdAt)}`}>
+        <Section title={corrected ? '原始修订与更正账本' : '修订明细'} hint={`修订 r${latest.revision} · ${fmtDateTime(latest.createdAt)}`}>
+          {corrected && <p className="text-sm text-ink-2">原始记录用于追溯。当前认定时长请看分类汇总和更正账本。</p>}
           <RevisionDetail
             activityId={activityId}
             timeRevisionId={latest.timeRevisionId}
-            settlementVersionId={latest.settlementVersionId}
+            settlementVersionId={corrected ? posted : latest.settlementVersionId}
             identityInfo={identityInfo}
           />
         </Section>

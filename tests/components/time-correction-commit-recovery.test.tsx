@@ -49,6 +49,10 @@ vi.mock('@/features/settlement/api', async (importOriginal) => {
       isFetching: state.detailFetching, data: requestId ? request() : undefined, refetch,
     }),
     useTimeLedger: () => ({ isSuccess: false, refetch }),
+    useCorrectionSources: (_activityId: string, _baseVersionId: string, identityId: string) => {
+      if (identityId) throw new Error('非逐段申请不应查询队员时段');
+      return { isSuccess: false, refetch };
+    },
     useCorrectionLedger: () => ({ isSuccess: false, refetch }),
     useCorrectionJobs: (_activityId: string, _requestId: string | undefined, enabled: boolean) => {
       if (!enabled) return { refetch, isPending: true, isFetching: false };

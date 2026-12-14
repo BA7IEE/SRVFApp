@@ -118,7 +118,8 @@ function setup(current?: ReturnType<typeof request> | ReturnType<typeof segmentR
     }),
   );
   vi.spyOn(mock, 'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(
-    envelope({ latestRevision: { settlementVersionId: 'version-1', timeRevisionId: 'time-1' } }),
+    envelope({ ...(mode==='review-only'?{run:{statusCode:'correction_open',viewerIsOwner:false,currentPostedVersionId:'version-1',correctionBackgroundDisabled:true}}:{}),
+      latestRevision: { settlementVersionId: 'version-1', timeRevisionId: 'time-1' } }),
   );
   vi.spyOn(mock, 'AppManagedActivityTimeCorrectionControllerList').mockResolvedValue(
     envelope(
@@ -137,6 +138,7 @@ function setup(current?: ReturnType<typeof request> | ReturnType<typeof segmentR
       ),
     ),
   );
+  vi.spyOn(mock, 'AppManagedActivityTimeCorrectionControllerSources').mockResolvedValue(envelope(page([])));
   vi.spyOn(mock, 'AppManagedActivityTimeCorrectionControllerDetail').mockResolvedValue(envelope(current));
   vi.spyOn(mock, 'AppManagedActivityTimeCorrectionJobsControllerList').mockResolvedValue(envelope(page([])));
   const results = slots.map((identityId, i) => ({
@@ -336,4 +338,136 @@ test('M35 无类型的列表不冒称分类时长，打开详情才能展示服�
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
   expect(await detail.findByText(/结算结果 · pending-/)).toBeVisible();
   expect(await detail.findByText(/甲 · 上午.*到场.*缺席/)).toBeVisible();
+});
+
+const segmentStart = '2026-12-01T01:00:00.000Z';
+const segmentEnd = '2026-12-01T01:40:57.000Z';
+const endAfterReturn = '2026-12-01T01:40:00.000Z';
+const facts = [
+  { key: 'morning', categoryCode: 'volunteer_service', startAt: segmentStart, endAt: segmentEnd },
+  { key: 'afternoon', categoryCode: 'organization', startAt: '2026-12-01T05:00:00.000Z', endAt: '2026-12-01T05:01:01.000Z' },
+].map(({key,categoryCode,startAt,endAt}) => ({
+  baseSettlementVersionId: 'version-1', segmentKey: key, checkInAt: startAt, checkOutAt: endAt,
+  allocation: {
+    sourceSegmentId: 'seg-' + key, sourceSegmentRevision: 1, allocationRevisionId: 'allocation-' + key, revision: 1,
+    participationIdentityId: slots[0], activityId: 'example', recognitionModeCode: 'automatic', manualReason: null,
+    sliceCount: 1, slices: [{categoryCode, startAt, endAt, intervalKindCode: 'service_segment'}],
+    evidence: [{ordinal: 0, attachmentId: 'attachment-'+key}], policyVersionId: 'policy',
+    policy: {allowSplit:false,rounding:{mode:'floor',quantumSeconds:1}},
+    effectiveFrom:'2026-01-01T00:00:00.000Z',effectiveUntil:null,
+  },
+}));
+function twoPages() {
+  return vi.mocked(api.app.AppManagedActivityTimeCorrectionControllerSources).mockImplementation(async (_k,q) => {
+    const n = q.page ?? 1;
+    return envelope({page:n,pageSize:1,total:2,items:[facts[n-1]]});
+  });
+}
+function fullRequest(status = 'pending') {
+  const doc = segmentRequest(status);
+  return Object.assign(doc, {
+    attachmentIds:['request-proof'],
+    requestedChangeJson: {
+      ...doc.requestedChangeJson,
+      segments: [{...doc.requestedChangeJson.segments[0],checkInAt:segmentStart,checkOutAt:endAfterReturn}],
+      allocations: [{...doc.requestedChangeJson.allocations[0],baseSegmentRevisionId:'seg-morning',
+        baseAllocationRevisionId:'allocation-morning',recognitionModeCode:'automatic',manualReason:null,
+        evidenceAttachmentIds:['attachment-morning'],slices:[]}],
+      timeCorrection:{
+        ...doc.requestedChangeJson.timeCorrection,
+        items: roots.map(r => ({rootEntryId:r.id,recognizedSeconds:r.id===roots[0].id ? 2400:r.recognizedSeconds}))
+          .sort((a,b)=>a.rootEntryId<b.rootEntryId?-1:1),
+      },
+    },
+  });
+}
+
+test('M28 逐段发起会读完另一页时段，只改目标的志愿时长并带齐原凭证', async () => {
+  const { ui, submit } = setup(undefined,'native');
+  const sources = twoPages();
+  const button=await ui.findByRole('button',{name:'发起逐段更正'});
+  await waitFor(()=>expect(button).toBeEnabled());
+  fireEvent.click(button);
+  const form = within(await ui.findByRole('dialog',{name:'发起逐段更正'}));
+  await form.findByText('乙 · 上午');
+  fireEvent.change(form.getByLabelText('队员和场次'),{target:{value:slots[0]}});
+  const [end] = await form.findAllByLabelText('更正后签退');
+  expect(sources).toHaveBeenLastCalledWith('example', expect.objectContaining({
+    participationIdentityId:slots[0],baseSettlementVersionId:'version-1',page:2,
+  }));
+  fireEvent.change(end,{target:{value:'2026-12-01T09:40'}});
+  fireEvent.change(form.getByLabelText('时段更正依据'),{target:{value:'核对原记录'}});
+  fireEvent.change(form.getByLabelText('申请说明'),{target:{value:'缩短第一段'}});
+  expect(form.getByText(/2457 秒 → 2400 秒/)).toBeVisible();
+  fireEvent.click(form.getByRole('button',{name:'提交逐段更正'}));
+  await waitFor(()=>expect(submit).toHaveBeenCalledTimes(1));
+  const sent = submit.mock.calls[0][1];
+  const ref = fullRequest().requestedChangeJson;
+  expect(sent.requestedChangeJson).toEqual({...ref,timeCorrection:{...ref.timeCorrection,reason:'核对原记录'}});
+  expect(sent.participationIdentityId).toBe(slots[0]);
+});
+
+test('M28 逐段退回重提保留目标、证据及未变时段，沿用首次申请的来源',async()=>{
+  const {ui,resubmit}=setup(fullRequest('returned'),'native');
+  twoPages();
+  const detail=await openRequest(ui);
+  fireEvent.click(await detail.findByRole('button',{name:'修改逐段更正'}));
+  const form=within(await ui.findByRole('dialog',{name:'重新提交逐段更正'}));
+  expect(form.getByLabelText('队员和场次')).toBeDisabled();
+  fireEvent.change(form.getAllByLabelText('更正后签退')[0],{target:{value:'2026-12-01T09:39'}});
+  fireEvent.click(form.getByRole('button',{name:'确认重新提交'}));
+  await waitFor(()=>expect(resubmit).toHaveBeenCalledTimes(1));
+  expect(resubmit.mock.calls[0][1]).toBe(request('returned').requestId);
+  expect(resubmit.mock.calls[0][2]).toMatchObject({attachmentIds:['request-proof'],requestedChangeJson:{
+    schemaVersion:3,segments:[{serviceHours:'0.65',checkOutAt:'2026-12-01T01:39:00.000Z'}],
+    allocations:[{baseSegmentRevisionId:'seg-morning',evidenceAttachmentIds:['attachment-morning']}],
+  }});
+});
+
+test('M28 逐段审核独立核对来源与各分类时长后显示前后时段，允许通过',async()=>{
+  const {ui}=setup(fullRequest(),'native');
+  twoPages();
+  const detail=await openRequest(ui);
+  expect(await detail.findByText(/更正后 2026-12-01 09:00:00 至 2026-12-01 09:40:00/)).toBeVisible();
+  expect(detail.getByText(/原时段 2026-12-01 09:00:00 至 2026-12-01 09:40:57/)).toBeVisible();
+  expect(detail.getByRole('button',{name:'通过'})).toBeEnabled();
+});
+
+test('M28 逐段审核不能放过同一账本中其他人的秒数变化', async()=>{
+  const doc=fullRequest();
+  doc.requestedChangeJson.timeCorrection.items.find(r=>r.rootEntryId===roots[8].id)!.recognizedSeconds+=1;
+  const {ui}=setup(doc,'native');
+  const reads=twoPages();
+  const detail=await openRequest(ui);
+  await waitFor(()=>expect(reads).toHaveBeenCalledTimes(2));
+  expect(await detail.findByText(/无法逐段核对.*暂不可通过/)).toBeVisible();
+  expect(detail.getByRole('button',{name:'通过'})).toBeDisabled();
+  expect(detail.getByRole('button',{name:'退回'})).toBeEnabled();
+});
+
+test('M28 无生成草稿权限的终审人通过已入账版本核对逐段申请，不请求负责人工作台',async()=>{
+  const {ui}=setup({...fullRequest(),reviewTargetLabel:'甲 · 上午场'} as ReturnType<typeof fullRequest>,'review-only');
+  twoPages();
+  const detail=await openRequest(ui);
+  expect(await detail.findByText(/更正后 2026-12-01 09:00:00 至 2026-12-01 09:40:00/)).toBeVisible();
+  expect(detail.getByRole('button',{name:'通过'})).toBeEnabled();
+  expect(detail.getAllByText(/甲 · 上午场/).length).toBeGreaterThan(0);
+  expect(api.app.AppManagedActivitiesControllerSettlementWorkbench).not.toHaveBeenCalled();
+  expect(api.app.AppManagedActivitiesControllerDetail).not.toHaveBeenCalled();
+  expect(api.app.AppManagedActivitiesControllerSettlementItems).not.toHaveBeenCalled();
+  expect(api.app.AppManagedActivityTimeCorrectionJobsControllerList).not.toHaveBeenCalled();
+  expect(api.app.AppManagedActivityTimeCorrectionControllerList).toHaveBeenCalledWith('example',
+    expect.objectContaining({baseSettlementVersionId:'version-1'}));
+  expect(ui.queryByRole('button',{name:'发起逐段更正'})).toBeNull();
+});
+
+test('M28 独立审核人缺少目标信息时不猜测身份，不能批准但可退回',async()=>{
+  const {ui}=setup(fullRequest(),'review-only');
+  const reads=twoPages();
+  const detail=await openRequest(ui);
+  await waitFor(()=>expect(reads).toHaveBeenCalledTimes(2));
+  expect(await detail.findByText(/无法逐段核对.*暂不可通过/)).toBeVisible();
+  expect(detail.getByRole('button',{name:'通过'})).toBeDisabled();
+  expect(detail.getByRole('button',{name:'退回'})).toBeEnabled();
+  expect(api.app.AppManagedActivitiesControllerSettlementItems).not.toHaveBeenCalled();
 });

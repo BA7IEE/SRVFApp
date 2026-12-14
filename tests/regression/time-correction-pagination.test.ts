@@ -130,6 +130,8 @@ test('review surfaces all differences against the complete effective report', as
   fireEvent.click(await ui.findByText(/review-a/));
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
   await detail.findAllByText(/当前 0.5 小时/);
+  expect(detail.getByText('只更正第一人')).toBeVisible();
+  expect(detail.getByText('核对第一人现场记录')).toBeVisible();
   expect(detail.getAllByText(/当前 .* 小时 → 申请/)).toHaveLength(11);
   expect(detail.getAllByText(/当前 0.5 小时 → 申请 1 小时/)).toHaveLength(10);
   expect(detail.getByRole('button', { name: '通过' })).toBeEnabled();
