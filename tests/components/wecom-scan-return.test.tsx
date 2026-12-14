@@ -197,7 +197,10 @@ describe('扫码后的企微登录回跳', () => {
         <Route path="/callback" element={<WecomCallbackPage />} />
         <Route path="/login" element={<LoginPage />} />
       </Routes></MemoryRouter>);
-      expect(await screen.findByRole('alert')).toHaveTextContent('请关闭本页，重新扫描负责人展示的最新二维码');
+      const feedback = await screen.findByRole('alert');
+      expect(feedback).toHaveTextContent('登录时，请返回队员端重新登录');
+      expect(feedback).toHaveTextContent('绑定时，请回到「我的 → 账号与安全」重新发起');
+      expect(feedback).toHaveTextContent('扫码考勤时，请关闭本页，重新扫描负责人展示的最新二维码');
       expect(screen.queryByRole('button', { name: '重新发起授权' })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: '返回新版队员端' }));
       expect(await screen.findByRole('button', { name: '企业微信登录' })).toBeInTheDocument();
