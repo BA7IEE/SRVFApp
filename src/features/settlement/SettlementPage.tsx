@@ -195,13 +195,17 @@ function EditItemSheet({
   const pointsValue = present ? Number(points) : 0;
   const reasonError = reason.trim().length === 0 ? '请写明认定依据' : undefined;
   const hoursError =
-    !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 24
-      ? '认定时长需在 0 到 24 小时之间'
-      : undefined;
+    present && hours.trim() === ''
+      ? '请填写认定时长，零时长请填 0'
+      : !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 24
+        ? '认定时长需在 0 到 24 小时之间'
+        : undefined;
   const pointsError =
-    !Number.isFinite(pointsValue) || pointsValue < 0 || pointsValue > 999
-      ? '贡献分需在 0 到 999 之间'
-      : undefined;
+    present && points.trim() === ''
+      ? '请填写认定贡献分，零分请填 0'
+      : !Number.isFinite(pointsValue) || pointsValue < 0 || pointsValue > 999
+        ? '贡献分需在 0 到 999 之间'
+        : undefined;
   const invalid = !!reasonError || !!hoursError || !!pointsError;
 
   const fillCalculated = () => {
@@ -248,7 +252,7 @@ function EditItemSheet({
           <KeyValue
             items={[
               { label: '现场计算服务时长', value: `${fmtDecimal(item.calculatedServiceHours)} 小时` },
-              { label: '现场计算贡献分', value: fmtDecimal(item.calculatedContributionPoints) },
+              { label: '系统建议贡献分', value: fmtDecimal(item.calculatedContributionPoints) },
             ]}
           />
           <Button variant="ghost" size="sm" className="mt-2" onClick={fillCalculated}>
@@ -267,6 +271,7 @@ function EditItemSheet({
         <Field
           label="认定服务时长（小时）"
           htmlFor="item-hours"
+          required={present}
           error={hoursError}
           hint={present ? '可以按现场记录调整，最多两位小数' : '非到场结果的时长记 0'}
         >
@@ -286,6 +291,7 @@ function EditItemSheet({
         <Field
           label="认定贡献分"
           htmlFor="item-points"
+          required={present}
           error={pointsError}
           hint={present ? undefined : '非到场结果的贡献分记 0'}
         >
@@ -307,7 +313,7 @@ function EditItemSheet({
           htmlFor="item-reason"
           required
           error={reasonError}
-          hint="写清楚为什么这样认定，审核人会看到"
+          hint="请写明认定原因。审核页会显示认定结果，不展示这段说明。"
         >
           <Textarea
             id="item-reason"
