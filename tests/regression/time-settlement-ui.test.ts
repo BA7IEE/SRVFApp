@@ -229,6 +229,11 @@ test.each([
   }
 
   const retry = ui.getByRole('button', { name: '重新生成结算草稿' });
+  if (gapCode === 'missing_contribution_rule') {
+    expect(ui.getByText(/请管理员在后台「队务设置 → 贡献值规则」补齐活动类型和考勤角色对应的规则/)).toBeVisible();
+    expect(ui.getByText(/再回到这里重新生成结算草稿，核对人工调整/)).toBeVisible();
+    expect(ui.queryByText(/到「活动设置」为该岗位选择贡献分策略/)).not.toBeInTheDocument();
+  }
   fireEvent.click(retry);
   let confirmation = within(ui.getByRole('dialog', { name: '重新生成结算草稿' }));
   expect(confirmation.getByText(/替换当前未送审草稿及其人工调整/)).toBeInTheDocument();

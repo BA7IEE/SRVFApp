@@ -48,7 +48,7 @@ export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
   posting_preparation_failed: '核对现场记录后重新生成草稿',
   pending_result: '在下方逐人结果里把待认定项认定完',
   open_segment: '到「现场作业」补签退或闭合服务段',
-  missing_contribution_rule: '到「活动设置」为该岗位选择贡献分策略',
+  missing_contribution_rule: '请管理员在后台「队务设置 → 贡献值规则」补齐活动类型和考勤角色对应的规则。再回到这里重新生成结算草稿，核对人工调整后送审。',
 };
 
 /** 关账八类闸门。 */
