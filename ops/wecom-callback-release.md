@@ -1,5 +1,7 @@
 # 企业微信授权回调桥的发布与回退
 
+> 新建隔离联测先核对[首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/srv1/stage1-local-validation/docs/stage1/PROGRESS.md)。现役服务及其可信配置独立保留。本轮临时路径和浏览器分流已撤，退役站点不得用作回退。以下旧端分支仅适用于仍有对应接线的环境，不能用来推断当前站点拓扑。
+
 企微回调使用同源的 `/auth/wecom/callback`。旧端沿用原请求，新版 API 增加固定的 `client=srvf-app` 参数。桥只选择页面，账号和授权仍由应用与 API 核验。
 
 ## 验收与安装顺序

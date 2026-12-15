@@ -1,7 +1,7 @@
 # SRVFApp · Agent 约定
 
 SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到真实后端 `srvf-nest-api`。
-本文件适用于本仓的改动。按任务范围查阅对应源码和文档。
+本文件适用于本仓的改动。首发范围及版本见[首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/srv1/stage1-local-validation/docs/stage1/PROGRESS.md)。按任务范围查阅对应源码和文档。
 
 ## 0. 上位规则（不可覆盖）
 

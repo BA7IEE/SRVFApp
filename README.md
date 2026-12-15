@@ -1,5 +1,7 @@
 # SRVF 队员端
 
+> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/srv1/stage1-local-validation/docs/stage1/PROGRESS.md)列明 B198 的三仓提交。原手测环境保留用于对照。新联测需另备隔离入口，不能沿用旧测试二维码。
+
 深圳公益救援队数字化平台 · 队员移动端（H5 / PWA）。React 19 + Vite 8 + Tailwind CSS 4 + TanStack Query 5。
 
 - 接入后端 App 与 Auth API。方法签名见 [App 生成客户端](src/api/generated/app/client.ts)和 [Auth 生成客户端](src/api/generated/auth/client.ts)。
