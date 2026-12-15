@@ -1,3 +1,4 @@
+import type { H5SessionResponseDto } from '@/api/generated/auth/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const shared = vi.hoisted(() => ({ marker: 'active:existing' }));
@@ -351,6 +352,107 @@ describe('连续重载与续登限流', () => {
     expect(useSession.getState().status).toBe('authenticated');
     expect(refreshBodies).toEqual([{ refreshToken: 'old-refresh' }, { refreshToken: 'old-refresh' }]);
     expect(JSON.parse(localStorage.getItem('srvf.auth.token') ?? '{}').refreshToken).toBe('new-refresh');
+    useSession.getState().reset();
+  });
+});
+
+describe('换网后跨标签同步排队', () => {
+  function refreshResponse() {
+    const tokenType: H5SessionResponseDto['tokenType'] = 'Bearer';
+    const data: H5SessionResponseDto = { tokenType, accessToken: crypto.randomUUID(), expiresIn: '15m' };
+    return new Response(JSON.stringify({ code: 0, data }));
+  }
+
+  async function setup() {
+    vi.useFakeTimers();
+    const { useSettings } = await import('@/api/settings');
+    useSettings.setState({ source: 'real', sessionMode: 'h5', baseUrl: '' });
+    const { useSession } = await import('@/auth/session');
+    const refresh = vi.fn(() => Promise.resolve(refreshResponse()));
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/api/auth/v1/h5/refresh') return refresh();
+      if (path === '/api/app/v1/me' || path === '/api/app/v1/me/capabilities') {
+        return Promise.resolve(new Response(JSON.stringify({ code: 0, data: { canUseApp: true } })));
+      }
+      throw new Error('意外的业务请求');
+    }));
+    return { useSession, refresh };
+  }
+
+  it.each([true, false])('启动排队超时可显式重试，过期的回调不发续登请求，支持中止=%s', async (supportsAbort) => {
+    let wait = true;
+    let delayed!: () => Promise<unknown>;
+    let signal: AbortSignal | undefined;
+    const request = vi.fn((_key: string, options: LockOptions, run: () => Promise<unknown>) => {
+      if (!wait) return run();
+      signal = options.signal ?? undefined;
+      return new Promise((resolve, reject) => {
+        delayed = async () => { await run().then(resolve, reject); };
+        if (supportsAbort) signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    });
+    vi.stubGlobal('navigator', { ...navigator, locks: { request } });
+    const { useSession, refresh } = await setup();
+    const boot = useSession.getState().boot();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(useSession.getState().status).toBe('anonymous');
+    await boot;
+    expect(signal?.aborted).toBe(true);
+    expect(useSession.getState().bootRetryable).toBe(true);
+    expect(useSession.getState().bootError).toContain('其他队员端页面');
+    expect(shared.marker).toBe('active:existing');
+    expect(refresh).not.toHaveBeenCalled();
+    wait = false;
+    await Promise.all([useSession.getState().retryBoot(), useSession.getState().retryBoot()]);
+    await delayed();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(useSession.getState().status).toBe('authenticated');
+    expect(useSession.getState().bootError).toBeNull();
+    expect(shared.marker).toBe('active:existing');
+    useSession.getState().reset();
+  });
+
+  it('超时后另一页已退出，点恢复不能重新启用已结束的会话', async () => {
+    let wait = true;
+    vi.stubGlobal('navigator', {
+      ...navigator, locks: { request: (_key: string, options: LockOptions, run: () => Promise<unknown>) =>
+        wait ? new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(new Error('cancelled')))) : run() },
+    });
+    const { useSession, refresh } = await setup();
+    const boot = useSession.getState().boot();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(useSession.getState().bootSyncBlocked).toBe(true);
+    await boot;
+    shared.marker = 'closed:another-tab';
+    wait = false;
+    await useSession.getState().retryBoot();
+    expect(useSession.getState().status).toBe('anonymous');
+    expect(useSession.getState().bootSyncBlocked).toBe(false);
+    expect(useSession.getState().bootRetryable).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(shared.marker).toBe('closed:another-tab');
+    useSession.getState().reset();
+  });
+
+  it('已经开始的续登不受排队计时影响，不取消、不并发重放', async () => {
+    vi.stubGlobal('navigator', {
+      ...navigator, locks: { request: (_key: string, _options: LockOptions, run: () => Promise<unknown>) => run() },
+    });
+    const { useSession, refresh } = await setup();
+    let finish!: (response: Response) => void;
+    refresh.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    const boot = useSession.getState().boot();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(useSession.getState().status).toBe('booting');
+    expect(useSession.getState().bootRetryable).toBe(false);
+    await useSession.getState().retryBoot();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    finish(refreshResponse());
+    await boot;
+    expect(useSession.getState().status).toBe('authenticated');
+    expect(refresh).toHaveBeenCalledTimes(1);
     useSession.getState().reset();
   });
 });

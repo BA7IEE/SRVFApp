@@ -1,5 +1,5 @@
 import { ActivityBodyEditor } from './ActivityBodyEditor';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
@@ -1523,6 +1523,20 @@ export default function ManagedActivityPage() {
     unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
 
   const detail = useManagedActivity(activityId);
+  // 详情缓存通知晚于写回执。等本页实际显示对应状态后再提示，避免新提示与旧操作同屏。
+  const endingNotice = useRef<{ id: string; status: 'cancelled' | 'terminated'; version: number } | null>(null);
+  useEffect(() => {
+    const notice = endingNotice.current;
+    if (!notice) return;
+    if (notice.id !== activityId || notice.version !== authBridge.getIdentityVersion() || detail.isError) {
+      endingNotice.current = null;
+      return;
+    }
+    if (detail.data?.activity.id === notice.id && detail.data.activity.statusCode === notice.status) {
+      endingNotice.current = null;
+      toast.success(notice.status === 'cancelled' ? '活动已取消' : '活动已终止');
+    }
+  }, [activityId, detail.data, detail.isError]);
   const responsibilities = useResponsibilities(activityId);
   const workbench = useEndingWorkbench(activityId, !!detail.data);
   const organizations = useOrganizationOptions();
@@ -1590,10 +1604,10 @@ export default function ManagedActivityPage() {
     }
   };
 
-  const run = async (action: () => Promise<unknown>, success: string): Promise<boolean> => {
+  const run = async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
     try {
       await command.mutateAsync(action);
-      toast.success(success);
+      if (success) toast.success(success);
       return true;
     } catch {
       // 基本信息保存失败时在表单内提示，其他操作沿用浮层。
@@ -1652,26 +1666,36 @@ export default function ManagedActivityPage() {
         if (ok) commandKey.reset();
         return ok;
       }
-      case 'cancel': {
-        const operationKey = commandKey.next(`cancel:${id}:${action.reason}`);
-        const ok = await run(
-          () =>
-            api.app.AppManagedActivitiesControllerCancel(id, {
-              reason: action.reason,
-              strongConfirmed: true,
-              operationKey,
-            }),
-          '活动已取消',
-        );
-        if (ok) commandKey.reset();
-        return ok;
-      }
+      case 'cancel':
       case 'terminate': {
-        const operationKey = commandKey.next(`terminate:${id}:${action.reason}`);
-        const ok = await run(
-          () => api.app.AppManagedActivitiesControllerTerminate(id, { reason: action.reason, operationKey }),
-          '活动已终止',
-        );
+        const cancelling = action.kind === 'cancel';
+        const operationKey = commandKey.next(`${action.kind}:${id}:${action.reason}`);
+        const version = authBridge.getIdentityVersion();
+        const ok = await run(async () => {
+          const body = { reason: action.reason, operationKey };
+          const { data: receipt } = cancelling
+            ? await api.app.AppManagedActivitiesControllerCancel(id, { ...body, strongConfirmed: true })
+            : await api.app.AppManagedActivitiesControllerTerminate(id, body);
+          if (version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          if (receipt.activityId !== id || receipt.statusCode !== (cancelling ? 'cancelled' : 'terminated')) {
+            void invalidate();
+            throw new Error('活动状态无法确认，请刷新详情核对。');
+          }
+          // 先用已确认的回执关闭原操作，取消旧读请求，再由统一的成功处理重读完整详情。
+          const key = manageKeys.detail(id);
+          await queryClient.cancelQueries({ queryKey: key, exact: true });
+          if (version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          endingNotice.current = { id, status: cancelling ? 'cancelled' : 'terminated', version };
+          queryClient.setQueryData<Detail>(key, current => {
+            if (!current || current.activity.id !== id || !['draft', 'published'].includes(current.activity.statusCode)) return current;
+            return {
+              ...current,
+              activity: { ...current.activity, statusCode: receipt.statusCode },
+              // 取消同时结束收尾，提前终止仍按服务端返回的收尾进度办理结算。
+              closure: receipt.statusCode === 'cancelled' ? { status: 'cancelled', nextAction: null } : current.closure,
+            };
+          });
+        });
         if (ok) commandKey.reset();
         return ok;
       }

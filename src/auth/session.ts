@@ -42,6 +42,7 @@ interface SessionState {
   /** 启动时遇到的网络错误（可选提示）。 */
   bootError: string | null;
   bootRetryable: boolean;
+  bootSyncBlocked: boolean;
   boot: () => Promise<void>;
   retryBoot: () => Promise<void>;
   reloadIdentity: () => Promise<void>;
@@ -137,6 +138,7 @@ export const useSession = create<SessionState>()(() => ({
   loginAt: null,
   bootError: null,
   bootRetryable: false,
+  bootSyncBlocked: false,
   boot: async () => undefined,
   retryBoot: async () => undefined,
   reloadIdentity: async () => undefined,
@@ -164,11 +166,39 @@ function broadcast(message: AuthMessage): void {
   }
 }
 
-async function withLock<T>(run: () => Promise<T>): Promise<T> {
+class StartupSyncTimeout extends Error {
+  constructor() {
+    super('登录同步等待超时。请关闭其他队员端页面，再点“恢复登录”。如果仍然卡住，请完全退出浏览器后重新打开。');
+  }
+}
+
+async function withLock<T>(run: () => Promise<T>, limitStartupWait = false): Promise<T> {
   const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
   if (!locks && getSettings().source === 'real') throw new Error('当前浏览器不支持安全的会话同步，请更新浏览器后重试。');
-  // Web Locks 的 request 会把回调返回的 Promise 再包一层，这里 await 摊平。
-  return locks ? await locks.request(LOCK_NAME, { mode: 'exclusive' }, run) : run();
+  if (!locks) return run();
+  if (!limitStartupWait) return await locks.request(LOCK_NAME, { mode: 'exclusive' }, run);
+
+  // 只限制启动时的排队。拿到锁就停表，不能因续登响应慢而重复发送。
+  const controller = new AbortController();
+  const expired = new StartupSyncTimeout();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(expired);
+      controller.abort();
+    }, 8_000);
+  });
+  try {
+    const pending = locks.request(LOCK_NAME, { mode: 'exclusive', signal: controller.signal }, async () => {
+      clearTimeout(timer);
+      // 部分浏览器可能忽略取消信号，此时过期的排队任务也不能补发。
+      if (controller.signal.aborted) throw expired;
+      return run();
+    });
+    return await Promise.race([pending, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ───────────────────────── 本地登录态 ─────────────────────────
@@ -217,7 +247,7 @@ function assertTokenGeneration(): void {
   throw new IdentityChangedError();
 }
 
-function toAnonymous(bootError: string | null = null, bootRetryable = false): void {
+function toAnonymous(bootError: string | null = null, bootRetryable = false, bootSyncBlocked = false): void {
   useSession.setState({
     status: 'anonymous',
     me: null,
@@ -226,6 +256,7 @@ function toAnonymous(bootError: string | null = null, bootRetryable = false): vo
     loginAt: null,
     bootError,
     bootRetryable,
+    bootSyncBlocked,
   });
   queryClient.clear();
 }
@@ -345,7 +376,8 @@ async function doRefresh(version: number): Promise<boolean> {
 export function refreshSession(): Promise<boolean> {
   if (!refreshInFlight) {
     const version = authBridge.getIdentityVersion();
-    refreshInFlight = withLock(() => doRefresh(version)).finally(() => {
+    const startingH5 = usesSharedGeneration() && useSession.getState().status === 'booting';
+    refreshInFlight = withLock(() => doRefresh(version), startingH5).finally(() => {
       refreshInFlight = null;
     });
   }
@@ -373,6 +405,7 @@ async function loadIdentity(loginAt: string | null): Promise<void> {
     loginAt,
     bootError: null,
     bootRetryable: false,
+    bootSyncBlocked: false,
   });
 }
 
@@ -416,11 +449,11 @@ useSession.setState({
   boot: async () => {
     if (booted) return;
     booted = true;
-    useSession.setState({ status: 'booting', bootError: null, bootRetryable: false });
+    useSession.setState({ status: 'booting', bootError: null, bootRetryable: false, bootSyncBlocked: false });
     sessionKind = getSettings().sessionMode;
     let refreshSucceeded = false;
     let token: string | null = null;
-    let version = 0;
+    let version = authBridge.getIdentityVersion();
     try {
       if (sessionKind === 'token' && !readStoredRefresh()) {
         toAnonymous();
@@ -441,6 +474,12 @@ useSession.setState({
       if (error instanceof IdentityChangedError || (refreshSucceeded &&
           (token !== authBridge.getAccess() || version !== authBridge.getIdentityVersion()))) return;
       if (refreshSucceeded && deferIdentityRecovery(error, null, token, version)) return;
+      if (error instanceof StartupSyncTimeout) {
+        if (version !== authBridge.getIdentityVersion()) return;
+        clearAccessOnly();
+        toAnonymous(error.message, true, true);
+        return;
+      }
       const retryable = isKnownRefreshThrottle(error);
       if (retryable) clearAccessOnly();
       else clearLocal();
@@ -456,7 +495,7 @@ useSession.setState({
         pendingIdentityRecovery = null;
         return;
       }
-      useSession.setState({ status: 'booting', bootError: null, bootRetryable: false });
+      useSession.setState({ status: 'booting', bootError: null, bootRetryable: false, bootSyncBlocked: false });
       const version = authBridge.getIdentityVersion();
       try {
         await authBridge.validateIdentity();

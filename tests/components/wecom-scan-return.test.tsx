@@ -12,6 +12,7 @@ import type * as WecomFlow from '@/features/auth/wecom-flow';
 
 const state = vi.hoisted(() => ({
   mode: 'token',
+  blocked: false, retryBoot: vi.fn(),
   status: 'anonymous',
   result: undefined as undefined | { intent: 'login' | 'bind'; code: string; state: string; returnTo: string; scanGeneration?: string },
   login: vi.fn(), authorize: vi.fn(), open: vi.fn(),
@@ -26,7 +27,8 @@ vi.mock('@/api/settings', () => ({
 }));
 vi.mock('@/auth/session', () => ({
   useSession: Object.assign((select: (value: Record<string, unknown>) => unknown) => select({
-    status: state.status, bootError: null, bootRetryable: false, boot: state.boot, retryBoot: vi.fn(),
+    status: state.status, bootError: state.blocked ? '同步等待超时' : null,
+    bootRetryable: state.blocked, bootSyncBlocked: state.blocked, boot: state.boot, retryBoot: state.retryBoot,
     loginWithWecom: state.login, loginWithPassword: state.password, loginWithSms: state.sms,
     adoptSession: state.adopt,
   }), { getState: () => ({ status: state.status }) }),
@@ -64,6 +66,7 @@ const fragmentOf = (path: string) => path.slice('/attendance/scan'.length);
 const pendingFragment = () => wecomAuthorizeBody('/attendance/scan').scanFragment;
 
 beforeEach(() => {
+  state.blocked = false;
   sessionStorage.clear();
   localStorage.removeItem('srvf.auth.token-generation');
   state.mode = 'token';
@@ -75,6 +78,27 @@ beforeEach(() => {
 afterEach(() => { cleanup(); clearWecomScanReturn(); sessionStorage.clear(); vi.clearAllMocks(); });
 
 describe('扫码后的企微登录回跳', () => {
+  it('启动同步超时保留原扫码入口，不展示扫码内容，不自动跳登录或发起授权', async () => {
+    state.mode = 'h5';
+    state.blocked = true;
+    const target = scanPath();
+    render(<MemoryRouter initialEntries={[target]}>
+      <Routes>
+        <Route element={<RequireAuth />}><Route path="/attendance/scan" element={<ScanDestination />} /></Route>
+        <Route path="/login" element={<LoginDestination />} />
+      </Routes>
+    </MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('同步等待超时');
+    expect(screen.queryByTestId('login-destination')).toBeNull();
+    expect(document.body.textContent).not.toContain(fragmentOf(target));
+    expect(JSON.stringify(sessionStorage)).not.toContain(fragmentOf(target));
+    expect(state.authorize).not.toHaveBeenCalled();
+    expect(state.retryBoot).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '恢复登录' }));
+    expect(state.retryBoot).toHaveBeenCalledOnce();
+    expect(state.boot).toHaveBeenCalledOnce();
+  });
+
   it('未登录访问扫码链接时保留片段，登录后才能安全解析', async () => {
     const target = scanPath();
     render(<MemoryRouter initialEntries={[target]}><Routes><Route element={<RequireAuth />}><Route path="/attendance/scan" element={<div>unreachable</div>} /></Route><Route path="/login" element={<LoginDestination />} /></Routes></MemoryRouter>);

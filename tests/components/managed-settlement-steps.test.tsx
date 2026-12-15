@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { manageKeys } from '@/features/manage/api';
 import { setupKeys, useInvalidateSetup } from '@/features/manage/setup-api';
 import { api } from '@/api/client';
+import { toast } from '@/ui/Toast';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import ManagedActivityPage from '@/features/manage/ManagedActivityPage';
@@ -164,4 +165,73 @@ it('终止前讲明通知范围和签退时限，未确认不提交', async () =
   expect(await screen.findByText('请先勾选确认')).toBeVisible();
   expect(screen.getByText(/通知.*相关人员/)).toBeVisible();
   expect(send).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['cancel', '取消活动', '已取消'],
+  ['terminate', '终止活动', '已终止'],
+])('%s 收到回执就移除旧操作，详情慢读时不再允许二次提交', async (command, label, expected) => {
+  const item = getDb().activities.find(a => a.id === 'act-02')!;
+  const start = new Date(Date.now() + (command === 'cancel' ? 1 : -1) * 300_000).toISOString();
+  item.startAt = start;
+  for (const session of getDb().sessions.filter(s => s.activityId === item.id)) session.startAt = start;
+  const send = vi.spyOn(api.app, command === 'cancel' ? 'AppManagedActivitiesControllerCancel' : 'AppManagedActivitiesControllerTerminate');
+  const notices: { message: string; sameStatus: boolean; priorAction: boolean }[] = [];
+  vi.spyOn(toast, 'success').mockImplementation(message => {
+    notices.push({
+      message,
+      sameStatus: screen.queryAllByText(expected).length > 0 && !screen.queryByText('已发布'),
+      priorAction: !!screen.queryByRole('button', { name: label }),
+    });
+  });
+  show(item.id);
+  fireEvent.click(await screen.findByRole('button', { name: label }));
+  const read = api.app.AppManagedActivitiesControllerDetail.bind(api.app);
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  const reread = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockImplementation(async id => {
+    await held;
+    return read(id);
+  });
+  try {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '天气原因' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: '确认' + label }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(reread).toHaveBeenCalledWith(item.id);
+    expect(send).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(notices).toEqual([
+      { message: '活动' + expected, sameStatus: true, priorAction: false },
+    ]));
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
+    expect(screen.getAllByText(expected)[0]).toBeVisible();
+    expect(screen.queryByText('已发布')).toBeNull();
+  } finally {
+    resume();
+  }
+});
+
+it.each(['refused', 'wrong-activity', 'wrong-status'])('%s 不把拒绝或不符的回执当作终止成功', async result => {
+  const item = getDb().activities.find(a => a.id === 'act-02')!;
+  item.startAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  const send = vi.spyOn(api.app, 'AppManagedActivitiesControllerTerminate');
+  if (result === 'refused') send.mockRejectedValueOnce(new Error('拒绝操作'));
+  else send.mockResolvedValueOnce({ code: 0, message: 'ok', data: {
+    activityId: result === 'wrong-activity' ? 'act-04' : item.id,
+    statusCode: result === 'wrong-status' ? 'cancelled' : 'terminated', occurredAt: new Date().toISOString(),
+  } });
+  const ok = vi.spyOn(toast, 'success');
+  const error = vi.spyOn(toast, 'error');
+  show(item.id);
+  fireEvent.click(await screen.findByRole('button', { name: '终止活动' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '天气原因' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: '确认终止活动' }));
+  await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(screen.getByRole('textbox')).toHaveValue('天气原因');
+  expect(screen.queryByText('已终止')).toBeNull();
+  expect(screen.queryByText('已取消')).toBeNull();
+  expect(ok).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1);
 });
