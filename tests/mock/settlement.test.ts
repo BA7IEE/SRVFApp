@@ -981,7 +981,9 @@ describe('页面渲染', () => {
     expect(screen.getByRole('button', { name: /^送审 v2(?:\s|$)/ })).toBeEnabled();
     const participantResults = screen.getByRole('heading', { name: '逐人结果' }).closest('section');
     if (!participantResults) throw new Error('缺少逐人结果区');
-    expect(within(participantResults).getByText(/^草稿 v1(?:，共 .+ 人次)?$/)).toBeInTheDocument();
+    // act-05 已过一审，逐人结果应来自送审版。旧草稿仍可在上方查看。
+    expect(within(participantResults).getByText(/^送审版 v2(?:，共 .+ 人次)?$/)).toBeInTheDocument();
+    expect(within(participantResults).queryByText(/^草稿 v1(?:，共 .+ 人次)?$/)).not.toBeInTheDocument();
     act05.unmount();
 
     renderPage(SettlementPage, 'settlement', 'act-06');
