@@ -5,7 +5,7 @@ import { ListChecks } from 'lucide-react';
 import { api } from '@/api/client';
 import { isApiError } from '@/api/errors';
 import { fmtDateTime } from '@/lib/format';
-import { BATCH_JOB_STATUS, BATCH_JOB_TYPE, labelOf, toneOf } from '@/lib/labels';
+import { BATCH_JOB_STATUS, batchJobItemLabel, batchJobTypeLabel, labelOf, toneOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
 import { flattenPages, useAppMutation } from '@/lib/query';
 import {
@@ -44,7 +44,9 @@ export default function BatchJobDetailPage() {
   const queryClient = useQueryClient();
   const job = useBatchJob(jobId);
   const [filter, setFilter] = useState<ItemFilter>(undefined);
-  const items = useBatchJobItems(jobId, filter);
+  const cancelled = job.data?.statusCode === 'cancelled';
+  const activeFilter = cancelled && filter === 'pending' ? undefined : filter;
+  const items = useBatchJobItems(jobId, activeFilter);
   const rows = flattenPages(items.data?.pages);
   const [retryOpen, setRetryOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -114,7 +116,7 @@ export default function BatchJobDetailPage() {
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-sm font-medium text-ink-2">
-                  {labelOf(BATCH_JOB_TYPE, data.jobTypeCode)}
+                  {batchJobTypeLabel(data.jobTypeCode, data.isSettlementDraftGeneration)}
                 </div>
                 <div className="mt-1 flex items-baseline gap-1.5">
                   <span className="text-hero font-semibold tracking-tight text-ink">{data.succeeded}</span>
@@ -192,10 +194,10 @@ export default function BatchJobDetailPage() {
           hint={items.data?.pages[0] ? `共 ${items.data.pages[0].total} 项` : undefined}
         >
           <div className="mb-2.5 flex gap-2 overflow-x-auto pb-1">
-            {ITEM_FILTERS.map((option) => (
+            {ITEM_FILTERS.filter((option) => !cancelled || option.value !== 'pending').map((option) => (
               <Chip
                 key={option.label}
-                selected={filter === option.value}
+                selected={activeFilter === option.value}
                 onClick={() => setFilter(option.value)}
               >
                 {option.label}
@@ -209,7 +211,7 @@ export default function BatchJobDetailPage() {
           ) : rows.length === 0 ? (
             <Card>
               <p className="text-sm text-ink-2">
-                {filter ? '这个状态下没有项目。' : '这个任务没有逐项记录。'}
+                {activeFilter ? '这个状态下没有项目。' : '这个任务没有逐项记录。'}
               </p>
             </Card>
           ) : (
@@ -217,10 +219,15 @@ export default function BatchJobDetailPage() {
               <List>
                 {rows.map((item) => {
                   const message = asText(item.safeMessage);
+                  const unprocessed = cancelled && (item.statusCode === 'pending' || item.statusCode === 'processing');
                   return (
                     <ListRow
                       key={item.itemId}
-                      title={item.itemKey}
+                      title={
+                        data.isSettlementDraftGeneration && item.itemKey === 'generate'
+                          ? '生成结算草稿'
+                          : batchJobItemLabel(data.jobTypeCode, item.itemKey, item.memberLabel)
+                      }
                       subtitle={
                         <>
                           <span className="block">已尝试 {item.attempts} 次</span>
@@ -228,8 +235,8 @@ export default function BatchJobDetailPage() {
                         </>
                       }
                       meta={
-                        <StatusBadge tone={toneOf(BATCH_JOB_STATUS, item.statusCode)}>
-                          {labelOf(BATCH_JOB_STATUS, item.statusCode)}
+                        <StatusBadge tone={unprocessed ? 'neutral' : toneOf(BATCH_JOB_STATUS, item.statusCode)}>
+                          {unprocessed ? '未执行' : labelOf(BATCH_JOB_STATUS, item.statusCode)}
                         </StatusBadge>
                       }
                       chevron={false}

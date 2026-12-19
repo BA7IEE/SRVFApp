@@ -29,7 +29,15 @@ export function validatePreferences(
   const picked = sessions.filter((session) => value[session.id] !== undefined);
   if (picked.length === 0) return '请至少选择一个场次';
   for (const session of picked) {
-    if (session.positions.length > 0 && (value[session.id]?.length ?? 0) === 0) {
+    if (session.qualification.resultCode === 'fail') {
+      return `不符合「${session.name}」的报名条件，请取消选择`;
+    }
+    const selected = value[session.id] ?? [];
+    const failed = session.positions.find(
+      (position) => selected.includes(position.id) && position.qualification.resultCode === 'fail',
+    );
+    if (failed) return `不符合「${session.name}」中「${failed.name}」的报名条件，请取消选择`;
+    if (session.positions.length > 0 && selected.length === 0) {
       return `请为「${session.name}」选择岗位`;
     }
   }
@@ -39,19 +47,17 @@ export function validatePreferences(
 /** 场次与岗位志愿：同一场次只出现一次，岗位只属于它所在的场次。 */
 export function PreferencePicker({
   sessions,
-  remaining,
   value,
   onChange,
   error,
 }: {
   sessions: AppActivityDetailSessionDto[];
-  /** 岗位 id → 余量。 */
-  remaining: Map<string, number | null>;
   value: PreferenceValue;
   onChange: (next: PreferenceValue) => void;
   error?: string | null;
 }) {
   const toggleSession = (session: AppActivityDetailSessionDto, checked: boolean) => {
+    if (checked && session.qualification.resultCode === 'fail') return;
     const next = { ...value };
     if (checked) next[session.id] = [];
     else delete next[session.id];
@@ -69,12 +75,18 @@ export function PreferencePicker({
   return (
     <Field error={error ?? undefined}>
       <div className="space-y-2.5">
+        {sessions.some((session) => session.positions.length > 1 && value[session.id] !== undefined) && (
+          <p className="text-sm text-ink-2">同一场次按勾选顺序记录志愿。取消后重新勾选，岗位会排到最后。</p>
+        )}
         {sessions.map((session) => {
           const joined = value[session.id] !== undefined;
+          const sessionBlocked = session.qualification.resultCode === 'fail';
+          const selectedPositions = value[session.id] ?? [];
           return (
             <Card key={session.id} className={joined ? 'border-hairline-strong' : undefined}>
               <Checkbox
                 checked={joined}
+                disabled={sessionBlocked && !joined}
                 onChange={(checked) => toggleSession(session, checked)}
                 label={session.name}
                 description={`${fmtRange(session.startAt, session.endAt)} · ${session.locationText || '地点待定'}`}
@@ -83,18 +95,28 @@ export function PreferencePicker({
               {joined && session.positions.length > 0 && (
                 <div className="mt-3 space-y-2.5 border-t border-hairline pt-3">
                   {session.positions.map((position) => {
-                    const blocked = position.qualification.resultCode === 'fail';
+                    const blocked = sessionBlocked || position.qualification.resultCode === 'fail';
                     const gender = asText(position.genderRequirementCode);
+                    const preferenceIndex = selectedPositions.indexOf(position.id);
                     return (
                       <div key={position.id}>
                         <Checkbox
-                          checked={(value[session.id] ?? []).includes(position.id)}
-                          disabled={blocked}
-                          onChange={(checked) => togglePosition(session.id, position.id, checked)}
-                          label={position.name}
+                          checked={preferenceIndex >= 0}
+                          disabled={blocked && preferenceIndex < 0}
+                          onChange={(checked) => {
+                            if (!checked || !blocked) togglePosition(session.id, position.id, checked);
+                          }}
+                          label={
+                            <>
+                              {position.name}
+                              {session.positions.length > 1 && preferenceIndex >= 0 && (
+                                <Tag className="ml-2">第 {preferenceIndex + 1} 志愿</Tag>
+                              )}
+                            </>
+                          }
                           description={remainingLabel(
                             asNumber(position.capacity),
-                            remaining.get(position.id),
+                            asNumber(position.remainingCapacity),
                           )}
                         />
                         <div className="mt-1.5 flex flex-wrap gap-1.5 pl-8">

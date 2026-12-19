@@ -1,21 +1,24 @@
 import { ActivityBodyEditor } from './ActivityBodyEditor';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { api } from '@/api/client';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityEndingNoticeDto,
   AppManagedActivityDetailDto,
-  UpdateAppManagedActivityDto,
+  PatchAppManagedActivityDto,
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
 import { fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import { useDebouncedValue, useNow } from '@/lib/hooks';
 import {
   ACTIVITY_STATUS,
-  ACTIVITY_TYPE,
+  ACTIVITY_TYPE_NAMES,
   ALLOCATION_MODE,
-  CLOSURE_STATUS,
+  closureBadge,
   GENDER_REQUIREMENT,
   REGISTRATION_MODE,
   VISIBILITY,
@@ -56,10 +59,13 @@ import {
 } from '@/ui';
 import { PhaseBadge } from '@/features/activities/components/ActivityCard';
 import { ActivityMarkdown, markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
+import { useTimeSettlementWorkbench } from '@/features/settlement/api';
+import { SETTLEMENT_RUN_STATUS } from '@/features/settlement/dict';
 import { MapLocationPicker } from './MapLocationPicker';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
-import { ActivityImageInput, uploadActivityImage } from './activity-media';
+import { ActivityImageInput, type ImageFeedback, uploadActivityImage } from './activity-media';
 import {
+  manageKeys,
   useActivityTypeOptions,
   useCollaboratorOptions,
   useCommandKey,
@@ -70,9 +76,10 @@ import {
   useRegistrationCount,
   useResponsibilities,
 } from './api';
-import { useTimePolicyReadiness } from './setup-api';
+import { useContributionPolicySelection, useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
 import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
+import { managedActivityFilterSearch, readManagedActivityFilter } from './managed-activity-filter';
 
 type Detail = AppManagedActivityDetailDto;
 
@@ -104,13 +111,6 @@ const NOTICE: Record<AppActivityEndingNoticeDto['code'], { text: string; path: s
   correction_pending: { text: '成果更正草稿还没有确认', path: 'outcomes' },
 };
 
-const ATTENDANCE_CLOSURE = [
-  'waiting-attendance-declaration',
-  'attendance-first-review',
-  'attendance-returned',
-  'attendance-final-review',
-];
-
 type DialogState =
   | { kind: 'none' }
   | { kind: 'submit-review' }
@@ -129,8 +129,13 @@ type DialogState =
   | { kind: 'clear-gallery' }
   | { kind: 'remove-collaborator'; assignmentId: string; name: string };
 
+const DRAFT_EDIT_CONFLICT_CODES = [20032, 20255];
+
+function isDraftEditConflict(error: unknown): boolean {
+  return isApiError(error) && DRAFT_EDIT_CONFLICT_CODES.includes(error.code);
+}
+
 type Action =
-  | { kind: 'submit-review' }
   | { kind: 'withdraw-review' }
   | { kind: 'direct-publish' }
   | { kind: 'change-review'; proposal: ChangeProposal }
@@ -139,7 +144,7 @@ type Action =
   | { kind: 'archive'; reason: string }
   | { kind: 'unarchive'; reason: string }
   | { kind: 'delete' }
-  | { kind: 'edit'; patch: UpdateAppManagedActivityDto }
+  | { kind: 'edit'; patch: PatchAppManagedActivityDto }
   | { kind: 'clear-cover' }
   | { kind: 'clear-gallery' }
   | {
@@ -180,17 +185,20 @@ function OverviewCard({
   passed: CountQuery;
 }) {
   const { activity, closure, counts } = detail;
+  const badge = closureBadge(activity.statusCode, closure.status);
   return (
     <Card className="space-y-4">
       <div className="flex flex-wrap items-center gap-1.5">
         <StatusBadge tone={toneOf(ACTIVITY_STATUS, activity.statusCode)}>
           {labelOf(ACTIVITY_STATUS, activity.statusCode)}
         </StatusBadge>
-        <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
+        {(activity.statusCode === 'published' || activity.statusCode === 'draft') && (
+          <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
+        )}
         {/* 收尾状态与活动状态同名时不重复展示（例如都叫「已发布」）。 */}
         {closure.status !== String(activity.statusCode) && (
-          <StatusBadge tone={toneOf(CLOSURE_STATUS, closure.status)}>
-            {labelOf(CLOSURE_STATUS, closure.status)}
+          <StatusBadge tone={badge.tone}>
+            {badge.label}
           </StatusBadge>
         )}
       </div>
@@ -212,10 +220,17 @@ function OverviewCard({
 
 // ───────────────────────── 下一步 ─────────────────────────
 
+function closedArchiveHint(readiness: Detail['settledArchiveReadiness']): string {
+  if (readiness === 'waiting') return '归档等待期尚未结束';
+  if (readiness === 'not_closed') return '当前没有生效的关账记录，暂不能归档';
+  return '暂时无法确认归档条件，请刷新后重试';
+}
+
 function LifecycleCard({
   detail,
   meId,
   ownerMemberId,
+  canArchive,
   now,
   busy,
   onOpen,
@@ -227,6 +242,7 @@ function LifecycleCard({
   detail: Detail;
   meId: string;
   ownerMemberId: string | undefined;
+  canArchive: boolean;
   now: Date;
   busy: boolean;
   onOpen: (dialog: DialogState) => void;
@@ -241,8 +257,7 @@ function LifecycleCard({
   const isInitiator = !!detail.initiator && detail.initiator.id === meId;
   const isOwner = ownerMemberId === meId;
   const started = Date.parse(activity.startAt) <= now.getTime();
-  const ended = Date.parse(activity.endAt) < now.getTime();
-  const settlementDue = status === 'published' && ended && closure.status !== 'closed';
+  const settlementDue = needsSettlement(detail, now);
   const reviewDue = status === 'published' && detail.counts.pendingRegistrations > 0;
   // 「下一步」说的是哪件事，主按钮就是哪件事：先结算，再审核报名，其余才是提交变更审核。
   const primaryStep = settlementDue ? 'settlement' : reviewDue ? 'registrations' : 'review';
@@ -280,7 +295,10 @@ function LifecycleCard({
         </div>
       )}
 
-      {status === 'draft' && !isInitiator && (
+      {status === 'draft' && publishReview.emergencyDraft && (
+        <p className="text-sm text-ink-2">紧急呼叫只用于通知。可以补充场次和岗位，本草稿不能发布。</p>
+      )}
+      {status === 'draft' && !publishReview.emergencyDraft && !isInitiator && (
         <p className="text-sm text-ink-2">
           草稿由发起人推进；发起人提交发布审核后，你可以在「报名与审核」里处理报名。
         </p>
@@ -290,7 +308,7 @@ function LifecycleCard({
       )}
 
       <div className="flex flex-wrap gap-2">
-        {status === 'draft' && isInitiator && !reviewPending && (
+        {status === 'draft' && !publishReview.emergencyDraft && isInitiator && !reviewPending && (
           <Button onClick={() => onOpen({ kind: 'submit-review' })} disabled={busy}>
             提交发布审核
           </Button>
@@ -300,7 +318,7 @@ function LifecycleCard({
             撤回审核
           </Button>
         )}
-        {status === 'draft' && isInitiator && publishReview.canDirectPublish && (
+        {status === 'draft' && !publishReview.emergencyDraft && isInitiator && publishReview.canDirectPublish && (
           <Button variant="secondary" onClick={onDirectPublish} disabled={busy}>
             直接发布
           </Button>
@@ -337,9 +355,7 @@ function LifecycleCard({
           </Button>
         )}
 
-        {isOwner &&
-          (status === 'published' || status === 'completed' || status === 'terminated') &&
-          closure.status === 'closed' && (
+        {status !== 'draft' && canArchive && (
             <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
               归档
             </Button>
@@ -377,11 +393,13 @@ function LifecycleCard({
         )}
       </div>
 
-      {isOwner &&
-        ['published', 'completed', 'terminated'].includes(status) &&
-        closure.status !== 'closed' && (
-          <p className="text-sm text-ink-2">结算闭环并过归档等待期后才能归档。</p>
-        )}
+      {isOwner && ['published', 'completed', 'terminated'].includes(status) && !canArchive && (
+        <p className="text-sm text-ink-2">
+          {closure.status === 'closed'
+            ? closedArchiveHint(detail.settledArchiveReadiness)
+            : '结算闭环并过归档等待期后才能归档。'}
+        </p>
+      )}
       {status === 'cancelled' && (
         <p className="text-sm text-ink-2">已取消的活动不能归档；需要复用配置时可以克隆为新草稿。</p>
       )}
@@ -396,6 +414,7 @@ function BasicInfoCard({
   organizationName,
   duty,
   canEdit,
+  refreshingDraft,
   editHint,
   onEdit,
 }: {
@@ -403,6 +422,7 @@ function BasicInfoCard({
   organizationName?: string;
   duty: string;
   canEdit: boolean;
+  refreshingDraft: boolean;
   editHint?: string;
   onEdit: () => void;
 }) {
@@ -410,7 +430,7 @@ function BasicInfoCard({
   const items = [
     { label: '时间', value: fmtRange(activity.startAt, activity.endAt) },
     { label: '地点', value: activity.location },
-    { label: '类型', value: labelOf(ACTIVITY_TYPE, activity.activityTypeCode) },
+    { label: '类型', value: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode) },
     { label: '分配方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
     { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
     { label: '报名方式', value: labelOf(REGISTRATION_MODE, activity.registrationModeCode) },
@@ -427,10 +447,10 @@ function BasicInfoCard({
     <Card className="space-y-3">
       <CardHeader
         title="基本信息"
-        subtitle={editHint}
+        subtitle={canEdit && refreshingDraft ? '正在更新草稿，请稍后编辑' : editHint}
         action={
           canEdit ? (
-            <Button variant="secondary" size="sm" icon={<Pencil size={15} />} onClick={onEdit}>
+            <Button variant="secondary" size="sm" icon={<Pencil size={15} />} loading={refreshingDraft} onClick={onEdit}>
               编辑
             </Button>
           ) : undefined
@@ -452,15 +472,18 @@ function BasicInfoCard({
 function EditForm({
   detail,
   busy,
+  error,
   onCancel,
   onSubmit,
 }: {
   detail: Detail;
   busy: boolean;
+  error: unknown;
   onCancel: () => void;
-  onSubmit: (patch: UpdateAppManagedActivityDto) => Promise<boolean>;
+  onSubmit: (patch: PatchAppManagedActivityDto) => Promise<boolean>;
 }) {
-  const { activity } = detail;
+  const conflict = isDraftEditConflict(error);
+  const [activity] = useState(detail.activity);
   const published = activity.statusCode === 'published';
   const activityTypes = useActivityTypeOptions(!published);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -493,6 +516,7 @@ function EditForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const submit = async () => {
+    if (conflict) return;
     const found: Record<string, string> = {};
     if (
       !published &&
@@ -525,14 +549,15 @@ function EditForm({
       found.capacity = '名额必须是大于 0 的整数';
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    const patch: UpdateAppManagedActivityDto = { description: description.trim() };
+    const patch: PatchAppManagedActivityDto = {};
+    if (published || description !== (activity.description ?? '')) patch.description = description.trim();
     if (!published) {
       if (title.trim() !== activity.title) patch.title = title.trim();
       if (activityTypeCode !== activity.activityTypeCode) patch.activityTypeCode = activityTypeCode;
-      patch.allocationModeCode = allocationModeCode;
+      if (allocationModeCode !== activity.allocationModeCode) patch.allocationModeCode = allocationModeCode;
       if (startChanged) patch.startAt = fromDateTimeLocal(startAt);
       if (endAt !== toDateTimeLocal(activity.endAt)) patch.endAt = fromDateTimeLocal(endAt);
-      patch.location = location.trim();
+      if (location.trim() !== activity.location) patch.location = location.trim();
       if (coordinates) {
         patch.locationLongitude = coordinates.longitude;
         patch.locationLatitude = coordinates.latitude;
@@ -541,15 +566,23 @@ function EditForm({
       if (registrationNotes !== (activity.registrationNotes ?? ''))
         patch.registrationNotes = registrationNotes.trim();
       if (content !== markdownBody(activity.content)) patch.content = markdownContent(content);
-      patch.genderRequirementCode = gender;
-      patch.defaultLocationRequired = defaultLocationRequired;
+      if (gender !== (activity.genderRequirementCode ?? 'any')) patch.genderRequirementCode = gender;
+      if (defaultLocationRequired !== (activity.defaultLocationRequired ?? false))
+        patch.defaultLocationRequired = defaultLocationRequired;
       if (defaultLocationRequired && numericRadius !== (activity.defaultCheckInRadiusMeters ?? null))
         patch.defaultCheckInRadiusMeters = numericRadius;
-      patch.capacity = capacity ? Number(capacity) : null;
-      patch.registrationModeCode = registrationModeCode;
-      patch.visibilityCode = visibilityCode;
-      patch.isPublicRegistration = registrationModeCode === 'open_apply';
-      patch.requiresInsurance = requiresInsurance;
+      if (capacity !== (activity.capacity ? String(activity.capacity) : ''))
+        patch.capacity = capacity ? Number(capacity) : null;
+      if (registrationModeCode !== (activity.registrationModeCode ?? 'open_apply'))
+        patch.registrationModeCode = registrationModeCode;
+      if (visibilityCode !== (activity.visibilityCode ?? 'internal'))
+        patch.visibilityCode = visibilityCode;
+      if (requiresInsurance !== activity.requiresInsurance) patch.requiresInsurance = requiresInsurance;
+      if (Object.keys(patch).length === 0) {
+        onCancel();
+        return;
+      }
+      patch.expectedUpdatedAt = activity.updatedAt;
     }
     if (await onSubmit(patch)) onCancel();
   };
@@ -604,12 +637,12 @@ function EditForm({
               value={activityTypeCode}
               existing={{
                 code: activity.activityTypeCode,
-                label: labelOf(ACTIVITY_TYPE, activity.activityTypeCode),
+                label: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode),
               }}
               onChange={setActivityTypeCode}
               error={errors.activityType}
             />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field label="开始时间" required htmlFor="edit-start" error={errors.time}>
                 <Input
                   id="edit-start"
@@ -678,7 +711,7 @@ function EditForm({
                   value={allocationModeCode}
                   onChange={(event) =>
                     setAllocationModeCode(
-                      event.target.value as NonNullable<UpdateAppManagedActivityDto['allocationModeCode']>,
+                      event.target.value as NonNullable<PatchAppManagedActivityDto['allocationModeCode']>,
                     )
                   }
                 >
@@ -696,7 +729,7 @@ function EditForm({
                 value={registrationModeCode}
                 onChange={(event) =>
                   setRegistrationModeCode(
-                    event.target.value as NonNullable<UpdateAppManagedActivityDto['registrationModeCode']>,
+                    event.target.value as NonNullable<PatchAppManagedActivityDto['registrationModeCode']>,
                   )
                 }
               >
@@ -713,7 +746,7 @@ function EditForm({
                 value={visibilityCode}
                 onChange={(event) =>
                   setVisibilityCode(
-                    event.target.value as NonNullable<UpdateAppManagedActivityDto['visibilityCode']>,
+                    event.target.value as NonNullable<PatchAppManagedActivityDto['visibilityCode']>,
                   )
                 }
               >
@@ -757,11 +790,18 @@ function EditForm({
           </>
         )}
       </div>
+      {!!error && !(error instanceof IdentityChangedError) && (
+        <p role="alert" className="mt-5 text-sm text-danger-ink">
+          {conflict
+            ? '草稿已更新或正在审核，这次没有保存。你填写的内容仍在这里。请先复制要保留的文字，再关闭编辑查看最新状态。'
+            : errorMessage(error)}
+        </p>
+      )}
       <div className="mt-5 flex gap-2">
         <Button variant="secondary" block onClick={onCancel} disabled={busy}>
           取消
         </Button>
-        <Button block onClick={() => void submit()} disabled={uploadingImage} loading={busy}>
+        <Button block onClick={() => void submit()} disabled={uploadingImage || conflict} loading={busy}>
           保存
         </Button>
       </div>
@@ -837,10 +877,12 @@ function ReasonForm({
 
 function CandidatePicker({
   activityId,
+  forInitiator = false,
   value,
   onChange,
 }: {
   activityId: string;
+  forInitiator?: boolean;
   value: string;
   onChange: (memberId: string) => void;
 }) {
@@ -860,11 +902,11 @@ function CandidatePicker({
       {options.isPending ? (
         <SkeletonList rows={3} />
       ) : options.isError ? (
-        <p className="text-sm text-ink-2">读不到候选名单：只有活动负责人可以查询可协办人员。</p>
+        <p className="text-sm text-ink-2">{forInitiator ? '读不到可接手草稿的正式队员。请返回活动查看当前状态。' : '读不到候选名单：只有活动负责人可以查询可协办人员。'}</p>
       ) : options.data.length === 0 ? (
         <EmptyState
           title="没有符合条件的队员"
-          description="候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。"
+          description={forInitiator ? '候选人须是本活动组织内的其他有效正式队员。' : '候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。'}
           className="py-6"
         />
       ) : (
@@ -978,7 +1020,7 @@ function TransferForm({
 }) {
   const [memberId, setMemberId] = useState('');
   const [reason, setReason] = useState('');
-  const [retain, setRetain] = useState(true);
+  const [retain, setRetain] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
     if (!memberId) {
@@ -995,7 +1037,7 @@ function TransferForm({
   return (
     <>
       <div className="space-y-4">
-        <CandidatePicker activityId={activityId} value={memberId} onChange={setMemberId} />
+        <CandidatePicker activityId={activityId} forInitiator={roleLabel === '发起人'} value={memberId} onChange={setMemberId} />
         <Field label="移交原因" required htmlFor="transfer-reason" error={error}>
           <Textarea
             id="transfer-reason"
@@ -1031,20 +1073,18 @@ function ResponsibilitiesCard({
   meId,
   status,
   reviewPending,
-  canSeeCandidates,
   onOpen,
 }: {
   responsibilities: ReturnType<typeof useResponsibilities>;
   meId: string;
   status: string;
   reviewPending: boolean;
-  canSeeCandidates: boolean;
   onOpen: (dialog: DialogState) => void;
 }) {
   const data = responsibilities.data;
   const isInitiator = !!data?.initiator && data.initiator.id === meId;
   const isOwner = data?.owner?.memberId === meId;
-  const canTransferInitiator = isInitiator && status === 'draft' && !reviewPending && canSeeCandidates;
+  const canTransferInitiator = isInitiator && status === 'draft' && !reviewPending && (!data?.owner || isOwner);
   return (
     <Card className="space-y-3">
       <CardHeader
@@ -1149,9 +1189,6 @@ function ResponsibilitiesCard({
             <p className="text-sm text-ink-2">还没有协办人；负责人可以添加协办人来分担报名与考勤。</p>
           )}
           {data.legacyUnassigned && <p className="text-sm text-ink-2">这是历史活动，尚未指定负责人。</p>}
-          {isInitiator && status === 'draft' && !reviewPending && !canSeeCandidates && (
-            <p className="text-sm text-ink-2">移交发起人需要先由负责人指定候选名单。</p>
-          )}
         </>
       )}
     </Card>
@@ -1159,6 +1196,20 @@ function ResponsibilitiesCard({
 }
 
 // ───────────────────────── 封面与相册 ─────────────────────────
+
+function coverError(error: unknown): string {
+  if (isApiError(error)) {
+    if (error.code === 13012) return '封面仅支持 JPG、PNG、GIF 或 WebP 图片，请重新选择。';
+    if (error.code === 13013) return '封面图片过大，请压缩后重新选择。';
+    if (isResultUnknown(error)) {
+      return error.path.endsWith('/cover')
+        ? '未收到封面保存结果，请刷新核对后再操作。'
+        : '图片上传结果未确认，尚未设置封面。请先刷新核对。';
+    }
+  }
+  if (error instanceof TypeError) return '图片传输中断，请检查网络后重新选择。';
+  return errorMessage(error);
+}
 
 function MediaCard({
   detail,
@@ -1172,6 +1223,7 @@ function MediaCard({
   onOpen: (dialog: DialogState) => void;
 }) {
   const { coverImageUrl, galleryImageUrls } = detail.activity;
+  const [feedback, setFeedback] = useState<ImageFeedback | null>(null);
   return (
     <Card className="space-y-3">
       <CardHeader title="封面与相册" subtitle="队员在活动详情里看到的图片" />
@@ -1201,7 +1253,17 @@ function MediaCard({
         <p className="text-sm text-ink-2">相册里还没有图片。</p>
       )}
       {canManage && (
-        <ActivityImageInput label={coverImageUrl ? '更换封面' : '上传封面'} upload={onSetCover} />
+        <ActivityImageInput
+          label={coverImageUrl ? '更换封面' : '上传封面'}
+          upload={onSetCover}
+          onFeedback={setFeedback}
+        />
+      )}
+      {canManage && feedback?.state === 'error' && (
+        <p role="alert" className="text-sm text-danger">{coverError(feedback.error)}</p>
+      )}
+      {canManage && feedback?.state === 'saved' && (
+        <p role="status" className="text-sm text-ink-2">封面已保存</p>
       )}
       {canManage && (coverImageUrl || galleryImageUrls.length > 0) && (
         <div className="flex flex-wrap gap-2">
@@ -1210,7 +1272,11 @@ function MediaCard({
               variant="ghost"
               size="sm"
               icon={<Trash2 size={15} />}
-              onClick={() => onOpen({ kind: 'clear-cover' })}
+              disabled={feedback?.state === 'uploading'}
+              onClick={() => {
+                setFeedback(null);
+                onOpen({ kind: 'clear-cover' });
+              }}
             >
               移除封面
             </Button>
@@ -1227,26 +1293,97 @@ function MediaCard({
           )}
         </div>
       )}
-      <p className="text-sm text-ink-2">App 端没有图片上传入口，需要更换图片时请在管理后台操作。</p>
     </Card>
   );
 }
 
 // ───────────────────────── 收尾工作台 ─────────────────────────
 
-type StepState = 'done' | 'doing' | 'todo';
+function needsSettlement(detail: Detail, now: Date) {
+  const { activity, closure } = detail;
+  return closure.status !== 'closed' && (
+    (activity.statusCode === 'published' && Date.parse(activity.endAt) < now.getTime()) ||
+    activity.statusCode === 'terminated' || activity.statusCode === 'completed'
+  );
+}
 
+type StepState = 'done' | 'doing' | 'todo' | 'loading' | 'unknown' | 'inactive';
+type Step = { state: StepState; note: string };
 const STEP_TONE: Record<StepState, 'ok' | 'warn' | 'neutral'> = {
-  done: 'ok',
-  doing: 'warn',
-  todo: 'neutral',
+  done: 'ok', doing: 'warn', todo: 'neutral', loading: 'neutral', unknown: 'warn', inactive: 'neutral',
 };
-const STEP_LABEL: Record<StepState, string> = { done: '已完成', doing: '进行中', todo: '未开始' };
+const STEP_LABEL: Record<StepState, string> = {
+  done: '已完成', doing: '进行中', todo: '未开始', loading: '读取中', unknown: '待核对', inactive: '无需办理',
+};
+
+function settlementSteps(
+  detail: Detail,
+  due: boolean,
+  progress: ReturnType<typeof useTimeSettlementWorkbench>,
+): { settlement: Step; timeSettlement: Step } {
+  const { activity, closure } = detail;
+  function both(state: StepState, note: string, timeNote = note) {
+    return { settlement: { state, note }, timeSettlement: { state, note: timeNote } };
+  }
+
+  if (activity.statusCode === 'cancelled') return both('inactive', '活动已取消');
+  if (activity.statusCode === 'archived') return both('inactive', '活动已归档');
+  if (activity.statusCode === 'draft') {
+    return detail.publishReview.emergencyDraft
+      ? both('inactive', '应急草稿不进入结算')
+      : both('todo', '活动发布并结束后再处理', '随结算草稿一起处理');
+  }
+  if (closure.status === 'closed') return both('done', '结算已闭环', '分类时长已随活动关账');
+  if (!due) return both('todo', '活动结束后封场并生成草稿', '活动结束后，随结算草稿一起处理');
+  if (progress.isPending) return both('loading', '正在读取进度');
+  const data = progress.data;
+  if (progress.isError || !data || data.activityId !== activity.id) {
+    return both('unknown', '暂时读不到结算进度，点此重试', '暂时读不到时长进度，点此重试');
+  }
+  const { run, draft, latestRevision: latest } = data;
+  const status = run?.statusCode ?? 'not_started';
+  switch (status) {
+    case 'not_started':
+      return both('todo', '核对考勤，封场后生成草稿', '封场并生成草稿后认定，随结算送审');
+    case 'drafting': {
+      if (!draft) return both('doing', '请查看草稿生成进度', '草稿生成后认定时长，随结算送审');
+      if (!draft.sealCurrent) return both('doing', '请核对封场状态', '请先更新封场凭证和结算草稿');
+      const prepared = data.ready && draft.evidenceSealId != null && latest?.kindCode === 'draft' &&
+        latest.activityId === data.activityId &&
+        latest.settlementRunId === run?.settlementRunId &&
+        latest.settlementVersionId === draft.settlementVersionId &&
+        latest.evidenceSealId === draft.evidenceSealId &&
+        latest.evidenceRevision === draft.evidenceRevision &&
+        latest.populationRevision === draft.populationRevision &&
+        latest.workflowRevision === draft.workflowRevision;
+      return both('doing', '核对草稿并提交审核', prepared
+        ? '分类时长已准备，随结算送审'
+        : '认定各段时长并准备，随结算送审');
+    }
+    case 'pending_first_review':
+    case 'pending_final_review':
+      return both('doing', '结算' + labelOf(SETTLEMENT_RUN_STATUS, status),
+        latest?.kindCode === 'submitted' && latest.settlementRunId === run?.settlementRunId
+          ? '已随结算送审' : '请查看本次送审的时长明细');
+    case 'posting':
+      return both('doing', '结算正在入账', '入账完成后可核对明细');
+    case 'posted':
+      return { settlement: { state: 'doing', note: '已入账，待关账' }, timeSettlement: { state: 'done', note: '已入账，可核对时长明细' } };
+    case 'closed':
+      return both('done', '结算已关账', '分类时长已随活动关账');
+    case 'correction_open':
+      return both('doing', '正在办理更正', '请核对本次更正涉及的时长');
+    default:
+      return both('unknown', '进度待核对，点此重试');
+  }
+}
+
 
 function WorkbenchCard({
   activityId,
   detail,
   workbench,
+  now,
   canView,
   canArchive,
   onArchive,
@@ -1254,6 +1391,7 @@ function WorkbenchCard({
   activityId: string;
   detail: Detail;
   workbench: ReturnType<typeof useEndingWorkbench>;
+  now: Date;
   canView: boolean;
   canArchive: boolean;
   onArchive: () => void;
@@ -1264,21 +1402,9 @@ function WorkbenchCard({
   const closed = closure.status === 'closed';
   const data = workbench.data;
 
-  const settlement: { state: StepState; note: string } =
-    status === 'cancelled'
-      ? { state: 'todo', note: '活动已取消' }
-      : status === 'draft'
-        ? { state: 'todo', note: '活动发布后再开始' }
-        : closed || status === 'archived'
-          ? { state: 'done', note: '结算已闭环' }
-          : ATTENDANCE_CLOSURE.includes(closure.status)
-            ? { state: 'doing', note: labelOf(CLOSURE_STATUS, closure.status) }
-            : { state: 'todo', note: '活动结束后处理考勤与结算' };
-
-  const timeSettlement: { state: StepState; note: string } =
-    closed || status === 'archived'
-      ? { state: 'done', note: '时长已结算' }
-      : { state: 'todo', note: '活动结算闭环后进行' };
+  const due = needsSettlement(detail, now);
+  const progress = useTimeSettlementWorkbench(activityId, canView && due);
+  const { settlement, timeSettlement } = settlementSteps(detail, due, progress);
 
   const outcome: { state: StepState; note: string } = !data
     ? { state: 'todo', note: '—' }
@@ -1301,9 +1427,9 @@ function WorkbenchCard({
       : status === 'cancelled'
         ? { state: 'todo', note: '已取消的活动不能归档' }
         : status === 'draft'
-          ? { state: 'todo', note: '长期未处理的草稿才可归档' }
+          ? { state: 'todo', note: canArchive ? '长期未处理，可以归档' : '长期未处理的草稿才可归档' }
           : closed
-            ? { state: 'todo', note: canArchive ? '已闭环，可以归档' : '归档等待期结束后由负责人归档' }
+            ? { state: 'todo', note: canArchive ? '已闭环，可以归档' : closedArchiveHint(detail.settledArchiveReadiness) }
             : { state: 'todo', note: '结算闭环并过归档等待期后可归档' };
 
   const steps = [
@@ -1335,14 +1461,15 @@ function WorkbenchCard({
               <ListRow
                 key={step.label}
                 title={step.label}
-                subtitle={step.note}
-                to={step.to}
+                subtitle={<span className="block whitespace-normal">{step.note}</span>}
+                to={step.state === 'unknown' ? undefined : step.to}
+                onClick={step.state === 'unknown' ? () => void progress.refetch() : undefined}
                 meta={<StatusBadge tone={STEP_TONE[step.state]}>{STEP_LABEL[step.state]}</StatusBadge>}
               />
             ))}
             <ListRow
               title="归档"
-              subtitle={archive.note}
+              subtitle={<span className="block whitespace-normal">{archive.note}</span>}
               onClick={canArchive ? onArchive : undefined}
               disabled={!canArchive}
               meta={<StatusBadge tone={STEP_TONE[archive.state]}>{STEP_LABEL[archive.state]}</StatusBadge>}
@@ -1368,6 +1495,13 @@ function WorkbenchCard({
   );
 }
 
+interface FirstReviewAttempt {
+  activityId: string;
+  previousRequestId: string | null;
+  operationKey: string;
+  identityVersion: number;
+}
+
 // ───────────────────────── 页面 ─────────────────────────
 
 export default function ManagedActivityPage() {
@@ -1377,26 +1511,91 @@ export default function ManagedActivityPage() {
   const meId = asText(me?.memberId) ?? '';
   const now = useNow(60_000);
   const [search, setSearch] = useSearchParams();
+  const listBack = `/manage${managedActivityFilterSearch(readManagedActivityFilter(search))}`;
   const [dialog, setDialog] = useState<DialogState>(() => ({
     kind: search.get('changeReview') === '1' ? 'change-review' : 'none',
   }));
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
+  const queryClient = useQueryClient();
+  const [unconfirmedReview, setUnconfirmedReview] = useState<FirstReviewAttempt | null>(null);
+  const recovery = unconfirmedReview?.activityId === activityId &&
+    unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
 
   const detail = useManagedActivity(activityId);
+  // 详情缓存通知晚于写回执。等本页实际显示对应状态后再提示，避免新提示与旧操作同屏。
+  const endingNotice = useRef<{ id: string; status: 'cancelled' | 'terminated'; version: number } | null>(null);
+  useEffect(() => {
+    const notice = endingNotice.current;
+    if (!notice) return;
+    if (notice.id !== activityId || notice.version !== authBridge.getIdentityVersion() || detail.isError) {
+      endingNotice.current = null;
+      return;
+    }
+    if (detail.data?.activity.id === notice.id && detail.data.activity.statusCode === notice.status) {
+      endingNotice.current = null;
+      toast.success(notice.status === 'cancelled' ? '活动已取消' : '活动已终止');
+    }
+  }, [activityId, detail.data, detail.isError]);
   const responsibilities = useResponsibilities(activityId);
   const workbench = useEndingWorkbench(activityId, !!detail.data);
   const organizations = useOrganizationOptions();
   const registrations = useRegistrationCount(activityId);
   const passed = useRegistrationCount(activityId, 'pass');
   const timePolicy = useTimePolicyReadiness(dialog.kind === 'submit-review' ? activityId : undefined);
+  const reviewActivityId = dialog.kind === 'submit-review' && !recovery ? activityId : undefined;
+  const contributionPolicy = useContributionPolicySelection(reviewActivityId, true);
+  let contributionReview: 'checking' | 'unknown' | 'position-override' | undefined;
+  if (contributionPolicy.isFetching) {
+    contributionReview = 'checking';
+  } else if (!contributionPolicy.data || contributionPolicy.isError || contributionPolicy.data.activityId !== reviewActivityId) {
+    contributionReview = 'unknown';
+  } else if (contributionPolicy.data.resolved.some((entry) => entry.sourceLayerCode === 'position')) {
+    contributionReview = 'position-override';
+  }
 
   const command = useAppMutation({
+    showErrorToast: dialog.kind !== 'edit',
     mutationFn: (run: () => Promise<unknown>) => run(),
     onSuccess: () => void invalidate(),
+    onError: (error) => {
+      if (dialog.kind === 'edit' && isDraftEditConflict(error)) void detail.refetch();
+    },
   });
-  const busy = command.isPending;
+  const firstReview = useAppMutation({
+    mutationFn: async ({ attempt, checkOnly }: { attempt: FirstReviewAttempt; checkOnly: boolean }) => {
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      if (!checkOnly) {
+        try {
+          await api.app.AppManagedActivitiesControllerCreatePublishReview(attempt.activityId, {
+            operationKey: attempt.operationKey,
+            confirmation: true,
+          });
+          return 'submitted';
+        } catch (error) {
+          if (!isResultUnknown(error)) throw error;
+        }
+      }
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      try {
+        const { data: current } = await api.app.AppManagedActivitiesControllerDetail(attempt.activityId);
+        if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+        const review = current.publishReview;
+        const requestId = asText(review.latestRequestId);
+        if (current.activity.id !== attempt.activityId) return 'unknown';
+        queryClient.setQueryData(manageKeys.detail(attempt.activityId), current);
+        if (review.requestType === 'initial' && requestId && requestId !== attempt.previousRequestId && review.status) {
+          return 'observed';
+        }
+      } catch (error) {
+        if (error instanceof IdentityChangedError) throw error;
+      }
+      return 'unknown';
+    },
+  });
+  const busy = command.isPending || firstReview.isPending;
   const close = () => {
+    if (dialog.kind === 'change-review') command.reset();
     setDialog({ kind: 'none' });
     if (search.has('changeReview')) {
       const next = new URLSearchParams(search);
@@ -1405,14 +1604,44 @@ export default function ManagedActivityPage() {
     }
   };
 
-  const run = async (action: () => Promise<unknown>, success: string): Promise<boolean> => {
+  const run = async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
     try {
       await command.mutateAsync(action);
-      toast.success(success);
+      if (success) toast.success(success);
       return true;
     } catch {
-      // useAppMutation 已经弹出服务端消息。
+      // 基本信息保存失败时在表单内提示，其他操作沿用浮层。
       return false;
+    }
+  };
+
+  const submitFirstReview = async () => {
+    if (!activityId || !detail.data || busy) return;
+    if (!recovery && (contributionReview === 'checking' || contributionReview === 'position-override')) return;
+    const attempt = recovery ?? {
+      activityId,
+      previousRequestId: asText(detail.data.publishReview.latestRequestId),
+      operationKey: commandKey.next(`submit-review:${activityId}`),
+      identityVersion: authBridge.getIdentityVersion(),
+    };
+    try {
+      const outcome = await firstReview.mutateAsync({ attempt, checkOnly: recovery !== null });
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) return;
+      if (outcome === 'unknown') {
+        setUnconfirmedReview(attempt);
+        return;
+      }
+      setUnconfirmedReview(null);
+      commandKey.reset();
+      if (outcome === 'submitted') {
+        toast.success('已提交发布审核');
+        void invalidate();
+      } else {
+        toast.success('已核对发布审核状态');
+      }
+      close();
+    } catch {
+      // useAppMutation reports a definite rejection, or ignores a changed identity.
     }
   };
 
@@ -1420,19 +1649,6 @@ export default function ManagedActivityPage() {
     const id = activityId;
     if (!id) return false;
     switch (action.kind) {
-      case 'submit-review': {
-        const operationKey = commandKey.next(`submit-review:${id}`);
-        const ok = await run(
-          () =>
-            api.app.AppManagedActivitiesControllerCreatePublishReview(id, {
-              operationKey,
-              confirmation: true,
-            }),
-          '已提交发布审核',
-        );
-        if (ok) commandKey.reset();
-        return ok;
-      }
       case 'withdraw-review':
         return run(() => api.app.AppManagedActivitiesControllerWithdrawPublishReview(id), '已撤回审核');
       case 'direct-publish':
@@ -1450,26 +1666,36 @@ export default function ManagedActivityPage() {
         if (ok) commandKey.reset();
         return ok;
       }
-      case 'cancel': {
-        const operationKey = commandKey.next(`cancel:${id}:${action.reason}`);
-        const ok = await run(
-          () =>
-            api.app.AppManagedActivitiesControllerCancel(id, {
-              reason: action.reason,
-              strongConfirmed: true,
-              operationKey,
-            }),
-          '活动已取消',
-        );
-        if (ok) commandKey.reset();
-        return ok;
-      }
+      case 'cancel':
       case 'terminate': {
-        const operationKey = commandKey.next(`terminate:${id}:${action.reason}`);
-        const ok = await run(
-          () => api.app.AppManagedActivitiesControllerTerminate(id, { reason: action.reason, operationKey }),
-          '活动已终止',
-        );
+        const cancelling = action.kind === 'cancel';
+        const operationKey = commandKey.next(`${action.kind}:${id}:${action.reason}`);
+        const version = authBridge.getIdentityVersion();
+        const ok = await run(async () => {
+          const body = { reason: action.reason, operationKey };
+          const { data: receipt } = cancelling
+            ? await api.app.AppManagedActivitiesControllerCancel(id, { ...body, strongConfirmed: true })
+            : await api.app.AppManagedActivitiesControllerTerminate(id, body);
+          if (version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          if (receipt.activityId !== id || receipt.statusCode !== (cancelling ? 'cancelled' : 'terminated')) {
+            void invalidate();
+            throw new Error('活动状态无法确认，请刷新详情核对。');
+          }
+          // 先用已确认的回执关闭原操作，取消旧读请求，再由统一的成功处理重读完整详情。
+          const key = manageKeys.detail(id);
+          await queryClient.cancelQueries({ queryKey: key, exact: true });
+          if (version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          endingNotice.current = { id, status: cancelling ? 'cancelled' : 'terminated', version };
+          queryClient.setQueryData<Detail>(key, current => {
+            if (!current || current.activity.id !== id || !['draft', 'published'].includes(current.activity.statusCode)) return current;
+            return {
+              ...current,
+              activity: { ...current.activity, statusCode: receipt.statusCode },
+              // 取消同时结束收尾，提前终止仍按服务端返回的收尾进度办理结算。
+              closure: receipt.statusCode === 'cancelled' ? { status: 'cancelled', nextAction: null } : current.closure,
+            };
+          });
+        });
         if (ok) commandKey.reset();
         return ok;
       }
@@ -1556,16 +1782,18 @@ export default function ManagedActivityPage() {
 
   const clone = async () => {
     if (!activityId) return;
-    await run(async () => {
-      const result = await api.app.AppManagedActivitiesControllerClone(activityId, {});
+    const operationKey = commandKey.next(`clone:${activityId}`);
+    const ok = await run(async () => {
+      const result = await api.app.AppManagedActivitiesControllerClone(activityId, { operationKey });
       navigate(`/manage/activities/${result.data.activityId}`);
     }, '已克隆为新草稿');
+    if (ok) commandKey.reset();
   };
 
   if (!activityId) {
     return (
       <div>
-        <TopBar title="活动详情" back="/manage" />
+        <TopBar title="活动详情" back={listBack} />
         <div className="px-4 pt-4">
           <EmptyState title="没有指定活动" description="从活动管理列表进入一个活动。" />
         </div>
@@ -1576,7 +1804,7 @@ export default function ManagedActivityPage() {
   if (detail.isPending) {
     return (
       <div>
-        <TopBar title="活动详情" back="/manage" />
+        <TopBar title="活动详情" back={listBack} />
         <div className="space-y-4 px-4 pt-4">
           <Skeleton className="h-44 rounded-card" />
           <SkeletonList rows={4} />
@@ -1589,7 +1817,7 @@ export default function ManagedActivityPage() {
   if (detail.isError || !detail.data) {
     return (
       <div>
-        <TopBar title="活动详情" back="/manage" />
+        <TopBar title="活动详情" back={listBack} />
         <div className="px-4 pt-4">
           <ErrorState
             title="读不到这个活动"
@@ -1604,6 +1832,13 @@ export default function ManagedActivityPage() {
 
   const data = detail.data;
   const activity = data.activity;
+  const displayBody = markdownBody(activity.content).replace(
+    /attachment:([a-z0-9]+)/giu,
+    (placeholder, id: string) => {
+      const url = activity.contentImageUrls?.[id];
+      return typeof url === 'string' ? url : placeholder;
+    },
+  );
   const ownerMemberId = responsibilities.data?.owner?.memberId ?? data.owner?.id;
   const isInitiator = !!data.initiator && data.initiator.id === meId;
   const isOwner = ownerMemberId === meId;
@@ -1629,17 +1864,19 @@ export default function ManagedActivityPage() {
   const organizationName = organizations.data?.find(
     (organization) => organization.organizationId === activity.organizationId,
   )?.name;
-  const canSeeCandidates = !!responsibilities.data?.owner && responsibilities.data.owner.memberId === meId;
   const canViewWorkbench = activity.statusCode === 'draft' ? isInitiator : isOwner;
   const canArchive =
-    isOwner &&
-    data.closure.status === 'closed' &&
-    ['published', 'completed', 'terminated'].includes(activity.statusCode);
+    activity.statusCode === 'draft'
+      ? isInitiator && data.staleDraft === true
+      : isOwner &&
+        data.closure.status === 'closed' &&
+        ['published', 'completed', 'terminated'].includes(activity.statusCode) &&
+        data.settledArchiveReadiness === 'ready';
   const base = `/manage/activities/${activityId}`;
 
   return (
     <div className="pb-8">
-      <TopBar title={activity.title} back="/manage" />
+      <TopBar title={activity.title} back={listBack} />
       <div className="space-y-4 px-4 pt-4">
         <OverviewCard detail={data} registrations={registrations} passed={passed} />
 
@@ -1647,6 +1884,7 @@ export default function ManagedActivityPage() {
           detail={data}
           meId={meId}
           ownerMemberId={ownerMemberId}
+          canArchive={canArchive}
           now={now}
           busy={busy}
           onOpen={setDialog}
@@ -1661,8 +1899,12 @@ export default function ManagedActivityPage() {
           organizationName={organizationName}
           duty={duty}
           canEdit={canEdit}
+          refreshingDraft={activity.statusCode === 'draft' && detail.fetchStatus !== 'idle'}
           editHint={editHint}
-          onEdit={() => setDialog({ kind: 'edit' })}
+          onEdit={() => {
+            command.reset();
+            setDialog({ kind: 'edit' });
+          }}
         />
 
         <ResponsibilitiesCard
@@ -1670,11 +1912,11 @@ export default function ManagedActivityPage() {
           meId={meId}
           status={activity.statusCode}
           reviewPending={reviewPending}
-          canSeeCandidates={canSeeCandidates}
           onOpen={setDialog}
         />
 
         <MediaCard
+          key={activity.id}
           detail={data}
           canManage={canEdit}
           onOpen={setDialog}
@@ -1682,13 +1924,12 @@ export default function ManagedActivityPage() {
             const attachmentId = await uploadActivityImage(activity.id, file);
             await api.app.AppManagedActivitiesControllerSetCover(activity.id, { attachmentId });
             await invalidate();
-            toast.success('封面已保存');
           }}
         />
-        {markdownBody(activity.content) && (
+        {displayBody && (
           <Card className="space-y-3">
             <CardHeader title="详情正文" />
-            <ActivityMarkdown body={markdownBody(activity.content)} />
+            <ActivityMarkdown body={displayBody} />
           </Card>
         )}
         {canEdit && activity.statusCode === 'draft' && (
@@ -1708,6 +1949,7 @@ export default function ManagedActivityPage() {
           activityId={activityId}
           detail={data}
           workbench={workbench}
+          now={now}
           canView={canViewWorkbench}
           canArchive={canArchive}
           onArchive={() => setDialog({ kind: 'archive' })}
@@ -1729,9 +1971,11 @@ export default function ManagedActivityPage() {
         error={timePolicy.isError}
         revision={timePolicy.data?.revision}
         issueCodes={timePolicy.data?.issueCodes}
-        setupPath={`${base}/setup`}
+        contributionReview={contributionReview}
+        setupPath={`${base}/setup${contributionReview === 'position-override' ? '?tab=policy' : ''}`}
         busy={busy}
-        onConfirm={() => void perform({ kind: 'submit-review' }).then((ok) => ok && close())}
+        awaitingReceipt={recovery !== null}
+        onConfirm={() => void submitFirstReview()}
         onClose={close}
       />
       <ConfirmDialog
@@ -1805,6 +2049,7 @@ export default function ManagedActivityPage() {
           <EditForm
             detail={data}
             busy={busy}
+            error={command.error}
             onCancel={close}
             onSubmit={(patch) => perform({ kind: 'edit', patch })}
           />
@@ -1823,6 +2068,8 @@ export default function ManagedActivityPage() {
             detail={data}
             busy={busy}
             canUploadImage={isInitiator}
+            reviewExpired={isApiError(command.error) && command.error.code === 20022}
+            onRefresh={() => void invalidate().then(close)}
             onCancel={close}
             onSubmit={(proposal) => perform({ kind: 'change-review', proposal })}
           />
@@ -1864,7 +2111,7 @@ export default function ManagedActivityPage() {
         open={dialog.kind === 'transfer-initiator'}
         onClose={close}
         title="移交发起人"
-        description="移交后由新发起人继续完善草稿并提交审核"
+        description={data.publishReview.emergencyDraft ? '移交后由新发起人继续完善应急草稿，仍不能发布' : '移交后由新发起人继续完善草稿并提交审核'}
       >
         {dialog.kind === 'transfer-initiator' && (
           <TransferForm
@@ -1902,12 +2149,13 @@ export default function ManagedActivityPage() {
         open={dialog.kind === 'terminate'}
         onClose={close}
         title="终止活动"
-        description="终止后活动立即结束，未结束场次的签到码作废；这个操作不能撤销。"
+        description="活动将立即终止，无法撤销。未结束场次停止签到，已在场队员还有 30 分钟签退。"
       >
         {dialog.kind === 'terminate' && (
           <ReasonForm
             label="终止原因"
-            placeholder="例如：现场安全风险"
+            placeholder="例如：场地临时关闭。请勿填写个人隐私。"
+            acknowledge="确认终止，并通过站内信将原因通知相关人员"
             reasonRequired
             confirmLabel="确认终止活动"
             danger

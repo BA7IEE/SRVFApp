@@ -1,6 +1,6 @@
 import { createElement, type ComponentType } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
@@ -297,12 +297,14 @@ describe('结算种子', () => {
       netSecondsDelta: string;
       reversalSecondsTotal: string;
       replacementSecondsTotal: string;
-      resultPage: { items: { entryTypeCode: string; secondsDelta: number }[] };
+      resultPage: { total: number };
     };
     expect(report.netSecondsDelta).toBe('-3600');
-    expect(report.reversalSecondsTotal).toBe('-36000');
-    expect(report.replacementSecondsTotal).toBe('32400');
-    expect(report.resultPage.items).toHaveLength(2);
+    expect(report.reversalSecondsTotal).toBe('-360420');
+    expect(report.replacementSecondsTotal).toBe('356820');
+    expect(report.resultPage.total).toBe(20);
+    const postedChanges = db.timeSettlement['act-06']?.correctionLedgers['sv-06-3']?.entries;
+    expect(postedChanges?.map((entry) => entry.secondsDelta)).toEqual([-36000, 32400]);
   });
 });
 
@@ -340,6 +342,26 @@ describe('非法状态转移', () => {
       }),
       20117,
     );
+  });
+
+  it('改期封场跟随活动结束，提前终止仍保留场次截止', async () => {
+    await login('chenlan');
+    const activity = getDb().activities.find((a) => a.id === 'act-04')!;
+    const sessions = getDb().sessions.filter((s) => s.activityId === activity.id && !s.deletedAt);
+    expect(sessions.length).toBeGreaterThan(0);
+    const seal = () => call('POST', `${base}/act-04/evidence-seals`);
+    activity.endAt = at(1, 12);
+    for (const session of sessions) session.checkOutCloseAt = at(-1, 12);
+    await expect(seal()).rejects.toMatchObject({
+      code: 20040,
+      message: '尚未到封场时间。请等活动结束，提前终止的场次请等到签退截止后再试。',
+    });
+    activity.endAt = at(-1, 12);
+    for (const session of sessions) session.checkOutCloseAt = at(1, 12);
+    // 活动已结束，正确进入下一道检查，仍应拒绝未闭合的服务段。
+    await expectCode(seal(), 20041);
+    activity.statusCode = 'terminated';
+    await expectCode(seal(), 20040);
   });
 
   it('有未闭合服务段时不能封场', async () => {
@@ -500,6 +522,15 @@ describe('生成 → 提交 → 审核 → 入账 → 关账', () => {
         (item) => item.activityId === 'act-04' && item.sourceCategoryCode === 'legacy_recognized_service',
       ),
     ).toBe(true);
+  });
+
+  it('分类认定使用对外结算错误码，不暴露内部认定错误码', async () => {
+    await login('chenlan');
+    closeOpenSegments();
+    await sealAndDraft();
+    await expect(
+      call('POST', `${base}/act-04/time-settlement/allocations`, { recognitionModeCode: 'automatic' }),
+    ).rejects.toMatchObject({ status: 400, code: 20218 });
   });
 
   it('分类时长：认定 → 准备 → 随结算送审 → 入账后走分类账本', async () => {
@@ -692,9 +723,9 @@ describe('时长更正', () => {
     const state = db.settlement['act-06']!;
     expect(state.run.statusCode).toBe('posted');
     expect(state.closure).toBeNull();
-    expect(db.activities.find((activity) => activity.id === 'act-06')?.closureStatus).toBe(
-      'attendance-final-review',
-    );
+    expect(db.activities.find((activity) => activity.id === 'act-06')).toMatchObject({
+      closureStatus: 'published', nextAction: '重新关账',
+    });
 
     const identityOf = (memberId: string) =>
       db.participations.find(
@@ -716,9 +747,12 @@ describe('时长更正', () => {
       netSecondsDelta: string;
       resultPage: { total: number };
     };
-    // 累计链：m-05 的一对（−3600）+ m-13 的一对（−480）。
-    expect(report.resultPage.total).toBe(4);
-    expect(report.netSecondsDelta).toBe('-4080');
+    expect(report.resultPage.total).toBe(20);
+    expect(report.netSecondsDelta).toBe('-480');
+    // 个人账本仍按两次更正累计，历史包含两笔各一对冲销/补记。
+    const postedChanges = db.timeSettlement['act-06']?.correctionLedgers[committed.settlementVersionId]?.entries;
+    expect(postedChanges).toHaveLength(4);
+    expect(postedChanges?.reduce((sum, entry) => sum + entry.secondsDelta, 0)).toBe(-4080);
 
     // 另一张已退回的申请还开着：结算已回到「已入账」，重新提交被状态闸门拦下。
     const returned = getDb().timeCorrections.find((request) => request.requestId === 'tc-06-003');
@@ -943,8 +977,13 @@ describe('页面渲染', () => {
 
     const act05 = renderPage(SettlementPage, 'settlement', 'act-05');
     expect(await screen.findByText('待终审')).toBeInTheDocument();
-    expect(screen.getByText('草稿 v1')).toBeInTheDocument();
-    expect(screen.getByText('送审 v2')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^草稿 v1(?:\s|$)/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^送审 v2(?:\s|$)/ })).toBeEnabled();
+    const participantResults = screen.getByRole('heading', { name: '逐人结果' }).closest('section');
+    if (!participantResults) throw new Error('缺少逐人结果区');
+    // act-05 已过一审，逐人结果应来自送审版。旧草稿仍可在上方查看。
+    expect(within(participantResults).getByText(/^送审版 v2(?:，共 .+ 人次)?$/)).toBeInTheDocument();
+    expect(within(participantResults).queryByText(/^草稿 v1(?:，共 .+ 人次)?$/)).not.toBeInTheDocument();
     act05.unmount();
 
     renderPage(SettlementPage, 'settlement', 'act-06');
@@ -966,9 +1005,18 @@ describe('页面渲染', () => {
 
   it('分类时长结算：没有草稿时说明原因；有草稿时列出待认定服务段', async () => {
     await login('chenlan');
+    // act-05 已经送审并完成一审，不能提示重新生成草稿。
     const act05 = renderPage(TimeSettlementPage, 'time-settlement', 'act-05');
-    expect(await screen.findByText('现在不能认定分类时长')).toBeInTheDocument();
+    expect(await screen.findByText('已送审，只读')).toBeInTheDocument();
+    expect(screen.getByText('已完成分类认定')).toBeInTheDocument();
+    expect(screen.queryByText('现在不能认定分类时长')).not.toBeInTheDocument();
+    expect(screen.queryByText('去活动结算生成草稿')).not.toBeInTheDocument();
     act05.unmount();
+
+    const beforeDraft = renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
+    expect(await screen.findByText('现在不能认定分类时长')).toBeInTheDocument();
+    expect(screen.getByText('先在「活动结算」生成草稿，并保持封场凭证有效。')).toBeInTheDocument();
+    beforeDraft.unmount();
 
     closeOpenSegments();
     await sealAndDraft();
@@ -991,6 +1039,8 @@ describe('页面渲染', () => {
     await waitFor(() => expect(bulk).toBeEnabled());
     fireEvent.click(bulk);
     expect(await screen.findByText(/可能是签到时没有有效时长政策/)).toBeInTheDocument();
+    expect(await screen.findByText(/请核对本段是否要求手工认定/)).toBeVisible();
+    expect(screen.queryByText(/请打开待认定的服务段/)).toBeNull();
     expect(screen.queryByText('全部服务段已自动认定')).not.toBeInTheDocument();
     allocate.mockRestore();
   });
@@ -1062,19 +1112,35 @@ describe('页面走通整条流程', () => {
     page.unmount();
     await call('POST', '/api/auth/v1/logout');
     await login('chenlan');
-    const unavailable = vi
+    const workbench = vi
       .spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
-      .mockRejectedValue(new ApiError({ status: 403, code: 30100, message: '没有权限' }));
+      .mockRejectedValueOnce(new ApiError({ status: 403, code: 30100, message: '没有权限' }));
+    const applications = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerList');
+    const jobs = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerList');
+    const detail = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerDetail');
     try {
+      const denied = renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+      expect(await screen.findByText('没有权限读取结算状态')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /更正申请 · tc-06-002/ })).not.toBeInTheDocument();
+      expect(applications).not.toHaveBeenCalled();
+      expect(jobs).not.toHaveBeenCalled();
+      expect(detail).not.toHaveBeenCalled();
+      expect(request()?.job?.jobId).toBe(originalJobId);
+      denied.unmount();
+
       renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
-      expect(await screen.findByText('现在看不了更正申请')).toBeInTheDocument();
       fireEvent.click(await screen.findByRole('button', { name: /更正申请 · tc-06-002/ }));
-      expect(await screen.findByText('后台生效任务')).toBeInTheDocument();
+      const restored = await screen.findByRole('dialog', { name: '后台更正进度' });
+      expect(await within(restored).findByText('后台生效任务')).toBeInTheDocument();
+      expect(detail).toHaveBeenCalledWith('act-06', 'tc-06-002', originalJobId);
+      expect(screen.queryByRole('button', { name: '后台生效' })).not.toBeInTheDocument();
+      expect(request()?.job?.jobId).toBe(originalJobId);
     } finally {
-      unavailable.mockRestore();
+      workbench.mockRestore();
+      applications.mockRestore();
+      jobs.mockRestore();
+      detail.mockRestore();
     }
-    expect(screen.queryByRole('button', { name: '后台生效' })).not.toBeInTheDocument();
-    expect(request()?.job?.jobId).toBe(originalJobId);
   });
 
   it('时长更正：从页面审核 → 准备 → 生效', async () => {

@@ -1,9 +1,10 @@
 import { RefreshCw, ShieldCheck } from 'lucide-react';
+import { useMyAvatar } from '@/features/me/api';
 import { useMe } from '@/auth/session';
 import { fmtTime } from '@/lib/format';
 import { asText } from '@/lib/nullable';
 import { MEMBER_GRADE, labelOf } from '@/lib/labels';
-import { Button, Card, ErrorState, QrCode, Section, Skeleton, StatusBadge, TopBar } from '@/ui';
+import { Avatar, Button, Card, ErrorState, QrCode, Section, Skeleton, StatusBadge, TopBar } from '@/ui';
 import { MEMBER_CREDENTIAL_REFRESH_MS, useMemberCredential } from './api';
 
 const REFRESH_SECONDS = Math.round(MEMBER_CREDENTIAL_REFRESH_MS / 1000);
@@ -14,6 +15,7 @@ const REFRESH_SECONDS = Math.round(MEMBER_CREDENTIAL_REFRESH_MS / 1000);
  */
 export default function MemberCredentialPage() {
   const me = useMe();
+  const avatar = useMyAvatar(!!me);
   const credential = useMemberCredential();
   const name = asText(me?.realName) || asText(me?.nickname) || me?.username || '';
   const grade = asText(me?.gradeCode);
@@ -25,6 +27,7 @@ export default function MemberCredentialPage() {
       <div className="space-y-4 pt-4">
         <Section>
           <Card className="flex flex-col items-center text-center">
+            <Avatar src={avatar.data?.accessUrl} name={name} size="lg" className="mb-2" />
             <p className="text-lg font-semibold text-ink">{name}</p>
             {grade && (
               <StatusBadge tone="gold" className="mt-1.5">

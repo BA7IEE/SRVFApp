@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Search } from 'lucide-react';
+import { IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
 import { fmtDateTime, fmtDecimal, shortId } from '@/lib/format';
 import { useDebouncedValue } from '@/lib/hooks';
@@ -36,14 +38,11 @@ import {
 import {
   useCloseSettlement,
   useGenerateSettlement,
-  useResubmitSettlement,
   useSealEvidence,
   useSettlementItems,
   useSettlementVersion,
   useSettlementWorkbench,
   useSubmitSettlement,
-  useTimeLedger,
-  useTimeSettlementWorkbench,
   useUpdateDraftItem,
 } from './api';
 import {
@@ -55,9 +54,29 @@ import {
 } from './dict';
 
 type ItemFilter = 'all' | 'pending' | 'present' | 'absent' | 'other';
-type ConfirmKind = 'submit' | 'resubmit' | 'close';
+type ConfirmKind = 'submit' | 'resubmit' | 'close' | 'regenerate';
+type DraftIntent = {
+  kind: 'draft';
+  previousDraftId: string | undefined;
+  evidenceSealId?: string;
+  previousJobId?: string;
+};
+type SubmitIntent = {
+  kind: 'submit';
+  draftId: string;
+  expectedDraftVersion: number;
+  evidenceSealId: string;
+  previousSubmittedId: string | undefined;
+  returnedVersionId?: string;
+};
+type SettlementIntent = DraftIntent | SubmitIntent;
+type SettlementReadback = {
+  activityId: string;
+  intent: SettlementIntent;
+  state: 'checking' | 'unknown' | 'retry';
+};
 
-const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'draft_version_stale'];
+const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'evidence_seal_stale', 'draft_version_stale'];
 
 function statusSentence(status: string, hasDraft: boolean, returned: boolean): string {
   switch (status) {
@@ -75,7 +94,7 @@ function statusSentence(status: string, hasDraft: boolean, returned: boolean): s
     case 'posting':
       return '终审已通过，正在入账。';
     case 'posted':
-      return '已入账。关账后队员端可以看到结算结果与时长明细。';
+      return '已入账。关账后调整时长需提交更正。队员现在就能在参与账本核对入账记录。';
     case 'closed':
       return '已关账。之后的修改只能走时长更正。';
     case 'correction_open':
@@ -94,6 +113,11 @@ function matchesFilter(item: AppSettlementItemDto, filter: ItemFilter): boolean 
   return item.resultCode !== 'present' && item.resultCode !== 'absent';
 }
 
+// 先按秒汇总，再按正式工时规则四舍五入到百分之一小时。
+function displayHours(hours: number): string {
+  return fmtDecimal(Math.round(Math.round(hours * 3600) / 36) / 100);
+}
+
 function ItemRow({
   item,
   editable,
@@ -108,7 +132,7 @@ function ItemRow({
   const points = item.recognizedContributionPoints ?? null;
   const subtitle = pending
     ? `${item.session.name} · 现场计算 ${fmtDecimal(item.calculatedServiceHours)} 小时，需要人工认定`
-    : `${item.session.name} · 认定 ${fmtDecimal(hours)} 小时 · 贡献分 ${fmtDecimal(points)}`;
+    : `${item.session.name} · 认定 ${hours == null ? '—' : displayHours(hours)} 小时 · 贡献分 ${fmtDecimal(points)}`;
   return (
     <ListRow
       title={item.member.label}
@@ -161,7 +185,7 @@ function EditItemSheet({
       item.resultCode && item.resultCode !== 'early_departure_zero' ? item.resultCode : 'present',
     );
     setHours(String(item.recognizedServiceHours ?? item.calculatedServiceHours ?? 0));
-    setPoints(String(item.recognizedContributionPoints ?? item.calculatedContributionPoints ?? 0));
+    setPoints(String(item.recognizedContributionPoints ?? item.calculatedContributionPoints ?? ''));
     setReason(item.adjustmentReason ?? '');
   }
 
@@ -171,19 +195,25 @@ function EditItemSheet({
   const pointsValue = present ? Number(points) : 0;
   const reasonError = reason.trim().length === 0 ? '请写明认定依据' : undefined;
   const hoursError =
-    !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 24
-      ? '认定时长需在 0 到 24 小时之间'
-      : undefined;
+    present && hours.trim() === ''
+      ? '请填写认定时长，零时长请填 0'
+      : !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 24
+        ? '认定时长需在 0 到 24 小时之间'
+        : undefined;
   const pointsError =
-    !Number.isFinite(pointsValue) || pointsValue < 0 || pointsValue > 999
-      ? '贡献分需在 0 到 999 之间'
-      : undefined;
+    present && points.trim() === ''
+      ? '请填写认定贡献分，零分请填 0'
+      : !Number.isFinite(pointsValue) || pointsValue < 0 || pointsValue > 999.99
+        ? '贡献分需在 0 到 999.99 之间'
+        : Number(pointsValue.toFixed(2)) !== pointsValue
+          ? '贡献分最多保留两位小数'
+          : undefined;
   const invalid = !!reasonError || !!hoursError || !!pointsError;
 
   const fillCalculated = () => {
     setResultCode('present');
     setHours(String(item.calculatedServiceHours ?? 0));
-    setPoints(String(item.calculatedContributionPoints ?? 0));
+    setPoints(String(item.calculatedContributionPoints ?? ''));
   };
   const submit = () => {
     if (invalid) return;
@@ -224,10 +254,10 @@ function EditItemSheet({
           <KeyValue
             items={[
               { label: '现场计算服务时长', value: `${fmtDecimal(item.calculatedServiceHours)} 小时` },
-              { label: '现场计算贡献分', value: fmtDecimal(item.calculatedContributionPoints) },
+              { label: '系统建议贡献分', value: fmtDecimal(item.calculatedContributionPoints) },
             ]}
           />
-          <Button variant="ghost" size="sm" className="mt-2" onClick={fillCalculated}>
+          <Button variant="ghost" size="sm" className="mt-2" onClick={fillCalculated} disabled={item.calculatedContributionPoints == null}>
             按现场计算值填入
           </Button>
         </Card>
@@ -243,6 +273,7 @@ function EditItemSheet({
         <Field
           label="认定服务时长（小时）"
           htmlFor="item-hours"
+          required={present}
           error={hoursError}
           hint={present ? '可以按现场记录调整，最多两位小数' : '非到场结果的时长记 0'}
         >
@@ -262,6 +293,7 @@ function EditItemSheet({
         <Field
           label="认定贡献分"
           htmlFor="item-points"
+          required={present}
           error={pointsError}
           hint={present ? undefined : '非到场结果的贡献分记 0'}
         >
@@ -271,7 +303,7 @@ function EditItemSheet({
             inputMode="decimal"
             step="0.01"
             min="0"
-            max="999"
+            max="999.99"
             value={present ? points : '0'}
             disabled={!present}
             invalid={!!pointsError}
@@ -283,7 +315,7 @@ function EditItemSheet({
           htmlFor="item-reason"
           required
           error={reasonError}
-          hint="写清楚为什么这样认定，审核人会看到"
+          hint="请写明认定原因。审核页会显示认定结果，不展示这段说明。"
         >
           <Textarea
             id="item-reason"
@@ -297,6 +329,12 @@ function EditItemSheet({
     </Sheet>
   );
 }
+
+// 服务端只返回检查类别与数量。说明核对方向，不能据此断言具体哪笔有误。
+const closureSuggestions: Partial<Record<string, string>> = {
+  settlement_incomplete: '请核对终审结果，逐人检查有无漏记或混入其他活动的人员。',
+  ledger_incomplete: '请逐日核对认定时长和贡献分与入账明细，并检查当日封顶分。',
+};
 
 /** 关账闸门结果：八类检查逐条列出，没过的写明原因。 */
 function CloseGateSheet({
@@ -315,7 +353,14 @@ function CloseGateSheet({
             key={check.gapCode}
             title={labelOf(CLOSURE_CHECK, check.gapCode)}
             subtitle={
-              check.passed ? '通过' : result.gaps.find((gap) => gap.gapCode === check.gapCode)?.message
+              check.passed ? '通过' : (
+                <span className="block whitespace-normal break-words">
+                  <span>{result.gaps.find((gap) => gap.gapCode === check.gapCode)?.message}</span>
+                  {closureSuggestions[check.gapCode] && (
+                    <span className="mt-1 block text-ink">{closureSuggestions[check.gapCode]}</span>
+                  )}
+                </span>
+              )
             }
             meta={
               <StatusBadge tone={check.passed ? 'ok' : 'danger'}>
@@ -340,36 +385,49 @@ export default function SettlementPage() {
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
   const [gate, setGate] = useState<AppSettlementCloseResponseDto | null>(null);
+  const [readback, setReadback] = useState<SettlementReadback | null>(null);
 
   const data = workbench.data;
   const run = data?.run;
   const status = run?.statusCode ?? 'not_started';
   const seal = data?.seal;
   const draft = data?.draft;
+  const generationJob = data?.draftGenerationJob;
+  const awaitingGeneratedDraft = generationJob?.statusCode === 'succeeded' &&
+    !!generationJob.settlementVersionId && draft?.id !== generationJob.settlementVersionId;
+  const generationInProgress = generationJob?.statusCode === 'pending' ||
+    generationJob?.statusCode === 'processing' || awaitingGeneratedDraft;
+  const generationProgressText = generationJob?.statusCode === 'pending'
+    ? '生成任务已排队'
+    : awaitingGeneratedDraft ? '草稿已生成，正在读取结果' : '正在生成结算草稿';
+  const generationFailed = ['failed', 'partial_failed', 'cancelled', 'dead'].includes(generationJob?.statusCode ?? '');
+  const pendingWrite = readback?.activityId === activityId ? readback : null;
   const submitted = data?.submitted;
   const posted = data?.posted;
   const closure = data?.closure;
   const returned = submitted?.statusCode === 'returned';
   const editable = status === 'drafting' && !!draft;
 
-  const itemsQuery = useSettlementItems(activityId, { q: debounced || undefined });
+  const isPosted = status === 'posted' || status === 'closed' || status === 'correction_open';
+  const reviewing = ['pending_first_review', 'pending_final_review', 'posting'].includes(status);
+  const selected = isPosted ? posted : reviewing ? submitted : draft;
+  const usesPolicy = data?.contributionProof?.regimeCode === 'policy_v1';
+  const itemsQuery = useSettlementItems(
+    activityId,
+    { q: debounced || undefined },
+    workbench.isSuccess && !generationInProgress,
+    selected?.id,
+  );
   const items = useMemo(() => flattenPages(itemsQuery.data?.pages), [itemsQuery.data]);
   const total = itemsQuery.data?.pages[0]?.total ?? 0;
+  const canShowTotal = !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
   const version = useSettlementVersion(activityId, versionId ?? undefined, !!versionId);
 
-  // 关账要带账本批次号：已入账版本的分类时长账本报告里带着它。
-  const timeWorkbench = useTimeSettlementWorkbench(activityId);
-  const postedRevisionId =
-    posted && timeWorkbench.data?.latestRevision?.settlementVersionId === posted.id
-      ? timeWorkbench.data.latestRevision.timeRevisionId
-      : undefined;
-  const ledger = useTimeLedger(activityId, postedRevisionId);
-  const postingBatchId = ledger.data?.pages[0]?.report.postingBatchId;
+  const postingBatchId = posted?.postingBatchId;
 
   const sealEvidence = useSealEvidence(activityId);
   const generate = useGenerateSettlement(activityId);
   const submit = useSubmitSettlement(activityId);
-  const resubmit = useResubmitSettlement(activityId);
   const close = useCloseSettlement(activityId);
 
   const gaps = data?.gaps ?? [];
@@ -378,19 +436,99 @@ export default function SettlementPage() {
     const pending = items.filter((item) => item.decisionCode === 'pending').length;
     const determined = items.length - pending;
     const hours = items.reduce((sum, item) => sum + (item.recognizedServiceHours ?? 0), 0);
-    const points = items.reduce((sum, item) => sum + (item.recognizedContributionPoints ?? 0), 0);
+    const points = items.some((item) => item.resultCode === 'present' && item.recognizedContributionPoints == null)
+      ? null
+      : items.reduce((sum, item) => sum + (item.recognizedContributionPoints ?? 0), 0);
     return { pending, determined, hours, points };
   }, [items]);
   const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
-  const canSubmit = editable && !!seal && blocking.length === 0;
+  const canSubmit = editable && !!seal && blocking.length === 0 && !usesPolicy;
+  const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
+  const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
+  const canSeal = status === 'not_started' || status === 'drafting';
+  const sealed = !!seal && !sealStale;
+  const preparationFailed = gaps.some((gap) => gap.gapCode === 'posting_preparation_failed');
+  const canRegenerate = editable && !!seal && !sealStale &&
+    (draftStale || preparationFailed || blocking.some((gap) => gap.gapCode === 'missing_contribution_rule'));
+  const regenerationReason = draftStale
+    ? '重新生成将使用最新封场凭证。'
+    : preparationFailed
+      ? '上次入账准备未完成，请先核对现场记录。'
+      : '请先确认贡献规则已补齐。';
   const canClose = status === 'posted' && !!posted && !!postingBatchId;
+
+  const checkSettlement = async (intent: SettlementIntent) => {
+    const checking: SettlementReadback = { activityId, intent, state: 'checking' };
+    setReadback(checking);
+    try {
+      const result = await workbench.refetch({ throwOnError: true });
+      const current = result.data;
+      if (!current) {
+        setReadback((pending) => pending === checking ? { ...checking, state: 'unknown' } : pending);
+        return;
+      }
+      if (intent.kind === 'draft') {
+        if (current.seal?.id !== intent.evidenceSealId || (current.draft && current.draft.id !== intent.previousDraftId)) {
+          generate.confirmDraft(intent);
+          setReadback((pending) => pending === checking ? null : pending);
+          return;
+        }
+        const job = current.draftGenerationJob;
+        if (job && (job.jobId !== intent.previousJobId || job.statusCode === 'pending' || job.statusCode === 'processing')) {
+          setReadback((pending) => pending === checking ? null : pending);
+          return;
+        }
+      } else if (
+        current.submitted?.id !== intent.previousSubmittedId || current.draft?.id !== intent.draftId ||
+        current.seal?.id !== intent.evidenceSealId || current.run?.statusCode !== 'drafting' ||
+        (intent.returnedVersionId && current.submitted?.statusCode !== 'returned')
+      ) {
+        submit.confirmSubmission(intent);
+        setReadback((pending) => pending === checking ? null : pending);
+        return;
+      }
+      setReadback((pending) => pending === checking ? { ...checking, state: 'retry' } : pending);
+    } catch {
+      setReadback((pending) => pending === checking ? { ...checking, state: 'unknown' } : pending);
+    }
+  };
+
+  const sendSettlement = (intent: SettlementIntent) => {
+    if (generate.isPending || submit.isPending) return;
+    const callbacks = {
+      onSuccess: () => {
+        setConfirm(null);
+        setReadback(null);
+      },
+      onError: (error: unknown) => {
+        if (error instanceof IdentityChangedError) return;
+        if (isResultUnknown(error) || (intent.kind === 'draft' && isApiError(error) && error.code === 20259)) {
+          setConfirm(null);
+          void checkSettlement(intent);
+          return;
+        }
+        setReadback(null);
+        toast.error(errorMessage(error));
+      },
+    };
+    if (intent.kind === 'draft') generate.mutate(intent, callbacks);
+    else submit.mutate(intent, callbacks);
+  };
+
+  const generateDraft = () => sendSettlement({
+    kind: 'draft', previousDraftId: draft?.id, evidenceSealId: seal?.id, previousJobId: generationJob?.jobId,
+  });
 
   const confirmSubmit = () => {
     if (!draft || !seal) return;
-    const vars = { expectedDraftVersion: draft.version, evidenceSealId: seal.id };
-    const done = { onSuccess: () => setConfirm(null) };
-    if (returned && submitted) resubmit.mutate({ ...vars, versionId: submitted.id }, done);
-    else submit.mutate(vars, done);
+    sendSettlement({
+      kind: 'submit',
+      draftId: draft.id,
+      expectedDraftVersion: draft.version,
+      evidenceSealId: seal.id,
+      previousSubmittedId: submitted?.id,
+      returnedVersionId: returned ? submitted?.id : undefined,
+    });
   };
   const confirmClose = () => {
     if (!posted || !postingBatchId) return;
@@ -423,7 +561,7 @@ export default function SettlementPage() {
       </div>
     );
   }
-  if (workbench.isError) {
+  if (workbench.isError && !data) {
     return (
       <div className="space-y-6">
         <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
@@ -434,6 +572,53 @@ export default function SettlementPage() {
               error={workbench.error}
               onRetry={() => void workbench.refetch()}
             />
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+
+  if (pendingWrite) {
+    const writing = generate.isPending || submit.isPending;
+    const copy = pendingWrite.intent.kind === 'submit'
+      ? { operation: '送审', unknown: '暂时无法确认是否已送审，请先查询当前状态。', retry: '当前草稿还未送审，可以用原请求重试。' }
+      : { operation: '草稿', unknown: '暂时无法确认草稿是否生成，请先查询当前状态。', retry: '还没查到新草稿，可以用原请求重试。' };
+    return (
+      <div className="space-y-6">
+        <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
+        <Section title={`${copy.operation}状态待核对`}>
+          <Card className="space-y-3">
+            <p className="text-sm text-ink-2" role="status">
+              {pendingWrite.state === 'retry' ? copy.retry : copy.unknown}
+            </p>
+            <Button variant="secondary" block loading={pendingWrite.state === 'checking'} disabled={writing}
+              onClick={() => void checkSettlement(pendingWrite.intent)}>
+              查询{copy.operation}状态
+            </Button>
+            {pendingWrite.state === 'retry' && (
+              <Button variant="secondary" block loading={writing}
+                onClick={() => sendSettlement(pendingWrite.intent)}>
+                用原请求重试
+              </Button>
+            )}
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+
+  if (generationInProgress) {
+    return (
+      <div className="space-y-6">
+        <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
+        <Section title="草稿生成进度">
+          <Card className="space-y-3">
+            <p className="text-sm text-ink-2" role="status">
+              {generationProgressText}
+            </p>
+            <Button variant="secondary" block loading={workbench.isFetching} onClick={() => void workbench.refetch()}>
+              刷新生成进度
+            </Button>
           </Card>
         </Section>
       </div>
@@ -459,33 +644,49 @@ export default function SettlementPage() {
             {seal && <Tag>封场第 {seal.sealRevision} 版</Tag>}
             {closure && <Tag>关账第 {closure.revision} 版</Tag>}
           </div>
-          <p className="text-sm text-ink-2">{statusSentence(status, !!draft, returned)}</p>
+          <p className="text-sm text-ink-2">
+            {status === 'not_started' && sealed
+              ? '现场已封场，请生成结算草稿。'
+              : statusSentence(status, !!draft, returned)}
+          </p>
+          {generationFailed && <p className="text-sm text-ink-2">上次生成任务未完成，请核对后重新生成。</p>}
 
-          {draft && items.length > 0 && (
+          {selected && items.length > 0 && (
             <HeroFigure
-              label="草稿认定服务时长"
-              value={fmtDecimal(counts.hours)}
+              label={canShowTotal ? (isPosted ? '已入账服务时长' : '草稿认定服务时长') : debounced ? '已加载搜索人次时长小计' : '已加载人次时长小计'}
+              value={displayHours(counts.hours)}
               unit="小时"
-              caption={`已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · 贡献分合计 ${fmtDecimal(counts.points)}`}
+              caption={`${canShowTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `}已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · ${isPosted ? '认定' : ''}贡献分${canShowTotal ? '合计' : '小计'} ${counts.points == null ? '待核算' : fmtDecimal(counts.points)}`}
             />
           )}
 
-          {!seal && (
+          {(!seal || (canSeal && sealStale)) && (
             <Button
               variant="primary"
               block
               onClick={() => sealEvidence.mutate()}
+              disabled={workbench.isFetching}
               loading={sealEvidence.isPending}
             >
-              封场
+              {seal ? '重新封场' : '封场'}
             </Button>
           )}
-          {seal && !draft && (status === 'not_started' || status === 'drafting') && (
-            <Button variant="primary" block onClick={() => generate.mutate()} loading={generate.isPending}>
+          {seal && !sealStale && !draft && canSeal && (
+            <Button variant="primary" block onClick={generateDraft} loading={generate.isPending}>
               生成结算草稿
             </Button>
           )}
-          {editable && (
+          {canRegenerate && (
+            <Button variant="secondary" block onClick={() => setConfirm('regenerate')} disabled={workbench.isFetching} loading={generate.isPending}>
+              重新生成结算草稿
+            </Button>
+          )}
+          {editable && usesPolicy && (
+            <Link to={`/manage/activities/${activityId}/time-settlement`} className="block text-center font-medium text-navy">
+              前往分类时长结算，核对贡献分后{returned ? '重新送审' : '送审'}
+            </Link>
+          )}
+          {editable && !usesPolicy && (
             <Button
               variant="primary"
               block
@@ -495,7 +696,7 @@ export default function SettlementPage() {
               {returned ? '重新提交送审' : '提交送审'}
             </Button>
           )}
-          {editable && !canSubmit && <p className="text-sm text-ink-2">还有缺口没处理完，处理完才能提交。</p>}
+          {editable && !usesPolicy && !canSubmit && <p className="text-sm text-ink-2">还有缺口没处理完，处理完才能提交。</p>}
           {status === 'posted' && (
             <>
               <Button
@@ -509,9 +710,7 @@ export default function SettlementPage() {
               </Button>
               {!postingBatchId && (
                 <p className="text-sm text-ink-2">
-                  {postedRevisionId && ledger.isPending
-                    ? '正在读取已入账版本的账本批次'
-                    : '读不到已入账版本的账本批次，暂时不能关账。'}
+                  读不到已入账版本的账本批次，暂时不能关账。
                 </p>
               )}
             </>
@@ -519,7 +718,16 @@ export default function SettlementPage() {
           {(status === 'pending_first_review' ||
             status === 'pending_final_review' ||
             status === 'posting') && (
-            <p className="text-sm text-ink-2">入账由审核人在终审通过时完成，这里只展示进度。</p>
+            <div className="space-y-2">
+              <p className="text-sm text-ink-2">审核在管理后台完成。终审通过后由系统入账。</p>
+              <Button
+                variant="secondary"
+                onClick={() => void workbench.refetch()}
+                loading={workbench.isFetching}
+              >
+                刷新结算状态
+              </Button>
+            </div>
           )}
           {status === 'correction_open' && (
             <ButtonLink
@@ -538,7 +746,7 @@ export default function SettlementPage() {
               to={`/manage/activities/${activityId}/time-corrections`}
               iconRight={<ArrowRight size={16} />}
             >
-              发起时长更正
+              {usesPolicy ? '逐段更正时长' : '发起时长更正'}
             </ButtonLink>
           )}
         </Card>
@@ -552,7 +760,11 @@ export default function SettlementPage() {
               <div key={gap.gapCode} className="flex items-start justify-between gap-3 px-4 py-3.5">
                 <div className="min-w-0">
                   <p className="text-base font-medium text-ink">{labelOf(SETTLEMENT_GAP, gap.gapCode)}</p>
-                  <p className="mt-0.5 text-sm text-ink-2">{SETTLEMENT_GAP_NEXT[gap.gapCode]}</p>
+                  <p className="mt-0.5 text-sm text-ink-2">
+                    {sealed && gap.gapCode === 'settlement_run_missing'
+                      ? '生成草稿后将建立结算记录'
+                      : SETTLEMENT_GAP_NEXT[gap.gapCode]}
+                  </p>
                 </div>
                 <span className="shrink-0">
                   <StatusBadge tone={toneOf(SETTLEMENT_GAP, gap.gapCode)}>{gap.count} 项</StatusBadge>
@@ -595,7 +807,9 @@ export default function SettlementPage() {
 
       <Section
         title="逐人结果"
-        hint={draft ? `草稿 v${draft.version}，共 ${total} 人次` : '生成草稿后在这里逐人认定'}
+        hint={selected
+          ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} v${selected.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
+          : '生成草稿后在这里逐人认定'}
         action={
           editable ? (
             <Link to={`/manage/activities/${activityId}/time-settlement`} className="font-medium text-navy">
@@ -636,7 +850,7 @@ export default function SettlementPage() {
 
           {itemsQuery.isPending ? (
             <SkeletonList rows={5} />
-          ) : itemsQuery.isError ? (
+          ) : itemsQuery.isError && !itemsQuery.isFetchNextPageError ? (
             <Card>
               <ErrorState
                 title="逐人结果加载失败"
@@ -647,9 +861,13 @@ export default function SettlementPage() {
           ) : items.length === 0 ? (
             <Card>
               <EmptyState
-                title={draft ? '没有匹配的人员结果' : '还没有结算草稿'}
+                title={selected ? '没有匹配的人员结果' : '还没有结算草稿'}
                 description={
-                  draft ? '换个筛选条件或清空搜索词再试。' : '先封场并生成草稿，再逐人认定结算结果。'
+                  selected
+                    ? '换个筛选条件或清空搜索词再试。'
+                    : sealed
+                      ? '生成草稿后可以逐人认定结算结果。'
+                      : '先封场并生成草稿，再逐人认定结算结果。'
                 }
                 className="py-8"
               />
@@ -670,13 +888,22 @@ export default function SettlementPage() {
                   />
                 ))}
               </List>
-              <LoadMore
-                loading={itemsQuery.isFetchingNextPage}
-                hasMore={itemsQuery.hasNextPage}
-                onClick={() => void itemsQuery.fetchNextPage()}
-                endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
-              />
+              {!itemsQuery.isFetchNextPageError && (
+                <LoadMore
+                  loading={itemsQuery.isFetchingNextPage}
+                  hasMore={itemsQuery.hasNextPage}
+                  onClick={() => void itemsQuery.fetchNextPage()}
+                  endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
+                />
+              )}
             </>
+          )}
+          {itemsQuery.isFetchNextPageError && (
+            <ErrorState
+              title="更多逐人结果加载失败"
+              error={itemsQuery.error}
+              onRetry={() => void itemsQuery.fetchNextPage()}
+            />
           )}
         </div>
       </Section>
@@ -690,6 +917,18 @@ export default function SettlementPage() {
       />
 
       <ConfirmDialog
+        open={confirm === 'regenerate' && canRegenerate}
+        title="重新生成结算草稿"
+        description={regenerationReason +
+          '重新生成将按现有考勤和贡献规则计算，若生成新版，会替换当前未送审草稿及其人工调整，旧草稿记录仍然保留。'}
+        confirmLabel="确认重新生成"
+        danger
+        loading={generate.isPending}
+        onConfirm={generateDraft}
+        onCancel={() => setConfirm(null)}
+      />
+
+      <ConfirmDialog
         open={confirm === 'submit' || confirm === 'resubmit'}
         title={confirm === 'resubmit' ? '重新提交送审' : '提交送审'}
         description={
@@ -700,7 +939,7 @@ export default function SettlementPage() {
           </>
         }
         confirmLabel={confirm === 'resubmit' ? '重新提交送审' : '提交送审'}
-        loading={submit.isPending || resubmit.isPending}
+        loading={submit.isPending}
         onConfirm={confirmSubmit}
         onCancel={() => setConfirm(null)}
       />

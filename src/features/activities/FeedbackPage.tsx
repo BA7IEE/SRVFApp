@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { MessageSquareText } from 'lucide-react';
 import { isApiError } from '@/api/errors';
 import { fmtDateTime, fmtRange } from '@/lib/format';
 import { cn } from '@/lib/cn';
+import { useNow } from '@/lib/hooks';
 import {
   Button,
   ButtonLink,
@@ -17,6 +18,7 @@ import {
   TopBar,
 } from '@/ui';
 import { useActivityFeedback, useMyActivity, useUpsertFeedback } from './api';
+import { activityListReturnPath } from './navigation';
 
 const RATINGS = [
   { value: 1, label: '很不满意' },
@@ -30,6 +32,8 @@ const COMMENT_MAX = 500;
 
 export default function FeedbackPage() {
   const { activityId = '' } = useParams();
+  const location = useLocation();
+  const now = useNow();
   const mine = useMyActivity(activityId);
   const feedback = useActivityFeedback(activityId);
   const upsert = useUpsertFeedback(activityId);
@@ -57,7 +61,10 @@ export default function FeedbackPage() {
   };
 
   const header = (
-    <TopBar title="活动评价" back={mine.data ? `/activities/${activityId}` : '/my/activities'} />
+    <TopBar
+      title="活动评价"
+      back={activityListReturnPath(location.state, mine.data ? `/activities/${activityId}` : '/my/activities')}
+    />
   );
 
   if (feedback.isPending) {
@@ -73,7 +80,9 @@ export default function FeedbackPage() {
   }
 
   if (feedback.isError || !feedback.data) {
-    const unavailable = isApiError(feedback.error) && feedback.error.isNotFound;
+    const apiError = isApiError(feedback.error) ? feedback.error : null;
+    const awaitingCompletion = apiError?.status === 409 && apiError.code === 35030;
+    const unavailable = awaitingCompletion || apiError?.isNotFound;
     return (
       <div>
         {header}
@@ -81,7 +90,9 @@ export default function FeedbackPage() {
           <EmptyState
             icon={<MessageSquareText size={22} />}
             title="现在还不能评价"
-            description="活动结束后，有到场记录的队员可以在 7 天内评价。"
+            description={awaitingCompletion
+              ? '活动完结并关账后，有有效到场记录的队员可在评价窗口内提交。'
+              : '找不到这场活动的评价信息。'}
             action={
               <ButtonLink to="/my/activities" variant="secondary">
                 回到我的活动
@@ -97,6 +108,7 @@ export default function FeedbackPage() {
   }
 
   const { canSubmit, windowClosesAt } = feedback.data;
+  const windowClosed = !canSubmit && Date.parse(windowClosesAt) < now.getTime();
   const selected = RATINGS.find((item) => item.value === rating);
 
   return (
@@ -112,9 +124,10 @@ export default function FeedbackPage() {
               </p>
             )}
             <p className="mt-3 border-t border-hairline pt-3 text-sm text-ink-2">
-              {canSubmit
-                ? `评价窗口开放到 ${fmtDateTime(windowClosesAt)}，期间可以修改。`
-                : `评价窗口已于 ${fmtDateTime(windowClosesAt)} 关闭。`}
+              {windowClosed
+                ? `评价窗口已于 ${fmtDateTime(windowClosesAt)} 关闭。`
+                : `评价窗口开放到 ${fmtDateTime(windowClosesAt)}。`}
+              {!windowClosed && canSubmit && ' 期间可以修改。'}
             </p>
           </Card>
         </Section>
@@ -180,6 +193,11 @@ export default function FeedbackPage() {
             <Card>
               {existing ? (
                 <>
+                  {existing.eligibilityCorrected && (
+                    <p className="mb-3 text-sm text-ink-2">
+                      结算更正后，你已不具备评价资格。原评价仍保留。
+                    </p>
+                  )}
                   <p className="text-sm text-ink-2">
                     评分 <span className="font-semibold text-ink">{existing.rating}</span> / 5
                   </p>
@@ -189,7 +207,9 @@ export default function FeedbackPage() {
                   <p className="mt-3 text-xs text-ink-3">保存于 {fmtDateTime(existing.updatedAt)}</p>
                 </>
               ) : (
-                <p className="text-sm text-ink-2">你没有这次活动的到场记录，无法评价。</p>
+                <p className="text-sm text-ink-2">
+                  {windowClosed ? '本次活动的评价窗口已关闭，无法提交评价。' : '你没有这次活动的有效到场结算记录，暂不能评价。'}
+                </p>
               )}
             </Card>
           </Section>

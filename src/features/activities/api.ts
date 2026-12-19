@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { isResultUnknown } from '@/api/errors';
 import { authBridge } from '@/api/auth-bridge';
 import { useInfiniteList } from '@/lib/query';
 import type {
@@ -24,8 +25,6 @@ export const activityKeys = {
   directory: (params: { q?: string; type?: string; date?: string }) => ['activities', 'directory', params] as const,
   mine: (status?: string) => ['activities', 'mine', status ?? 'all'] as const,
   detail: (activityId: string) => ['activities', 'detail', activityId] as const,
-  // Keep this context during the current checkout so the confirmed result remains visible;
-  // each subsequent mount revalidates the server's eligibility and deadline.
   terminatedCheckout: (activityId: string, identityVersion: number) => ['terminated-checkout', activityId, identityVersion] as const,
   positions: (activityId: string) => ['activities', 'positions', activityId] as const,
   insurance: (activityId: string) => ['activities', 'insurance', activityId] as const,
@@ -77,14 +76,20 @@ export function useActivityDetail(activityId: string | undefined) {
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppActivitiesControllerFindOne(activityId ?? '')).then((r) => r.data),
     enabled: !!activityId,
+    refetchOnMount: 'always',
   });
 }
 
 /** 仅在公开详情不存在时查询本人仍有开放服务段的终止活动。 */
-export function useTerminatedCheckout(activityId: string | undefined, enabled: boolean) {
+export function useTerminatedCheckout(activityId: string | undefined, enabled: boolean, view: 'entry' | 'scan' = 'entry') {
   const identityVersion = authBridge.getIdentityVersion();
+  const key = activityKeys.terminatedCheckout(activityId ?? '', identityVersion);
   return useQuery({
-    queryKey: activityKeys.terminatedCheckout(activityId ?? '', identityVersion),
+    // 详情页通常先挂载，公开详情返回 404 后才启用查询，此时必须复核在场资格。
+    // 扫码页独立保留当次上下文，避免签退后的活动刷新冲掉成功回执。
+    queryKey: view === 'scan' ? [...key, 'scan'] : key,
+    gcTime: 0,
+    staleTime: view === 'scan' ? Infinity : 0,
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppTerminatedCheckoutControllerContext(activityId ?? '')).then((r) => {
         if (authBridge.getIdentityVersion() !== identityVersion) throw new Error('登录状态已变化');
@@ -146,6 +151,7 @@ export function useMyActivity(activityId: string | undefined, enabled = true) {
     queryKey: activityKeys.myActivity(activityId ?? ''),
     queryFn: ({ signal }) => withSignal(signal, () => findMyActivity(activityId ?? '')),
     enabled: enabled && !!activityId,
+    refetchOnMount: 'always',
   });
 }
 
@@ -170,6 +176,7 @@ export function useMyRegistration(registrationId: string | undefined) {
         (r) => r.data,
       ),
     enabled: !!registrationId,
+    refetchOnMount: 'always',
   });
 }
 
@@ -195,19 +202,24 @@ export function useCancelMyRegistration() {
 // ───────────────────────── 报名主链 ─────────────────────────
 
 /** 提交报名（canonical 主链，带 operationKey）。 */
-export function useSubmitRegistration(activityId: string) {
+export function useSubmitRegistration(activityId: string, { showErrorToast = true } = {}) {
   const invalidate = useActivityInvalidation();
   return useAppMutation({
     mutationFn: (body: AppActivityRegistrationCommandDto) =>
       api.app.AppActivityRegistrationsControllerSubmit(activityId, body).then((response) => response.data),
     successMessage: '报名已提交',
+    showErrorToast,
     onSuccess: () => invalidate(),
+    onError: (error) => {
+      if (isResultUnknown(error)) void invalidate();
+    },
   });
 }
 
 /** 创建一次性报名附件上传会话；token 仅本次返回，只留在内存里。 */
 export function useCreateUploadSession(activityId: string) {
   return useAppMutation({
+    showErrorToast: false, // 附件题内展示错误，重选时随字段清除。
     mutationFn: () =>
       api.app.AppRegistrationUploadSessionsControllerCreate(activityId).then((response) => response.data),
   });
@@ -216,6 +228,7 @@ export function useCreateUploadSession(activityId: string) {
 /** 经后端中转上传一个附件（multipart）。 */
 export function useUploadRegistrationFile(activityId: string) {
   return useAppMutation({
+    showErrorToast: false, // 附件题内展示错误，重选时随字段清除。
     mutationFn: async ({ sessionId, token, file }: { sessionId: string; token: string; file: File }) => {
       const form = new FormData();
       form.set('token', token);
@@ -229,13 +242,17 @@ export function useUploadRegistrationFile(activityId: string) {
 // ───────────────────────── 邀请 ─────────────────────────
 
 /** 接受邀请并提交报名。 */
-export function useAcceptInvitation() {
+export function useAcceptInvitation({ showErrorToast = true } = {}) {
   const invalidate = useActivityInvalidation();
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ invitationId, body }: { invitationId: string; body: AppActivityRegistrationCommandDto }) =>
       api.app.AppMyActivityInvitationsControllerAccept(invitationId, body).then((response) => response.data),
     successMessage: '已接受邀请',
     onSuccess: () => invalidate(),
+    onError: (error) => {
+      if (isResultUnknown(error)) void invalidate();
+    },
   });
 }
 
@@ -261,7 +278,7 @@ export function useActivityFeedback(activityId: string | undefined, enabled = tr
         (r) => r.data,
       ),
     enabled: enabled && !!activityId,
-    // 活动未结束 / 没有评价资格是明确的 404，不需要重试。
+    // 完结和资格由服务端判定，不为尚未完结自动重试。
     retry: false,
   });
 }
@@ -302,6 +319,7 @@ type PunchCommand = AppActivityPunchDto & { checkIdentity?: () => boolean };
 export function usePunch(activityId: string, sessionId: string) {
   const invalidate = useActivityInvalidation();
   const checkIn = useAppMutation({
+    showErrorToast: false,
     mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
       withRequestIdentity(checkIdentity, () =>
         api.app.AppActivityPunchesControllerCheckIn(activityId, sessionId, body).then((response) => response.data),
@@ -309,6 +327,7 @@ export function usePunch(activityId: string, sessionId: string) {
     onSuccess: () => invalidate(),
   });
   const checkOut = useAppMutation({
+    showErrorToast: false,
     mutationFn: ({ checkIdentity, ...body }: PunchCommand) =>
       withRequestIdentity(checkIdentity, () =>
         api.app.AppActivityPunchesControllerCheckOut(activityId, sessionId, body).then((response) => response.data),

@@ -6,6 +6,7 @@ import { authBridge } from '@/api/auth-bridge';
 import { isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityPunchReceiptDto,
+  AppMyActivityBatchJobItemDto,
   AppManagedActivityCheckInDto,
   AppManagedOnsiteSessionDto,
   AppManagedActivitySessionPositionDto,
@@ -13,6 +14,7 @@ import type {
   AppManagedImportExecuteDto,
   AppManagedOfflinePackageDto,
   AppManagedOfflinePackageIssueReceiptDto,
+  AppManagedOfflinePackageListItemDto,
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
   AppManagedOnsiteLocationDto,
@@ -27,8 +29,10 @@ import type { MockDb } from '@/mock/types';
 
 /**
  * 管理端·现场作业的查询键、读 hook 与写命令。
- * 键统一以 ['manage', 'onsite', activityId, …] 开头，写成功后刷新本活动下的全部现场缓存。
+ * 键统一以 ['manage', 'onsite', activityId, …] 开头，写成功后核对本活动的现场数据。
  */
+
+const QR_IMAGE_KEY = 'qr-svg';
 
 export const onsiteKeys = {
   all: ['manage', 'onsite'] as const,
@@ -38,12 +42,14 @@ export const onsiteKeys = {
     ['manage', 'onsite', activityId, 'positions', sessionId] as const,
   qr: (activityId: string, sessionId: string) => ['manage', 'onsite', activityId, 'qr', sessionId] as const,
   qrSvg: (activityId: string, credentialId: string) =>
-    ['manage', 'onsite', activityId, 'qr-svg', credentialId] as const,
+    ['manage', 'onsite', activityId, QR_IMAGE_KEY, credentialId] as const,
   rosters: (activityId: string) => ['manage', 'onsite', activityId, 'roster'] as const,
   roster: (activityId: string, sessionId: string) =>
     [...onsiteKeys.rosters(activityId), sessionId] as const,
   checkIns: (activityId: string) => ['manage', 'onsite', activityId, 'check-ins'] as const,
   job: (activityId: string, jobId: string) => ['manage', 'onsite', activityId, 'job', jobId] as const,
+  offlinePackages: (activityId: string, sessionId: string) =>
+    ['manage', 'onsite', activityId, 'offline-packages', sessionId] as const,
   reviewItems: (activityId: string, sessionId: string, statusCode: string) =>
     ['manage', 'onsite', activityId, 'review-items', sessionId, statusCode] as const,
   preview: (activityId: string, previewId: string) =>
@@ -70,7 +76,17 @@ export function useOnsiteActivity(activityId: string | undefined) {
   });
 }
 
-export function useOnsiteSessions(activityId: string | undefined) {
+// 另一台设备可以作废、重签和终止。前台及时核对凭证状态，图片按自身短链期限更新。
+function liveQrStatus(visible: boolean) {
+  return {
+    refetchInterval: visible ? 12_000 : (false as const),
+    refetchOnWindowFocus: visible,
+    refetchOnReconnect: true,
+    staleTime: 0,
+  };
+}
+
+export function useOnsiteSessions(activityId: string | undefined, watchingQr = false) {
   const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
     queryKey: [...onsiteKeys.sessions(activityId ?? ''), accountId],
@@ -97,7 +113,7 @@ export function useOnsiteSessions(activityId: string | undefined) {
       }
     },
     gcTime: 0,
-    staleTime: 0,
+    ...liveQrStatus(watchingQr),
     enabled: !!activityId,
   });
 }
@@ -117,16 +133,22 @@ export function useOnsitePositions(activityId: string | undefined, sessionId: st
 }
 
 /** 场次签到码 / 签退码的版本与状态（不含可用 token）。 */
-export function useQrCredentials(activityId: string | undefined, sessionId: string | undefined) {
+export function useQrCredentials(activityId: string | undefined, sessionId: string | undefined, visible = true) {
   return useQuery({
+    ...liveQrStatus(visible),
     queryKey: onsiteKeys.qr(activityId ?? '', sessionId ?? ''),
     queryFn: async ({ signal }) =>
       withSignal(signal, () =>
         api.app.AppManagedActivityAttendanceQrControllerList(activityId ?? '', sessionId ?? ''),
       ).then((r) => r.data),
-    enabled: !!activityId && !!sessionId,
+    enabled: visible && !!activityId && !!sessionId,
   });
 }
+
+// 现场凭证可覆盖整场，但服务端签出的图内链接最长仅 15 分钟。
+// 提前取同一凭证的新图，留出网络耗时。取图不签发新版本。
+const QR_IMAGE_REFRESH_MS = 12 * 60_000;
+export const QR_IMAGE_MAX_AGE_MS = 14 * 60_000;
 
 /** 受保护二维码的 SVG 文本：只在内存里，不进持久缓存。 */
 export function useQrSvg(activityId: string | undefined, credentialId: string | undefined, enabled = true) {
@@ -137,6 +159,10 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
         `/api/app/v1/my/managed-activities/${activityId ?? ''}/qr-credentials/${credentialId ?? ''}/render`,
       ),
     enabled: enabled && !!activityId && !!credentialId,
+    refetchInterval: QR_IMAGE_REFRESH_MS,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -218,8 +244,9 @@ export function useBulkJob(activityId: string | undefined, jobId: string | null)
 
 /** 批任务里失败的条目（导入执行、批量代签共用）。 */
 export function useJobFailures(jobId: string | null) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
-    queryKey: ['manage', 'onsite', 'job-failures', jobId ?? ''] as const,
+    queryKey: ['manage', 'onsite', 'job-failures', jobId ?? '', accountId] as const,
     queryFn: async ({ signal }) =>
       withSignal(signal, () =>
         api.app.AppMyActivityBatchJobsControllerListItems(jobId ?? '', {
@@ -227,10 +254,22 @@ export function useJobFailures(jobId: string | null) {
           pageSize: LIST_PAGE_SIZE,
           status: 'failed',
         }),
-      ).then((r) => r.data.items as { itemId: string; itemKey: string; safeMessage: unknown }[]),
+      ).then((r): AppMyActivityBatchJobItemDto[] => r.data.items),
     enabled: !!jobId,
     retry: false,
   });
+}
+
+/** 本人签发包的可恢复状态。令牌仍只在签发回执的当前表单里。 */
+export function useOwnOfflinePackages(activityId: string, sessionId: string, enabled: boolean) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  return useInfiniteList<AppManagedOfflinePackageListItemDto>(
+    [...onsiteKeys.offlinePackages(activityId, sessionId), accountId],
+    async (page) => (await api.app.AppManagedActivityOnsiteOperationsControllerListOwnOfflinePackages(
+      activityId, sessionId, { page, pageSize: LIST_PAGE_SIZE },
+    )).data,
+    enabled && !!accountId,
+  );
 }
 
 export function useOfflineReviewItems(
@@ -309,15 +348,20 @@ type DemoListener = () => void;
 const demoListeners = new Set<DemoListener>();
 
 /** 写成功后刷新本活动的现场缓存，并通知演示数据重读。 */
-export function useOnsiteRefresh(activityId: string) {
+export function useOnsiteRefresh(activityId: string, changesQr = false) {
   const queryClient = useQueryClient();
   return useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: onsiteKeys.activity(activityId) });
+    // 重签、作废后先读凭证列表。只有列表确认的新凭证才需要取图。
+    void queryClient.invalidateQueries({
+      queryKey: onsiteKeys.activity(activityId),
+      predicate: ({ queryKey }) => !changesQr || queryKey[3] !== QR_IMAGE_KEY,
+    });
     for (const listener of demoListeners) listener();
-  }, [activityId, queryClient]);
+  }, [activityId, changesQr, queryClient]);
 }
 
 interface CommandOptions<TData> {
+  changesQr?: boolean;
   successMessage?: string;
   onSuccess?: (data: TData) => void;
   onError?: (error: unknown) => void;
@@ -328,7 +372,7 @@ function useOnsiteCommand<TData, TVars>(
   run: (vars: TVars) => Promise<TData>,
   options: CommandOptions<TData> = {},
 ) {
-  const refresh = useOnsiteRefresh(activityId);
+  const refresh = useOnsiteRefresh(activityId, options.changesQr);
   return useAppMutation({
     mutationFn: run,
     successMessage: options.successMessage,
@@ -350,7 +394,13 @@ export function useIssueQr(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityAttendanceQrControllerIssue(activityId, sessionId, action, { operationKey })
         .then((r) => r.data as AppManagedAttendanceQrCredentialDto),
-    { successMessage: '签到码已重新签发' },
+    {
+      changesQr: true,
+      onSuccess: ({ actionCode, credentialVersion }) => {
+        const label = actionCode === 'check_in' ? '签到码' : '签退码';
+        toast.success(label + (credentialVersion > 1 ? '已重新签发' : '已签发'));
+      },
+    },
   );
 }
 
@@ -369,7 +419,7 @@ export function useRevokeQr(activityId: string) {
       api.app
         .AppManagedActivityAttendanceQrControllerRevoke(activityId, credentialId, { operationKey, reason })
         .then((r) => r.data as AppManagedAttendanceQrCredentialDto),
-    { successMessage: '二维码已作废' },
+    { changesQr: true, successMessage: '二维码已作废' },
   );
 }
 
@@ -571,7 +621,6 @@ export function useCreateImportPreview(activityId: string, sessionId: string) {
       );
       return response.data;
     },
-    { successMessage: '预览已生成' },
   );
 }
 
@@ -599,17 +648,14 @@ export function useExecuteImportPreview(activityId: string) {
           previewHash,
         })
         .then((r) => r.data),
-    { successMessage: '导入已执行' },
+    { successMessage: '导入已提交' },
   );
 }
 
 // ───────────────────────── 演示数据（仅内置 Mock） ─────────────────────────
 //
 // 打卡记录只回服务段，真实更正另走场次事件投影，不从服务段推导事件 ID。
-// 后端契约里没有「离线包列表」「导入预览列表」的读接口：
-// - 报名列表没有场次与参与身份 ID，名单改走场次考勤接口；演示模式仍由本地数据提供；
-// - 离线包与导入预览只有按 ID 的单条读，签发 / 上传得到的 ID 离开页面就找不到。
-// 内置演示数据源下，由这里直接读演示库补齐这些选项；真实后端下这些动作不提供。
+// 演示模式由内置数据提供名单、离线包和导入预览；真实模式使用已授权的场次读面。
 
 export interface DemoParticipant {
   participationIdentityId: string;

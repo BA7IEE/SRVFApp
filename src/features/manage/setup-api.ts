@@ -17,6 +17,7 @@ import type {
 } from '@/api/generated/app/types';
 import { withSignal } from '@/api/transport';
 import { useOperationKey } from '@/lib/operation-key';
+import { manageKeys } from './api';
 
 /**
  * 管理端·活动设置的查询键与读 hook（场次、岗位、报名表单、资格规则、策略选择、模板解析）。
@@ -56,7 +57,7 @@ async function fetchAll<T>(fetchPage: (page: number) => Promise<PageLike<T>>): P
 
 export function useSetupActivity(activityId: string | undefined) {
   return useQuery({
-    queryKey: ['manage', 'activity', activityId ?? ''] as const,
+    queryKey: manageKeys.detail(activityId ?? ''),
     queryFn: async ({ signal }) =>
       withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
         (response) => response.data as AppManagedActivityDetailDto,
@@ -156,17 +157,30 @@ export function useTimePolicySelection(activityId: string | undefined) {
   return useQuery({
     queryKey: setupKeys.timePolicy(activityId ?? ''),
     queryFn: async ({ signal }) =>
-      withSignal(signal, () =>
-        api.app.AppManagedActivityTimePolicySelectionControllerGet(activityId ?? '', {
+      withSignal(signal, async (): Promise<AppActivityTimePolicySelectionResponseDto> => {
+        const first = (await api.app.AppManagedActivityTimePolicySelectionControllerGet(activityId ?? '', {
           page: 1,
           pageSize: PAGE_SIZE,
-        }),
-      ).then((response) => response.data as AppActivityTimePolicySelectionResponseDto),
+        })).data;
+        if (first.items.length >= first.total) return first;
+        // The template item can follow all position items. Read the rest from the same revision.
+        const items = [...first.items];
+        const lastPage = Math.ceil(first.total / PAGE_SIZE);
+        for (let page = 2; page <= lastPage; page += 1) {
+          const { data } = await api.app.AppManagedActivityTimePolicySelectionControllerGet(activityId ?? '', {
+            page,
+            pageSize: PAGE_SIZE,
+            revision: first.revision,
+          });
+          items.push(...data.items);
+        }
+        return { ...first, items };
+      }),
     enabled: !!activityId,
   });
 }
 
-export function useContributionPolicySelection(activityId: string | undefined) {
+export function useContributionPolicySelection(activityId: string | undefined, fresh = false) {
   return useQuery({
     queryKey: setupKeys.contributionPolicy(activityId ?? ''),
     queryFn: async ({ signal }) =>
@@ -177,6 +191,7 @@ export function useContributionPolicySelection(activityId: string | undefined) {
         }),
       ).then((response) => response.data as AppActivityContributionPolicySelectionResponseDto),
     enabled: !!activityId,
+    ...(fresh ? { staleTime: 0, retry: false } : {}),
   });
 }
 
@@ -276,9 +291,16 @@ export function useOrganizationOptions(enabled = true) {
 }
 
 /** 写操作成功后刷新活动设置的缓存（活动详情与选项由活动总览域自行刷新）。 */
-export function useInvalidateSetup() {
+export function useInvalidateSetup(activityId: string) {
   const queryClient = useQueryClient();
-  return useCallback(() => queryClient.invalidateQueries({ queryKey: setupKeys.all }), [queryClient]);
+  return useCallback(async () => {
+    // 报名表、资格条件等子项的保存也可能改变详情和列表上的归档资格。
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: setupKeys.all }),
+      queryClient.invalidateQueries({ queryKey: manageKeys.detail(activityId), exact: true }),
+      queryClient.invalidateQueries({ queryKey: manageKeys.list() }),
+    ]);
+  }, [activityId, queryClient]);
 }
 
 /**

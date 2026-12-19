@@ -5,10 +5,11 @@ import { fmtDateTimeShort } from '@/lib/format';
 import { useDebouncedValue } from '@/lib/hooks';
 import { asNumber, asText } from '@/lib/nullable';
 import {
-  ACTIVITY_TYPE,
+  ACTIVITY_TYPE_NAMES,
   ACTIVITY_TYPE_PARENT,
   ACTIVITY_TYPE_PARENT_OF,
   REGISTRATION_STATUS,
+  activityStopLabel,
   labelOf,
   toneOf,
 } from '@/lib/labels';
@@ -16,6 +17,7 @@ import { flattenPages } from '@/lib/query';
 import { cn } from '@/lib/cn';
 import {
   Button,
+  ButtonLink,
   Chip,
   EmptyState,
   ErrorState,
@@ -44,7 +46,9 @@ interface ActivityListItem {
   endAt: string;
   location: string;
   coverImageUrl?: string | null;
+  stopLabel?: string;
   registrationStatusCode?: string;
+  feedbackPath?: string;
   capacity: number | null;
   deadline: string | null;
 }
@@ -62,7 +66,7 @@ const TYPE_GROUPS = Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
   label: labelOf(ACTIVITY_TYPE_PARENT, parent),
   children: Object.entries(ACTIVITY_TYPE_PARENT_OF)
     .filter(([, parentCode]) => parentCode === parent)
-    .map(([code]) => ({ code, label: labelOf(ACTIVITY_TYPE, code) })),
+    .map(([code]) => ({ code, label: labelOf(ACTIVITY_TYPE_NAMES, code) })),
 }));
 
 function CardSkeleton() {
@@ -134,7 +138,11 @@ export default function ActivitiesPage() {
           endAt: item.endAt,
           location: item.location,
           coverImageUrl: asText(item.coverImageUrl),
+          stopLabel: activityStopLabel(item.statusCode),
           registrationStatusCode: item.myRegistrationStatusCode,
+          ...(item.myRegistrationStatusCode === 'pass' && item.statusCode === 'completed'
+            ? { feedbackPath: `/my/activities/${item.activityId}/feedback` }
+            : {}),
           capacity: null,
           deadline: null,
         }));
@@ -243,7 +251,7 @@ export default function ActivitiesPage() {
 
         {type && (
           <div className="flex items-center gap-2 text-sm text-ink-2">
-            <span>类型：{labelOf(ACTIVITY_TYPE, type)}</span>
+            <span>类型：{labelOf(ACTIVITY_TYPE_NAMES, type)}</span>
             <button
               type="button"
               onClick={() => update({ type: undefined })}
@@ -278,31 +286,54 @@ export default function ActivitiesPage() {
               />
             )}
             {items.map((item) => (
-              <ActivityCard
+              <div
                 key={item.key}
-                id={item.id}
-                title={item.title}
-                activityTypeCode={item.activityTypeCode}
-                startAt={item.startAt}
-                endAt={item.endAt}
-                location={item.location}
-                coverImageUrl={item.coverImageUrl}
-                status={
-                  item.registrationStatusCode ? (
-                    <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.registrationStatusCode)}>
-                      {labelOf(REGISTRATION_STATUS, item.registrationStatusCode)}
-                    </StatusBadge>
-                  ) : undefined
-                }
-                footer={
-                  tab === 'available' && (item.capacity || item.deadline) ? (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
-                      {item.capacity ? <span>名额 {item.capacity} 人</span> : null}
-                      {item.deadline ? <span>报名截止 {fmtDateTimeShort(item.deadline)}</span> : null}
-                    </div>
-                  ) : undefined
-                }
-              />
+                className={item.feedbackPath
+                  ? 'overflow-hidden rounded-card border border-hairline bg-surface'
+                  : undefined}
+              >
+                <ActivityCard
+                  className={item.feedbackPath ? 'rounded-none border-0' : undefined}
+                  id={item.id}
+                  title={item.title}
+                  activityTypeCode={item.activityTypeCode}
+                  startAt={item.startAt}
+                  endAt={item.endAt}
+                  location={item.location}
+                  coverImageUrl={item.coverImageUrl}
+                  status={
+                    item.stopLabel ? (
+                      <StatusBadge tone="neutral">{item.stopLabel}</StatusBadge>
+                    ) : item.registrationStatusCode ? (
+                      <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.registrationStatusCode)}>
+                        {labelOf(REGISTRATION_STATUS, item.registrationStatusCode)}
+                      </StatusBadge>
+                    ) : undefined
+                  }
+                  footer={
+                    item.stopLabel && item.registrationStatusCode ? (
+                      <span className="text-xs text-ink-2">原报名{labelOf(REGISTRATION_STATUS, item.registrationStatusCode)}</span>
+                    ) : tab === 'available' && (item.capacity || item.deadline) ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
+                        {item.capacity ? <span>名额 {item.capacity} 人</span> : null}
+                        {item.deadline ? <span>报名截止 {fmtDateTimeShort(item.deadline)}</span> : null}
+                      </div>
+                    ) : undefined
+                  }
+                />
+                {item.feedbackPath && (
+                  <div className="flex justify-end border-t border-hairline px-3.5 py-2">
+                    <ButtonLink
+                      to={item.feedbackPath}
+                      state={{ activityListReturnTo: `/activities?${params.toString()}` }}
+                      variant="secondary"
+                      size="sm"
+                    >
+                      评价活动
+                    </ButtonLink>
+                  </div>
+                )}
+              </div>
             ))}
             {active.isFetchNextPageError ? (
               <div role="alert" className="py-3 text-center text-sm text-warn-ink">

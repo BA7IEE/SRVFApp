@@ -1,11 +1,12 @@
 import { useNavigate, useParams } from 'react-router-dom';
 import { BellOff } from 'lucide-react';
 import type { NotificationReadDetailDto } from '@/api/generated/app/types';
-import { isApiError } from '@/api/errors';
+import { IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage, isApiError } from '@/api/errors';
 import { fmtDateTime, fmtRelative } from '@/lib/format';
 import { NOTIFICATION_TYPE, labelOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
-import { Button, Card, EmptyState, ErrorState, Skeleton, Tag, TopBar } from '@/ui';
+import { Button, ButtonLink, Card, EmptyState, ErrorState, Skeleton, Tag, TopBar } from '@/ui';
 import { useMarkNotificationRead, useNotificationDetail } from './feed-api';
 
 /** 纯文本正文：按空行分段，段内换行保留；不解析 HTML。 */
@@ -51,6 +52,10 @@ export default function NotificationDetailPage() {
   const detail = useNotificationDetail(notificationId);
   const markRead = useMarkNotificationRead();
   const data = detail.data;
+  const markReadError =
+    markRead.isError && markRead.variables === notificationId && !(markRead.error instanceof IdentityChangedError)
+      ? errorMessage(markRead.error)
+      : null;
 
   const notFound = detail.isError && isApiError(detail.error) && detail.error.isNotFound;
 
@@ -87,10 +92,27 @@ export default function NotificationDetailPage() {
         ) : data ? (
           <>
             <NotificationBody data={data} />
+            {data.activityId && !detail.isFetching && (
+              <ButtonLink
+                className="mt-4 mr-3"
+                variant="secondary"
+                to={`/activities/${encodeURIComponent(data.activityId)}`}
+                state={{ activityListReturnTo: `/notifications/${encodeURIComponent(data.id)}` }}
+              >
+                查看相关活动
+              </ButtonLink>
+            )}
             {!data.read && (
-              <Button className="mt-4" loading={markRead.isPending} onClick={() => markRead.mutate(data.id)}>
-                标为已读
-              </Button>
+              <>
+                <Button className="mt-4" loading={markRead.isPending} onClick={() => markRead.mutate(data.id)}>
+                  标为已读
+                </Button>
+                {markReadError && (
+                  <p role="alert" className="mt-2 text-sm text-warn-ink">
+                    {markReadError}
+                  </p>
+                )}
+              </>
             )}
           </>
         ) : null}

@@ -121,15 +121,15 @@ export const meRoutes: RouteDef[] = [
     return {
       userId: user.id,
       username: user.username,
-      email: toNullable(user.email),
-      nickname: toNullable(user.nickname),
+      email: user.email ?? null,
+      nickname: user.nickname ?? null,
       role: user.role,
       status: user.status,
-      memberId: toNullable(user.memberId),
-      memberNo: toNullable(member?.memberNo),
-      realName: toNullable(member?.realName),
-      memberLabel: toNullable(member ? memberLabel(ctx.db, member) : null),
-      gradeCode: toNullable(member?.gradeCode),
+      memberId: user.memberId ?? null,
+      memberNo: member?.memberNo ?? null,
+      realName: member?.realName ?? null,
+      memberLabel: member ? memberLabel(ctx.db, member) : null,
+      gradeCode: member?.gradeCode ?? null,
       memberStatus: member ? (member.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE') : null,
       canUseApp: canUseApp(ctx, user),
       appAccessReason: accessReason(ctx, user),
@@ -145,6 +145,10 @@ export const meRoutes: RouteDef[] = [
       status: user.status,
       lastLoginAt: toNullable(user.lastLoginAt),
       linkedMemberId: toNullable(user.memberId),
+      phoneMasked: user.phone
+        ? PHONE_SHAPE.test(user.phone) ? user.phone.slice(0, 3) + '****' + user.phone.slice(-4) : '***'
+        : null,
+      phoneVerified: Boolean(user.phone && user.phoneVerifiedAt),
       canUseApp: canUseApp(ctx, user),
       appAccessReason: accessReason(ctx, user),
     };

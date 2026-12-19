@@ -226,11 +226,26 @@ function toRegistrationListItem(
   const position = registration.positionId
     ? db.positions.find((candidate) => candidate.id === registration.positionId)
     : undefined;
+  const participations = db.participations.filter((candidate) =>
+    candidate.registrationId === registration.id && candidate.activityId === registration.activityId &&
+    candidate.memberId === registration.memberId,
+  );
+  const sessionResults = participations.length === 0 ? undefined : db.sessions
+    .filter((session) => session.activityId === registration.activityId && !session.deletedAt)
+    .sort((left, right) => left.sortOrder - right.sortOrder || left.id.localeCompare(right.id))
+    .flatMap((session) => {
+      const assigned = participations.find((candidate) => candidate.sessionId === session.id && candidate.statusCode === 'active');
+      if (!assigned) return [];
+      const placed = db.positions.find((candidate) => candidate.id === assigned.positionId &&
+        candidate.activityId === registration.activityId && candidate.sessionId === session.id && !candidate.deletedAt);
+      return [{ sessionId: session.id, sessionName: session.name, statusCode: 'allocated' as const, positionName: placed?.name ?? null }];
+    });
   return {
     registrationId: registration.id,
     activityId: registration.activityId,
     // 契约里该字段不可空：无岗位 / 未落位时给占位，activityPositionId 为空串表示「未落位」。
     activityPosition: { activityPositionId: position?.id ?? '', name: position?.name ?? '未分配岗位' },
+    ...(sessionResults === undefined ? {} : { sessionResults }),
     member: {
       id: registration.memberId,
       memberNo: member?.memberNo ?? null,
@@ -995,7 +1010,7 @@ export const managedPeopleRoutes: RouteDef[] = [
   }),
 
   route('POST', `${PREFIX}/visitors`, (ctx) => {
-    const { activity } = managedActivity(ctx);
+    const { activity, member } = managedActivity(ctx);
     const sessionId = optionalString(ctx.body, 'sessionId');
     if (!sessionId) throw fail.badRequest('请选择场次');
     const name = optionalString(ctx.body, 'name');
@@ -1009,20 +1024,39 @@ export const managedPeopleRoutes: RouteDef[] = [
         candidate.id === sessionId && candidate.activityId === activity.id && !candidate.deletedAt,
     );
     if (!session) throw fail.badRequest('所选场次无效');
-    if (invitedByMemberId && !findMember(ctx.db, invitedByMemberId)) throw fail.notFound('队员不存在', 15001);
-
-    const visitor: MockVisitor = {
-      visitorId: ctx.id('vis'),
-      activityId: activity.id,
-      sessionId,
-      name,
-      organization,
-      invitedByMemberId,
-      note,
-      createdAt: ctx.now.toISOString(),
-    };
-    ctx.db.visitors.push(visitor);
-    return toVisitorDto(visitor);
+    const key = ctx.body.operationKey;
+    if (typeof key !== 'string' || !key.trim() || key.length > 128) throw fail.badRequest('请重新登记');
+    const confirmed = ctx.body.confirmDuplicate;
+    if (confirmed != null && typeof confirmed !== 'boolean') throw fail.badRequest('请核实访客');
+    return withOperationKey(
+      ctx,
+      `visitor-create:${activity.id}:${member.id}`,
+      key,
+      { sessionId, name, organization, invitedByMemberId, note },
+      () => {
+        if (invitedByMemberId && !findMember(ctx.db, invitedByMemberId)) throw fail.notFound('队员不存在', 15001);
+        if (
+          confirmed !== true &&
+          ctx.db.visitors.some((row) =>
+            row.activityId === activity.id && row.sessionId === sessionId &&
+            row.name === name && row.organization === organization,
+          )
+        ) throw fail.conflict('本场已有同名、同单位的访客，请核实是否为另一人', 21042);
+        const visitor: MockVisitor = {
+          visitorId: ctx.id('vis'),
+          activityId: activity.id,
+          sessionId,
+          name,
+          organization,
+          invitedByMemberId,
+          note,
+          createdAt: ctx.now.toISOString(),
+        };
+        ctx.db.visitors.push(visitor);
+        return toVisitorDto(visitor);
+      },
+      21043,
+    );
   }),
 
   // ── 分配批次 ──

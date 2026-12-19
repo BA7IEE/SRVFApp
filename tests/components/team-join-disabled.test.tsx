@@ -50,3 +50,23 @@ it('真实模式保留已有申请的只读进度', () => {
   expect(screen.queryByRole('button', { name: '更新候选部门' })).not.toBeInTheDocument();
   expect(update).not.toHaveBeenCalled();
 });
+
+it('真实模式展示本人现行候选和入队部门；查不到的名称仍保留占位', () => {
+  useSettings.setState({ source: 'real' });
+  state.record = {
+    id: 'own', cycleName: '本轮申请', cycleYear: 2026, statusCode: 'joined', gates: [],
+    targetOrganizationIds: ['own-candidate', 'archived'], openOrganizationIds: ['unrelated'],
+    selectedOrganizationId: 'own-enrolled', createdAt: '2026-01-01T00:00:00Z',
+    contributionPoints: '5', contributionSatisfied: true, generalGatesSatisfied: true,
+    organizationLabels: [
+      { id: 'own-candidate', name: '本人的候选部门' },
+      { id: 'own-enrolled', name: '本人入队部门' },
+      { id: 'unrelated', name: '无关部门' },
+    ],
+  };
+  mount();
+  expect(screen.getByText('本人的候选部门、部门名称暂不可用')).toBeInTheDocument();
+  expect(screen.getByText('本人入队部门')).toBeInTheDocument();
+  expect(screen.queryByText('无关部门')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '更新候选部门' })).not.toBeInTheDocument();
+});

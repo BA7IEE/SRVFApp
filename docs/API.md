@@ -1,5 +1,7 @@
 # API 层说明
 
+> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/srv1/stage1-local-validation/docs/stage1/PROGRESS.md)列出实际验证的客户端和 API。相机扫码、企业微信回跳和当前账号都应留在同一套环境。演示数据与原手测结果分别记录。
+
 场次考勤从[场次扫码页](../src/features/activities/ScanPunchPage.tsx)或[直接扫码入口](../src/features/activities/DirectScanPage.tsx)进入。本人资料和能力由[会话模块](../src/auth/session.ts)读取，现场管理权限由服务端按活动和场次判定。企微回跳与绑定分支见[回调页面](../src/features/auth/WecomCallbackPage.tsx)。
 
 前端只通过生成客户端调用后端，不自己拼 `fetch`。数据源（Mock / 真实）在传输层按设置切换，业务代码无感知。
@@ -83,4 +85,3 @@
 | 没有分配批次列表；邀请与访客只给成员 ID，不给姓名 | 分配历史无法回看；人员显示为 ID | 人员显示回退为 ID |
 | 没有草稿活动的发起人候选接口；`canDirectPublish` 恒为 false | 新建活动时不能选其他发起人；直接发布入口不会出现 | 按契约默认值处理 |
 | `PageResultDto.items` 生成成 `unknown[][]` | 列表需要类型断言 | 各 feature 的 `api.ts` 里断言 |
-

@@ -12,7 +12,7 @@ import type {
   AppRegistrationFormDto,
 } from '@/api/generated/app/types';
 import { toNullable } from '@/lib/nullable';
-import { activePositions, activeRegistrations, activeSessions } from '../kit';
+import { activePositions, activeRegistrations, activeSessions, isFormalMember } from '../kit';
 import { evaluateQualification } from './qualification';
 import type { MockActivity, MockDb, MockMember, MockRegistration, MockRegistrationForm } from '../types';
 
@@ -139,6 +139,11 @@ function toDetailPosition(
     name: position.name,
     attendanceRoleCode: position.attendanceRoleCode,
     capacity: toNullable(position.capacity),
+    ...(activity.isPublicRegistration && isFormalMember(member) ? {
+      remainingCapacity: position.capacity === null
+        ? null
+        : Math.max(0, position.capacity - positionOccupancy(db, position.id)),
+    } : {}),
     startAt: toNullable(position.startAt),
     endAt: toNullable(position.endAt),
     genderRequirementCode: toNullable(position.genderRequirementCode),

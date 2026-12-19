@@ -1,9 +1,11 @@
-import { isApiError } from '@/api/errors';
-import { useMemo, useState } from 'react';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
+import { createOperationKey } from '@/lib/operation-key';
+import { useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { MailPlus, UserPlus } from 'lucide-react';
 import type {
   AppActivityInvitationDto,
+  CreateAppManagedActivityVisitorDto,
   AppRegistrationMemberOptionDto,
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
@@ -12,6 +14,7 @@ import { fmtDateTimeShort, fromDateTimeLocal, shortId, toDateTimeLocal } from '@
 import { useNow } from '@/lib/hooks';
 import { asText, toNullable } from '@/lib/nullable';
 import { useMe } from '@/auth/session';
+import { authBridge } from '@/api/auth-bridge';
 import type { Tone } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
@@ -33,6 +36,7 @@ import {
 } from '@/ui';
 import {
   useCreateInvitation,
+  type InvitationAttempt,
   useCreateVisitor,
   useInvitations,
   useManagedSessionPositions,
@@ -93,7 +97,7 @@ function inviterLabel(
 
 interface VisitorSheetProps {
   open: boolean;
-  onClose: () => void;
+  onClose: (result?: 'saved' | 'refresh') => void;
   activityId: string;
   sessions: AppManagedActivitySessionDto[];
   sessionsError: boolean;
@@ -110,105 +114,175 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
   const [invitedByMemberId, setInvitedByMemberId] = useState('');
   const [note, setNote] = useState('');
 
-  const submit = () => {
-    create.mutate(
-      {
-        sessionId,
-        name: name.trim(),
-        organization: toNullable(organization.trim() || null),
-        invitedByMemberId: toNullable(invitedByMemberId || null),
-        note: toNullable(note.trim() || null),
-      },
-      { onSuccess: onClose },
-    );
+  const sending = useRef(false);
+  const [identity] = useState(() => authBridge.getIdentityVersion());
+  const [pending, setPending] = useState<{
+    kind: 'duplicate' | 'unknown';
+    body: CreateAppManagedActivityVisitorDto;
+  } | null>(null);
+  const [verified, setVerified] = useState(false);
+  const [failure, setFailure] = useState('');
+  const duplicate = pending?.kind === 'duplicate';
+  const uncertain = pending?.kind === 'unknown';
+  const close = () => {
+    if (!sending.current) onClose(pending ? 'refresh' : undefined);
+  };
+  const goBack = () => {
+    if (sending.current) return;
+    if (!duplicate) return close();
+    setPending(null);
+    setVerified(false);
+  };
+  const submit = async () => {
+    if (sending.current || !name.trim() || !sessionId || (duplicate && !verified)) return;
+    if (identity !== authBridge.getIdentityVersion()) return onClose();
+    sending.current = true;
+    setFailure('');
+    // 重试复用整次提交，包含已核实的重名标记。明确返回修改才发起新登记。
+    const body: CreateAppManagedActivityVisitorDto = pending
+      ? duplicate ? { ...pending.body, confirmDuplicate: true } : pending.body
+      : {
+          operationKey: createOperationKey(),
+          sessionId,
+          name: name.trim(),
+          organization: toNullable(organization.trim() || null),
+          invitedByMemberId: toNullable(invitedByMemberId || null),
+          note: toNullable(note.trim() || null),
+        };
+    try {
+      await create.mutateAsync(body);
+      if (identity === authBridge.getIdentityVersion()) onClose('saved');
+    } catch (error) {
+      if (identity !== authBridge.getIdentityVersion()) return;
+      if (isApiError(error) && error.code === 21042) {
+        setPending({ kind: 'duplicate', body });
+        setVerified(false);
+      } else if (isResultUnknown(error) || (isApiError(error) && (error.status >= 500 || error.status === 408))) {
+        setPending({ kind: 'unknown', body });
+      } else {
+        setFailure(errorMessage(error));
+        setPending(null);
+      }
+    } finally {
+      sending.current = false;
+    }
   };
 
   return (
     <Sheet
       open={open}
-      onClose={onClose}
-      title="登记访客"
+      onClose={close}
+      title={duplicate ? '核对访客' : '登记访客'}
       description="访客只登记名单，不占报名名额，也不参与考勤。"
       footer={
         <div className="flex gap-2">
-          <Button variant="secondary" block onClick={onClose} disabled={create.isPending}>
-            返回
+          <Button variant="secondary" block onClick={goBack} disabled={create.isPending}>
+            {duplicate ? '返回修改' : uncertain ? '查看名单' : '返回'}
           </Button>
           <Button
             variant="primary"
             block
-            onClick={submit}
+            onClick={() => void submit()}
             loading={create.isPending}
-            disabled={!name.trim() || !sessionId}
+            disabled={!name.trim() || !sessionId || (duplicate && !verified)}
           >
-            登记访客
+            {uncertain ? '重试本次登记' : duplicate ? '继续登记' : '登记访客'}
           </Button>
         </div>
       }
     >
-      <div className="space-y-4">
-        <Field label="访客姓名" htmlFor="visitor-name" required>
-          <Input
-            id="visitor-name"
-            value={name}
-            maxLength={40}
-            placeholder="如：周启明"
-            onChange={(event) => setName(event.target.value)}
-          />
-        </Field>
-        <Field label="单位" htmlFor="visitor-organization" hint="可不填">
-          <Input
-            id="visitor-organization"
-            value={organization}
-            maxLength={80}
-            placeholder="来访单位或团体"
-            onChange={(event) => setOrganization(event.target.value)}
-          />
-        </Field>
-        <Field
-          label="场次"
-          htmlFor="visitor-session"
-          required
-          error={sessionsError ? '暂时读不到场次，请返回重试' : undefined}
-        >
-          <Select
-            id="visitor-session"
-            value={sessionId}
-            onChange={(event) => setSessionId(event.target.value)}
-            disabled={sessions.length === 0}
+      {pending ? (
+        <div className="space-y-3 text-base text-ink">
+          <p role="alert" className="font-medium">
+            {uncertain
+              ? '暂时无法确认是否保存。请在网络恢复后重试本次登记，已保存的记录不会重复添加。'
+              : organization.trim()
+                ? '本场已有同名、同单位的访客。请核实是否为另一人。'
+                : '本场已有同名且未填写单位的访客。请核实是否为另一人。'}
+          </p>
+          <p className="break-words">{pending.body.name} · {organization.trim() || '未填写单位'}</p>
+          <p className="break-words text-sm text-ink-2">
+            {sessions.find((session) => session.sessionId === sessionId)?.name || '已选场次'}
+          </p>
+          {duplicate && (
+            <label className="flex min-h-12 items-center gap-2">
+              <input
+                type="checkbox"
+                className="h-5 w-5"
+                checked={verified}
+                disabled={create.isPending}
+                onChange={(event) => setVerified(event.target.checked)}
+              />
+              我已核实是另一人
+            </label>
+          )}
+        </div>
+      ) : (
+        <fieldset disabled={create.isPending} className="min-w-0 space-y-4">
+          {failure && <p role="alert" className="text-sm text-danger-ink">{failure}</p>}
+          <Field label="访客姓名" htmlFor="visitor-name" required>
+            <Input
+              id="visitor-name"
+              value={name}
+              maxLength={40}
+              placeholder="如：周启明"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </Field>
+          <Field label="单位" htmlFor="visitor-organization" hint="可不填">
+            <Input
+              id="visitor-organization"
+              value={organization}
+              maxLength={80}
+              placeholder="来访单位或团体"
+              onChange={(event) => setOrganization(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="场次"
+            htmlFor="visitor-session"
+            required
+            error={sessionsError ? '暂时读不到场次，请返回重试' : undefined}
           >
-            <option value="">选择场次</option>
-            {sessions.map((session) => (
-              <option key={session.sessionId} value={session.sessionId}>
-                {session.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="邀请人" htmlFor="visitor-inviter" hint="可不填；只列出到场者或活动组织成员">
-          <Select
-            id="visitor-inviter"
-            value={invitedByMemberId}
-            onChange={(event) => setInvitedByMemberId(event.target.value)}
-          >
-            <option value="">不指定</option>
-            {members.map((member) => (
-              <option key={member.id} value={member.id}>
-                {member.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="备注" htmlFor="visitor-note" hint="如：来访事由、是否需要访客证">
-          <Textarea
-            id="visitor-note"
-            value={note}
-            maxLength={200}
-            rows={3}
-            onChange={(event) => setNote(event.target.value)}
-          />
-        </Field>
-      </div>
+            <Select
+              id="visitor-session"
+              value={sessionId}
+              onChange={(event) => setSessionId(event.target.value)}
+              disabled={sessions.length === 0}
+            >
+              <option value="">选择场次</option>
+              {sessions.map((session) => (
+                <option key={session.sessionId} value={session.sessionId}>
+                  {session.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="邀请人" htmlFor="visitor-inviter" hint="可不填；只列出到场者或活动组织成员">
+            <Select
+              id="visitor-inviter"
+              value={invitedByMemberId}
+              onChange={(event) => setInvitedByMemberId(event.target.value)}
+            >
+              <option value="">不指定</option>
+              {members.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="备注" htmlFor="visitor-note" hint="如：来访事由、是否需要访客证">
+            <Textarea
+              id="visitor-note"
+              value={note}
+              maxLength={200}
+              rows={3}
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </Field>
+        </fieldset>
+      )}
     </Sheet>
   );
 }
@@ -220,6 +294,9 @@ interface InvitationSheetProps {
   sessions: AppManagedActivitySessionDto[];
   sessionsError: boolean;
   members: AppRegistrationMemberOptionDto[];
+  knownInvitationIds: readonly string[];
+  unconfirmed: InvitationAttempt | null;
+  onUnconfirmedChange: (attempt: InvitationAttempt | null) => void;
 }
 
 /** 发出定向邀请：成员、场次、岗位、有效期。 */
@@ -230,6 +307,9 @@ function InvitationSheet({
   sessions,
   sessionsError,
   members,
+  knownInvitationIds,
+  unconfirmed,
+  onUnconfirmedChange,
 }: InvitationSheetProps) {
   const create = useCreateInvitation(activityId);
   const [query, setQuery] = useState('');
@@ -249,16 +329,31 @@ function InvitationSheet({
   const expiryIso = fromDateTimeLocal(expiresAt);
   const expiryInvalid = !expiryIso || Date.parse(expiryIso) <= now.getTime();
 
-  const submit = () => {
-    create.mutate(
-      {
+  const submit = async () => {
+    if (create.isPending) return;
+    const attempt = unconfirmed ?? {
+      activityId,
+      knownInvitationIds,
+      identityVersion: authBridge.getIdentityVersion(),
+      body: {
         memberId,
         sessionId: toNullable(sessionId || null),
         positionId: toNullable(sessionId && positionId ? positionId : null),
         expiresAt: expiryIso,
       },
-      { onSuccess: onClose },
-    );
+    };
+    try {
+      const result = await create.mutateAsync({ attempt, checkOnly: unconfirmed !== null });
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) return;
+      if (result === 'unknown') {
+        onUnconfirmedChange(attempt);
+        return;
+      }
+      onUnconfirmedChange(null);
+      onClose();
+    } catch {
+      // useAppMutation reports a definite rejection, or ignores a changed identity.
+    }
   };
 
   return (
@@ -266,7 +361,7 @@ function InvitationSheet({
       open={open}
       onClose={onClose}
       title="发出邀请"
-      description="受邀队员在有效期内确认后，按活动报名规则提交报名。"
+      description={unconfirmed ? '暂时无法确认邀请结果。请先核对邀请列表。' : '受邀队员在有效期内确认后，按活动报名规则提交报名。'}
       footer={
         <div className="flex gap-2">
           <Button variant="secondary" block onClick={onClose} disabled={create.isPending}>
@@ -275,16 +370,16 @@ function InvitationSheet({
           <Button
             variant="primary"
             block
-            onClick={submit}
+            onClick={() => void submit()}
             loading={create.isPending}
-            disabled={!memberId || expiryInvalid}
+            disabled={!unconfirmed && (!memberId || expiryInvalid)}
           >
-            发出邀请
+            {unconfirmed ? '核对邀请列表' : '发出邀请'}
           </Button>
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-4" hidden={!!unconfirmed}>
         <Field
           label="受邀队员"
           htmlFor="invitation-member"
@@ -423,7 +518,13 @@ export default function GuestsPage() {
   const { activityId = '' } = useParams();
   const [tab, setTab] = useState<'visitors' | 'invitations'>('visitors');
   const [visitorSheet, setVisitorSheet] = useState(false);
+  const [savedFor, setSavedFor] = useState<string | null>(null);
+  const openVisitorSheet = () => {
+    setSavedFor(null);
+    setVisitorSheet(true);
+  };
   const [invitationSheet, setInvitationSheet] = useState(false);
+  const [unconfirmedInvitation, setUnconfirmedInvitation] = useState<InvitationAttempt | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
 
@@ -481,11 +582,14 @@ export default function GuestsPage() {
               variant="primary"
               size="sm"
               icon={<UserPlus size={16} />}
-              onClick={() => setVisitorSheet(true)}
+              onClick={openVisitorSheet}
             >
               登记访客
             </Button>
           </div>
+          {savedFor === activityId && (
+            <p role="status" className="mb-2 text-sm font-medium text-ink">访客已登记</p>
+          )}
           {visitors.isPending ? (
             <SkeletonList rows={3} />
           ) : visitors.isError ? (
@@ -496,7 +600,7 @@ export default function GuestsPage() {
               title="还没有访客"
               description="有外部人员到场时，先登记姓名与场次。"
               action={
-                <Button variant="primary" onClick={() => setVisitorSheet(true)}>
+                <Button variant="primary" onClick={openVisitorSheet}>
                   登记访客
                 </Button>
               }
@@ -592,8 +696,13 @@ export default function GuestsPage() {
 
       {visitorSheet && (
         <VisitorSheet
+          key={activityId}
           open
-          onClose={() => setVisitorSheet(false)}
+          onClose={(result) => {
+            setVisitorSheet(false);
+            setSavedFor(result === 'saved' ? activityId : null);
+            if (result === 'refresh') void visitors.refetch();
+          }}
           activityId={activityId}
           sessions={sessionList}
           sessionsError={sessions.isError}
@@ -608,6 +717,10 @@ export default function GuestsPage() {
           sessions={sessionList}
           sessionsError={sessions.isError}
           members={memberList}
+          knownInvitationIds={invitationItems.map((invitation) => invitation.invitationId)}
+          unconfirmed={unconfirmedInvitation?.activityId === activityId &&
+            unconfirmedInvitation.identityVersion === authBridge.getIdentityVersion() ? unconfirmedInvitation : null}
+          onUnconfirmedChange={setUnconfirmedInvitation}
         />
       )}
 

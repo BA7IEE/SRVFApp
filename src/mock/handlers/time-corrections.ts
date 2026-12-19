@@ -139,6 +139,7 @@ interface ParsedTimeCorrection {
 interface ParsedChangeSet {
   schemaVersion: 2;
   results: ParsedResult[];
+  segments: [];
   timeCorrection: ParsedTimeCorrection;
 }
 
@@ -152,6 +153,7 @@ export function parseChangeSet(raw: unknown): ParsedChangeSet {
   return {
     schemaVersion: 2,
     results: parseResults(raw.results),
+    segments: [],
     timeCorrection: parseTimeCorrection(raw.timeCorrection),
   };
 }
@@ -960,6 +962,7 @@ function applyCommit(
     manifestId: string;
     anchor: TimeCorrectionAnchor;
     own: MockTimeCorrectionEntry[];
+    manifestEntries: MockTimeCorrectionEntry[];
   } | null = null;
   if (time && revision && revision.manifestId) {
     // 按基础版本重算一遍更正分录（后端 `assertComplete` 同样只依据根清单与前序补记）。
@@ -971,6 +974,7 @@ function applyCommit(
       manifestId,
       anchor,
       own: built.entries.filter((entry) => built.changedRootIds.has(entry.rootEntryId)),
+      manifestEntries: built.entries,
     };
   }
   const committedAt = ctx.now.toISOString();
@@ -983,7 +987,7 @@ function applyCommit(
   // 旧关账失效：活动不再有生效的闭环（后端清空关账指针；演示库只有一格关账记录）。
   state.closure = null;
   state.run.currentClosureRevision = null;
-  activity.closureStatus = 'attendance-final-review';
+  activity.closureStatus = 'published';
   activity.nextAction = '重新关账';
   application.committedAt = committedAt;
   request.statusCode = 'applied';
@@ -1002,7 +1006,8 @@ function applyCommit(
       baseSettlementVersionId: request.baseSettlementVersionId,
       rootManifestId: correction.anchor.rootManifestId,
       predecessorManifestId: correction.anchor.predecessor?.manifestId ?? null,
-      contentHash: correctionReportHash(correction.manifestId, correction.own),
+      contentHash: correctionReportHash(correction.manifestId, correction.manifestEntries),
+      manifestEntries: correction.manifestEntries,
       entries: [...(correction.anchor.predecessor?.entries ?? []), ...correction.own],
       createdAt: committedAt,
     };
@@ -1291,15 +1296,20 @@ function correctionDetail(
   assertSettlementRead(ctx, activity);
   const request = findRequest(db, activity.id, requestId);
   const actorId = ctx.user?.id ?? '';
-  let fullDetail = request.submittedByUserId === actorId && !!ctx.member && isOwner(activity, ctx.member.id);
-  if (!fullDetail) {
-    try {
-      assertSettlementReviewer(ctx, activity);
-      fullDetail = true;
-    } catch {
-      fullDetail = false;
-    }
+  const author = request.submittedByUserId === actorId && !!ctx.member && isOwner(activity, ctx.member.id);
+  let reviewer = false;
+  try {
+    assertSettlementReviewer(ctx, activity);
+    reviewer = true;
+  } catch {
+    // A summary-only viewer may still read this request.
   }
+  const fullDetail = author || reviewer;
+  let viewerAction: AppActivityTimeCorrectionDetailDto['viewerAction'] = null;
+  if (request.statusCode === 'pending' && reviewer && request.submittedByUserId !== actorId) viewerAction = 'review';
+  if (request.statusCode === 'returned' && author && !request.resubmittedSuccessorRequestId) viewerAction = 'resubmit';
+  if (request.statusCode === 'approved' && reviewer) viewerAction = 'prepare';
+  if (request.statusCode === 'applying' && reviewer && request.application?.preparedByUserId === actorId) viewerAction = 'resume';
   const state = settlementOf(db, activity.id);
   const baseVersion = state ? versionById(state, request.baseSettlementVersionId) : undefined;
   const time = db.timeSettlement[activity.id];
@@ -1321,6 +1331,7 @@ function correctionDetail(
   );
   const page = pageOf(sourceRows, ctx.query);
   return {
+    viewerAction,
     requestId: request.requestId,
     requestVersion: request.requestVersion,
     baseSettlementVersionId: request.baseSettlementVersionId,
@@ -1328,6 +1339,7 @@ function correctionDetail(
     submittedAt: request.submittedAt,
     reviewedAt: toNullable(request.reviewedAt),
     requestTypeCode: request.requestTypeCode,
+    ...(fullDetail ? { participationIdentityId: request.participationIdentityId } : {}),
     requestedChangeJson: fullDetail ? request.requestedChangeJson : null,
     reason: fullDetail ? toNullable(request.reason) : null,
     attachmentIds: fullDetail ? request.attachmentIds : null,

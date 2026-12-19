@@ -1,6 +1,6 @@
 import type { ApiEnvelope, FetchRequest } from './generated/shared/types';
 import { ApiError } from './errors';
-import { authBridge } from './auth-bridge';
+import { authBridge, IdentityChangedError } from './auth-bridge';
 import { getSettings } from './settings';
 import { ScanIdentityChangedError } from '@/auth/scan-generation';
 import type { mockForm, mockJson, mockSvg } from '@/mock/engine';
@@ -71,12 +71,30 @@ export function withSignal<T>(signal: AbortSignal | undefined, run: () => Promis
   }
 }
 
-async function send(request: FetchRequest, init: SendInit, signal?: AbortSignal, checkIdentity?: () => boolean): Promise<Response> {
+function requestIdentity(checkIdentity?: () => boolean): () => Promise<void> {
+  const version = authBridge.getIdentityVersion();
+  return async () => {
+    await authBridge.validateIdentity();
+    if (checkIdentity && !checkIdentity()) throw new ScanIdentityChangedError();
+    if (version !== authBridge.getIdentityVersion()) throw new IdentityChangedError('登录状态已变更，请重新操作。');
+  };
+}
+
+function networkError(error: unknown, request: FetchRequest): never {
+  if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') throw error;
+  if (error instanceof ApiError) throw error;
+  throw new ApiError({ code: -1, status: 0, message: '网络连接失败',
+    method: request.method, path: request.path });
+}
+
+async function send(
+  request: FetchRequest,
+  init: SendInit,
+  signal: AbortSignal | undefined,
+  assertIdentity: () => Promise<void>,
+): Promise<Response> {
   const { baseUrl, sessionMode } = getSettings();
-  const identityVersion = authBridge.getIdentityVersion();
-  await authBridge.validateIdentity();
-  if (checkIdentity && !checkIdentity()) throw new ScanIdentityChangedError();
-  if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
+  await assertIdentity();
   const headers = new Headers({ Accept: init.accept });
   const token = authBridge.getAccess();
   if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -86,8 +104,9 @@ async function send(request: FetchRequest, init: SendInit, signal?: AbortSignal,
     (sessionMode === 'h5' && /^\/api\/auth\/v1\/h5\//.test(request.path)) ||
     /^\/api\/auth\/v1\/(?:login-wecom(?:\/authorize)?|wecom-bind\/authorize)$/.test(request.path) ||
     (request.path === '/api/app/v1/me/wecom' && request.method === 'PUT');
+  let response: Response;
   try {
-    const response = await fetch(buildUrl(baseUrl, request.path, request.query), {
+    response = await fetch(buildUrl(baseUrl, request.path, request.query), {
       method: request.method,
       headers,
       body: init.body,
@@ -96,21 +115,28 @@ async function send(request: FetchRequest, init: SendInit, signal?: AbortSignal,
       redirect: 'error',
       signal,
     });
-    if (token && token !== authBridge.getAccess())
-      throw new ApiError({ code: 40100, status: 401, message: '登录身份已变化，请重新进入' });
-    await authBridge.validateIdentity();
-    return response;
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    if (error instanceof ApiError) throw error;
-    throw new ApiError({
-      code: -1,
-      status: 0,
-      message: '网络连接失败',
-      method: request.method,
-      path: request.path,
-    });
+    await assertIdentity();
+    networkError(error, request);
   }
+  await assertIdentity();
+  return response;
+}
+
+async function consume<T>(
+  read: () => Promise<T>,
+  request: FetchRequest,
+  assertIdentity: () => Promise<void>,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await read();
+  } catch (error) {
+    await assertIdentity();
+    networkError(error, request);
+  }
+  await assertIdentity();
+  return result;
 }
 
 interface ReadBody {
@@ -119,8 +145,12 @@ interface ReadBody {
   body: { code?: number; message?: string; data?: unknown } | null;
 }
 
-async function readBody(response: Response): Promise<ReadBody> {
-  const text = await response.text();
+async function readBody(
+  response: Response,
+  request: FetchRequest,
+  assertIdentity: () => Promise<void>,
+): Promise<ReadBody> {
+  const text = await consume(() => response.text(), request, assertIdentity);
   let body: ReadBody['body'];
   try {
     body = text ? JSON.parse(text) : null;
@@ -160,20 +190,16 @@ async function sendJson<T>(
   signal?: AbortSignal,
   checkIdentity?: () => boolean,
 ): Promise<ApiEnvelope<T>> {
-  const identityVersion = authBridge.getIdentityVersion();
-  let read = await readBody(await send(request, init, signal, checkIdentity));
+  const assertIdentity = requestIdentity(checkIdentity);
+  const load = async () => readBody(await send(request, init, signal, assertIdentity), request, assertIdentity);
+  let read = await load();
   if (read.status === 401 && read.body?.code === 40100 && !NO_REFRESH.test(request.path)) {
-    // access 失效：刷新一次后重放；刷新失败由会话层清理并回到登录页。
-    await authBridge.validateIdentity();
-    if (checkIdentity && !checkIdentity()) throw new ScanIdentityChangedError();
-    if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
+    // access 失效：刷新一次后重放；身份变更时丢弃旧请求。
+    await assertIdentity();
     if (await authBridge.refresh()) {
-      await authBridge.validateIdentity();
-      if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
-      read = await readBody(await send(request, init, signal, checkIdentity));
+      read = await load();
     } else {
-      if (checkIdentity && !checkIdentity()) throw new ScanIdentityChangedError();
-      if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
+      await assertIdentity();
       authBridge.notifyUnauthorized();
     }
   }
@@ -198,29 +224,27 @@ const realTransport: Transport = {
 
   form<T>(path: string, form: FormData): Promise<ApiEnvelope<T>> {
     const signal = pendingSignal ?? undefined;
-    return sendJson<T>({ method: 'POST', path }, { accept: 'application/json', body: form }, signal);
+    return sendJson<T>({ method: 'POST', path }, { accept: 'application/json', body: form }, signal, pendingIdentityCheck);
   },
 
   async svg(path: string): Promise<string> {
     const request: FetchRequest = { method: 'POST', path };
     const init: SendInit = { accept: 'image/svg+xml' };
-    const identityVersion = authBridge.getIdentityVersion();
-    let response = await send(request, init, pendingSignal ?? undefined);
+    const assertIdentity = requestIdentity(pendingIdentityCheck);
+    const signal = pendingSignal ?? undefined;
+    let response = await send(request, init, signal, assertIdentity);
     if (response.status === 401) {
-      const first = await readBody(response);
-      await authBridge.validateIdentity();
-      if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
+      const first = await readBody(response, request, assertIdentity);
       if (first.body?.code === 40100 && (await authBridge.refresh())) {
-        await authBridge.validateIdentity();
-        if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
-        response = await send(request, init, pendingSignal ?? undefined);
+        response = await send(request, init, signal, assertIdentity);
       } else {
-        if (identityVersion !== authBridge.getIdentityVersion()) throw new Error('登录状态已变更，请重新操作。');
+        await assertIdentity();
         authBridge.notifyUnauthorized();
+        toEnvelope(first, request);
       }
     }
     if (!response.ok) {
-      const read = await readBody(response);
+      const read = await readBody(response, request, assertIdentity);
       throw new ApiError({
         code: read.body?.code ?? read.status * 100,
         status: read.status,
@@ -239,7 +263,7 @@ const realTransport: Transport = {
         path,
       });
     }
-    return response.text();
+    return consume(() => response.text(), request, assertIdentity);
   },
 };
 
@@ -269,32 +293,24 @@ export function transport(): Transport {
 export async function downloadBlob(path: string, signal?: AbortSignal): Promise<Blob> {
   const request: FetchRequest = { method: 'GET', path };
   const init = { accept: 'application/octet-stream' };
-  const identityVersion = authBridge.getIdentityVersion();
-  const assertIdentity = () => {
-    if (identityVersion !== authBridge.getIdentityVersion())
-      throw new Error('登录状态已变更，请重新操作。');
-  };
-  let response = await send(request, init, signal);
+  const assertIdentity = requestIdentity();
+  let response = await send(request, init, signal, assertIdentity);
   if (response.status === 401) {
-    const read = await readBody(response);
-    assertIdentity();
+    const read = await readBody(response, request, assertIdentity);
     if (read.body?.code !== 40100) {
       toEnvelope(read, request);
       throw new Error('下载失败。');
     }
     const refreshed = await authBridge.refresh();
-    assertIdentity();
+    await assertIdentity();
     if (!refreshed) {
       authBridge.notifyUnauthorized();
       throw new Error('请重新登录。');
     }
-    response = await send(request, init, signal);
+    response = await send(request, init, signal, assertIdentity);
   }
   if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
     throw new Error('下载失败，请稍后重试。');
   }
-  const blob = await response.blob();
-  await authBridge.validateIdentity();
-  assertIdentity();
-  return blob;
+  return consume(() => response.blob(), request, assertIdentity);
 }

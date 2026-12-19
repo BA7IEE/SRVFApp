@@ -36,7 +36,9 @@ export default function WecomCallbackPage() {
     if (!result) {
       clearWecomScanReturn();
       queueMicrotask(() => {
-        setReason('本次授权已取消、失效，或未能恢复原窗口。请关闭本页，重新扫描负责人展示的最新二维码。');
+        setReason(
+          '本次授权已取消、失效，或未能恢复原窗口。登录时，请返回队员端重新登录。绑定时，请回到「我的 → 账号与安全」重新发起。扫码考勤时，请关闭本页，重新扫描负责人展示的最新二维码。',
+        );
         setPhase('rescan');
       });
       return;

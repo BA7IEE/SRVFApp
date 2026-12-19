@@ -1,5 +1,6 @@
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Copy, ListChecks, Plus, Trash2, Zap } from 'lucide-react';
 import { api } from '@/api/client';
@@ -10,7 +11,8 @@ import type {
   AppQuickActivityCreationDto,
   CreateAppManagedActivityDto,
 } from '@/api/generated/app/types';
-import { errorMessage } from '@/api/errors';
+import { IdentityChangedError } from '@/api/auth-bridge';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import { useMe } from '@/auth/session';
 import { markdownContent } from '@/features/activities/ActivityMarkdown';
 import { cn } from '@/lib/cn';
@@ -23,7 +25,9 @@ import {
   labelOf,
 } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
+import { createOperationKey } from '@/lib/operation-key';
 import { useAppMutation } from '@/lib/query';
+import { toast } from '@/ui/Toast';
 import {
   Button,
   Card,
@@ -51,6 +55,13 @@ import {
   useTimePolicyOptions,
 } from './api';
 import { TimePolicySummary } from './TimePolicyPublishWarning';
+import {
+  clearQuickDraftKey,
+  quickDraftStorageKey,
+  readQuickDraftKey,
+  readQuickDraftReceipt,
+  reserveQuickDraftKey,
+} from './quick-draft-recovery';
 import { MapLocationPicker } from './MapLocationPicker';
 import { RulesTab } from './ActivitySetupPage';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
@@ -75,7 +86,7 @@ const MODES = [
   { value: 'quick', title: '快速创建', description: '只填必要信息，草稿生成后再补场次与岗位', icon: Zap },
   { value: 'professional', title: '专业创建', description: '一次填完场次、岗位与结算策略', icon: ListChecks },
   { value: 'template', title: '从模板创建', description: '套用现成模板，自动生成场次与岗位', icon: Copy },
-  { value: 'emergency', title: '应急创建', description: '先发紧急呼叫，草稿后补齐', icon: AlertTriangle },
+  { value: 'emergency', title: '应急创建', description: '呼叫组织队员，草稿不可发布', icon: AlertTriangle },
 ] as const satisfies readonly { value: Mode; title: string; description: string; icon: typeof Zap }[];
 
 // 步骤名要能在 360px 宽的四等分里完整显示（每格最多 4 个字）。
@@ -105,7 +116,7 @@ const SUBMIT_LABEL: Record<Mode, string> = {
   quick: '创建草稿',
   professional: '创建草稿',
   template: '从模板创建草稿',
-  emergency: '发出紧急呼叫',
+  emergency: '提交紧急呼叫',
 };
 
 interface PositionDraft {
@@ -525,7 +536,7 @@ function buildPayload(
   };
 }
 
-async function submitPayload(payload: Payload): Promise<string> {
+async function submitPayload(payload: Payload): Promise<string | null> {
   if (payload.mode === 'template') {
     return (await api.app.AppManagedActivityCreationControllerQuick(payload.body)).data.activity.activityId;
   }
@@ -537,7 +548,7 @@ async function submitPayload(payload: Payload): Promise<string> {
     return (await api.app.AppManagedActivityCreationControllerEmergency(payload.body)).data.activity
       .activityId;
   }
-  return (await api.app.AppManagedActivitiesControllerCreate(payload.body)).data.activity.id;
+  return asText((await api.app.AppManagedActivitiesControllerCreate(payload.body)).data?.activity?.id);
 }
 
 function SaveDraftMetrics({
@@ -564,9 +575,16 @@ function SaveDraftMetrics({
     },
     successMessage: '成果指标已保存',
   });
+  const denied = isApiError(save.error) && save.error.isForbidden;
   return (
     <Card className="space-y-3">
       <p>{selection.metricRequirementCode === 'required' ? '需要成果指标' : '无需成果指标'}</p>
+      {denied && (
+        <p role="alert" className="text-sm text-warn-ink">
+          草稿已经建立。当前账号没有这场草稿的指标配置权限，完成配置前无法提交审核。
+          请联系管理人员核对权限，或从管理后台使用已配置指标的活动模板创建。
+        </p>
+      )}
       <Button
         variant="secondary"
         onClick={() => save.mutate()}
@@ -579,10 +597,10 @@ function SaveDraftMetrics({
   );
 }
 
-function ModeSelector({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }) {
+function ModeSelector({ mode, onChange, canCall }: { mode: Mode; canCall: boolean; onChange: (mode: Mode) => void }) {
   return (
     <div role="radiogroup" aria-label="创建方式" className="grid grid-cols-2 gap-2 px-4">
-      {MODES.map((entry) => {
+      {MODES.filter((entry) => canCall || entry.value !== 'emergency').map((entry) => {
         const Icon = entry.icon;
         const selected = entry.value === mode;
         return (
@@ -704,7 +722,7 @@ function SessionEditor({
                 />
               </Field>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field label="开始" required htmlFor={`${prefix}.startAt`} error={errors[`${prefix}.time`]}>
                 <Input
                   id={`${prefix}.startAt`}
@@ -912,12 +930,33 @@ function SessionEditor({
 export default function CreateActivityPage() {
   const navigate = useNavigate();
   const me = useMe();
+  const canCall = me?.role === 'SUPER_ADMIN';
   const memberId = asText(me?.memberId) ?? '';
   const [mode, setMode] = useState<Mode>('quick');
   const [step, setStep] = useState(0);
   const [form, setForm] = useState<FormState>(initialForm);
   const [errors, setErrors] = useState<Errors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const createStorageKey = me?.userId && memberId ? quickDraftStorageKey(me.userId, memberId) : null;
+  const storedKey = useMemo(
+    () => (createStorageKey ? readQuickDraftKey(createStorageKey) : null),
+    [createStorageKey],
+  );
+  const [attemptOverride, setAttemptOverride] = useState<{
+    key: string;
+    operationKey: string | null;
+    metric?: AppActivityMetricSelectionInputDto;
+    qualification?: boolean;
+  } | null>(null);
+  const attempt = createStorageKey && attemptOverride?.key === createStorageKey ? attemptOverride : null;
+  const pendingKey = attempt ? attempt.operationKey : storedKey;
+  const receipt = useQuery({
+    queryKey: ['manage', 'quick-draft-receipt', createStorageKey, pendingKey],
+    queryFn: () => readQuickDraftReceipt(pendingKey!),
+    enabled: !!pendingKey,
+    retry: false,
+    gcTime: 0,
+  });
   const commandKey = useCommandKey();
   const [draft, setDraft] = useState<{
     id: string;
@@ -1020,22 +1059,73 @@ export default function CreateActivityPage() {
     });
   };
 
+  const openDraft = (
+    activityId: string,
+    metric: AppActivityMetricSelectionInputDto | undefined,
+    qualification: boolean,
+  ) => {
+    if (metric || qualification) setDraft({ id: activityId, metric, qualification });
+    else navigate(`/manage/activities/${activityId}`);
+  };
+  const clearAttempt = () => {
+    if (!createStorageKey || !pendingKey) return;
+    clearQuickDraftKey(createStorageKey, pendingKey);
+    setAttemptOverride({ key: createStorageKey, operationKey: null });
+  };
   const create = useAppMutation({
-    mutationFn: submitPayload,
-    successMessage: mode === 'emergency' ? '紧急呼叫已发出，草稿已创建' : '草稿已创建',
-    onSuccess: (activityId, payload) => {
-      commandKey.reset();
-      const metric = payload.mode === 'quick' ? payload.metricSelection : undefined;
-      const qualification =
-        (payload.mode === 'quick' || payload.mode === 'professional') &&
-        payload.body.allocationModeCode === 'qualification_rank';
-      if (metric || qualification) {
-        setDraft({ id: activityId, metric, qualification });
-      } else {
-        navigate(`/manage/activities/${activityId}`);
+    showErrorToast: false,
+    mutationFn: async (payload: Payload) => {
+      if (payload.mode !== 'quick' || !createStorageKey)
+        return { id: await submitPayload(payload), pending: null };
+      const operationKey = createOperationKey();
+      const reserved = await reserveQuickDraftKey(createStorageKey, operationKey);
+      if (reserved !== operationKey) return { id: null, pending: { operationKey: reserved } };
+      try {
+        const id = await submitPayload({ ...payload, body: { ...payload.body, operationKey } });
+        if (id) {
+          clearQuickDraftKey(createStorageKey, operationKey);
+          return { id, pending: null };
+        }
+      } catch (error) {
+        if (error instanceof IdentityChangedError) throw error;
+        const aborted = error instanceof Error && error.name === 'AbortError';
+        if (!aborted && !isResultUnknown(error) && !(isApiError(error) && error.status >= 500)) {
+          clearQuickDraftKey(createStorageKey, operationKey);
+          throw error;
+        }
       }
+      return { id: null, pending: {
+        operationKey,
+        metric: payload.metricSelection,
+        qualification: payload.body.allocationModeCode === 'qualification_rank',
+      } };
     },
-    onError: (error) => setSubmitError(errorMessage(error)),
+    onSuccess: ({ id, pending }, payload) => {
+      if (pending && createStorageKey) {
+        setAttemptOverride({ key: createStorageKey, ...pending });
+        return;
+      }
+      if (!id) return;
+      toast.success(payload.mode === 'emergency' ? '草稿已创建，紧急呼叫已提交' : '草稿已创建');
+      commandKey.reset();
+      openDraft(
+        id,
+        payload.mode === 'quick' ? payload.metricSelection : undefined,
+        (payload.mode === 'quick' || payload.mode === 'professional') &&
+          payload.body.allocationModeCode === 'qualification_rank',
+      );
+    },
+    onError: (error, payload) => {
+      if (payload.mode === 'template' && isApiError(error) && error.isForbidden) {
+        setSubmitError(
+          error.code === 30100
+            ? '无法用此模板创建活动。请管理员核对全局活动创建权限和所选组织的发起资格。'
+            : '无法用此模板创建活动。请管理员核对所选组织的发起资格，以及时长和贡献政策选择权限。',
+        );
+        return;
+      }
+      setSubmitError(errorMessage(error));
+    },
   });
 
   const validateCurrentStep = (index: number) => {
@@ -1060,6 +1150,11 @@ export default function CreateActivityPage() {
   };
 
   const submit = () => {
+    if (pendingKey || create.isPending) return;
+    if (mode === 'emergency' && !canCall) {
+      setSubmitError('当前账号不能发起紧急呼叫，请换一种创建方式');
+      return;
+    }
     for (let index = 0; index < STEPS.length - 1; index += 1) {
       const found = validateCurrentStep(index);
       if (Object.keys(found).length > 0) {
@@ -1078,6 +1173,54 @@ export default function CreateActivityPage() {
     if (payload.mode !== 'quick') payload.body.operationKey = commandKey.next(JSON.stringify(payload.body));
     create.mutate(payload);
   };
+
+  if (pendingKey) {
+    const recoveredActivityId = receipt.data;
+    return (
+      <>
+        <TopBar title="核对活动草稿" back="/manage" />
+        <div className="space-y-4 px-4 py-4">
+          <Card>
+            <p role="status" className="text-sm text-ink-2">
+              {receipt.isFetching ? '正在核对上一次创建…'
+                : receipt.isError ? '暂时读不到上一次创建结果。'
+                : recoveredActivityId ? '草稿已创建，可以打开原草稿继续。'
+                : '暂时没查到创建回执。可以稍后再核对。'}
+            </p>
+            {recoveredActivityId && (
+              <Button
+                variant="primary" className="mt-3"
+                onClick={() => {
+                  clearAttempt();
+                  openDraft(recoveredActivityId, attempt?.metric, attempt?.qualification ?? false);
+                }}
+              >
+                打开草稿
+              </Button>
+            )}
+          </Card>
+          <Button variant="secondary" block disabled={receipt.isFetching}
+            onClick={() => void receipt.refetch()}>
+            重新核对
+          </Button>
+          <Link className={buttonClass('secondary', 'md')} to="/manage">查看我管理的活动</Link>
+          <Button
+            variant="ghost" block
+            onClick={() => {
+              clearAttempt();
+              setForm(initialForm());
+              setErrors({});
+              setSubmitError(null);
+              setMode('quick');
+              setStep(0);
+            }}
+          >
+            仍要另建活动
+          </Button>
+        </div>
+      </>
+    );
+  }
 
   if (draft) {
     return (
@@ -1106,7 +1249,7 @@ export default function CreateActivityPage() {
     <div className="pb-8">
       <TopBar title="新建活动" back="/manage" />
       <div className="space-y-5 pt-4">
-        <ModeSelector mode={mode} onChange={changeMode} />
+        <ModeSelector canCall={canCall} mode={mode} onChange={changeMode} />
 
         {creationUnavailable && (
           <div
@@ -1196,6 +1339,11 @@ export default function CreateActivityPage() {
                         </option>
                       ))}
                     </Select>
+                    {form.templateVersionId && (
+                      <p className="text-sm text-ink-2">
+                        从模板创建需要全局活动创建权限和所选组织的发起资格。使用时长或贡献政策还需对应的选择权限。
+                      </p>
+                    )}
                     {templates.isError && (
                       <p className="text-sm text-danger-ink">
                         读不到模板列表：{errorMessage(templates.error)}
@@ -1262,7 +1410,7 @@ export default function CreateActivityPage() {
 
             {step === 1 && (
               <>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="开始时间" required htmlFor="startAt" error={errors.startAt}>
                     <Input
                       id="startAt"
@@ -1307,7 +1455,7 @@ export default function CreateActivityPage() {
                     }
                   />
                 )}
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
                   {mode !== 'emergency' && (
                     <Field label="名额" htmlFor="capacity" error={errors.capacity} hint="留空为不限">
                       <Input
@@ -1402,7 +1550,7 @@ export default function CreateActivityPage() {
                 <div>
                   <h2 className="text-lg font-semibold tracking-tight text-ink">呼叫范围</h2>
                   <p className="mt-0.5 text-sm text-ink-2">
-                    创建后会立即向所选组织的队员发出紧急呼叫。呼叫只通知，不占用名额。
+                    系统会安排向所选组织的队员发送站内通知。呼叫不占用名额，应急草稿不能发布。
                   </p>
                 </div>
                 {errors.callOrganizationIds && (
@@ -1662,7 +1810,7 @@ export default function CreateActivityPage() {
                 </Card>
                 <p className="text-sm text-ink-2">
                   {mode === 'emergency'
-                    ? '提交后立即向呼叫组织发出紧急呼叫，并生成草稿。补齐场次与岗位后才能提交发布审核。'
+                    ? '提交后生成应急草稿，站内通知会排队发送。补齐信息后仍不能发布。'
                     : '提交后生成草稿，队员看不到；补齐信息并通过发布审核后才会公开。'}
                 </p>
               </>

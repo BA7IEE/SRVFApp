@@ -35,6 +35,9 @@ describe('时长明细', () => {
     fireEvent.click(screen.getByRole('button', { name: '复制文字汇总' }));
     await waitFor(() => expect(copy).toHaveBeenCalledOnce());
     expect(copy.mock.calls[0]?.[0]).toContain('参与时长汇总');
+    expect(copy.mock.calls[0]?.[0]).toContain('常规认定服务');
+    expect(copy.mock.calls[0]?.[0]).not.toMatch(/旧链|历史认定服务/);
+    expect(screen.getByText(/未分类结算按「常规认定服务」计入/)).toBeInTheDocument();
     expect(copy.mock.calls[0]?.[0]).toContain('本汇总用于核对数据，不作为对外凭证');
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type {
   AppActivityDetailDto,
@@ -12,13 +13,12 @@ import { useNow } from '@/lib/hooks';
 import { asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
 import { useMe } from '@/auth/session';
-import { toast } from '@/ui/Toast';
 import InsurancesPage from '@/features/ledger/InsurancesPage';
 import { Button, ButtonLink, Card, ErrorState, Section, Skeleton, TopBar } from '@/ui';
 import {
+  activityKeys,
   useAcceptInvitation,
   useActivityDetail,
-  useActivityPositions,
   useMyActivity,
   useRegistrationInsurance,
   useSubmitRegistration,
@@ -70,10 +70,9 @@ function RegisterForm({
   onOpenInsurance: () => void;
 }) {
   const navigate = useNavigate();
-  const positions = useActivityPositions(activityId);
   const insurance = useRegistrationInsurance(activityId, activity.requiresInsurance);
-  const submit = useSubmitRegistration(activityId);
-  const accept = useAcceptInvitation();
+  const submit = useSubmitRegistration(activityId, { showErrorToast: false });
+  const accept = useAcceptInvitation({ showErrorToast: false });
   const { key, rotate } = useOperationKey();
 
   const [values, setValues] = useState<FormValues>({});
@@ -92,16 +91,6 @@ function RegisterForm({
   const sessions = useMemo(
     () => invitationSessions(activity.sessions, invitation),
     [activity.sessions, invitation],
-  );
-  const remaining = useMemo(
-    () =>
-      new Map(
-        (positions.data ?? []).map((position) => [
-          position.activityPositionId,
-          position.remainingCapacity ?? null,
-        ]),
-      ),
-    [positions.data],
   );
   const deadline = asText(activity.registrationDeadline);
   const pending = submit.isPending || accept.isPending;
@@ -136,7 +125,6 @@ function RegisterForm({
     setErrors(nextErrors);
     setPreferenceError(preferenceIssue);
     if (preferenceIssue || Object.keys(nextErrors).length > 0) {
-      toast.error('还有必填项没有完成', '已标出需要补充的地方。');
       const target = preferenceIssue ? preferencesRef.current : formRef.current;
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
@@ -167,6 +155,13 @@ function RegisterForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6 pt-4">
+      {(preferenceError || Object.keys(errors).length > 0) && (
+        <RegistrationErrorBanner info={{
+          section: 'form',
+          message: '还有必填项没有完成',
+          next: '已标出需要补充的地方。',
+        }} />
+      )}
       {failure?.section === 'page' && (
         <Section>
           <RegistrationErrorBanner info={failure} />
@@ -196,7 +191,6 @@ function RegisterForm({
           <div ref={preferencesRef} className="scroll-mt-16">
             <PreferencePicker
               sessions={sessions}
-              remaining={remaining}
               value={preferences}
               onChange={changePreferences}
               error={preferenceError}
@@ -248,7 +242,7 @@ function RegisterForm({
               </p>
               {!insurance.data.eligible && (
                 <>
-                  <p className="mt-1">没有找到覆盖活动日期的已审核保险，补充后才能报名。</p>
+                  <p className="mt-1">当前保险不符合本次活动要求，请核对保障日期和审核状态。</p>
                   <Button
                     type="button"
                     onClick={onOpenInsurance}
@@ -293,7 +287,13 @@ export default function RegisterPage() {
 }
 
 function RegisterActivity({ activityId, invitationId }: { activityId: string; invitationId: string | null }) {
+  const queryClient = useQueryClient();
   const [insuranceOpen, setInsuranceOpen] = useState(false);
+  const closeInsurance = () => {
+    setInsuranceOpen(false);
+    // 审核可能在另一个账号完成，返回时重新读取本场资格。
+    void queryClient.invalidateQueries({ queryKey: activityKeys.insurance(activityId), exact: true });
+  };
   useEffect(() => {
     if (!insuranceOpen) return;
     const previous = document.body.style.overflow;
@@ -334,13 +334,15 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
   const closedReason =
     deadline && Date.parse(deadline) <= now.getTime() ? '报名已截止。' : '这个活动现在不接受自助报名。';
 
-  const blocked = invitationExpired
-    ? { title: '邀请已失效', description: '这次邀请已过期或已被处理，如需参加请联系活动负责人。' }
-    : !invitationId && myStatus === 'pass'
-      ? { title: '你已报名通过', description: '不需要重复报名。' }
-      : !invitationId && !activity.publicRegistrationOpen
-        ? { title: '当前不能报名', description: closedReason }
-        : null;
+  const blocked = invitation?.status === 'accepted'
+    ? { title: '邀请已接受', description: '可查看你在这场活动的报名状态。' }
+    : invitationExpired
+      ? { title: '邀请已失效', description: '这次邀请已过期或已被处理，如需参加请联系活动负责人。' }
+      : !invitationId && myStatus === 'pass'
+        ? { title: '你已报名通过', description: '不需要重复报名。' }
+        : !invitationId && !activity.publicRegistrationOpen
+          ? { title: '当前不能报名', description: closedReason }
+          : null;
 
   if (blocked) {
     return (
@@ -383,7 +385,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
             className="fixed inset-0 z-40 overflow-y-auto bg-surface"
           >
             <div className="mx-auto max-w-[560px] pb-8">
-              <InsurancesPage onClose={() => setInsuranceOpen(false)} />
+              <InsurancesPage onClose={closeInsurance} />
             </div>
           </div>,
           document.body,

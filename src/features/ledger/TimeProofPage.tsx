@@ -80,11 +80,11 @@ function proofText(proof: AppParticipationTimeProofResponseDto, name: string, me
     `队员：${name || '—'}${memberNo ? `（${memberNo}）` : ''}`,
     `范围：${proof.dateFrom} 至 ${proof.dateTo}`,
     `可计入服务时长：${hours(proof.eligibleServiceSeconds)} 小时`,
-    `志愿服务 ${hours(proof.volunteerServiceSeconds)} 小时 · 培训 ${hours(proof.trainingSeconds)} 小时 · 组织 ${hours(proof.organizationSeconds)} 小时 · 不计分 ${hours(proof.nonCreditableSeconds)} 小时 · 历史认定服务 ${hours(proof.legacyRecognizedSeconds)} 小时`,
+    `志愿服务 ${hours(proof.volunteerServiceSeconds)} 小时 · 培训 ${hours(proof.trainingSeconds)} 小时 · 组织 ${hours(proof.organizationSeconds)} 小时 · 不计分 ${hours(proof.nonCreditableSeconds)} 小时 · 常规认定服务 ${hours(proof.legacyRecognizedSeconds)} 小时`,
     `分项 ${proof.total} 条`,
     `数据摘要：${shortId(proof.proofSetHash, 8, 6)}`,
     `生成时间：${fmtDateTime(proof.asOf)}（北京时间）`,
-    `说明：分类时长账本切点 ${fmtDate(proof.cutoverAt)}；本汇总用于核对数据，不作为对外凭证。`,
+    `说明：分类时长账本启用日期 ${fmtDate(proof.cutoverAt)}；本汇总用于核对数据，不作为对外凭证。`,
   ].join('\n');
 }
 
@@ -224,7 +224,7 @@ export default function TimeProofPage() {
                 label="可计入服务时长"
                 value={fmtDecimal(summary.eligibleServiceSeconds / 3600)}
                 unit="小时"
-                caption={`历史认定服务 + 志愿服务，共 ${summary.total} 条分项`}
+                caption={`常规认定服务 + 志愿服务，共 ${summary.total} 条分项`}
               />
               <div className="mt-4 border-t border-hairline pt-4">
                 <SegmentedBar
@@ -313,13 +313,11 @@ export default function TimeProofPage() {
         <Section title="口径说明">
           <Card className="space-y-2 text-sm text-ink-2">
             <p>
-              分类时长账本已于 {fmtDate(summary.cutoverAt)}（北京时间）上线，数据版本 v{summary.proofVersion}
-              ，切点收据 {summary.cutoverReceiptId}。
+              分类时长账本于 {fmtDate(summary.cutoverAt)}（北京时间）启用，数据版本 v{summary.proofVersion}
+              ，启用收据 {summary.cutoverReceiptId}。
             </p>
-            <p>
-              切点之前的服务时长只有旧链认定，按「历史认定服务」计入；切点之后的时长按志愿服务、培训、组织、不计分四类计入。
-            </p>
-            <p>可计入服务时长 = 历史认定服务 + 志愿服务；培训、组织与不计分不计入服务时长。</p>
+            <p>未分类结算按「常规认定服务」计入。分类结算区分志愿服务、培训、组织和不计分时长。</p>
+            <p>服务时长合计为常规认定服务与志愿服务之和。培训、组织与不计分时长单独列示。</p>
             <p>更正账本里的冲销以负数出现在分项中，合计时自动扣减。</p>
           </Card>
         </Section>

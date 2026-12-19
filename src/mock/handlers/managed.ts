@@ -82,13 +82,6 @@ const VISIBILITY_CODES = ['internal', 'invitation'] as const;
 const GENDER_CODES = ['any', 'male', 'female'];
 const PLACE_VISIBILITY_CODES = ['public', 'accepted', 'staff', 'command'] as const;
 const ARCHIVABLE_STATUSES = ['draft', 'published', 'completed', 'terminated'];
-/** 演示库里已有的考勤审核阶段：生命周期写入时保留，不被后端的简化策略覆盖。 */
-const ATTENDANCE_CLOSURE_STATUSES = new Set([
-  'waiting-attendance-declaration',
-  'attendance-first-review',
-  'attendance-returned',
-  'attendance-final-review',
-]);
 /** 已发布活动可直改的展示字段（后端 PUBLISHED_ACTIVITY_DISPLAY_FIELDS）。 */
 const PUBLISHED_DISPLAY_FIELDS = ['description', 'registrationNotes'];
 const EMERGENCY_FOLLOW_UP_CODES = [
@@ -436,12 +429,12 @@ function firstSessionStart(db: MockDb, activity: MockActivity): string {
   return sortBy(sessions, (session) => session.startAt)[0]?.startAt ?? activity.startAt;
 }
 
-/** 责任闭环状态：照后端 ActivityClosurePolicy；考勤审核阶段沿用演示库已有取值。 */
+/** 责任闭环状态：照后端 ActivityClosurePolicy。 */
 function syncClosure(db: MockDb, activity: MockActivity, now: Date): void {
   const reviewStatus = activity.publishReview?.status ?? null;
   if (activity.statusCode === 'draft') {
     activity.closureStatus = reviewStatus === 'pending' ? 'publish-review-pending' : 'draft';
-    activity.nextAction = reviewStatus === 'pending' ? '等待发布审核' : '提交发布审核';
+    activity.nextAction = activity.origin === 'emergency' ? '完善应急草稿（不可发布）' : reviewStatus === 'pending' ? '等待发布审核' : '提交发布审核';
     return;
   }
   if (activity.statusCode === 'cancelled') {
@@ -460,8 +453,8 @@ function syncClosure(db: MockDb, activity: MockActivity, now: Date): void {
     return;
   }
   const ended = Date.parse(activity.endAt) < now.getTime();
-  if (!ATTENDANCE_CLOSURE_STATUSES.has(activity.closureStatus)) activity.closureStatus = 'published';
-  activity.nextAction = activity.nextAction ?? (ended ? '处理活动结算' : null);
+  activity.closureStatus = 'published';
+  activity.nextAction = ended ? '处理活动结算' : null;
 }
 
 function activeAssignments(db: MockDb, activityId: string): MockCollaborator[] {
@@ -504,7 +497,19 @@ function toProjection(activity: MockActivity): AppManagedActivityProjectionDto {
   };
 }
 
-function toDetail(db: MockDb, activity: MockActivity, member: MockMember): AppManagedActivityDetailDto {
+function settledArchiveReadiness(
+  db: MockDb, activity: MockActivity, now: Date,
+): NonNullable<AppManagedActivityDetailDto['settledArchiveReadiness']> {
+  const closedAt = db.settlement[activity.id]?.closure?.closedAt;
+  if (!closedAt) return 'not_closed';
+  return now.getTime() < Date.parse(closedAt) + activity.archiveWaitingDays * DAY_MS
+    ? 'waiting'
+    : 'ready';
+}
+
+function toDetail(
+  db: MockDb, activity: MockActivity, member: MockMember, now: Date,
+): AppManagedActivityDetailDto {
   const assignments = activeAssignments(db, activity.id);
   const owner = assignments.find((row) => row.responsibilityType === 'owner');
   const mine = assignments.find((row) => row.memberId === member.id);
@@ -512,6 +517,11 @@ function toDetail(db: MockDb, activity: MockActivity, member: MockMember): AppMa
   const review = activity.publishReview;
   return {
     activity: toProjection(activity),
+    staleDraft: isStaleDraft(activity, now),
+    ...(mine?.responsibilityType === 'owner' && activity.closureStatus === 'closed' &&
+      activity.statusCode !== 'draft' && ARCHIVABLE_STATUSES.includes(activity.statusCode)
+      ? { settledArchiveReadiness: settledArchiveReadiness(db, activity, now) }
+      : {}),
     initiator: memberSummary(db, activity.initiatorMemberId),
     owner: owner ? memberSummary(db, owner.memberId) : undefined,
     myResponsibility: mine
@@ -522,6 +532,7 @@ function toDetail(db: MockDb, activity: MockActivity, member: MockMember): AppMa
         }
       : undefined,
     publishReview: {
+      ...(activity.statusCode === 'draft' && activity.origin === 'emergency' ? { emergencyDraft: true } : {}),
       latestRequestId: review?.requestId ?? null,
       requestType: review?.requestType ?? null,
       status: review?.status ?? null,
@@ -537,11 +548,8 @@ function toDetail(db: MockDb, activity: MockActivity, member: MockMember): AppMa
       waitlistedRegistrations: registrations.filter(
         (registration) => registration.statusCode === 'waitlisted',
       ).length,
-      attendanceSheets: 0,
-      unresolvedAttendanceSheets: 0,
     },
     closure: {
-      attendanceDeclaredCompleteAt: activity.attendanceDeclaredCompleteAt,
       status: activity.closureStatus,
       nextAction: activity.nextAction,
     },
@@ -566,7 +574,6 @@ function toListItem(
     pendingRegistrations: activeRegistrations(db, activity.id).filter(
       (registration) => registration.statusCode === 'pending',
     ).length,
-    unresolvedAttendanceSheets: 0,
     nextAction: activity.nextAction,
     staleDraft: isStaleDraft(activity, now),
   };
@@ -715,9 +722,8 @@ function newActivity(
     origin,
     templateVersionId: null,
     publishReview: null,
-    attendanceDeclaredCompleteAt: null,
     closureStatus: 'draft',
-    nextAction: '提交发布审核',
+    nextAction: origin === 'emergency' ? '完善应急草稿（不可发布）' : '提交发布审核',
     createdAt: now,
     updatedAt: now,
     deletedAt: null,
@@ -856,7 +862,7 @@ function createSessions(ctx: RouteContext, activity: MockActivity, raw: unknown)
       Date.parse(checkInOpenAt) >= Date.parse(checkInCloseAt) ||
       Date.parse(checkOutOpenAt) >= Date.parse(checkOutCloseAt)
     ) {
-      throw fail.badRequest('场次签到或签退窗口无效', 20135);
+      throw fail.badRequest('场次考勤时间配置无效', 20135);
     }
     const locationRequired = typeof source.locationRequired === 'boolean' ? source.locationRequired : true;
     const radiusMeters = optionalInt(source.radiusMeters, 1, null, '场次定位策略无效', 20136);
@@ -1165,6 +1171,12 @@ function submitChange(
   if (!isOwner(activity, member.id)) throw fail.forbidden();
   if (activity.statusCode !== 'published') throw fail.conflict('活动当前状态不允许此操作', 20030);
   const run = () => {
+    if (
+      keyBody?.expectedWorkflowRevision !== undefined &&
+      keyBody.expectedWorkflowRevision !== activity.workflowRevision
+    ) {
+      throw fail.conflict('活动审核快照无效或已过期', 20022);
+    }
     if (activity.publishReview?.status === 'pending') throw fail.conflict('活动已有待处理的发布审核', 20032);
     const next = readCore(patch);
     if (next.organizationId && next.organizationId !== activity.organizationId)
@@ -1237,7 +1249,7 @@ export const managedRoutes: RouteDef[] = [
     }
     assertCoreConsistent(core);
     const initiator = resolveInitiator(ctx.db, member, core.organizationId);
-    return toDetail(ctx.db, newActivity(ctx, core, initiator, 'legacy'), member);
+    return toDetail(ctx.db, newActivity(ctx, core, initiator, 'legacy'), member, ctx.now);
   }),
 
   route('POST', `${BASE}/from-template`, (ctx) => {
@@ -1496,7 +1508,7 @@ export const managedRoutes: RouteDef[] = [
   route('GET', `${BASE}/:activityId`, (ctx) => {
     const member = requireMember(ctx);
     const activity = loadManaged(ctx, ctx.params.activityId);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('PATCH', `${BASE}/:activityId`, (ctx) => {
@@ -1548,7 +1560,7 @@ export const managedRoutes: RouteDef[] = [
     if (next.archiveWaitingDays !== undefined) activity.archiveWaitingDays = next.archiveWaitingDays;
     activity.workflowRevision += 1;
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('DELETE', `${BASE}/:activityId`, (ctx) => {
@@ -1563,7 +1575,7 @@ export const managedRoutes: RouteDef[] = [
       activeRegistrations(ctx.db, activity.id).length > 0 ||
       ctx.db.participations.some((participation) => participation.activityId === activity.id)
     ) {
-      throw fail.conflict('活动已有报名或考勤记录，请先取消活动', 20127);
+      throw fail.conflict('该项已关联报名或考勤记录，不能删除。', 20127);
     }
     activity.deletedAt = ctx.now.toISOString();
     touch(activity, ctx.now);
@@ -1722,7 +1734,7 @@ export const managedRoutes: RouteDef[] = [
       operationKey: `compat-publish:${ctx.id('op')}`,
       confirmation: true,
     });
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('POST', `${BASE}/:activityId/change-reviews`, (ctx) => {
@@ -1844,14 +1856,9 @@ export const managedRoutes: RouteDef[] = [
           throw fail.conflict('草稿尚未达到长期无人处理的归档阈值', 20155);
         reasonCode = 'stale_draft';
       } else {
-        const closure = ctx.db.settlement[activity.id]?.closure;
-        const closedAt =
-          closure?.closedAt ??
-          (activity.closureStatus === 'closed'
-            ? (activity.attendanceDeclaredCompleteAt ?? activity.endAt)
-            : null);
-        if (!closedAt) throw fail.conflict('活动尚未机器关账，不能按结算路径归档', 20156);
-        if (ctx.now.getTime() < Date.parse(closedAt) + activity.archiveWaitingDays * DAY_MS)
+        const readiness = settledArchiveReadiness(ctx.db, activity, ctx.now);
+        if (readiness === 'not_closed') throw fail.conflict('活动尚未机器关账，不能按结算路径归档', 20156);
+        if (readiness === 'waiting')
           throw fail.conflict('归档等待期尚未结束', 20157);
         reasonCode = 'settled';
       }
@@ -1907,7 +1914,7 @@ export const managedRoutes: RouteDef[] = [
     }
     activity.coverImageUrl = null;
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('PUT', `${BASE}/:activityId/gallery`, (ctx) => {
@@ -1918,7 +1925,7 @@ export const managedRoutes: RouteDef[] = [
     if (attachmentIds.length > 0) throw fail.notFound('附件不存在或不属于本活动', 20001);
     activity.galleryImageUrls = [];
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   // ── 责任关系 ──

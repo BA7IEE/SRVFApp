@@ -56,7 +56,7 @@ function NicknameForm({ initial }: { initial: string }) {
         <Field
           label="昵称"
           htmlFor="profile-nickname"
-          hint={`活动名单里显示的称呼；留空则清除昵称，最多 ${NICKNAME_MAX} 个字符。`}
+          hint={`这是账号昵称。活动名单使用队内称呼。留空可清除，最多 ${NICKNAME_MAX} 个字符。`}
           error={tooLong ? `昵称不能超过 ${NICKNAME_MAX} 个字符` : undefined}
         >
           <Input

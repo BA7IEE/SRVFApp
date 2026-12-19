@@ -7,7 +7,7 @@ export function TimePolicySummary({ policyName }: { policyName?: string }) {
 }
 
 export function TimePolicyPublishDialog({
-  open, busy, checking, error, revision, issueCodes, setupPath, onClose, onConfirm,
+  open, busy, checking, error, revision, issueCodes, contributionReview, setupPath, awaitingReceipt = false, onClose, onConfirm,
 }: {
   open: boolean;
   busy: boolean;
@@ -15,25 +15,39 @@ export function TimePolicyPublishDialog({
   error: boolean;
   revision: number | undefined;
   issueCodes?: string[];
+  contributionReview?: 'checking' | 'position-override' | 'unknown';
   setupPath: string;
+  awaitingReceipt?: boolean;
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const contributionBlocksSubmit = contributionReview === 'checking' || contributionReview === 'position-override';
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="提交发布审核"
       description={
-        <span className="space-y-2">
-          <span className="block">提交后活动进入待审核，审核期间不能再修改活动信息；审核通过后活动才会公开。</span>
-          <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath={setupPath} onClose={onClose} />
-        </span>
+        awaitingReceipt ? (
+          <span role="status">暂时无法确认提交结果。请先核对审核状态。</span>
+        ) : (
+          <span className="space-y-2">
+            <span className="block">审核通过后活动才会公开。提交后如需修改，请先撤回审核，修改后重新提审。</span>
+            {contributionReview === 'checking' && <span className="block" role="status">正在核对岗位贡献政策…</span>}
+            {contributionReview === 'unknown' && <span className="block">暂时无法核对岗位贡献政策。</span>}
+            {contributionReview === 'position-override' && (
+              <span className="block" role="status">岗位指定了单独的贡献政策，当前发布审核无法通过。请在「政策」中把该岗位改为继承，再提交审核。</span>
+            )}
+            <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath={setupPath} onClose={onClose} />
+          </span>
+        )
       }
       footer={
         <>
           <Button variant="secondary" block onClick={onClose} disabled={busy}>取消</Button>
-          <Button block onClick={onConfirm} loading={busy} disabled={checking}>确认提交审核</Button>
+          <Button block onClick={onConfirm} loading={busy} disabled={(checking || contributionBlocksSubmit) && !awaitingReceipt}>
+            {awaitingReceipt ? '核对审核状态' : '确认提交审核'}
+          </Button>
         </>
       }
     />

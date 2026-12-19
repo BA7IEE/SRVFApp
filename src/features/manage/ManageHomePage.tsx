@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQueries } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import type { AppManagedActivityDetailDto, AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
-import { ACTIVITY_STATUS, CLOSURE_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { ACTIVITY_STATUS, closureBadge, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
   Button,
@@ -31,17 +31,12 @@ import {
   useManagedActivities,
 } from './api';
 
-const TABS = [
-  { value: 'all', label: '全部' },
-  { value: 'draft', label: '草稿' },
-  { value: 'review', label: '待审核' },
-  { value: 'published', label: '已发布' },
-  { value: 'ended', label: '已结束' },
-  { value: 'cancelled', label: '已取消' },
-  { value: 'archived', label: '已归档' },
-] as const;
-
-type Tab = (typeof TABS)[number]['value'];
+import {
+  MANAGED_ACTIVITY_FILTERS,
+  managedActivityFilterSearch,
+  readManagedActivityFilter,
+  type ManagedActivityFilter,
+} from './managed-activity-filter';
 
 const RELATIONSHIP: Record<AppManagedActivityListItemDto['relationship'], string> = {
   initiator: '发起人',
@@ -54,7 +49,7 @@ const RELATIONSHIP: Record<AppManagedActivityListItemDto['relationship'], string
  * 提前终止的活动同样算已结束。已取消的活动归「已取消」。
  */
 function inTab(
-  tab: Tab,
+  tab: ManagedActivityFilter,
   item: AppManagedActivityListItemDto,
   closureStatus: string | undefined,
   now: Date,
@@ -71,7 +66,7 @@ function inTab(
     case 'published':
       return item.statusCode === 'published' && !ended;
     case 'ended':
-      return ended && ['published', 'completed', 'terminated'].includes(item.statusCode);
+      return item.statusCode === 'terminated' || item.statusCode === 'completed' || (ended && item.statusCode === 'published');
     case 'cancelled':
       return item.statusCode === 'cancelled';
   }
@@ -81,16 +76,19 @@ function ManagedActivityCard({
   item,
   detail,
   detailPending,
+  listSearch,
 }: {
   item: AppManagedActivityListItemDto;
   detail: AppManagedActivityDetailDto | undefined;
   detailPending: boolean;
+  listSearch: string;
 }) {
   const closureStatus = detail?.closure.status;
+  const badge = closureStatus ? closureBadge(item.statusCode, closureStatus) : null;
   const waitlisted = detail?.counts.waitlistedRegistrations ?? 0;
   return (
     <Link
-      to={`/manage/activities/${item.activityId}`}
+      to={{ pathname: `/manage/activities/${item.activityId}`, search: listSearch }}
       className="block rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2"
     >
       {detail?.activity?.coverImageUrl && (
@@ -110,11 +108,15 @@ function ManagedActivityCard({
         )}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
-        {closureStatus ? (
-          <StatusBadge tone={toneOf(CLOSURE_STATUS, closureStatus)}>
-            {labelOf(CLOSURE_STATUS, closureStatus)}
-          </StatusBadge>
+        {(item.statusCode === 'published' || item.statusCode === 'draft') && (
+          <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
+        )}
+        {badge ? (
+          closureStatus !== item.statusCode && (
+            <StatusBadge tone={badge.tone}>
+              {badge.label}
+            </StatusBadge>
+          )
         ) : detailPending ? (
           <Skeleton className="h-5 w-20" />
         ) : (
@@ -142,7 +144,9 @@ function ManagedActivityCard({
 }
 
 export default function ManageHomePage() {
-  const [tab, setTab] = useState<Tab>('all');
+  const [search, setSearch] = useSearchParams();
+  const tab = readManagedActivityFilter(search);
+  const listSearch = managedActivityFilterSearch(tab);
   const now = useNow(60_000);
   const controlPlane = useControlPlane();
   const active = useManagedActivities();
@@ -166,7 +170,7 @@ export default function ManageHomePage() {
   const closurePending = reviewCandidates.some(({ query }) => query.isPending);
   const closureIncomplete = closurePending || (needsClosure && failedDetails.length > 0);
   const creationAvailability = controlPlane.data?.creationAvailability;
-  const tabLabel = TABS.find((entry) => entry.value === tab)?.label ?? '';
+  const tabLabel = MANAGED_ACTIVITY_FILTERS.find((entry) => entry.value === tab)?.label ?? '';
 
   return (
     <div className="space-y-5">
@@ -198,8 +202,12 @@ export default function ManageHomePage() {
       )}
 
       <div className="no-scrollbar flex gap-2 overflow-x-auto px-4" role="group" aria-label="按状态筛选">
-        {TABS.map((entry) => (
-          <Chip key={entry.value} selected={entry.value === tab} onClick={() => setTab(entry.value)}>
+        {MANAGED_ACTIVITY_FILTERS.map((entry) => (
+          <Chip
+            key={entry.value}
+            selected={entry.value === tab}
+            onClick={() => setSearch(managedActivityFilterSearch(entry.value), { replace: true })}
+          >
             {entry.label}
           </Chip>
         ))}
@@ -215,7 +223,7 @@ export default function ManageHomePage() {
           </Card>
           <SkeletonList rows={4} />
         </div>
-      ) : source.isError ? (
+      ) : source.isError && !source.data ? (
         <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
       ) : tab === 'all' && items.length === 0 && !source.hasNextPage ? (
         <EmptyState title="还没有管理的活动" description="创建第一个活动，或等负责人把你加为协办。" />
@@ -231,6 +239,17 @@ export default function ManageHomePage() {
                   caption="按最近更新排序；已归档的活动在「已归档」里。"
                 />
               </Card>
+            </div>
+          )}
+
+          {source.isError && !source.isFetchNextPageError && (
+            <div className="px-4">
+              <ErrorState
+                title="活动列表暂未更新"
+                description="已显示的活动可以继续查看。"
+                error={source.error}
+                onRetry={() => void source.refetch()}
+              />
             </div>
           )}
 
@@ -276,12 +295,25 @@ export default function ManageHomePage() {
                   item={item}
                   detail={detail}
                   detailPending={query.isPending}
+                  listSearch={listSearch}
                 />
               ))}
             </div>
           )}
 
-          {(source.hasNextPage || source.isFetchingNextPage) && (
+          {source.isFetchNextPageError ? (
+            <div className="space-y-2 px-4 pb-4" role="alert">
+              <p className="text-sm text-ink-2">下一页活动暂未加载，已显示的活动可以继续查看。</p>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={source.isFetchingNextPage}
+                onClick={() => void source.fetchNextPage()}
+              >
+                重试加载更多
+              </Button>
+            </div>
+          ) : (source.hasNextPage || source.isFetchingNextPage) && (
             <div className="px-4">
               <LoadMore
                 loading={source.isFetchingNextPage}

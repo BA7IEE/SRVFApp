@@ -37,6 +37,8 @@ describe('页面返回', () => {
     expect(activityListReturnPath({ activityListReturnTo: '/activities?tab=mine&q=x' }))
       .toBe('/activities?tab=mine&q=x');
     expect(activityListReturnPath({ activityListReturnTo: '//example.com' })).toBe('/activities');
+    expect(activityListReturnPath({ activityListReturnTo: '/notifications/no-1' })).toBe('/notifications/no-1');
+    expect(activityListReturnPath({ activityListReturnTo: '/notifications/../login' })).toBe('/activities');
     expect(activityListReturnPath({ activityListReturnTo: '/activities/x' })).toBe('/activities');
   });
 });

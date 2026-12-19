@@ -1,8 +1,10 @@
 import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import type {
   AppActivityAllocationBatchDto,
+  AppActivityInvitationDto,
   AppRegistrationMemberOptionDto,
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
@@ -18,6 +20,7 @@ import type {
 import { isResultUnknown } from '@/api/errors';
 import { withSignal } from '@/api/transport';
 import { useAppMutation, useInfiniteList } from '@/lib/query';
+import { asText } from '@/lib/nullable';
 import { toast } from '@/ui/Toast';
 
 /**
@@ -227,14 +230,15 @@ export function useRegistrationDirectory(activityId: string | undefined, enabled
 type ReviewedHandler = (registration: AppManagedRegistrationDto) => void;
 
 /** 通过报名。 */
-export function useApproveRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useApproveRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ registrationId, reviewNote }: { registrationId: string; reviewNote?: string }) =>
       api.app
         .AppManagedActivityRegistrationsControllerApprove(activityId, registrationId, { reviewNote })
         .then((r) => r.data),
-    successMessage: '报名已通过',
+    successMessage: showSuccessToast ? '报名已通过' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();
@@ -243,14 +247,15 @@ export function useApproveRegistration(activityId: string, onReviewed?: Reviewed
 }
 
 /** 拒绝报名（必须给理由）。 */
-export function useRejectRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useRejectRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ registrationId, reviewNote }: { registrationId: string; reviewNote: string }) =>
       api.app
         .AppManagedActivityRegistrationsControllerReject(activityId, registrationId, { reviewNote })
         .then((r) => r.data),
-    successMessage: '报名已拒绝',
+    successMessage: showSuccessToast ? '报名已拒绝' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();
@@ -259,14 +264,15 @@ export function useRejectRegistration(activityId: string, onReviewed?: ReviewedH
 }
 
 /** 代取消报名。 */
-export function useCancelRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useCancelRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: ({ registrationId, cancelReason }: { registrationId: string; cancelReason?: string }) =>
       api.app
         .AppManagedActivityRegistrationsControllerCancel(activityId, registrationId, { cancelReason })
         .then((r) => r.data),
-    successMessage: '报名已取消',
+    successMessage: showSuccessToast ? '报名已取消' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();
@@ -275,12 +281,13 @@ export function useCancelRegistration(activityId: string, onReviewed?: ReviewedH
 }
 
 /** 把已拒绝的报名重开为待审。 */
-export function useReopenRegistration(activityId: string, onReviewed?: ReviewedHandler) {
+export function useReopenRegistration(activityId: string, onReviewed?: ReviewedHandler, showErrorToast = true, showSuccessToast = true) {
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    showErrorToast,
     mutationFn: (registrationId: string) =>
       api.app.AppManagedActivityRegistrationsControllerReopen(activityId, registrationId).then((r) => r.data),
-    successMessage: '已重开为待审',
+    successMessage: showSuccessToast ? '已重开为待审' : undefined,
     onSuccess: (registration) => {
       onReviewed?.(registration);
       invalidate();
@@ -291,27 +298,13 @@ export function useReopenRegistration(activityId: string, onReviewed?: ReviewedH
 /** 批量通过 / 拒绝：逐条独立处理，结果里带成功与失败清单。 */
 export function useBulkReviewRegistrations(activityId: string, action: 'approve' | 'reject') {
   const invalidate = useInvalidation(activityId);
-  const verb = action === 'approve' ? '通过' : '拒绝';
   return useAppMutation({
     mutationFn: ({ ids, reviewNote }: { ids: string[]; reviewNote?: string }) =>
       (action === 'approve'
         ? api.app.AppManagedActivityRegistrationsControllerBulkApprove(activityId, { ids, reviewNote })
         : api.app.AppManagedActivityRegistrationsControllerBulkReject(activityId, { ids, reviewNote })
       ).then((r) => r.data),
-    onSuccess: (result) => {
-      if (result.failed.length === 0) {
-        toast.success(`已${verb} ${result.succeeded.length} 条报名`);
-      } else {
-        const first = result.failed[0];
-        toast.error(
-          `已${verb} ${result.succeeded.length} 条，${result.failed.length} 条未处理`,
-          result.failed.length === 1
-            ? `${first.message}（${first.code}）`
-            : `首条未处理原因：${first.message}（${first.code}）`,
-        );
-      }
-      invalidate();
-    },
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -329,14 +322,60 @@ export function useInvitations(activityId: string | undefined, enabled = true) {
   );
 }
 
-/** 创建定向邀请。 */
+export interface InvitationAttempt {
+  activityId: string;
+  body: CreateAppManagedActivityInvitationDto;
+  knownInvitationIds: readonly string[];
+  identityVersion: number;
+}
+
+/** 创建定向邀请；响应丢失时核对邀请列表，不重新发送。 */
 export function useCreateInvitation(activityId: string) {
   const invalidate = useInvalidation(activityId);
+  const queryClient = useQueryClient();
   return useAppMutation({
-    mutationFn: (body: CreateAppManagedActivityInvitationDto) =>
-      api.app.AppManagedActivityGuestsControllerCreateInvitation(activityId, body).then((r) => r.data),
-    successMessage: '邀请已发出',
-    onSuccess: () => invalidate(),
+    mutationFn: async ({ attempt, checkOnly }: { attempt: InvitationAttempt; checkOnly: boolean }) => {
+      if (attempt.activityId !== activityId || attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      const { body, knownInvitationIds } = attempt;
+      if (!checkOnly) {
+        try {
+          await api.app.AppManagedActivityGuestsControllerCreateInvitation(activityId, body);
+          return 'submitted';
+        } catch (error) {
+          if (!isResultUnknown(error)) throw error;
+        }
+      }
+      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      try {
+        const { data } = await api.app.AppManagedActivityGuestsControllerListInvitations(activityId, {
+          page: 1,
+          pageSize: PAGE_SIZE,
+        });
+        if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+        const sessionId = asText(body.sessionId);
+        const positionId = asText(body.positionId);
+        const scope = positionId ? 'position' : sessionId ? 'session' : 'activity';
+        const items: AppActivityInvitationDto[] = data.items;
+        const found = items.filter((item) =>
+          item.activityId === activityId && item.memberId === body.memberId && item.scope === scope &&
+          asText(item.sessionId) === sessionId && asText(item.positionId) === positionId &&
+          item.expiresAt === body.expiresAt && !knownInvitationIds.includes(item.invitationId),
+        );
+        queryClient.setQueryData(managePeopleKeys.invitations(activityId), { pages: [data], pageParams: [1] });
+        if (found.length === 1) return 'observed';
+      } catch (error) {
+        if (error instanceof IdentityChangedError) throw error;
+      }
+      return 'unknown';
+    },
+    onSuccess: (result) => {
+      if (result === 'submitted') {
+        toast.success('邀请已发出');
+        invalidate();
+      } else if (result === 'observed') {
+        toast.success('已在邀请列表找到对应记录');
+      }
+    },
   });
 }
 
@@ -371,7 +410,9 @@ export function useCreateVisitor(activityId: string) {
   return useAppMutation({
     mutationFn: (body: CreateAppManagedActivityVisitorDto) =>
       api.app.AppManagedActivityGuestsControllerCreateVisitor(activityId, body).then((r) => r.data),
-    successMessage: '访客已登记',
+    networkMode: 'always',
+    retry: false,
+    showErrorToast: false,
     onSuccess: () => invalidate(),
   });
 }

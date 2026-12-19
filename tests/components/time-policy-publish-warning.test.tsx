@@ -25,6 +25,45 @@ describe('发布前时长政策提示', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认提交审核' }));
     expect(confirm).toHaveBeenCalledOnce();
   });
+  it('核对岗位贡献时等待，已确认指定岗位政策时保留草稿并指引编辑', () => {
+    const confirm = vi.fn();
+    const view = render(
+      <MemoryRouter><TimePolicyPublishDialog open busy={false} checking={false} error={false} revision={1}
+        issueCodes={[]} contributionReview="checking" setupPath="/setup" onClose={vi.fn()} onConfirm={confirm} /></MemoryRouter>,
+    );
+    expect(screen.getByText('正在核对岗位贡献政策…')).toBeInTheDocument();
+    const submit = screen.getByRole('button', { name: '确认提交审核' });
+    expect(submit).toBeDisabled();
+    view.rerender(
+      <MemoryRouter><TimePolicyPublishDialog open busy={false} checking={false} error={false} revision={1}
+        issueCodes={[]} contributionReview="position-override" setupPath="/setup" onClose={vi.fn()} onConfirm={confirm} /></MemoryRouter>,
+    );
+    expect(screen.getByText(/把该岗位改为继承/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取消' })).toBeEnabled();
+    expect(screen.getByRole('link', { name: '打开活动设置，选择「政策」' })).toHaveAttribute('href', '/setup');
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(confirm).not.toHaveBeenCalled();
+    view.rerender(
+      <MemoryRouter><TimePolicyPublishDialog open busy={false} checking={false} error={false} revision={1}
+        issueCodes={[]} contributionReview="unknown" setupPath="/setup" onClose={vi.fn()} onConfirm={confirm} /></MemoryRouter>,
+    );
+    expect(screen.getByText('暂时无法核对岗位贡献政策。')).toBeInTheDocument();
+    expect(submit).toBeEnabled();
+  });
+  it('未知结果时只显示核对审核状态入口', () => {
+    const check = vi.fn();
+    render(
+      <MemoryRouter>
+        <TimePolicyPublishDialog open busy={false} checking error={false} revision={undefined}
+          contributionReview="position-override" setupPath="/setup" awaitingReceipt onClose={vi.fn()} onConfirm={check} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button', { name: '确认提交审核' })).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('暂时无法确认提交结果');
+    fireEvent.click(screen.getByRole('button', { name: '核对审核状态' }));
+    expect(check).toHaveBeenCalledOnce();
+  });
   it('创建确认摘要对空选择显示暂不选择，有选择时显示政策名', () => {
     const view = render(<KeyValue items={[{ label: '时长政策', value: <TimePolicySummary /> }]} />);
     expect(screen.getByText('暂不选择')).toBeInTheDocument();

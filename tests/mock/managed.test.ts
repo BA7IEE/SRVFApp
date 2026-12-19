@@ -1,3 +1,4 @@
+import type { AppManagedActivityDetailDto } from '@/api/generated/app/types';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
@@ -478,6 +479,11 @@ describe('创建', () => {
     );
     const activityId = result.activity.activityId;
     expect(getDb().notifications.length).toBeGreaterThan(before);
+    const detail = await call('GET', `${BASE}/${activityId}`);
+    expect(detail.data).toMatchObject({
+      publishReview: { emergencyDraft: true, canDirectPublish: false },
+      closure: { nextAction: '完善应急草稿（不可发布）' },
+    });
     const calls = getDb().notifications.filter(
       (notification) => notification.title === '紧急呼叫：暴雨山体滑坡搜救',
     );
@@ -721,6 +727,28 @@ describe('生命周期', () => {
     await expectCode(call('POST', `${BASE}/act-07/reviews/withdraw`), 20004);
   });
 
+  it('变更审核拒绝过期活动版本，当前版本仍可提交', async () => {
+    await login('chenlan');
+    const detail = (await call('GET', `${BASE}/act-02`)).data as Detail;
+    const revision = detail.activity.workflowRevision;
+    const body = {
+      operationKey: 'op-change-stale-version',
+      confirmation: true,
+      activityPatch: { title: '刷新后核对的活动名称' },
+      sessions: { create: [], update: [], cancel: [] },
+      positions: { create: [], update: [], cancel: [] },
+    };
+    await expectCode(
+      call('POST', `${BASE}/act-02/change-reviews`, { ...body, expectedWorkflowRevision: revision + 1 }),
+      20022,
+    );
+    const fresh = await call('POST', `${BASE}/act-02/change-reviews`, {
+      ...body,
+      expectedWorkflowRevision: revision,
+    });
+    expect(fresh.data).toMatchObject({ requestType: 'change', status: 'pending', baseRevision: revision });
+  });
+
   it('变更审核：负责人提交提案，批准前不改活动', async () => {
     await login('chenlan');
     const body = {
@@ -875,6 +903,8 @@ describe('生命周期', () => {
     await expectCode(call('POST', `${BASE}/act-04/archive`, { operationKey: 'op-archive-0003' }), 20156); // 未关账
 
     seedClosure('act-06', new Date().toISOString());
+    const notReady = (await call('GET', `${BASE}/act-06`)).data as AppManagedActivityDetailDto;
+    expect(notReady.settledArchiveReadiness).toBe('waiting');
     await expectCode(call('POST', `${BASE}/act-06/archive`, { operationKey: 'op-archive-0004' }), 20157);
 
     const activity = getDb().activities.find((candidate) => candidate.id === 'act-07');
@@ -901,6 +931,8 @@ describe('生命周期', () => {
     await expectCode(call('POST', `${BASE}/act-07/unarchive`, { operationKey: 'op-unarchive-0002' }), 20030);
 
     seedClosure('act-06', shift(new Date().toISOString(), -40 * 24 * 60));
+    const ready = (await call('GET', `${BASE}/act-06`)).data as AppManagedActivityDetailDto;
+    expect(ready.settledArchiveReadiness).toBe('ready');
     const settled = (await call('POST', `${BASE}/act-06/archive`, { operationKey: 'op-archive-0006' }))
       .data as { reasonCode: string };
     expect(settled.reasonCode).toBe('settled');

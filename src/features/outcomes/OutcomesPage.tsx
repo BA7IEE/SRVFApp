@@ -37,17 +37,26 @@ import {
   TopBar,
 } from '@/ui';
 import { useManagedActivity } from '@/features/manage/api';
+import { ActivityImageInput, uploadActivityImage } from '@/features/manage/activity-media';
 import { MetricCandidatesSection } from './MetricCandidatesSection';
 import {
   outcomeKeys,
   useConfirmedOutcome,
   useMetricSelection,
   useOutcomeDetail,
+  useOutcomeEntryContext,
   useOutcomeHistory,
   useOutcomeReport,
 } from './api';
 
 type Definition = AppActivityOutcomeValueDto['definition'];
+type EditableMetric = Pick<AppActivityOutcomeValueDto, 'metricDefinitionId' | 'definition'> & { required?: boolean };
+type EntryAnchor = Pick<AppRecordActivityOutcomeDto, 'metricSetVersionId' | 'metricSetDefinitionHash' | 'expectedRevision'>;
+
+function sameAnchor(left: EntryAnchor | null, right: EntryAnchor | null): boolean {
+  return !!left && !!right && left.metricSetVersionId === right.metricSetVersionId &&
+    left.metricSetDefinitionHash === right.metricSetDefinitionHash && left.expectedRevision === right.expectedRevision;
+}
 
 const SOURCE_LABEL: Record<string, string> = {
   manual: '人工填报',
@@ -139,9 +148,12 @@ interface EditorProps {
   title: string;
   description: string;
   submitLabel: string;
-  definitions: Definition[];
+  definitions: EditableMetric[];
   initial: Record<string, string>;
   evidenceFor: (metricDefinitionId: string) => string[];
+  uploadEvidence?: (file: File) => Promise<string>;
+  blocked: boolean;
+  completeSnapshot: boolean;
   loading: boolean;
   onSubmit: (values: AppActivityOutcomeValueInputDto[]) => void;
   onClose: () => void;
@@ -155,6 +167,9 @@ function OutcomeEditor({
   definitions,
   initial,
   evidenceFor,
+  uploadEvidence,
+  blocked,
+  completeSnapshot,
   loading,
   onSubmit,
   onClose,
@@ -162,6 +177,22 @@ function OutcomeEditor({
   const [values, setValues] = useState<Record<string, string>>(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [attempted, setAttempted] = useState(false);
+  const [newEvidence, setNewEvidence] = useState<Record<string, string[]>>({});
+  const [uploading, setUploading] = useState(false);
+
+  const addEvidence = async (metricDefinitionId: string, file: File) => {
+    if (!uploadEvidence || uploading || loading || blocked) return;
+    setUploading(true);
+    try {
+      const id = await uploadEvidence(file);
+      setNewEvidence((previous) => ({
+        ...previous,
+        [metricDefinitionId]: [...(previous[metricDefinitionId] ?? []), id],
+      }));
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const change = (metricDefinitionId: string, text: string) => {
     setValues((previous) => ({ ...previous, [metricDefinitionId]: text }));
@@ -172,20 +203,26 @@ function OutcomeEditor({
     setAttempted(true);
     const nextErrors: Record<string, string> = {};
     const payload: AppActivityOutcomeValueInputDto[] = [];
-    for (const definition of definitions) {
-      const parsed = parseInput(definition, values[definition.code] ?? '');
+    if (uploading || blocked) return;
+    for (const { metricDefinitionId, definition } of definitions) {
+      const raw = values[metricDefinitionId] ?? '';
+      if (!raw.trim() && !completeSnapshot) {
+        if (newEvidence[metricDefinitionId]?.length) nextErrors[metricDefinitionId] = '有证据的指标需要填写值';
+        continue;
+      }
+      const parsed = parseInput(definition, raw);
       if ('error' in parsed) {
-        nextErrors[definition.code] = parsed.error;
+        nextErrors[metricDefinitionId] = parsed.error;
         continue;
       }
       payload.push({
-        metricDefinitionId: definition.code,
+        metricDefinitionId,
         value: parsed.value,
-        evidenceAttachmentIds: evidenceFor(definition.code),
+        evidenceAttachmentIds: [...evidenceFor(metricDefinitionId), ...(newEvidence[metricDefinitionId] ?? [])],
       });
     }
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    if (Object.keys(nextErrors).length > 0 || payload.length === 0) return;
     onSubmit(payload);
   };
 
@@ -197,75 +234,96 @@ function OutcomeEditor({
       description={description}
       footer={
         <div className="flex gap-2">
-          <Button variant="secondary" block onClick={onClose} disabled={loading}>
+          <Button variant="secondary" block onClick={onClose} disabled={loading || uploading}>
             取消
           </Button>
-          <Button variant="primary" block onClick={submit} loading={loading}>
+          <Button
+            variant="primary"
+            block
+            onClick={submit}
+            loading={loading}
+            disabled={blocked || uploading || !Object.values(values).some((value) => value.trim())}
+          >
             {submitLabel}
           </Button>
         </div>
       }
     >
       <div className="space-y-4">
-        {definitions.map((definition) => {
-          const id = `metric-${definition.code}`;
+        {blocked && <p role="alert" className="text-sm text-warn-ink">指标或草稿版本已更新，请重新打开录入后核对。</p>}
+        {definitions.map(({ metricDefinitionId, definition, required }) => {
+          const id = `metric-${metricDefinitionId}`;
           const config = definition.configuration;
-          const value = values[definition.code] ?? '';
-          const error = attempted ? errors[definition.code] : undefined;
+          const value = values[metricDefinitionId] ?? '';
+          const error = attempted ? errors[metricDefinitionId] : undefined;
+          const evidenceCount = evidenceFor(metricDefinitionId).length + (newEvidence[metricDefinitionId]?.length ?? 0);
           return (
-            <Field
-              key={definition.code}
-              label={unitOf(definition) ? `${definition.name}（${unitOf(definition)}）` : definition.name}
-              htmlFor={id}
-              error={error || undefined}
-              hint={
-                config.kindCode === 'non_negative_integer'
-                  ? `${config.minimum}–${config.maximum} 的整数`
-                  : config.kindCode === 'non_negative_decimal'
-                    ? `${config.minimum}–${config.maximum}，最多 ${config.scale} 位小数`
-                    : undefined
-              }
-            >
-              {config.kindCode === 'boolean' ? (
-                <Select
-                  id={id}
-                  value={value}
-                  invalid={!!error}
-                  onChange={(event) => change(definition.code, event.target.value)}
-                >
-                  <option value="">请选择</option>
-                  <option value="true">是</option>
-                  <option value="false">否</option>
-                </Select>
-              ) : config.kindCode === 'single_choice' ? (
-                <Select
-                  id={id}
-                  value={value}
-                  invalid={!!error}
-                  onChange={(event) => change(definition.code, event.target.value)}
-                >
-                  <option value="">请选择</option>
-                  {config.options.map((option) => (
-                    <option key={option.code} value={option.code}>
-                      {option.label}
-                    </option>
-                  ))}
-                </Select>
-              ) : (
-                <Input
-                  id={id}
-                  value={value}
-                  invalid={!!error}
-                  inputMode={config.kindCode === 'non_negative_integer' ? 'numeric' : 'decimal'}
-                  placeholder={config.kindCode === 'non_negative_integer' ? '非负整数' : '非负数'}
-                  onChange={(event) => change(definition.code, event.target.value)}
-                />
-              )}
-            </Field>
+            <div key={metricDefinitionId} className="space-y-2">
+              <Field
+                label={unitOf(definition) ? `${definition.name}（${unitOf(definition)}）` : definition.name}
+                htmlFor={id}
+                required={required}
+                error={error || undefined}
+                hint={
+                  config.kindCode === 'non_negative_integer'
+                    ? `${config.minimum}–${config.maximum} 的整数`
+                    : config.kindCode === 'non_negative_decimal'
+                      ? `${config.minimum}–${config.maximum}，最多 ${config.scale} 位小数`
+                      : undefined
+                }
+              >
+                {config.kindCode === 'boolean' ? (
+                  <Select
+                    id={id}
+                    value={value}
+                    invalid={!!error}
+                    onChange={(event) => change(metricDefinitionId, event.target.value)}
+                  >
+                    <option value="">请选择</option>
+                    <option value="true">是</option>
+                    <option value="false">否</option>
+                  </Select>
+                ) : config.kindCode === 'single_choice' ? (
+                  <Select
+                    id={id}
+                    value={value}
+                    invalid={!!error}
+                    onChange={(event) => change(metricDefinitionId, event.target.value)}
+                  >
+                    <option value="">请选择</option>
+                    {config.options.map((option) => (
+                      <option key={option.code} value={option.code}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    id={id}
+                    value={value}
+                    invalid={!!error}
+                    inputMode={config.kindCode === 'non_negative_integer' ? 'numeric' : 'decimal'}
+                    placeholder={config.kindCode === 'non_negative_integer' ? '非负整数' : '非负数'}
+                    onChange={(event) => change(metricDefinitionId, event.target.value)}
+                  />
+                )}
+              </Field>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs text-ink-3">证据 {evidenceCount} 份</p>
+                {uploadEvidence && (
+                  <ActivityImageInput
+                    label={`添加${definition.name}证据图片`}
+                    disabled={loading || uploading || blocked || evidenceCount >= 20}
+                    upload={(file) => addEvidence(metricDefinitionId, file)}
+                  />
+                )}
+              </div>
+            </div>
           );
         })}
         <p className="text-xs text-ink-3">
-          证据附件沿用本活动已有成果版本里同一指标的附件；App 端暂时不能上传新的活动附件。
+          {completeSnapshot ? '保存更正时需要保留整份指标结果。' : '草稿可分次填写。'}
+          确认正式成果前，请填完必填指标，并为每项已填指标附上本活动的证据。
         </p>
       </div>
     </Sheet>
@@ -285,7 +343,7 @@ export default function OutcomesPage() {
   const latestDetail = useOutcomeDetail(activityId, latest?.outcomeRevisionId ?? null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const detail = useOutcomeDetail(activityId, detailId);
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorAnchor, setEditorAnchor] = useState<EntryAnchor | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const editorOp = useOperationKey();
@@ -300,7 +358,7 @@ export default function OutcomesPage() {
     successMessage: '草稿已保存',
     onSuccess: () => {
       void invalidate();
-      setEditorOpen(false);
+      setEditorAnchor(null);
       editorOp.rotate();
     },
   });
@@ -314,7 +372,7 @@ export default function OutcomesPage() {
     successMessage: '更正草稿已保存',
     onSuccess: () => {
       void invalidate();
-      setEditorOpen(false);
+      setEditorAnchor(null);
       editorOp.rotate();
     },
   });
@@ -356,14 +414,31 @@ export default function OutcomesPage() {
   const status = report.data?.activityStatusCode ?? '';
   const requirement = report.data?.metricRequirementCode ?? 'unconfigured';
   const isCorrection = !!formal;
+  const canCorrect = report.isSuccess && report.data.actions?.canCorrect === true;
+  const canConfirm = report.isSuccess && report.data.actions?.canConfirm === true;
+  const correctionUnavailable = report.data?.actions
+    ? '当前无法更正正式成果，请核对活动状态和你的成果更正权限。'
+    : '暂时无法核实本活动的成果更正权限。';
 
-  // 指标定义随成果版本下发：取最新一版里的定义，作为录入 / 更正的表单结构。
-  const definitions = useMemo(() => {
-    const source = draft ?? latestDetail.data ?? formal;
-    const seen = new Map<string, Definition>();
-    for (const value of source?.values ?? []) seen.set(value.metricDefinitionId, value.definition);
-    return [...seen.values()];
-  }, [draft, latestDetail.data, formal]);
+  const entry = useOutcomeEntryContext(requirement === 'required' && !isCorrection ? activityId : undefined);
+  const correctionSource = latestDetail.data;
+  const correctionDefinitions = (draft ?? correctionSource ?? formal)?.values ?? [];
+  const definitions: EditableMetric[] = isCorrection ? correctionDefinitions : entry.data?.definitions ?? [];
+  const currentAnchor: EntryAnchor | null = isCorrection
+    ? correctionSource
+      ? {
+          metricSetVersionId: correctionSource.metricSetVersionId,
+          metricSetDefinitionHash: correctionSource.metricSetDefinitionHash,
+          expectedRevision: latest?.revision ?? 0,
+        }
+      : null
+    : entry.isSuccess && !history.isPending && !history.isError &&
+      (latest?.statusCode !== 'draft' || !!draft) &&
+      entry.data.expectedRevision === (latest?.revision ?? 0)
+      ? entry.data
+      : null;
+  const editorStale = !sameAnchor(editorAnchor, currentAnchor);
+  const openEditor = () => setEditorAnchor(currentAnchor);
 
   const evidencePool = useMemo(() => {
     const pool = new Map<string, string[]>();
@@ -401,21 +476,25 @@ export default function OutcomesPage() {
     return { values, missing };
   }, [draft, evidencePool]);
 
-  const blocked = useMemo(() => {
+  const blocked = (() => {
     if (!draft) return null;
     if (!FINALIZABLE.has(status)) return '活动完结或终止后才能确认成果。';
+    if (!isCorrection && currentAnchor && entry.data) {
+      const entered = new Set(draft.values.map((value) => value.metricDefinitionId));
+      const required = entry.data.definitions.filter((item) => item.required && !entered.has(item.metricDefinitionId));
+      if (required.length > 0) return `请先填写必填指标「${required.map((item) => item.definition.name).join('」「')}」。`;
+    }
     if (confirmPlan.missing.length > 0)
-      return `「${confirmPlan.missing.join('」「')}」还没有证据附件。App 端暂时不能上传活动附件，请在管理端补齐后再确认。`;
+      return `请先为「${confirmPlan.missing.join('」「')}」补齐活动证据。`;
     return null;
-  }, [draft, status, confirmPlan.missing]);
+  })();
 
   const submitEditor = (values: AppActivityOutcomeValueInputDto[]) => {
-    const source = latestDetail.data;
-    if (!source) return;
+    if (!editorAnchor || editorStale || (isCorrection && !canCorrect)) return;
     const base = {
       operationKey: editorOp.key,
-      metricSetVersionId: source.metricSetVersionId,
-      metricSetDefinitionHash: source.metricSetDefinitionHash,
+      metricSetVersionId: editorAnchor.metricSetVersionId,
+      metricSetDefinitionHash: editorAnchor.metricSetDefinitionHash,
     };
     if (formal) {
       const correctionValues: AppOutcomeCorrectionValueDto[] = values.map((value) => ({
@@ -426,17 +505,17 @@ export default function OutcomesPage() {
       }));
       prepare.mutate({
         ...base,
-        expectedLatestRevision: latest?.revision ?? 0,
+        expectedLatestRevision: editorAnchor.expectedRevision,
         expectedConfirmedRevision: formal.revision,
         values: correctionValues,
       });
       return;
     }
-    record.mutate({ ...base, expectedRevision: latest?.revision ?? 0, values });
+    record.mutate({ ...base, expectedRevision: editorAnchor.expectedRevision, values });
   };
 
   const submitConfirm = () => {
-    if (!draft || !latest) return;
+    if (!canConfirm || blocked || !draft || !latest) return;
     confirmOutcome.mutate({
       operationKey: confirmOp.key,
       expectedLatestRevision: latest.revision,
@@ -449,7 +528,7 @@ export default function OutcomesPage() {
   };
 
   const submitCancel = () => {
-    if (!latest) return;
+    if (!canCorrect || !latest) return;
     cancelCorrection.mutate({
       operationKey: cancelOp.key,
       expectedLatestRevision: latest.revision,
@@ -499,7 +578,9 @@ export default function OutcomesPage() {
   }
 
   const pointer = selection.data?.metricSetPointer ?? null;
-  const canEdit = requirement === 'required' && definitions.length > 0;
+  const canEdit = requirement === 'required' && !!currentAnchor && definitions.length > 0
+    && (!isCorrection || canCorrect);
+  const entryDenied = isApiError(entry.error) && (entry.error.isForbidden || entry.error.isNotFound);
 
   return (
     <div>
@@ -538,7 +619,11 @@ export default function OutcomesPage() {
                     ? FINALIZABLE.has(status)
                       ? '录入草稿并确认后，这里会出现正式成果。'
                       : '活动完结或终止后，才能把草稿确认为正式成果。'
-                    : '本活动不要求填报成果指标。'}
+                    : requirement === 'not_required'
+                      ? '本活动不要求填报成果指标。'
+                      : status === 'draft'
+                        ? '还未选择是否填报成果。请在活动设置中选择。'
+                        : '本活动尚未配置成果指标，请联系负责人核对。'}
                 </p>
               </div>
             )}
@@ -572,19 +657,29 @@ export default function OutcomesPage() {
                 {blocked && (
                   <p className="mt-3 rounded-control bg-surface-2 px-3 py-2 text-sm text-ink-2">{blocked}</p>
                 )}
+                {isCorrection && !canCorrect && (
+                  <p className="mt-3 text-sm text-ink-2">{correctionUnavailable}</p>
+                )}
+                {!blocked && !canConfirm && (
+                  <p className="mt-3 text-sm text-ink-2">当前无法确认成果，请核对你的成果确认权限。</p>
+                )}
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <Button variant="primary" onClick={() => setConfirmOpen(true)} disabled={!!blocked}>
-                    {isCorrection ? '确认更正' : '确认成果'}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    icon={<PencilLine size={16} />}
-                    onClick={() => setEditorOpen(true)}
-                    disabled={!canEdit}
-                  >
-                    {isCorrection ? '修改更正' : '重新录入'}
-                  </Button>
-                  {isCorrection && (
+                  {canConfirm && (
+                    <Button variant="primary" onClick={() => setConfirmOpen(true)} disabled={!!blocked}>
+                      {isCorrection ? '确认更正' : '确认成果'}
+                    </Button>
+                  )}
+                  {(!isCorrection || canCorrect) && (
+                    <Button
+                      variant="secondary"
+                      icon={<PencilLine size={16} />}
+                      onClick={openEditor}
+                      disabled={!canEdit}
+                    >
+                      {isCorrection ? '修改更正' : '重新录入'}
+                    </Button>
+                  )}
+                  {isCorrection && canCorrect && (
                     <Button variant="danger" onClick={() => setCancelOpen(true)}>
                       取消更正
                     </Button>
@@ -601,14 +696,23 @@ export default function OutcomesPage() {
                     ? isCorrection
                       ? '需要修正正式成果时，发起一份更正草稿。'
                       : '把指标取值录入成草稿，确认后成为正式成果。'
-                    : '指标定义随成果版本下发；首次录入请在管理端完成。'}
+                    : isCorrection && !canCorrect
+                      ? correctionUnavailable
+                      : entry.isPending && !isCorrection
+                      ? '正在读取本活动选择的指标。'
+                      : entryDenied
+                        ? '当前无法录入。请核对活动的指标设置和你的成果录入权限。'
+                        : '暂时无法读取本活动的指标。'}
                 </p>
+                {entry.isError && !entryDenied && !isCorrection && (
+                  <Button variant="secondary" className="mt-2" onClick={() => void entry.refetch()}>重新读取指标</Button>
+                )}
                 {canEdit && (
                   <div className="mt-4">
                     <Button
                       variant={formal ? 'secondary' : 'primary'}
                       icon={<FilePlus2 size={16} />}
-                      onClick={() => setEditorOpen(true)}
+                      onClick={openEditor}
                     >
                       {isCorrection ? '发起更正' : '录入草稿'}
                     </Button>
@@ -634,13 +738,17 @@ export default function OutcomesPage() {
                 },
                 { label: '指标集', value: selection.data?.metricSetName ?? (pointer ? pointer.code : '—') },
                 { label: '选择修订号', value: report.data.metricSelectionRevision },
-                {
-                  label: '可否继续录入',
-                  value: selection.data ? (selection.data.selectable ? '可以' : '暂不可用') : '—',
-                },
+                ...(isCorrection
+                  ? [{ label: '可否更正成果', value: canEdit ? '可以' : '暂不可用' }]
+                  : requirement === 'required'
+                    ? [{
+                        label: '可否继续录入',
+                        value: canEdit ? '可以' : entry.isPending || history.isPending ? '读取中' : '暂不可用',
+                      }]
+                    : []),
               ]}
             />
-            <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
+            <ButtonLink to={`/manage/activities/${activityId}/setup?tab=policy`} variant="secondary">
               打开活动设置
             </ButtonLink>
           </Card>
@@ -687,7 +795,7 @@ export default function OutcomesPage() {
         </Section>
       </div>
 
-      {editorOpen && canEdit && (
+      {editorAnchor && (!isCorrection || canCorrect) && (
         <OutcomeEditor
           title={isCorrection ? '修改更正' : draft ? '重新录入' : '录入草稿'}
           description={
@@ -697,14 +805,17 @@ export default function OutcomesPage() {
           definitions={definitions}
           initial={editorInitial}
           evidenceFor={(metricDefinitionId) => evidencePool.get(metricDefinitionId) ?? []}
+          uploadEvidence={canEdit && !editorStale ? (file) => uploadActivityImage(activityId, file) : undefined}
+          blocked={editorStale}
+          completeSnapshot={isCorrection}
           loading={record.isPending || prepare.isPending}
           onSubmit={submitEditor}
-          onClose={() => setEditorOpen(false)}
+          onClose={() => setEditorAnchor(null)}
         />
       )}
 
       <ConfirmDialog
-        open={confirmOpen}
+        open={confirmOpen && canConfirm}
         title={isCorrection ? '确认更正' : '确认成果'}
         description={
           isCorrection
@@ -718,7 +829,7 @@ export default function OutcomesPage() {
       />
 
       <ConfirmDialog
-        open={cancelOpen}
+        open={cancelOpen && canCorrect}
         title="取消更正"
         description={`第 ${latest?.revision ?? 0} 版更正草稿会作废并留在历史里，正式成果保持不变。`}
         confirmLabel="取消更正"

@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Plus, ShieldCheck } from 'lucide-react';
 import type { AppMyInsuranceDto } from '@/api/generated/app/types';
 import { errorMessage, isApiError } from '@/api/errors';
-import { bj, fmtDate } from '@/lib/format';
-import { INSURANCE_STATUS, labelOf, type Tone } from '@/lib/labels';
+import { beijingDay, bj } from '@/lib/format';
+import type { Tone } from '@/lib/labels';
 import { asText, textOf } from '@/lib/nullable';
 import {
   Button,
@@ -30,17 +30,27 @@ interface DisplayState {
   hint: string;
 }
 
-/** 列表状态：审核中 / 有效 / 即将到期（30 天内）/ 已过期 / 未通过。 */
+/** 只有日期的保单字段已经是北京日，不能按设备时区再解释一次。 */
+function insuranceDay(value: string): string {
+  return value.length === 10 ? value : beijingDay(value);
+}
+
 function displayState(item: AppMyInsuranceDto): DisplayState {
-  const end = asText(item.coverageEnd);
-  const days = end ? bj(end).startOf('day').diff(bj().startOf('day'), 'day') : 0;
   if (item.reviewStatusCode === 'pending')
-    return { tone: 'warn', label: '审核中', hint: '审核通过后才能用于报名' };
+    return { tone: 'warn', label: '审核中', hint: '请在活动报名页查看保险是否符合要求' };
   if (item.reviewStatusCode === 'rejected')
     return { tone: 'danger', label: '未通过', hint: '请核对保单信息后重新提交' };
-  if (item.reviewStatusCode !== 'approved' && item.reviewStatusCode !== 'verified') {
-    return { tone: 'neutral', label: labelOf(INSURANCE_STATUS, item.reviewStatusCode), hint: '' };
+  if (item.reviewStatusCode !== 'verified') {
+    return { tone: 'neutral', label: '核验状态待确认', hint: '' };
   }
+  const today = bj().startOf('day');
+  const start = asText(item.coverageStart);
+  const startDay = start ? insuranceDay(start) : null;
+  if (startDay && startDay > today.format('YYYY-MM-DD')) {
+    return { tone: 'neutral', label: '未生效', hint: `${startDay} 起保` };
+  }
+  const end = asText(item.coverageEnd);
+  const days = end ? bj(new Date(insuranceDay(end))).startOf('day').diff(today, 'day') : 0;
   if (days < 0) return { tone: 'neutral', label: '已过期', hint: `已过期 ${-days} 天，不再用于报名` };
   if (days <= 30) return { tone: 'warn', label: '即将到期', hint: `${days} 天后到期` };
   return { tone: 'ok', label: '有效', hint: `${days} 天后到期` };
@@ -61,6 +71,7 @@ function InsuranceForm({
   const update = useUpdateInsurance();
   const [insurerName, setInsurerName] = useState(editing?.insurerName ?? '');
   const [policyNumber, setPolicyNumber] = useState(editing?.policyNumber ?? '');
+  const startInput = useRef<HTMLInputElement>(null);
   const [coverageStart, setCoverageStart] = useState(
     editing ? (asText(editing.coverageStart)?.slice(0, 10) ?? '') : '',
   );
@@ -73,6 +84,8 @@ function InsuranceForm({
   const validate = (): string | undefined => {
     if (!insurerName.trim()) return '请填写保险公司';
     if (!policyNumber.trim()) return '请填写保单号';
+    // 原生日期控件会把无效日期也读成空串，不能把输错的起保日当成未填写。
+    if (startInput.current?.validity.badInput) return '请填写有效的起保日期';
     if (!coverageEnd) return '请选择到期日期';
     if (coverageStart && coverageStart > coverageEnd) return '起保日期不能晚于到期日期';
     if (editing && asText(editing.coverageStart) && !coverageStart)
@@ -110,7 +123,7 @@ function InsuranceForm({
       onClose={onClose}
       title={editing ? '修改保单' : '新增保险'}
       description={
-        editing ? '修改保单信息后需要重新审核，审核期间不能用于报名。' : '自报即可，审核通过后才能用于报名。'
+        editing ? '修改保单信息后需要重新审核。' : '提交后请在这里查看审核进度。'
       }
       footer={
         <div className="flex gap-2">
@@ -145,6 +158,7 @@ function InsuranceForm({
         <div className="grid grid-cols-2 gap-3">
           <Field label="起保日期" htmlFor="insurance-start" hint="可不填">
             <Input
+              ref={startInput}
               id="insurance-start"
               type="date"
               value={coverageStart}
@@ -191,8 +205,8 @@ function InsuranceCard({
       <KeyValue
         className="mt-2"
         items={[
-          { label: '起保日期', value: start ? fmtDate(start) : '未填写' },
-          { label: '到期日期', value: fmtDate(asText(item.coverageEnd)) },
+          { label: '起保日期', value: start ? insuranceDay(start) : '未填写' },
+          { label: '到期日期', value: item.coverageEnd ? insuranceDay(item.coverageEnd) : '—' },
         ]}
       />
       {state.hint && <p className="mt-2 text-sm text-ink-2">{state.hint}</p>}
@@ -252,7 +266,7 @@ export default function InsurancesPage({ onClose }: { onClose?: () => void }) {
             <EmptyState
               icon={<ShieldCheck size={22} />}
               title="还没有登记保险"
-              description="部分活动要求有效保险，登记并审核通过后就能报名。"
+              description="部分活动要求保险覆盖整个活动日期，请按保单填写。"
               action={
                 <Button variant="primary" size="sm" onClick={openCreate}>
                   新增保险
@@ -309,7 +323,15 @@ export default function InsurancesPage({ onClose }: { onClose?: () => void }) {
           if (!deleting) return;
           remove.mutate(
             { id: deleting.id, expectedVersion: deleting.version },
-            { onSuccess: () => setDeleting(null) },
+            {
+              onSuccess: () => setDeleting(null),
+              onError: (reason) => {
+                if (!isApiError(reason) || (reason.code !== 26011 && reason.code !== 26001)) return;
+                // 旧确认只适用于当时看到的版本。重新读取后由本人决定是否再删。
+                setDeleting(null);
+                void insurances.refetch();
+              },
+            },
           );
         }}
       />

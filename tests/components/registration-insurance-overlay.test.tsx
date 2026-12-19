@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -16,28 +17,35 @@ const state = vi.hoisted(() => {
       { fieldCode: 'proof', label: '报名附件', typeCode: 'file', required: true, sortOrder: 2 },
     ] },
   };
-  return { activity, submit: vi.fn(), accept: vi.fn(), upload: vi.fn(), insuranceSave: vi.fn() };
+  return { activity, submit: vi.fn(), accept: vi.fn(), upload: vi.fn(), insuranceSave: vi.fn(), insuranceRead: vi.fn() };
 });
-vi.mock('@/features/activities/api', () => ({
-  useActivityDetail: () => ({ isPending: false, isError: false, data: state.activity }),
-  useMyActivity: () => ({ data: null }),
-  useActivityPositions: () => ({ data: [] }),
-  useRegistrationInsurance: () => ({ data: { eligible: false } }),
-  useSubmitRegistration: () => ({ mutate: state.submit }),
-  useAcceptInvitation: () => ({ mutate: state.accept }),
-  useCreateUploadSession: () => ({ mutateAsync: async () => ({ id: 'upload-1', token: 'secret' }) }),
-  useUploadRegistrationFile: () => ({ mutateAsync: state.upload }),
-}));
+vi.mock('@/features/activities/api', async () => {
+  const { useQuery } = await import('@tanstack/react-query');
+  return {
+    activityKeys: { insurance: (activityId: string) => ['activities', 'insurance', activityId] },
+    useActivityDetail: () => ({ isPending: false, isError: false, data: state.activity }),
+    useMyActivity: () => ({ data: null }),
+    useActivityPositions: () => ({ data: [] }),
+    useRegistrationInsurance: (activityId: string) => useQuery({
+      queryKey: ['activities', 'insurance', activityId], queryFn: state.insuranceRead, staleTime: Infinity,
+    }),
+    useSubmitRegistration: () => ({ mutate: state.submit }),
+    useAcceptInvitation: () => ({ mutate: state.accept }),
+    useCreateUploadSession: () => ({ mutateAsync: async () => ({ id: 'upload-1', token: 'secret' }) }),
+    useUploadRegistrationFile: () => ({ mutateAsync: state.upload }),
+  };
+});
 vi.mock('@/features/ledger/InsurancesPage', () => ({ default: ({ onClose }: { onClose: () => void }) => (
   <div><h2>保险覆盖页</h2><form onSubmit={(e) => { e.preventDefault(); state.insuranceSave(); }}><button type="submit">保存保险</button></form><button type="button" onClick={onClose}>返回报名</button></div>
 ) }));
 
-beforeEach(() => { state.submit.mockReset(); state.accept.mockReset(); state.insuranceSave.mockReset(); state.upload.mockReset(); document.body.style.overflow = ''; });
+beforeEach(() => { state.submit.mockReset(); state.accept.mockReset(); state.insuranceSave.mockReset(); state.upload.mockReset(); state.insuranceRead.mockReset().mockResolvedValue({ eligible: false }); document.body.style.overflow = ''; });
 afterEach(cleanup);
 
 function mount(path = '/activities/activity-1/register') {
   const router = createMemoryRouter([{ path: '/activities/:activityId/register', element: <RegisterPage /> }], { initialEntries: [path] });
-  render(<RouterProvider router={router} />);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
   return router;
 }
 
@@ -51,7 +59,7 @@ describe('报名期间查看保险', () => {
     const file = new File(['abc'], '附件.pdf', { type: 'application/pdf' });
     fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [file] } });
     await screen.findByText('附件.pdf');
-    fireEvent.click(screen.getByRole('button', { name: '去我的保险' }));
+    fireEvent.click(await screen.findByRole('button', { name: '去我的保险' }));
     const dialog = screen.getByRole('dialog', { name: '我的保险' });
     expect(document.body.style.overflow).toBe('hidden');
     fireEvent.click(within(dialog).getByRole('button', { name: '保存保险' }));
@@ -70,13 +78,31 @@ describe('报名期间查看保险', () => {
     router.dispose();
   });
 
+  it('从保险返回重新读取这场资格，保留原报名资料', async () => {
+    const router = mount();
+    const action = await screen.findByRole('button', { name: '去我的保险' });
+    fireEvent.change(screen.getByLabelText(/报名备注/), { target: { value: '回接后仍保留的备注' } });
+    fireEvent.click(screen.getByLabelText(/上午场次/));
+    fireEvent.click(screen.getByLabelText(/现场岗位/));
+    fireEvent.click(action);
+    state.insuranceRead.mockResolvedValue({ eligible: true });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '返回报名' }));
+    expect(await screen.findByText('你的保险已覆盖活动日期')).toBeVisible();
+    expect(state.insuranceRead).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText(/报名备注/)).toHaveValue('回接后仍保留的备注');
+    expect(screen.getByLabelText(/上午场次/)).toBeChecked();
+    expect(screen.getByLabelText(/现场岗位/)).toBeChecked();
+    expect(state.submit).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
   it('上传中打开保险，完成上传后关闭页面仍保留附件和邀请范围', async () => {
     let finish!: (result: { originalName: string; size: number }) => void;
     state.upload.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const router = mount('/activities/activity-1/register?invitation=invitation-1');
     fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['abc'], '进行中.pdf', { type: 'application/pdf' })] } });
     await waitFor(() => expect(state.upload).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '去我的保险' }));
+    fireEvent.click(await screen.findByRole('button', { name: '去我的保险' }));
     finish({ originalName: '进行中.pdf', size: 3 });
     await screen.findByText('进行中.pdf');
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '返回报名' }));

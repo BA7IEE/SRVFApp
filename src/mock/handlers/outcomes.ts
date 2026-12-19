@@ -5,7 +5,9 @@ import type {
   AppActivityMetricSetPointerDto,
   AppActivityOutcomeConfirmedDto,
   AppActivityOutcomeDetailDto,
+  AppActivityOutcomeEntryContextDto,
   AppActivityOutcomeFinalizationResultDto,
+  AppActivityOutcomeReportDetailDto,
   AppActivityOutcomeReportDto,
   AppActivityOutcomeResultDto,
   AppActivityOutcomeSummaryDto,
@@ -777,6 +779,25 @@ export const outcomeRoutes: RouteDef[] = [
     );
   }),
 
+  route('GET', `${PREFIX}/outcomes/entry-context`, (ctx): AppActivityOutcomeEntryContextDto => {
+    const activity = requireOutcomeAccess(ctx, ctx.params.activityId);
+    const state = stateOf(ctx.db, activity.id);
+    const latest = latestOf(state);
+    if (!WRITABLE.has(activity.statusCode)) throw fail.conflict('活动当前状态不允许此操作', 20030);
+    if (latest && latest.statusCode !== 'draft') throw stale();
+    const set = setOf(ctx.db, state.metricSetVersionId);
+    if (state.metricRequirementCode !== 'required' || !set || !selectionUsable(ctx.db, state))
+      throw unavailable();
+    return {
+      metricSetVersionId: set.id,
+      metricSetDefinitionHash: set.definitionHash,
+      expectedRevision: latest?.revision ?? 0,
+      definitions: itemsOf(ctx.db, set.id).map(({ metricDefinitionId, definition, required }) => ({
+        metricDefinitionId, definition, required,
+      })),
+    };
+  }),
+
   route('GET', `${PREFIX}/outcomes/:outcomeRevisionId`, (ctx): AppActivityOutcomeDetailDto => {
     const activity = requireOutcomeAccess(ctx, ctx.params.activityId);
     const revision = revisionOf(stateOf(ctx.db, activity.id), ctx.params.outcomeRevisionId);
@@ -1192,9 +1213,15 @@ export const outcomeRoutes: RouteDef[] = [
   ),
 
   // ───────── 成果报告 ─────────
-  route('GET', `${PREFIX}/outcome-report`, (ctx): AppActivityOutcomeReportDto => {
+  route('GET', `${PREFIX}/outcome-report`, (ctx): AppActivityOutcomeReportDetailDto => {
     const activity = requireOutcomeAccess(ctx, ctx.params.activityId);
-    return toReport(ctx.db, activity, stateOf(ctx.db, activity.id));
+    const report = toReport(ctx.db, activity, stateOf(ctx.db, activity.id));
+    const canConfirm = report.metricRequirementCode === 'required'
+      && (activity.statusCode === 'completed' || activity.statusCode === 'terminated');
+    return {
+      ...report,
+      actions: { canCorrect: canConfirm && report.currentConfirmed !== null, canConfirm },
+    };
   }),
 
   route('POST', '/api/app/v1/my/managed-activities/outcome-reports/query', (ctx) => {

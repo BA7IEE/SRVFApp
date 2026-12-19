@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as onsiteApi from '@/features/manage-people/onsite-api';
 import OnsitePage from '@/features/manage-people/OnsitePage';
 
-const state = vi.hoisted(() => ({ empty: false }));
+const state = vi.hoisted(() => ({ empty: false, close: 'open' }));
 vi.mock('@/features/manage-people/onsite-api', async (original) => ({
   ...await original<typeof onsiteApi>(),
   useOnsiteActivity: () => ({ data: { activity: { title: '测试活动' } } }),
@@ -21,7 +21,9 @@ vi.mock('@/features/manage-people/onsite-api', async (original) => ({
     isPending: false, error: null,
     data: { pages: [{ total: state.empty ? 0 : 1, page: 1, pageSize: 50, items: state.empty ? [] : [{
       id: 'open-segment', member: { realName: '队员甲', label: '编号 001' },
-      checkInAt: '2026-12-06T01:00:00Z', checkOutAt: null,
+      checkInAt: '2026-12-06T01:00:00Z',
+      checkOutAt: state.close === 'open' ? null : '2026-12-06T01:05:00Z',
+      ...(state.close === 'early' ? { earlyDeparture: true } : {}),
       checkInDistance: null, checkOutDistance: null, geoVerified: false, outOfRange: false,
     }] }] },
     hasNextPage: false, isFetchingNextPage: false, refetch: vi.fn(), fetchNextPage: vi.fn(),
@@ -34,7 +36,7 @@ function mount() {
   </Routes></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: '打卡记录' }));
 }
-afterEach(() => { cleanup(); state.empty = false; });
+afterEach(() => { cleanup(); state.empty = false; state.close = 'open'; });
 
 describe('现场签到记录范围', () => {
   it('明确显示活动级范围，开放段显示未签退，切换场次不会冒充筛选', () => {
@@ -45,6 +47,22 @@ describe('现场签到记录范围', () => {
     fireEvent.change(screen.getByLabelText('场次'), { target: { value: 'b' } });
     expect(screen.getByText('队员甲')).toBeInTheDocument();
     expect(screen.getByText('这里显示本活动所有场次的签到记录，包括未签退的记录，暂不能按场次筛选。')).toBeInTheDocument();
+  });
+
+  it('提前离场仅按后端标记显示，明确本段工时和贡献均为零', () => {
+    state.close = 'early';
+    mount();
+    expect(screen.getByText('提前离场', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('0 工时，0 贡献')).toBeInTheDocument();
+    expect(screen.queryByText('签退', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('旧响应没有提前离场标记时保留签退显示，不按时长猜测', () => {
+    state.close = 'ordinary';
+    mount();
+    expect(screen.getByText('签退', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('提前离场', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText('0 工时，0 贡献')).not.toBeInTheDocument();
   });
 
   it('空列表说明签到后即可显示，不要求先签退', () => {

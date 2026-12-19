@@ -31,6 +31,8 @@ export const ledgerKeys = {
 export function useLedgerEntry(activityId: string, entryKey: string) {
   return useQuery({
     queryKey: ledgerKeys.entry(activityId, entryKey),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     queryFn: async ({ signal }) => {
       const result = await withSignal(signal, () =>
         api.app.AppMyParticipationLedgerControllerList({ activityId, entryKey, page: 1, pageSize: 20 }),
@@ -61,9 +63,12 @@ export function isValidProofRange(dateFrom: string, dateTo: string): boolean {
   return Number.isFinite(from) && Number.isFinite(to) && from <= to && (to - from) / DAY_MS + 1 <= 366;
 }
 
-export function useParticipationSummary() {
+export function useParticipationSummary(retry?: false) {
   return useQuery({
     queryKey: qk.participationSummary,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    ...(retry === false ? { retry } : {}),
     queryFn: async () => (await api.app.AppMyParticipationSummaryControllerParticipationSummary()).data,
   });
 }
@@ -78,6 +83,8 @@ export function useParticipationSummary() {
 export function useLedgerEntries() {
   const query = useInfiniteQuery({
     queryKey: ledgerKeys.entries(),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     initialPageParam: 1,
     queryFn: ({ pageParam, signal }) =>
       withSignal(signal, () =>
@@ -120,6 +127,8 @@ export function useLedgerEntries() {
 export function useTimeProof(dateFrom: string, dateTo: string) {
   return useInfiniteQuery({
     queryKey: ledgerKeys.proof(dateFrom, dateTo),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     initialPageParam: 1,
     enabled: isValidProofRange(dateFrom, dateTo),
     queryFn: ({ pageParam, signal }) =>
@@ -194,7 +203,7 @@ export function useCreateInsurance() {
   return useAppMutation({
     mutationFn: (body: CreateAppMeInsuranceDto) =>
       api.app.AppMeInsurancesControllerCreate(body).then((response) => response.data),
-    successMessage: '保险已提交，审核通过后才能用于报名',
+    successMessage: '保险已提交，等待审核',
     onSuccess: () => invalidateInsurance(queryClient),
   });
 }

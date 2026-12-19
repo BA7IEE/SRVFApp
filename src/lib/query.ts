@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useMutation, type QueryKey, type UseMutationOptions } from '@tanstack/react-query';
 import { errorMessage } from '@/api/errors';
+import { IdentityChangedError } from '@/api/auth-bridge';
 import { withSignal } from '@/api/transport';
 import type { PageResult } from '@/api/generated/shared/types';
 import { toast } from '@/ui/Toast';
@@ -28,11 +29,13 @@ type AppMutationOptions<TData, TVars> = UseMutationOptions<TData, unknown, TVars
   successMessage?: string;
   /** 失败时的补充说明；默认只显示服务端消息。 */
   errorHint?: string;
+  /** 页面已行内处理失败反馈时，可以只关闭这个操作的浮层。 */
+  showErrorToast?: boolean;
 };
 
 /** 写操作：失败默认弹提示，成功按需提示。 */
 export function useAppMutation<TData, TVars>(options: AppMutationOptions<TData, TVars>) {
-  const { successMessage, errorHint, onSuccess, onError, ...rest } = options;
+  const { successMessage, errorHint, showErrorToast = true, onSuccess, onError, ...rest } = options;
   return useMutation<TData, unknown, TVars>({
     ...rest,
     onSuccess: (data, variables, onMutateResult, context) => {
@@ -40,7 +43,8 @@ export function useAppMutation<TData, TVars>(options: AppMutationOptions<TData, 
       void onSuccess?.(data, variables, onMutateResult, context);
     },
     onError: (error, variables, onMutateResult, context) => {
-      toast.error(errorMessage(error), errorHint);
+      if (error instanceof IdentityChangedError) return;
+      if (showErrorToast) toast.error(errorMessage(error), errorHint);
       void onError?.(error, variables, onMutateResult, context);
     },
   });

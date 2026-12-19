@@ -3,7 +3,7 @@ import { beijingDay } from '@/lib/format';
 import type { MockActivity, MockDb, MockMember, MockQualificationRule } from '../types';
 
 /**
- * 报名保险资格：活动要求保险时，本人须有覆盖活动日期的已审核自购保险。
+ * 模拟严格核验下的自购保险，需要已核验且覆盖活动日期。
  * 与后端口径一致：起保 ≤ 活动开始日，到期 ≥ 活动结束日。
  */
 export function hasValidInsurance(db: MockDb, memberId: string, activity: MockActivity): boolean {
@@ -13,7 +13,7 @@ export function hasValidInsurance(db: MockDb, memberId: string, activity: MockAc
     (insurance) =>
       insurance.memberId === memberId &&
       !insurance.deletedAt &&
-      insurance.reviewStatusCode === 'approved' &&
+      insurance.reviewStatusCode === 'verified' &&
       (!insurance.coverageStart || insurance.coverageStart <= from) &&
       insurance.coverageEnd >= to,
   );

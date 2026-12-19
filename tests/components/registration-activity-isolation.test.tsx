@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -44,6 +45,7 @@ const state = vi.hoisted(() => {
   };
   return {
     activity,
+    registration: null as { myRegistrationId: string; myRegistrationStatusCode: string } | null,
     submit: vi.fn(),
     accept: vi.fn(),
     create: vi.fn(),
@@ -54,12 +56,13 @@ const state = vi.hoisted(() => {
 });
 vi.mock('@/auth/session', () => ({ useMe: () => ({ userId: state.userId }) }));
 vi.mock('@/features/activities/api', () => ({
+  activityKeys: { insurance: (activityId: string) => ['activities', 'insurance', activityId] },
   useActivityDetail: (id: string) => ({
     isPending: false,
     isError: false,
     data: { ...state.activity, title: id },
   }),
-  useMyActivity: () => ({ data: null }),
+  useMyActivity: () => ({ data: state.registration }),
   useActivityPositions: () => ({ data: [] }),
   useRegistrationInsurance: () => ({ data: { eligible: false } }),
   useSubmitRegistration: () => ({ mutate: state.submit }),
@@ -86,7 +89,11 @@ vi.mock('@/features/ledger/InsurancesPage', () => ({
   ),
 }));
 
+const pendingInvitation = { ...state.activity.myInvitations[0] };
+
 beforeEach(() => {
+  state.activity.myInvitations = [{ ...pendingInvitation }];
+  state.registration = null;
   state.submit.mockReset();
   state.accept.mockReset();
   state.insuranceSave.mockReset();
@@ -103,7 +110,8 @@ function mount(path = '/activities/activity-1/register') {
     [{ path: '/activities/:activityId/register', element: <RegisterPage /> }],
     { initialEntries: [path] },
   );
-  render(<RouterProvider router={router} />);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
   return router;
 }
 
@@ -130,6 +138,7 @@ it('必填校验后显示最近的选文件错误，并支持重试、移除和�
 
   submit();
   expect(screen.getByText(missing)).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('还有必填项没有完成');
   pick(new File(['abc'], '附件.txt', { type: 'text/plain' }));
   expect(screen.getByText(formatError)).toBeInTheDocument();
   expect(screen.queryByText(missing)).not.toBeInTheDocument();
@@ -158,6 +167,7 @@ it('必填校验后显示最近的选文件错误，并支持重试、移除和�
   pick(new File(['abc'], '替换.pdf', { type: 'application/pdf' }));
   await screen.findByText('替换.pdf');
   submit();
+  expect(screen.queryByText('还有必填项没有完成')).not.toBeInTheDocument();
   expect(state.submit).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       answers: expect.arrayContaining([{ fieldCode: 'proof', uploadSessionId: 'replacement' }]),
@@ -294,6 +304,37 @@ describe('报名期间查看保险', () => {
     expect(screen.getByLabelText(/上午场次/)).toBeChecked();
     expect(screen.getByLabelText(/现场岗位/)).toBeChecked();
     expect(router.state.location.search).toBe('?invitation=invitation-1');
+    expect(state.accept).not.toHaveBeenCalled();
+    router.dispose();
+  });
+});
+
+
+describe('受邀报名的回读状态', () => {
+  const invitationUrl = '/activities/activity-1/register?invitation=invitation-1';
+
+  it('已接受的邀请即使超过原有效期也显示已接受和本人报名入口', async () => {
+    state.activity.myInvitations[0] = { ...pendingInvitation, status: 'accepted', expiresAt: '2000-01-01T00:00:00Z' };
+    state.registration = { myRegistrationId: 'existing-registration', myRegistrationStatusCode: 'pass' };
+    const router = mount(invitationUrl);
+    expect(await screen.findByText('邀请已接受')).toBeVisible();
+    expect(screen.getByRole('link', { name: '查看报名' })).toHaveAttribute('href', '/my/registrations/existing-registration');
+    expect(screen.queryByText('邀请已失效')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '接受邀请并提交报名' })).not.toBeInTheDocument();
+    expect(state.accept).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
+  it.each([
+    ['已撤回', [{ ...pendingInvitation, status: 'revoked' }]],
+    ['未接受且已过期', [{ ...pendingInvitation, expiresAt: '2000-01-01T00:00:00Z' }]],
+    ['未返回该邀请', []],
+  ])('%s 的邀请依然不可接受', async (_, invitations) => {
+    state.activity.myInvitations = invitations;
+    const router = mount(invitationUrl);
+    expect(await screen.findByText('邀请已失效')).toBeVisible();
+    expect(screen.queryByText('邀请已接受')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '接受邀请并提交报名' })).not.toBeInTheDocument();
     expect(state.accept).not.toHaveBeenCalled();
     router.dispose();
   });

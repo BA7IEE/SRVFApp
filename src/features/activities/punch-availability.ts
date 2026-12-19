@@ -2,15 +2,17 @@ import type { AppActivityPunchStateDto } from '@/api/generated/app/types';
 
 type Availability = AppActivityPunchStateDto['actionAvailability'];
 type AvailabilityView =
-  | { kind: 'legacy' }
   | { kind: 'invalid' }
   | { kind: 'open' | 'not_started' | 'closed' | 'unavailable'; value: Availability };
 
-/** 缺字段为旧接口；新字段不一致或过期时不能把旧快照当作当前许可。 */
+// 状态、定位要求与动作许可均来自同一份本人场次快照。缺一项就重新读取。
 export function punchAvailability(state: AppActivityPunchStateDto, elapsedMs: number): AvailabilityView {
   const candidate: unknown = state.actionAvailability;
-  if (candidate === undefined || candidate === null) return { kind: 'legacy' };
-  if (typeof candidate !== 'object') return { kind: 'invalid' };
+  if (typeof state.isPresent !== 'boolean' || typeof state.locationRequired !== 'boolean' ||
+      !['present', 'checked_out', 'early_departed', 'not_checked_in'].includes(state.attendanceStatus) ||
+      state.isPresent !== (state.attendanceStatus === 'present') ||
+      state.nextAllowedAction !== (state.isPresent ? 'check_out' : 'check_in') ||
+      typeof state.serverTime !== 'string' || !candidate || typeof candidate !== 'object') return { kind: 'invalid' };
   const value = candidate as Partial<Availability>;
   if (value.action !== state.nextAllowedAction || !['open', 'not_started', 'closed', 'unavailable'].includes(value.status ?? '')) return { kind: 'invalid' };
   const serverAt = Date.parse(state.serverTime);

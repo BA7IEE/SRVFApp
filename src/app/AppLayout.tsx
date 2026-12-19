@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { normalizeEncodedScanHash } from './scan-hash-compat';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
@@ -78,6 +79,8 @@ export function RequireAuth() {
   const me = useMe();
   const location = useLocation();
   const boot = useSession((state) => state.boot);
+  const syncError = useSession((state) => state.bootSyncBlocked ? state.bootError : null);
+  const retryBoot = useSession((state) => state.retryBoot);
 
   useEffect(() => {
     void boot();
@@ -85,6 +88,15 @@ export function RequireAuth() {
 
   if (status === 'booting') return <BootScreen />;
   if (status === 'anonymous') {
+    // 尚未发出续登请求。留在当前入口，保留原场次，不触发自动授权。
+    if (syncError) {
+      return (
+        <main className="flex min-h-dvh flex-col items-center justify-center gap-4 px-6 text-center">
+          <p className="max-w-[26em] text-sm text-ink-2" role="alert">{syncError}</p>
+          <Button variant="primary" onClick={() => void retryBoot()}>恢复登录</Button>
+        </main>
+      );
+    }
     if (location.pathname === '/attendance/scan' && location.hash) return <ScanLoginRedirect from={`${location.pathname}${location.hash}`} />;
     return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
   }
@@ -118,6 +130,13 @@ export function AppLayout() {
 }
 
 export function NotFoundPage() {
+  const { pathname, search, hash } = useLocation();
+  // 相机复用已打开的标签页时只改变 hash，不会再次执行启动时的扫码地址恢复。
+  if (import.meta.env.VITE_HASH_ROUTER === 'true' && window.location.pathname === import.meta.env.BASE_URL) {
+    const raw = `#${pathname}${search}${hash}`;
+    const restored = raw === window.location.hash ? normalizeEncodedScanHash(raw) : null;
+    if (restored) return <Navigate to={restored.slice(1)} replace />;
+  }
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
       <p className="text-hero font-semibold text-ink">404</p>

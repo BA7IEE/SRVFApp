@@ -32,17 +32,29 @@ export async function uploadActivityImage(activityId: string, file: File): Promi
   return attachment.id;
 }
 
+export type ImageFeedback =
+  | { state: 'uploading' | 'saved' }
+  | { state: 'error'; error: unknown };
+
 export function ActivityImageInput({
   label,
   disabled,
   upload,
+  onFeedback,
 }: {
   label: string;
   disabled?: boolean;
   upload: (file: File) => Promise<void>;
+  onFeedback?: (result: ImageFeedback | null) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const mutation = useAppMutation({ mutationFn: upload });
+  const mutation = useAppMutation({
+    mutationFn: upload,
+    showErrorToast: !onFeedback,
+    onMutate: () => onFeedback?.({ state: 'uploading' }),
+    onError: (error) => onFeedback?.({ state: 'error', error }),
+    onSuccess: () => onFeedback?.({ state: 'saved' }),
+  });
   return (
     <>
       <input
@@ -63,7 +75,10 @@ export function ActivityImageInput({
         size="sm"
         disabled={disabled}
         loading={mutation.isPending}
-        onClick={() => input.current?.click()}
+        onClick={() => {
+          onFeedback?.(null);
+          input.current?.click();
+        }}
       >
         {label}
       </Button>

@@ -6,7 +6,7 @@ import type { MockInsurance, MockMember } from '../types';
 /**
  * 我的自购保险：只读写本人记录，软删后不可见。
  *
- * - 新增：自报即可，无核验；起保 ≤ 到期，否则 26010。
+ * - 新增后待审核。起保日晚于到期日时返回 26010。
  * - 更新：expectedVersion 必填；旧版本 26011；实质变更重置审核为 pending；等值为空操作。
  * - 删除：软删，expectedVersion 必填；保留原审核结论。
  *

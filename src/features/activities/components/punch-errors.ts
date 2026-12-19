@@ -14,25 +14,13 @@ export interface PunchErrorInfo {
 }
 
 const NEXT_STEPS: Record<number, Omit<PunchErrorInfo, 'message'>> = {
-  // 演示后端（src/mock/handlers/punches.ts）
-  22040: { next: '请开启定位后重试。', relocate: true },
-  22041: { next: '请到达签到点附近再试，或联系现场负责人。', relocate: true },
-  22042: { next: '定位数据异常，请重新定位后再提交。', relocate: true },
-  22043: { next: '请重新扫描现场负责人展示的二维码。', rescan: true },
-  22044: { next: '请重新扫描正确的二维码。', rescan: true },
-  22045: { next: '请联系现场负责人重新获取二维码后再扫。', rescan: true },
-  22046: { next: '请让现场负责人刷新二维码后再扫。', rescan: true },
-  22047: { next: '请在时间窗内再试。' },
-  22050: { next: '请确认报名已通过，或联系活动负责人。' },
-  22061: { next: '你已经签到，现在应该签退。', refresh: true },
-  22062: { next: '还没有签到记录，请先签到。', refresh: true },
-  22088: { next: '这次提交与之前的一次请求冲突，请重新扫码后再提交。', rescan: true },
-  // 真实后端（srvf-nest-api attendances）
+  22076: { next: '请核对本场次的报名结果，或联系活动负责人。' },
   22084: { next: '请重新扫描现场负责人展示的二维码。', rescan: true },
   22085: { next: '请联系现场负责人重新获取二维码后再扫。', rescan: true },
   22086: { next: '请重新扫描正确的二维码。', rescan: true },
   22087: { next: '二维码已更新，请重新扫描。', rescan: true },
-  22089: { next: '请在时间窗内再试。' },
+  22088: { next: '这次提交与之前的一次请求冲突，请重新扫码后再提交。', rescan: true },
+  22089: { next: '请核对活动时间，或请现场负责人确认二维码是否有效。' },
   22090: { next: '请开启定位后重试。', relocate: true },
   22091: { next: '请到达签到点附近再试，或联系现场负责人。', relocate: true },
   22092: { next: '你已经签到，现在应该签退。', refresh: true },

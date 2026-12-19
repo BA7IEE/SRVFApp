@@ -50,6 +50,7 @@ const detail = {
     startAt,
     endAt,
     location: '合成地点',
+    workflowRevision: 7,
     defaultLocationRequired: false,
   },
 } as AppManagedActivityDetailDto;
@@ -58,6 +59,7 @@ function show(
   onSubmit: (proposal: ChangeProposal) => Promise<boolean>,
   onCancel = vi.fn(),
   canUploadImage = false,
+  { reviewExpired = false, onRefresh = vi.fn() } = {},
 ) {
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -65,6 +67,8 @@ function show(
         detail={detail}
         busy={false}
         canUploadImage={canUploadImage}
+        reviewExpired={reviewExpired}
+        onRefresh={onRefresh}
         onCancel={onCancel}
         onSubmit={onSubmit}
       />
@@ -81,6 +85,17 @@ function fill(label: string, value: string) {
 }
 
 describe('已发布活动结构变更', () => {
+  it('活动版本已过期时要求重读，原表单不再提交', () => {
+    const submit = vi.fn(async () => true);
+    const refresh = vi.fn();
+    show(submit, vi.fn(), false, { reviewExpired: true, onRefresh: refresh });
+    expect(screen.getByRole('alert')).toHaveTextContent('活动已更新');
+    expect(screen.queryByRole('button', { name: '提交审核' })).not.toBeInTheDocument();
+    click('重新加载');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('把正文图片作为审核提案中的附件占位符，重新确认后才提交', async () => {
     let confirmUpload: (attachmentId: string) => void = () => {};
     const upload = vi.spyOn(activityMedia, 'uploadActivityImage').mockImplementation(
@@ -111,6 +126,7 @@ describe('已发布活动结构变更', () => {
       fireEvent.click(screen.getByRole('checkbox'));
       click('提交审核');
       expect(submit).toHaveBeenCalledExactlyOnceWith({
+        expectedWorkflowRevision: 7,
         activityPatch: {
           content: { format: 'markdown', body: '# 修订正文\n\n![](attachment:att-synthetic)' },
         },
@@ -149,6 +165,7 @@ describe('已发布活动结构变更', () => {
     click('提交审核');
     click('提交审核');
     expect(submit).toHaveBeenCalledExactlyOnceWith({
+      expectedWorkflowRevision: 7,
       activityPatch: {},
       sessions: { create: [], update: [{ sessionId: session.sessionId, name: '新场次名' }], cancel: [] },
       positions: {
@@ -181,6 +198,7 @@ describe('已发布活动结构变更', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     click('提交审核');
     expect(submit).toHaveBeenCalledExactlyOnceWith({
+      expectedWorkflowRevision: 7,
       activityPatch: {},
       sessions: {
         create: [],
@@ -195,6 +213,27 @@ describe('已发布活动结构变更', () => {
         cancel: [],
       },
     });
+  });
+
+  it('取消最后一场不能提交，新增场次后恢复，移除新场次后须重新确认', () => {
+    const submit = vi.fn(async () => true);
+    show(submit);
+    click('申请取消场次');
+    expect(screen.getByRole('alert')).toHaveTextContent('变更后至少需要保留一个有效场次');
+    expect(screen.getByRole('checkbox')).toBeDisabled();
+    expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
+    click('新增场次');
+    fill('场次名称', '合成替换场次');
+    fill('场次编码', 'S2');
+    click('保存到变更申请');
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByRole('button', { name: '提交审核' })).toBeEnabled();
+    click('移除新增场次');
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
+    click('撤销场次改动');
+    expect(screen.queryByText(/变更后至少需要保留一个有效场次/)).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('把新岗位挂在新场次的本次申请引用上，取消旧场次不重复提交岗位取消', async () => {

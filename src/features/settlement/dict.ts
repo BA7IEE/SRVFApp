@@ -23,11 +23,14 @@ export const SETTLEMENT_RUN_STATUS: Dict = {
 
 /** 工作台缺口：还差什么才能提交。 */
 export const SETTLEMENT_GAP: Dict = {
+  contribution_pending: d('贡献初分待计算', 'warn'),
   settlement_run_missing: d('还没有结算记录', 'neutral'),
   evidence_seal_missing: d('现场证据尚未封场', 'warn'),
+  evidence_seal_stale: d('现场证据已变化，封场凭证过期', 'danger'),
   manual_review_pending: d('还有现场人工复核待处理', 'warn'),
   draft_missing: d('还没有结算草稿', 'neutral'),
   draft_version_stale: d('草稿与当前封场凭证不一致', 'danger'),
+  posting_preparation_failed: d('上次入账准备未完成', 'warn'),
   pending_result: d('还有人员结果待认定', 'warn'),
   open_segment: d('还有未闭合的服务段', 'warn'),
   missing_contribution_rule: d('有到场人员缺少贡献分规则', 'danger'),
@@ -35,14 +38,17 @@ export const SETTLEMENT_GAP: Dict = {
 
 /** 缺口对应的下一步。 */
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
+  contribution_pending: '到「分类时长结算」准备分类时长，再核对贡献分',
   settlement_run_missing: '先封场，再生成草稿',
   evidence_seal_missing: '确认现场作业已全部结束后封场',
+  evidence_seal_stale: '确认现场记录后重新封场',
   manual_review_pending: '到「现场作业」处理完待复核的记录',
   draft_missing: '生成草稿',
-  draft_version_stale: '重新封场后重新生成草稿',
+  draft_version_stale: '用当前封场凭证重新生成草稿；如封场凭证过期，请先重新封场',
+  posting_preparation_failed: '核对现场记录后重新生成草稿',
   pending_result: '在下方逐人结果里把待认定项认定完',
   open_segment: '到「现场作业」补签退或闭合服务段',
-  missing_contribution_rule: '到「活动设置」为该岗位选择贡献分策略',
+  missing_contribution_rule: '请管理员在后台「队务设置 → 贡献值规则」补齐活动类型和考勤角色对应的规则。再回到这里重新生成结算草稿，核对人工调整后送审。',
 };
 
 /** 关账八类闸门。 */
@@ -73,6 +79,7 @@ export const EDITABLE_RESULT_CODES = [
 // ───────────────────────── 分类时长结算 ─────────────────────────
 
 export const TIME_BLOCKER: Dict = {
+  contribution_pending: d('贡献初分待计算', 'warn'),
   pending_result: d('还有人员结果待认定', 'warn'),
   open_segment: d('还有未闭合的服务段', 'warn'),
   allocation_required: d('还有服务段没做时长认定', 'warn'),
@@ -85,6 +92,7 @@ export const TIME_BLOCKER: Dict = {
 };
 
 export const TIME_BLOCKER_NEXT: Record<string, string> = {
+  contribution_pending: '先完成服务段认定，再点「准备分类时长」计算建议分。已人工核定的分值会保留',
   pending_result: '到「活动结算」把待认定的人员结果认定完',
   open_segment: '到「现场作业」补签退或闭合服务段',
   allocation_required: '在下方服务段列表里逐条认定，或一键自动认定',
@@ -98,7 +106,7 @@ export const TIME_BLOCKER_NEXT: Record<string, string> = {
 
 export const TIME_SOURCE_RESULT: Dict = {
   valid: d('有效', 'ok'),
-  early_departure_zero: d('早退零时长', 'warn'),
+  early_departure_zero: d('提前离场（零时长）', 'warn'),
   voided: d('已作废', 'neutral'),
   open: d('未闭合', 'warn'),
 };

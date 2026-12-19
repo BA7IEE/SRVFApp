@@ -38,7 +38,6 @@ function expiryHint(certificate: AppMyCertificateDto): { text: string; className
 }
 
 function CertificateRow({ certificate }: { certificate: AppMyCertificateDto }) {
-  const level = asText(certificate.certLevelCode);
   const number = asText(certificate.certNumber);
   const note = asText(certificate.verifyNote);
   const hint = expiryHint(certificate);
@@ -65,7 +64,6 @@ function CertificateRow({ certificate }: { certificate: AppMyCertificateDto }) {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-medium text-ink">
               {certificate.standardName}
-              {level ? ` · ${level}` : ''}
             </h3>
             {certificate.isInternal && <Tag>队内</Tag>}
           </div>
@@ -103,7 +101,7 @@ export default function CertificatesPage() {
       <div className="px-4">
         {certificates.isPending ? (
           <SkeletonList rows={3} />
-        ) : certificates.isError ? (
+        ) : certificates.isError && !certificates.isFetchNextPageError ? (
           <ErrorState
             title="证书加载失败"
             error={certificates.error}
@@ -133,12 +131,21 @@ export default function CertificatesPage() {
                 <CertificateRow key={certificate.id} certificate={certificate} />
               ))}
             </List>
-            <LoadMore
-              loading={certificates.isFetchingNextPage}
-              hasMore={certificates.hasNextPage}
-              onClick={() => void certificates.fetchNextPage()}
-              endLabel={`共 ${certificates.data?.pages[0]?.total ?? items.length} 张证书`}
-            />
+            {certificates.isFetchNextPageError ? (
+              <ErrorState
+                title="更多证书加载失败"
+                description="已加载的证书仍可查看。"
+                className="py-4"
+                onRetry={() => void certificates.fetchNextPage()}
+              />
+            ) : (
+              <LoadMore
+                loading={certificates.isFetchingNextPage}
+                hasMore={certificates.hasNextPage}
+                onClick={() => void certificates.fetchNextPage()}
+                endLabel={`共 ${certificates.data?.pages[0]?.total ?? items.length} 张证书`}
+              />
+            )}
           </>
         )}
       </div>

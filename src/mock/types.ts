@@ -10,6 +10,8 @@
  * - 金额/时长在记录里用 number；DTO 要求字符串时由 handler 转换。
  */
 
+import type { AppManagedActivityClosureDto } from '@/api/generated/app/types';
+
 export type ActivityStatus = 'draft' | 'published' | 'cancelled' | 'completed' | 'terminated' | 'archived';
 export type RegistrationStatus = 'pending' | 'pass' | 'reject' | 'cancelled' | 'waitlisted';
 export type AllocationMode = 'first_come' | 'qualification_rank' | 'lottery';
@@ -81,17 +83,7 @@ export interface MockPublishReview {
   directPublish: boolean;
 }
 
-export type ClosureStatus =
-  | 'draft'
-  | 'publish-review-pending'
-  | 'published'
-  | 'cancelled'
-  | 'waiting-attendance-declaration'
-  | 'attendance-first-review'
-  | 'attendance-returned'
-  | 'attendance-final-review'
-  | 'closed'
-  | 'archived';
+export type ClosureStatus = AppManagedActivityClosureDto['status'];
 
 export interface MockActivity {
   id: string;
@@ -128,8 +120,6 @@ export interface MockActivity {
   origin: 'legacy' | 'quick' | 'professional' | 'emergency';
   templateVersionId: string | null;
   publishReview: MockPublishReview | null;
-  /** 是否已声明考勤完成（责任闭环）。 */
-  attendanceDeclaredCompleteAt: string | null;
   closureStatus: ClosureStatus;
   nextAction: string | null;
   createdAt: string;
@@ -617,7 +607,10 @@ export interface MockTimeCorrectionReport {
   rootManifestId: string;
   predecessorManifestId: string | null;
   contentHash: string;
+  /** In-memory posting history for the member ledger and its accumulated proofs. */
   entries: MockTimeCorrectionEntry[];
+  /** Exact rows in the current manifest, including unchanged root entries. */
+  manifestEntries?: MockTimeCorrectionEntry[];
   createdAt: string;
 }
 
