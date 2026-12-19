@@ -139,6 +139,29 @@
   }
 }
 
+/* 小屏或触屏上，输入前后维持相同字号，避免键盘弹出时浏览器自动放大。 */
+@media (any-pointer: coarse), (max-width: 48rem) {
+  :where(
+    input:not(
+      [type='hidden'],
+      [type='checkbox'],
+      [type='radio'],
+      [type='file'],
+      [type='range'],
+      [type='color'],
+      [type='button'],
+      [type='submit'],
+      [type='reset'],
+      [type='image']
+    ),
+    textarea,
+    select
+  ) {
+    min-width: 0;
+    font-size: max(16px, 1rem);
+  }
+}
+
 .no-scrollbar {
   scrollbar-width: none;
 }

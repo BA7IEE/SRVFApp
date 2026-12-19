@@ -722,7 +722,7 @@ function SessionEditor({
                 />
               </Field>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field label="开始" required htmlFor={`${prefix}.startAt`} error={errors[`${prefix}.time`]}>
                 <Input
                   id={`${prefix}.startAt`}
@@ -1410,7 +1410,7 @@ export default function CreateActivityPage() {
 
             {step === 1 && (
               <>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="开始时间" required htmlFor="startAt" error={errors.startAt}>
                     <Input
                       id="startAt"
@@ -1455,7 +1455,7 @@ export default function CreateActivityPage() {
                     }
                   />
                 )}
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
                   {mode !== 'emergency' && (
                     <Field label="名额" htmlFor="capacity" error={errors.capacity} hint="留空为不限">
                       <Input

@@ -528,7 +528,7 @@ export function SessionSheet({
             placeholder="S2"
           />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <Field label="开始时间" htmlFor={`${id}-start`} required>
             <DateTimeInput
               id={`${id}-start`}
@@ -915,7 +915,7 @@ export function PositionSheet({
             ))}
           </Select>
         </Field>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <Field label="开始时间" htmlFor={`${id}-start`} hint="选填">
             <DateTimeInput
               id={`${id}-start`}
