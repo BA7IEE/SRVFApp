@@ -47,6 +47,17 @@ interface ProbeResult {
 }
 type PunchSession = Pick<AppActivityDetailSessionDto, 'id' | 'name' | 'startAt' | 'endAt' | 'locationText'>;
 
+// 同场可能由另一端或工作人员继续打卡。仅凭查询时间变新，不能认定刚才的回执已过期。
+function hasLaterPunch(state: AppActivityPunchStateDto | undefined, receipt: AppActivityPunchReceiptDto): boolean {
+  if (!state || !isVerifiedState(state)) return false;
+  const latest = state.attendanceStatus === 'present' ? state.lastCheckInAt
+    : state.attendanceStatus === 'checked_out' ? state.lastCheckOutAt
+    : state.attendanceStatus === 'early_departed' ? state.lastEndedAt : null;
+  if (!latest) return false;
+  const time = Date.parse(latest);
+  return time > Date.parse(receipt.occurredAt) && time <= Date.parse(state.serverTime);
+}
+
 function receiptAwaitingState(state: AppActivityPunchStateDto, receipt?: AppActivityPunchReceiptDto | null): boolean {
   return !!receipt && (
     (receipt.eventTypeCode === 'check_in' && !state.isPresent) ||
@@ -786,7 +797,8 @@ export default function ScanPunchPage() {
   const identityVersion = authBridge.getIdentityVersion();
   const receipt = lastReceipt?.activityId === activityId &&
     lastReceipt.source === source &&
-    lastReceipt.identityVersion === identityVersion
+    lastReceipt.identityVersion === identityVersion &&
+    !hasLaterPunch(probes[lastReceipt.sessionId]?.state, lastReceipt.data)
     ? lastReceipt
     : null;
   const setReceipt = useCallback((sessionId: string, data: AppActivityPunchReceiptDto | null) => {

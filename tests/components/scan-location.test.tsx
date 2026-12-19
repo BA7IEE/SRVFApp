@@ -255,6 +255,51 @@ describe('权威窗口与扫码', () => {
     view.rerender(page());
     await waitFor(() => expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled());
   });
+  it.each([
+    { startedPresent: true, next: 'present', expected: '已签到', button: '扫码签退' },
+    { startedPresent: false, next: 'checked_out', expected: '已签退', button: '扫码签到' },
+    { startedPresent: false, next: 'early_departed', expected: '提前离场', button: '扫码签到' },
+  ] as const)('同场后续事件 $next 应取代旧扫码回执，不能阻止再次打卡', async ({ startedPresent, next, expected, button }) => {
+    const at = '2026-12-06T08:00:00Z';
+    const later = '2026-12-06T08:31:00Z';
+    const previous = '2026-12-06T07:15:00Z';
+    const action = startedPresent ? 'check_out' : 'check_in';
+    testState.setAvailability({ ...availability('open'), action });
+    if (startedPresent) {
+      Object.assign(testState.probe.data, { isPresent: true, attendanceStatus: 'present', lastCheckInAt: previous, checkInAt: previous, nextAllowedAction: action });
+    }
+    testState.mutate.mockResolvedValueOnce({ eventTypeCode: action, occurredAt: at, geoVerified: false, nextAllowedAction: startedPresent ? 'check_in' : 'check_out' });
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+    fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
+    const success = startedPresent ? '签退已记录' : '签到已记录';
+    expect(await screen.findByText(success)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '正在核对考勤状态' })).toBeDisabled();
+
+    const refresh = (when: string) => {
+      const present = next === 'present';
+      testState.now = '2026-12-06T09:02:00Z';
+      testState.probe.dataUpdatedAt = Date.parse(testState.now);
+      testState.setAvailability({ ...availability('open'), action });
+      testState.probe.data = {
+        ...testState.probe.data, serverTime: testState.now, isPresent: present, attendanceStatus: next,
+        actionAvailability: { ...availability('open'), action }, lastCheckInAt: present ? when : when === later ? at : previous,
+        lastCheckOutAt: next === 'checked_out' ? when : null, lastEndedAt: present ? null : when,
+      };
+      Object.assign(testState.probe.data, { checkInAt: present ? when : null });
+      view.rerender(page());
+    };
+    // 收到更近的查询响应不代表有更新的动作。仍保留本次回执和防重保护。
+    refresh('2026-12-06T07:55:00Z');
+    expect(screen.getByText(success)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '正在核对考勤状态' })).toBeDisabled();
+    refresh(later);
+    await waitFor(() => expect(screen.getByRole('button', { name: /^无需定位场/ })).toHaveTextContent(expected));
+    expect(screen.queryByText(success)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: button })).toBeEnabled();
+    expect(testState.mutate).toHaveBeenCalledOnce();
+  });
+
   it('成功后在本人状态读回前不能再用旧状态扫码', async () => {
     testState.setAvailability(availability('open'));
     testState.mutate.mockResolvedValueOnce({ eventTypeCode: 'check_in', occurredAt: '2026-12-06T08:00:00Z', geoVerified: false, nextAllowedAction: 'check_out' });
