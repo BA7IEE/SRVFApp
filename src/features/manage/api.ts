@@ -76,8 +76,13 @@ export function managedActivityQuery(activityId: string) {
   });
 }
 
-export function useManagedActivity(activityId: string | undefined) {
-  return useQuery({ ...managedActivityQuery(activityId ?? ''), enabled: !!activityId });
+export function useManagedActivity(activityId: string | undefined, refreshOnEntry = false) {
+  return useQuery({
+    ...managedActivityQuery(activityId ?? ''),
+    enabled: !!activityId,
+    // 同一路由切换活动时组件不会重新挂载，返回缓存中的活动也要重新确认范围。
+    ...(refreshOnEntry ? { staleTime: 0 } : {}),
+  });
 }
 
 /** 新建控制面状态：mode / creationAvailability。 */
@@ -209,30 +214,53 @@ export function useCollaboratorOptions(activityId: string | undefined, keyword: 
   });
 }
 
-/** 收尾工作台：成果指标与正式成果的事实（仅负责人 / 草稿发起人可读）。 */
-export function useEndingWorkbench(activityId: string | undefined, enabled = true) {
+// 整组刷新会在 React 再次渲染前同时触发子查询。先等本次详情确认读取范围。
+function useOverviewRead(activityId: string | undefined, allowed: boolean) {
+  const client = useQueryClient();
+  const detailKey = manageKeys.detail(activityId ?? '');
+  // 即使两次详情内容相同、刷新快到没有渲染 loading，读数也要跟随新一次判权。
+  const revision = client.getQueryState(detailKey)?.dataUpdateCount;
+  const enabled = () => {
+    if (!activityId || !allowed) return false;
+    const current = client.getQueryState(detailKey);
+    return (
+      current?.status === 'success' &&
+      !current.isInvalidated &&
+      current.fetchStatus === 'idle' &&
+      current.dataUpdateCount === revision
+    );
+  };
+  return { enabled, revision };
+}
+
+export function useEndingWorkbench(activityId: string | undefined, allowed: boolean) {
+  const { enabled, revision } = useOverviewRead(activityId, allowed);
   return useQuery({
-    queryKey: manageKeys.endingWorkbench(activityId ?? ''),
-    queryFn: async () =>
-      (await api.app.AppManagedActivitiesControllerGetEndingWorkbench(activityId ?? '')).data,
-    enabled: !!activityId && enabled,
+    queryKey: [...manageKeys.endingWorkbench(activityId ?? ''), revision],
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () => api.app.AppManagedActivitiesControllerGetEndingWorkbench(activityId ?? ''))
+        .then((response) => response.data),
+    enabled,
+    gcTime: 0,
     retry: false,
   });
 }
 
 /** 报名数（只取分页总数）；statusCode 省略为全部。读报名列表接口，不属于本域写操作。 */
-export function useRegistrationCount(activityId: string | undefined, statusCode?: string, enabled = true) {
+export function useRegistrationCount(activityId: string | undefined, allowed: boolean, statusCode?: string) {
+  const { enabled, revision } = useOverviewRead(activityId, allowed);
   return useQuery({
-    queryKey: manageKeys.registrationCount(activityId ?? '', statusCode ?? 'all'),
-    queryFn: async () =>
-      (
-        await api.app.AppManagedActivityRegistrationsControllerList(activityId ?? '', {
+    queryKey: [...manageKeys.registrationCount(activityId ?? '', statusCode ?? 'all'), revision],
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityRegistrationsControllerList(activityId ?? '', {
           page: 1,
           pageSize: 1,
           statusCode,
-        })
-      ).data.total,
-    enabled: !!activityId && enabled,
+        }),
+      ).then((response) => response.data.total),
+    enabled,
+    gcTime: 0,
     retry: false,
   });
 }

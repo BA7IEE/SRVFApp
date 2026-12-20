@@ -158,6 +158,10 @@ type Action =
   | { kind: 'transfer-owner'; memberId: string; reason: string; retain: boolean }
   | { kind: 'transfer-initiator'; memberId: string; reason: string };
 
+function readDenied(error: unknown) {
+  return isApiError(error) && (error.isForbidden || error.isNotFound);
+}
+
 interface CountQuery {
   data?: number;
   isPending: boolean;
@@ -181,8 +185,8 @@ function OverviewCard({
   passed,
 }: {
   detail: Detail;
-  registrations: CountQuery;
-  passed: CountQuery;
+  registrations: CountQuery | undefined;
+  passed: CountQuery | undefined;
 }) {
   const { activity, closure, counts } = detail;
   const badge = closureBadge(activity.statusCode, closure.status);
@@ -202,14 +206,16 @@ function OverviewCard({
           </StatusBadge>
         )}
       </div>
-      <HeroFigure
-        label="已通过报名"
-        value={<CountValue query={passed} />}
-        unit="人"
-        caption={closure.nextAction ?? '暂无待办'}
-      />
+      {passed && (
+        <HeroFigure
+          label="已通过报名"
+          value={<CountValue query={passed} />}
+          unit="人"
+          caption={closure.nextAction ?? '暂无待办'}
+        />
+      )}
       <div className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-hairline pt-3">
-        <Stat label="报名数" value={<CountValue query={registrations} />} unit="人" />
+        {registrations && <Stat label="报名数" value={<CountValue query={registrations} />} unit="人" />}
         <Stat label="待审报名" value={counts.pendingRegistrations} unit="人" />
         <Stat label="候补" value={counts.waitlistedRegistrations} unit="人" />
         <Stat label="场次" value={counts.sessions ?? '—'} unit="个" />
@@ -230,6 +236,7 @@ function LifecycleCard({
   detail,
   meId,
   ownerMemberId,
+  canReadRegistrations,
   canArchive,
   now,
   busy,
@@ -242,6 +249,7 @@ function LifecycleCard({
   detail: Detail;
   meId: string;
   ownerMemberId: string | undefined;
+  canReadRegistrations: boolean;
   canArchive: boolean;
   now: Date;
   busy: boolean;
@@ -258,7 +266,7 @@ function LifecycleCard({
   const isOwner = ownerMemberId === meId;
   const started = Date.parse(activity.startAt) <= now.getTime();
   const settlementDue = needsSettlement(detail, now);
-  const reviewDue = status === 'published' && detail.counts.pendingRegistrations > 0;
+  const reviewDue = canReadRegistrations && status === 'published' && detail.counts.pendingRegistrations > 0;
   // 「下一步」说的是哪件事，主按钮就是哪件事：先结算，再审核报名，其余才是提交变更审核。
   const primaryStep = settlementDue ? 'settlement' : reviewDue ? 'registrations' : 'review';
   const canClone = status === 'draft' ? isInitiator : isOwner;
@@ -300,11 +308,13 @@ function LifecycleCard({
       )}
       {status === 'draft' && !publishReview.emergencyDraft && !isInitiator && (
         <p className="text-sm text-ink-2">
-          草稿由发起人推进；发起人提交发布审核后，你可以在「报名与审核」里处理报名。
+          草稿由发起人修改和送审。
         </p>
       )}
       {status !== 'draft' && !isOwner && !isInitiator && (
-        <p className="text-sm text-ink-2">你是协办人：可以进入下面的报名、分配与现场作业页面。</p>
+        <p className="text-sm text-ink-2">
+          {canReadRegistrations ? '你可以在下方的「报名与审核」里处理报名。' : '请在下方选择你负责的工作。'}
+        </p>
       )}
 
       <div className="flex flex-wrap gap-2">
@@ -355,11 +365,11 @@ function LifecycleCard({
           </Button>
         )}
 
-        {status !== 'draft' && canArchive && (
-            <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
-              归档
-            </Button>
-          )}
+        {canArchive && (
+          <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
+            归档
+          </Button>
+        )}
         {status === 'archived' && (isOwner || isInitiator) && (
           <Button variant="secondary" onClick={() => onOpen({ kind: 'unarchive' })} disabled={busy}>
             反归档
@@ -1384,7 +1394,6 @@ function WorkbenchCard({
   detail,
   workbench,
   now,
-  canView,
   canArchive,
   onArchive,
 }: {
@@ -1392,7 +1401,6 @@ function WorkbenchCard({
   detail: Detail;
   workbench: ReturnType<typeof useEndingWorkbench>;
   now: Date;
-  canView: boolean;
   canArchive: boolean;
   onArchive: () => void;
 }) {
@@ -1403,7 +1411,7 @@ function WorkbenchCard({
   const data = workbench.data;
 
   const due = needsSettlement(detail, now);
-  const progress = useTimeSettlementWorkbench(activityId, canView && due);
+  const progress = useTimeSettlementWorkbench(activityId, due);
   const { settlement, timeSettlement } = settlementSteps(detail, due, progress);
 
   const outcome: { state: StepState; note: string } = !data
@@ -1441,11 +1449,7 @@ function WorkbenchCard({
   return (
     <Card className="space-y-3">
       <CardHeader title="收尾工作台" subtitle="结算、时长、成果与归档的进度" />
-      {!canView ? (
-        <p className="text-sm text-ink-2">
-          {status === 'draft' ? '收尾工作台在草稿阶段只对发起人开放。' : '收尾工作台只对活动负责人开放。'}
-        </p>
-      ) : workbench.isPending ? (
+      {workbench.isPending ? (
         <SkeletonList rows={4} />
       ) : workbench.isError ? (
         <ErrorState
@@ -1522,7 +1526,7 @@ export default function ManagedActivityPage() {
   const recovery = unconfirmedReview?.activityId === activityId &&
     unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
 
-  const detail = useManagedActivity(activityId);
+  const detail = useManagedActivity(activityId, true);
   // 详情缓存通知晚于写回执。等本页实际显示对应状态后再提示，避免新提示与旧操作同屏。
   const endingNotice = useRef<{ id: string; status: 'cancelled' | 'terminated'; version: number } | null>(null);
   useEffect(() => {
@@ -1538,10 +1542,17 @@ export default function ManagedActivityPage() {
     }
   }, [activityId, detail.data, detail.isError]);
   const responsibilities = useResponsibilities(activityId);
-  const workbench = useEndingWorkbench(activityId, !!detail.data);
+  // 只信本次进入后取回的当前活动详情，不从发起人身份或别的活动推断权限。
+  const scope =
+    detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
+      ? detail.data
+      : undefined;
+  const readRegistrations = scope?.canReadRegistrations === true;
+  const readWorkbench = scope?.canReadEndingWorkbench === true;
+  const workbench = useEndingWorkbench(activityId, readWorkbench);
   const organizations = useOrganizationOptions();
-  const registrations = useRegistrationCount(activityId);
-  const passed = useRegistrationCount(activityId, 'pass');
+  const registrations = useRegistrationCount(activityId, readRegistrations);
+  const passed = useRegistrationCount(activityId, readRegistrations, 'pass');
   const timePolicy = useTimePolicyReadiness(dialog.kind === 'submit-review' ? activityId : undefined);
   const reviewActivityId = dialog.kind === 'submit-review' && !recovery ? activityId : undefined;
   const contributionPolicy = useContributionPolicySelection(reviewActivityId, true);
@@ -1823,7 +1834,7 @@ export default function ManagedActivityPage() {
             title="读不到这个活动"
             description="活动可能已被删除，或者你不是它的发起人、负责人或协办人。"
             error={detail.error}
-            onRetry={() => void detail.refetch()}
+            onRetry={readDenied(detail.error) ? undefined : () => void detail.refetch()}
           />
         </div>
       </div>
@@ -1864,7 +1875,8 @@ export default function ManagedActivityPage() {
   const organizationName = organizations.data?.find(
     (organization) => organization.organizationId === activity.organizationId,
   )?.name;
-  const canViewWorkbench = activity.statusCode === 'draft' ? isInitiator : isOwner;
+  const showRegistrations = readRegistrations && !readDenied(registrations.error) && !readDenied(passed.error);
+  const showWorkbench = readWorkbench && !readDenied(workbench.error);
   const canArchive =
     activity.statusCode === 'draft'
       ? isInitiator && data.staleDraft === true
@@ -1878,13 +1890,18 @@ export default function ManagedActivityPage() {
     <div className="pb-8">
       <TopBar title={activity.title} back={listBack} />
       <div className="space-y-4 px-4 pt-4">
-        <OverviewCard detail={data} registrations={registrations} passed={passed} />
+        <OverviewCard
+          detail={data}
+          registrations={showRegistrations ? registrations : undefined}
+          passed={showRegistrations ? passed : undefined}
+        />
 
         <LifecycleCard
           detail={data}
           meId={meId}
           ownerMemberId={ownerMemberId}
-          canArchive={canArchive}
+          canReadRegistrations={showRegistrations}
+          canArchive={canArchive && (activity.statusCode !== 'draft' || !showWorkbench || !workbench.isSuccess)}
           now={now}
           busy={busy}
           onOpen={setDialog}
@@ -1945,22 +1962,25 @@ export default function ManagedActivityPage() {
           </Card>
         )}
 
-        <WorkbenchCard
-          activityId={activityId}
-          detail={data}
-          workbench={workbench}
-          now={now}
-          canView={canViewWorkbench}
-          canArchive={canArchive}
-          onArchive={() => setDialog({ kind: 'archive' })}
-        />
+        {showWorkbench && (
+          <WorkbenchCard
+            activityId={activityId}
+            detail={data}
+            workbench={workbench}
+            now={now}
+            canArchive={canArchive}
+            onArchive={() => setDialog({ kind: 'archive' })}
+          />
+        )}
 
         <section className="space-y-2">
           <h2 className="px-1 text-lg font-semibold tracking-tight text-ink">活动管理</h2>
           <List>
-            {SUB_PAGES.map((page) => (
-              <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
-            ))}
+            {SUB_PAGES.map((page) => {
+              if (page.path === 'registrations' && !showRegistrations) return null;
+              if (page.path === 'outcomes' && !showWorkbench) return null;
+              return <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />;
+            })}
           </List>
         </section>
       </div>

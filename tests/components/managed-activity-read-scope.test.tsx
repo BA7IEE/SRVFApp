@@ -1,0 +1,259 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
+import { useSettings } from '@/api/settings';
+import { useSession } from '@/auth/session';
+import { manageKeys } from '@/features/manage/api';
+import ManagedActivityPage from '@/features/manage/ManagedActivityPage';
+import { resetDb } from '@/mock/engine';
+import { DEMO_PASSWORD } from '@/mock/handlers/auth';
+
+beforeEach(async () => {
+  resetDb();
+  useSettings.setState({ source: 'mock', mockLatency: 0 });
+  await useSession.getState().loginWithPassword('chenlan', DEMO_PASSWORD);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const draft = 'act-07';
+
+function mount(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/manage/activities/' + draft]}>
+        <Link to="/manage/activities/act-02">换活动</Link>
+        <Link to={'/manage/activities/' + draft}>回到草稿</Link>
+        <Routes>
+          <Route path="/manage/activities/:activityId" element={<ManagedActivityPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return { ...view, client };
+}
+
+function watchReads() {
+  return {
+    list: vi.spyOn(api.app, 'AppManagedActivityRegistrationsControllerList'),
+    ending: vi.spyOn(api.app, 'AppManagedActivitiesControllerGetEndingWorkbench'),
+  };
+}
+
+async function fixture() {
+  const original = await api.app.AppManagedActivitiesControllerDetail(draft);
+  const scope = (canReadRegistrations: boolean, canReadEndingWorkbench: boolean) => ({
+    ...original,
+    data: { ...original.data, canReadRegistrations, canReadEndingWorkbench },
+  });
+  return { scope, reads: watchReads(), detail: vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail') };
+}
+
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])('草稿按本活动分别读取报名 %s、收尾 %s', async (registrations, workbench) => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValue(scope(registrations, workbench));
+  // 同一份草稿，模拟后台分别允许两类读取。
+  reads.list.mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { items: [], page: 1, pageSize: 1, total: 13 },
+  });
+  const { client } = mount();
+  await screen.findByText('基本信息');
+  if (workbench) await screen.findByText('活动发布并结束后再处理');
+  if (registrations) await screen.findByText('已通过报名');
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.list).toHaveBeenCalledTimes(registrations ? 2 : 0);
+  if (registrations) {
+    expect(reads.list).toHaveBeenCalledWith(draft, { page: 1, pageSize: 1, statusCode: undefined });
+    expect(reads.list).toHaveBeenCalledWith(draft, { page: 1, pageSize: 1, statusCode: 'pass' });
+    expect(await screen.findAllByText('13')).toHaveLength(2);
+  }
+  expect(reads.ending).toHaveBeenCalledTimes(workbench ? 1 : 0);
+  expect(!!screen.queryByText('已通过报名')).toBe(registrations);
+  expect(!!screen.queryByText('报名数')).toBe(registrations);
+  expect(!!screen.queryByText('收尾工作台')).toBe(workbench);
+  expect(screen.queryByText('重新加载')).toBeNull();
+});
+
+it('活动详情立即返回且仍有权时，刷新后读回新报名数和收尾信息', async () => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValue(scope(true, true));
+  let total = 321;
+  reads.list.mockImplementation(async () => ({
+    code: 0,
+    message: 'ok',
+    data: { items: [], page: 1, pageSize: 1, total },
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  mount(client);
+  expect(await screen.findAllByText('321')).toHaveLength(2);
+  await screen.findByText('活动发布并结束后再处理');
+  total = 322;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: manageKeys.all });
+  });
+  expect(await screen.findAllByText('322')).toHaveLength(2);
+  expect(screen.queryByText('321')).toBeNull();
+  expect(detail).toHaveBeenCalledTimes(2);
+  expect(reads.list).toHaveBeenCalledTimes(4);
+  expect(reads.ending).toHaveBeenCalledTimes(2);
+});
+
+it('刷新等待期间不沿用旧权限，详情到达后只读取仍允许的报名数', async () => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValueOnce(scope(true, true));
+  const { client } = mount();
+  await screen.findByText('活动发布并结束后再处理');
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  reads.list.mockClear();
+  reads.ending.mockClear();
+  let finish!: () => void;
+  detail.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(scope(true, false));
+      }),
+  );
+  let refreshed!: Promise<void>;
+  await act(async () => {
+    refreshed = client.invalidateQueries({ queryKey: manageKeys.all });
+  });
+  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(reads.list).not.toHaveBeenCalled();
+  await act(async () => {
+    finish();
+    await refreshed;
+  });
+  await waitFor(() => expect(reads.list).toHaveBeenCalledTimes(2));
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(screen.queryByText('收尾工作台')).toBeNull();
+});
+
+it('发起人没有收尾读取权时，满足闲置条件的草稿仍可进入归档确认', async () => {
+  const { scope, detail, reads } = await fixture();
+  const row = scope(false, false);
+  row.data.staleDraft = true;
+  detail.mockResolvedValue(row);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '归档' }));
+  expect(await screen.findByRole('dialog')).toBeVisible();
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(reads.list).not.toHaveBeenCalled();
+});
+
+it('旧响应缺少许可时不探测两个接口，仍能使用草稿', async () => {
+  const { scope, detail, reads } = await fixture();
+  const old = scope(true, true);
+  Reflect.deleteProperty(old.data, 'canReadRegistrations');
+  Reflect.deleteProperty(old.data, 'canReadEndingWorkbench');
+  detail.mockResolvedValue(old);
+  const { client } = mount();
+  await screen.findByText('基本信息');
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.list).not.toHaveBeenCalled();
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(screen.queryByText('重新加载')).toBeNull();
+});
+
+it('同一标签内切换活动再回到缓存中的草稿，重新确认许可并显示仍可读的收尾', async () => {
+  const { scope, detail, reads } = await fixture();
+  // 另一场响应也包含自己的活动编号。三次导航共用同一个页面组件。
+  const other = scope(false, false);
+  other.data = { ...other.data, activity: { ...other.data.activity, id: 'act-02' } };
+  detail
+    .mockResolvedValueOnce(scope(false, true))
+    .mockResolvedValueOnce(other)
+    .mockResolvedValueOnce(scope(false, true));
+  mount(new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } }));
+  await screen.findByText('活动发布并结束后再处理');
+  fireEvent.click(screen.getByText('换活动'));
+  await waitFor(() => expect(detail).toHaveBeenCalledWith('act-02'));
+  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  fireEvent.click(screen.getByText('回到草稿'));
+  await waitFor(() => expect(detail).toHaveBeenCalledTimes(3));
+  await screen.findByText('活动发布并结束后再处理');
+  expect(reads.ending).toHaveBeenCalledTimes(2);
+  expect(reads.list).not.toHaveBeenCalled();
+});
+
+it('缓存里仍有旧授权，重新进页先等本次详情，拒绝后不显示旧数、不发送请求', async () => {
+  const { scope, detail, reads } = await fixture();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  client.setQueryData(manageKeys.detail(draft), scope(true, true).data);
+  client.setQueryData([...manageKeys.registrationCount(draft, 'pass'), 1], 321);
+  let finish!: () => void;
+  detail.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(scope(false, false));
+      }),
+  );
+  mount(client);
+  await waitFor(() => expect(detail).toHaveBeenCalledOnce());
+  expect(screen.queryByText('321')).toBeNull();
+  expect(reads.list).not.toHaveBeenCalled();
+  expect(reads.ending).not.toHaveBeenCalled();
+  await act(async () => finish());
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.list).not.toHaveBeenCalled();
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(screen.queryByText('321')).toBeNull();
+});
+
+it('刷新活动时重新判权，不和新详情并发读取旧范围', async () => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValueOnce(scope(true, true)).mockResolvedValue(scope(false, false));
+  const { client } = mount();
+  await screen.findByText('活动发布并结束后再处理');
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  reads.list.mockClear();
+  reads.ending.mockClear();
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: manageKeys.all });
+  });
+  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  expect(detail).toHaveBeenCalledTimes(2);
+  expect(reads.list).not.toHaveBeenCalled();
+  expect(reads.ending).not.toHaveBeenCalled();
+});
+
+it.each([
+  [403, 30100],
+  [404, 20188],
+])('权限临时失效 HTTP %i 不显示重新加载', async (status, code) => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValue(scope(true, true));
+  const denied = new ApiError({ status, code, message: '无权访问' });
+  reads.ending.mockRejectedValue(denied);
+  reads.list.mockRejectedValue(denied);
+  const { client } = mount();
+  await screen.findByText('基本信息');
+  await waitFor(() => expect(reads.ending).toHaveBeenCalledOnce());
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  expect(screen.queryByText('重新加载')).toBeNull();
+  expect(screen.queryByText('已通过报名')).toBeNull();
+});
+
+it('有权读取时，服务临时失败仍能手动重试', async () => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValue(scope(false, true));
+  reads.ending.mockRejectedValueOnce(new ApiError({ status: 503, code: 50000, message: '服务暂不可用' }));
+  mount();
+  fireEvent.click(await screen.findByText('重新加载'));
+  await screen.findByText('活动发布并结束后再处理');
+  expect(reads.ending).toHaveBeenCalledTimes(2);
+  expect(reads.list).not.toHaveBeenCalled();
+});

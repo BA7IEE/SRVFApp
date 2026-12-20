@@ -24,6 +24,7 @@ import { toNullable } from '@/lib/nullable';
 import {
   activeRegistrations,
   activeSessions,
+  canManageRegistrations,
   fail,
   findActivity,
   hash,
@@ -507,6 +508,13 @@ function settledArchiveReadiness(
     : 'ready';
 }
 
+function canReadEndingWorkbench(activity: MockActivity, memberId: string) {
+  const status = activity.statusCode === 'archived'
+    ? (activity.archivedFromStatusCode ?? activity.statusCode)
+    : activity.statusCode;
+  return status === 'draft' ? isInitiator(activity, memberId) : isOwner(activity, memberId);
+}
+
 function toDetail(
   db: MockDb, activity: MockActivity, member: MockMember, now: Date,
 ): AppManagedActivityDetailDto {
@@ -517,6 +525,8 @@ function toDetail(
   const review = activity.publishReview;
   return {
     activity: toProjection(activity),
+    canReadRegistrations: canManageRegistrations(db, activity, member.id),
+    canReadEndingWorkbench: canReadEndingWorkbench(activity, member.id),
     staleDraft: isStaleDraft(activity, now),
     ...(mine?.responsibilityType === 'owner' && activity.closureStatus === 'closed' &&
       activity.statusCode !== 'draft' && ARCHIVABLE_STATUSES.includes(activity.statusCode)
@@ -2105,12 +2115,7 @@ export const managedRoutes: RouteDef[] = [
   route('GET', `${BASE}/:activityId/ending-workbench`, (ctx) => {
     const member = requireMember(ctx);
     const activity = findActivity(ctx.db, ctx.params.activityId);
-    const anchor =
-      activity.statusCode === 'archived'
-        ? (activity.archivedFromStatusCode ?? activity.statusCode)
-        : activity.statusCode;
-    if (anchor === 'draft' ? !isInitiator(activity, member.id) : !isOwner(activity, member.id))
-      throw fail.forbidden();
+    if (!canReadEndingWorkbench(activity, member.id)) throw fail.forbidden();
     const outcome = ctx.db.outcomes[activity.id];
     const revisions = outcome ? sortBy(outcome.revisions, (revision) => revision.revision, true) : [];
     const confirmed = outcome?.confirmedRevisionId
