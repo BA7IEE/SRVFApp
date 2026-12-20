@@ -119,6 +119,35 @@ it('活动列表刷新后释放批查名额、清除旧结果且只提交仍可�
   expect(query).toHaveBeenLastCalledWith({ activityIds: ['synthetic-0', 'synthetic-20'] });
 });
 
+it.each([
+  ['AppManagedActivityMetricsControllerGet', '无权查看当前成果指标'],
+  ['AppManagedActivityMetricsControllerMetricSetOptions', '无权查看可选指标'],
+] as const)('指标读取被拒时说明权限问题，不让用户反复刷新（%s）', async (method, title) => {
+  const read = vi.spyOn(api.app, method).mockRejectedValueOnce(
+    new ApiError({ code: 20020, status: 403, message: '无权为该组织发起活动' }),
+  );
+  mount('/manage/activities/act-09/setup?tab=policy');
+  const message = await screen.findByText(title);
+  const notice = message.closest('[role="alert"]');
+  if (!notice) throw new Error('没有显示权限提示');
+  expect(notice.textContent).toContain('请联系管理员核对你所属的组织和权限');
+  expect(notice.querySelector('button')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('可选指标临时加载失败时仍可重试，恢复后显示选项', async () => {
+  const read = vi.spyOn(api.app, 'AppManagedActivityMetricsControllerMetricSetOptions').mockRejectedValueOnce(
+    new ApiError({ code: 50000, status: 500, message: '服务暂时不可用' }),
+  );
+  mount('/manage/activities/act-09/setup?tab=policy');
+  const notice = (await screen.findByText('服务暂时不可用')).closest<HTMLElement>('[role="alert"]');
+  if (!notice) throw new Error('没有显示加载失败提示');
+  fireEvent.click(within(notice).getByRole('button', { name: '重新加载' }));
+  expect(await screen.findByRole('option', { name: /训练成果指标集/ })).toBeTruthy();
+  expect(screen.queryByText('服务暂时不可用')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it('活动设置保存草稿指标集，重新打开读到选择；已发布不可修改', async () => {
   // The seeded initiator predates the current organization options gate.
   const initiator = getDb().members.find(({ id }) => id === 'm-01');
