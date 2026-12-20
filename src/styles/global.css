@@ -203,6 +203,73 @@
   }
 }
 
+/* 编辑器使用页面的主题变量，系统切换深浅色时无需重新加载或丢失选区。 */
+.activity-body-editor .vditor {
+  --border-color: var(--hairline-strong);
+  --second-color: var(--hairline-strong);
+  --panel-background-color: var(--surface);
+  --toolbar-background-color: var(--surface-2);
+  --toolbar-icon-color: var(--ink-2);
+  --toolbar-icon-hover-color: var(--navy);
+  --textarea-background-color: var(--surface);
+  --textarea-text-color: var(--ink);
+  --heading-border-color: var(--hairline);
+  --blockquote-color: var(--ink-2);
+  --ir-heading-color: var(--navy);
+  --ir-title-color: var(--ink-2);
+  --ir-bi-color: var(--gold-ink);
+  --ir-link-color: var(--ok-ink);
+  --ir-bracket-color: var(--navy);
+  --ir-paren-color: var(--ok-ink);
+}
+
+/* Vditor 另给正文和表格写了固定的浅色值。 */
+.activity-body-editor .vditor-reset {
+  color: var(--ink);
+}
+
+.activity-body-editor .vditor-reset table tr {
+  background-color: var(--surface);
+}
+
+.activity-body-editor .vditor-reset table tbody tr:nth-child(2n) {
+  background-color: var(--surface-2);
+}
+
+/* 编辑器自带的窄屏样式只加大了图标间距。按钮和选图控件一起扩大，给正文留出输入空间。 */
+.activity-body-editor .vditor-toolbar {
+  --toolbar-height: 44px;
+}
+
+.activity-body-editor .vditor-toolbar__item {
+  padding: 0;
+}
+
+.activity-body-editor .vditor-toolbar__item > .vditor-tooltipped {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+}
+
+.activity-body-editor .vditor-toolbar__item input[type='file'] {
+  width: 100%;
+}
+
+.activity-body-editor .vditor-emojis button {
+  width: 44px;
+  height: 44px;
+}
+
+.activity-body-editor .vditor-hint button {
+  min-height: 44px;
+}
+
+.activity-body-editor .vditor:not(.vditor--fullscreen) .vditor-content {
+  min-height: 9rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

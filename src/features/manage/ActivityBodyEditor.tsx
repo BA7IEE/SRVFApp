@@ -181,7 +181,7 @@ export function ActivityBodyEditor(props: Props) {
 
   return (
     <div className="min-w-0 space-y-2">
-      <div ref={element} hidden={!ready} />
+      <div ref={element} hidden={!ready} className="activity-body-editor" />
       {!ready && (
         <Textarea
           id={id}
@@ -202,7 +202,6 @@ export function ActivityBodyEditor(props: Props) {
           }}
         />
       )}
-      {!props.activityId && ready && <p className="text-sm text-ink-3">创建草稿后可插入图片。</p>}
       {error && (
         <p role="alert" className="text-sm text-danger">
           {error}

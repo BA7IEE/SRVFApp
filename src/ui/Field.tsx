@@ -193,9 +193,11 @@ export function Switch({ checked, onChange, label, description, disabled, classN
         aria-checked={checked}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', checked ? 'bg-brand' : 'bg-hairline-strong')}
+        className="relative h-11 w-12 shrink-0 rounded-control"
       >
-        <span aria-hidden className={cn('absolute top-0.5 size-6 rounded-full bg-white shadow-sm transition-transform', checked ? 'left-[22px]' : 'left-0.5')} />
+        <span aria-hidden className={cn('absolute inset-x-0 top-2 h-7 rounded-full transition-colors', checked ? 'bg-brand' : 'bg-hairline-strong')}>
+          <span className={cn('absolute top-0.5 size-6 rounded-full bg-white shadow-sm', checked ? 'left-[22px]' : 'left-0.5')} />
+        </span>
       </button>
     </div>
   );
@@ -214,14 +216,14 @@ export function FilePicker({ accept, onPick, label = '选择文件', hint, disab
   return (
     <label
       className={cn(
-        'flex cursor-pointer items-center justify-center gap-2 rounded-control border border-dashed border-hairline-strong bg-surface-2 px-4 py-4 text-sm font-medium text-ink-2 active:bg-surface-3',
+        'flex min-w-0 cursor-pointer flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-control border border-dashed border-hairline-strong bg-surface-2 px-4 py-4 text-sm font-medium text-ink-2 active:bg-surface-3',
         disabled && 'pointer-events-none opacity-50',
         className,
       )}
     >
-      <Upload size={16} />
-      <span>{label}</span>
-      {hint && <span className="text-ink-3">{hint}</span>}
+      <Upload size={16} className="shrink-0" />
+      <span className="wrap-anywhere">{label}</span>
+      {hint && <span className="basis-full text-center text-xs wrap-anywhere text-ink-2">{hint}</span>}
       <input
         type="file"
         accept={accept}

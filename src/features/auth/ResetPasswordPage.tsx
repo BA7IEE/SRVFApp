@@ -173,7 +173,7 @@ export default function ResetPasswordPage() {
 
         <p className="text-center text-sm text-ink-2">
           想起来了？
-          <Link to="/login" state={{ from }} className="ml-1 font-medium text-navy">
+          <Link to="/login" state={{ from }} className="ml-1 inline-flex min-h-11 items-center font-medium text-navy">
             返回登录
           </Link>
         </p>

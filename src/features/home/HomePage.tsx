@@ -135,7 +135,7 @@ export default function HomePage() {
         <Section
           title={!next || mine.hasNextPage ? '我的活动' : nextOngoing ? '正在进行' : phaseOf(next.startAt, next.endAt) === 'upcoming' ? '我的下一场' : '最近参加'}
           action={
-            <Link to="/activities?tab=mine" className="inline-flex items-center gap-0.5 font-medium text-navy">
+            <Link to="/activities?tab=mine" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-0.5 font-medium text-navy">
               全部
               <ChevronRight size={15} />
             </Link>
@@ -186,7 +186,7 @@ export default function HomePage() {
       <Section
         title="可报名"
         action={
-          <Link to="/activities?tab=available" className="inline-flex items-center gap-0.5 font-medium text-navy">
+          <Link to="/activities?tab=available" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-0.5 font-medium text-navy">
             全部
             <ChevronRight size={15} />
           </Link>

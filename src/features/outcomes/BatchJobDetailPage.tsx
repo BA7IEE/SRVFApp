@@ -166,7 +166,7 @@ export default function BatchJobDetailPage() {
                   value: (
                     <Link
                       to={`/manage/activities/${data.activity.id}`}
-                      className="text-navy underline-offset-2 hover:underline"
+                      className="inline-flex min-h-11 items-center text-navy underline-offset-2 hover:underline"
                     >
                       {data.activity.title}
                     </Link>

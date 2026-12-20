@@ -15,14 +15,14 @@ const VARIANT: Record<ButtonVariant, string> = {
 };
 
 const SIZE: Record<ButtonSize, string> = {
-  sm: 'h-9 gap-1.5 rounded-control px-3.5 text-sm',
-  md: 'h-11 gap-2 rounded-control px-4 text-base',
-  lg: 'h-12 gap-2 rounded-[12px] px-5 text-md',
+  sm: 'min-h-11 gap-1.5 rounded-control px-3.5 text-sm',
+  md: 'min-h-11 gap-2 rounded-control px-4 text-base',
+  lg: 'min-h-12 gap-2 rounded-[12px] px-5 text-md',
 };
 
 export function buttonClass(variant: ButtonVariant = 'primary', size: ButtonSize = 'md', block = false, className?: string): string {
   return cn(
-    'inline-flex items-center justify-center font-medium whitespace-nowrap select-none transition-colors',
+    'inline-flex min-w-0 items-center justify-center py-1.5 text-center leading-snug font-medium wrap-anywhere select-none transition-colors [&>svg]:shrink-0',
     VARIANT[variant],
     SIZE[size],
     block && 'w-full',
@@ -91,7 +91,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       title={label}
       className={cn(
         'inline-flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40',
-        size === 'sm' ? 'size-8' : 'size-10',
+        size === 'sm' ? 'size-11' : 'size-12',
         toneClass,
         className,
       )}

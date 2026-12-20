@@ -26,14 +26,14 @@ export interface ListRowProps {
 
 /** 标准列表行：左信息、右状态，整行可点。 */
 export function ListRow({ title, subtitle, leading, meta, trailing, to, onClick, chevron, disabled, className }: ListRowProps) {
-  const base = cn('flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors', !disabled && (to || onClick) && 'active:bg-surface-2', disabled && 'opacity-50', className);
+  const base = cn('flex w-full items-center gap-2 px-4 py-3.5 text-left transition-colors', !disabled && (to || onClick) && 'active:bg-surface-2', disabled && 'opacity-50', className);
   const showChevron = chevron ?? (!!to || !!onClick);
   const body = (
     <>
       {leading && <div className="shrink-0">{leading}</div>}
       <div className="min-w-0 flex-1">
-        <div className="truncate text-base font-medium text-ink">{title}</div>
-        {subtitle && <div className="mt-0.5 truncate text-sm text-ink-2">{subtitle}</div>}
+        <div className="line-clamp-2 text-base font-medium wrap-anywhere text-ink">{title}</div>
+        {subtitle && <div className="mt-0.5 line-clamp-3 text-sm wrap-anywhere text-ink-2">{subtitle}</div>}
       </div>
       {meta && <div className="shrink-0 text-right text-sm text-ink-2">{meta}</div>}
       {trailing && <div className="shrink-0">{trailing}</div>}

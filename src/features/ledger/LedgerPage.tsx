@@ -108,7 +108,7 @@ function CategoryComposition({ proof }: { proof: AppParticipationTimeProofRespon
         <button
           type="button"
           onClick={() => setTable((value) => !value)}
-          className="text-xs font-medium text-navy"
+          className="min-h-11 px-1 text-sm font-medium text-navy"
         >
           {table ? '返回图表' : '表格视图'}
         </button>
@@ -449,7 +449,7 @@ export default function LedgerPage() {
         title="分类时长构成"
         hint={`本年（${yearStart} 至 ${today}）`}
         action={
-          <Link to="/ledger/proof" className="inline-flex items-center gap-0.5 font-medium text-navy">
+          <Link to="/ledger/proof" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-0.5 font-medium text-navy">
             其他范围
             <ChevronRight size={15} />
           </Link>
@@ -494,7 +494,7 @@ export default function LedgerPage() {
               {filters.type ? labelOf(LEDGER_ENTRY_TYPE, filters.type) : '全部类型'}
               {filters.from || filters.to ? ` · ${filters.from || '最早'} 至 ${filters.to || '最新'}` : ''}
             </span>
-            <button type="button" onClick={() => setFilters(NO_FILTERS)} className="font-medium text-navy">
+            <button type="button" onClick={() => setFilters(NO_FILTERS)} className="min-h-11 px-1 font-medium text-navy">
               清除筛选
             </button>
           </div>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
+import { isApiError } from '@/api/errors';
 import type {
   AppActivityMetricSetOptionDto,
   AppManagedActivityDetailDto,
@@ -14,6 +15,13 @@ import { useOperationKey } from '@/lib/operation-key';
 import { flattenPages, useAppMutation, useInfiniteList } from '@/lib/query';
 import { Button, Card, ErrorState, Field, LoadMore, Section, Select, Skeleton } from '@/ui';
 import { outcomeKeys, useMetricSelection } from './api';
+
+function MetricReadError({ error, deniedTitle, retry }: { error: unknown; deniedTitle: string; retry: () => void }) {
+  if (isApiError(error) && error.isForbidden) {
+    return <ErrorState title={deniedTitle} description="请联系管理员核对你所属的组织和权限。" />;
+  }
+  return <ErrorState error={error} onRetry={retry} />;
+}
 
 function SelectionEditor({
   activityId,
@@ -100,7 +108,11 @@ function SelectionEditor({
         </Select>
       </Field>
       {options.isError ? (
-        <ErrorState error={options.error} onRetry={() => void options.refetch()} />
+        <MetricReadError
+          error={options.error}
+          deniedTitle="无权查看可选指标"
+          retry={() => void options.refetch()}
+        />
       ) : options.isPending ? (
         <Skeleton className="h-5 w-40" />
       ) : (
@@ -151,7 +163,11 @@ export function MetricSelectionSection({
         {selection.isPending ? (
           <Skeleton className="h-12" />
         ) : selection.isError || !value ? (
-          <ErrorState error={selection.error} onRetry={() => void selection.refetch()} />
+          <MetricReadError
+            error={selection.error}
+            deniedTitle="无权查看当前成果指标"
+            retry={() => void selection.refetch()}
+          />
         ) : (
           <>
             <p className="text-sm text-ink">
