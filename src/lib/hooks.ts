@@ -78,7 +78,7 @@ export function getPositionOnce(timeout = 10_000): Promise<GeoPosition> {
           accuracy: position.coords.accuracy,
         }),
       (error) => reject(error),
-      { enableHighAccuracy: true, timeout, maximumAge: 15_000 },
+      { enableHighAccuracy: true, timeout, maximumAge: 0 },
     );
   });
 }
@@ -89,15 +89,20 @@ export function useGeolocation(): { state: GeoState; position: GeoPosition | nul
   const [position, setPosition] = useState<GeoPosition | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const requestId = useRef(0);
   const request = useCallback(() => {
+    const id = ++requestId.current;
+    setPosition(null);
     setState('locating');
     setError(null);
     getPositionOnce().then(
       (value) => {
+        if (id !== requestId.current) return;
         setPosition(value);
         setState('ready');
       },
       (reason: unknown) => {
+        if (id !== requestId.current) return;
         const code = typeof reason === 'object' && reason && 'code' in reason ? Number((reason as { code: unknown }).code) : 0;
         if (code === 1) {
           setState('denied');
