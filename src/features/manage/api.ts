@@ -80,7 +80,8 @@ export function useManagedActivity(activityId: string | undefined, refreshOnEntr
   return useQuery({
     ...managedActivityQuery(activityId ?? ''),
     enabled: !!activityId,
-    refetchOnMount: refreshOnEntry ? 'always' : true,
+    // 同一路由切换活动时组件不会重新挂载，返回缓存中的活动也要重新确认范围。
+    ...(refreshOnEntry ? { staleTime: 0 } : {}),
   });
 }
 

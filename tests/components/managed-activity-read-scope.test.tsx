@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { ApiError } from '@/api/errors';
@@ -27,6 +27,8 @@ function mount(client = new QueryClient({ defaultOptions: { queries: { retry: fa
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/manage/activities/' + draft]}>
+        <Link to="/manage/activities/act-02">换活动</Link>
+        <Link to={'/manage/activities/' + draft}>回到草稿</Link>
         <Routes>
           <Route path="/manage/activities/:activityId" element={<ManagedActivityPage />} />
         </Routes>
@@ -163,6 +165,27 @@ it('旧响应缺少许可时不探测两个接口，仍能使用草稿', async (
   expect(reads.list).not.toHaveBeenCalled();
   expect(reads.ending).not.toHaveBeenCalled();
   expect(screen.queryByText('重新加载')).toBeNull();
+});
+
+it('同一标签内切换活动再回到缓存中的草稿，重新确认许可并显示仍可读的收尾', async () => {
+  const { scope, detail, reads } = await fixture();
+  // 另一场响应也包含自己的活动编号。三次导航共用同一个页面组件。
+  const other = scope(false, false);
+  other.data = { ...other.data, activity: { ...other.data.activity, id: 'act-02' } };
+  detail
+    .mockResolvedValueOnce(scope(false, true))
+    .mockResolvedValueOnce(other)
+    .mockResolvedValueOnce(scope(false, true));
+  mount(new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } }));
+  await screen.findByText('活动发布并结束后再处理');
+  fireEvent.click(screen.getByText('换活动'));
+  await waitFor(() => expect(detail).toHaveBeenCalledWith('act-02'));
+  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  fireEvent.click(screen.getByText('回到草稿'));
+  await waitFor(() => expect(detail).toHaveBeenCalledTimes(3));
+  await screen.findByText('活动发布并结束后再处理');
+  expect(reads.ending).toHaveBeenCalledTimes(2);
+  expect(reads.list).not.toHaveBeenCalled();
 });
 
 it('缓存里仍有旧授权，重新进页先等本次详情，拒绝后不显示旧数、不发送请求', async () => {
