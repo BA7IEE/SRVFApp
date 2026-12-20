@@ -308,11 +308,13 @@ function LifecycleCard({
       )}
       {status === 'draft' && !publishReview.emergencyDraft && !isInitiator && (
         <p className="text-sm text-ink-2">
-          草稿由发起人推进；发起人提交发布审核后，你可以在「报名与审核」里处理报名。
+          草稿由发起人修改和送审。
         </p>
       )}
       {status !== 'draft' && !isOwner && !isInitiator && (
-        <p className="text-sm text-ink-2">你是协办人：可以进入下面的报名、分配与现场作业页面。</p>
+        <p className="text-sm text-ink-2">
+          {canReadRegistrations ? '你可以在下方的「报名与审核」里处理报名。' : '请在下方选择你负责的工作。'}
+        </p>
       )}
 
       <div className="flex flex-wrap gap-2">
@@ -363,11 +365,11 @@ function LifecycleCard({
           </Button>
         )}
 
-        {status !== 'draft' && canArchive && (
-            <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
-              归档
-            </Button>
-          )}
+        {canArchive && (
+          <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
+            归档
+          </Button>
+        )}
         {status === 'archived' && (isOwner || isInitiator) && (
           <Button variant="secondary" onClick={() => onOpen({ kind: 'unarchive' })} disabled={busy}>
             反归档
@@ -1541,8 +1543,10 @@ export default function ManagedActivityPage() {
   }, [activityId, detail.data, detail.isError]);
   const responsibilities = useResponsibilities(activityId);
   // 只信本次进入后取回的当前活动详情，不从发起人身份或别的活动推断权限。
-  const scope = detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching &&
-    detail.data.activity.id === activityId ? detail.data : undefined;
+  const scope =
+    detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
+      ? detail.data
+      : undefined;
   const readRegistrations = scope?.canReadRegistrations === true;
   const readWorkbench = scope?.canReadEndingWorkbench === true;
   const workbench = useEndingWorkbench(activityId, readWorkbench);
@@ -1897,7 +1901,7 @@ export default function ManagedActivityPage() {
           meId={meId}
           ownerMemberId={ownerMemberId}
           canReadRegistrations={showRegistrations}
-          canArchive={canArchive}
+          canArchive={canArchive && (activity.statusCode !== 'draft' || !showWorkbench || !workbench.isSuccess)}
           now={now}
           busy={busy}
           onOpen={setDialog}

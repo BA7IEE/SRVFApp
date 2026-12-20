@@ -84,6 +84,73 @@ it.each([
   expect(screen.queryByText('重新加载')).toBeNull();
 });
 
+it('活动详情立即返回且仍有权时，刷新后读回新报名数和收尾信息', async () => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValue(scope(true, true));
+  let total = 321;
+  reads.list.mockImplementation(async () => ({
+    code: 0,
+    message: 'ok',
+    data: { items: [], page: 1, pageSize: 1, total },
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  mount(client);
+  expect(await screen.findAllByText('321')).toHaveLength(2);
+  await screen.findByText('活动发布并结束后再处理');
+  total = 322;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: manageKeys.all });
+  });
+  expect(await screen.findAllByText('322')).toHaveLength(2);
+  expect(screen.queryByText('321')).toBeNull();
+  expect(detail).toHaveBeenCalledTimes(2);
+  expect(reads.list).toHaveBeenCalledTimes(4);
+  expect(reads.ending).toHaveBeenCalledTimes(2);
+});
+
+it('刷新等待期间不沿用旧权限，详情到达后只读取仍允许的报名数', async () => {
+  const { scope, detail, reads } = await fixture();
+  detail.mockResolvedValueOnce(scope(true, true));
+  const { client } = mount();
+  await screen.findByText('活动发布并结束后再处理');
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  reads.list.mockClear();
+  reads.ending.mockClear();
+  let finish!: () => void;
+  detail.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(scope(true, false));
+      }),
+  );
+  let refreshed!: Promise<void>;
+  await act(async () => {
+    refreshed = client.invalidateQueries({ queryKey: manageKeys.all });
+  });
+  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(reads.list).not.toHaveBeenCalled();
+  await act(async () => {
+    finish();
+    await refreshed;
+  });
+  await waitFor(() => expect(reads.list).toHaveBeenCalledTimes(2));
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(screen.queryByText('收尾工作台')).toBeNull();
+});
+
+it('发起人没有收尾读取权时，满足闲置条件的草稿仍可进入归档确认', async () => {
+  const { scope, detail, reads } = await fixture();
+  const row = scope(false, false);
+  row.data.staleDraft = true;
+  detail.mockResolvedValue(row);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '归档' }));
+  expect(await screen.findByRole('dialog')).toBeVisible();
+  expect(reads.ending).not.toHaveBeenCalled();
+  expect(reads.list).not.toHaveBeenCalled();
+});
+
 it('旧响应缺少许可时不探测两个接口，仍能使用草稿', async () => {
   const { scope, detail, reads } = await fixture();
   const old = scope(true, true);
@@ -102,7 +169,7 @@ it('缓存里仍有旧授权，重新进页先等本次详情，拒绝后不显�
   const { scope, detail, reads } = await fixture();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
   client.setQueryData(manageKeys.detail(draft), scope(true, true).data);
-  client.setQueryData(manageKeys.registrationCount(draft, 'pass'), 321);
+  client.setQueryData([...manageKeys.registrationCount(draft, 'pass'), 1], 321);
   let finish!: () => void;
   detail.mockImplementation(
     () =>
