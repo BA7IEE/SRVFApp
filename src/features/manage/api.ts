@@ -76,8 +76,12 @@ export function managedActivityQuery(activityId: string) {
   });
 }
 
-export function useManagedActivity(activityId: string | undefined) {
-  return useQuery({ ...managedActivityQuery(activityId ?? ''), enabled: !!activityId });
+export function useManagedActivity(activityId: string | undefined, refreshOnEntry = false) {
+  return useQuery({
+    ...managedActivityQuery(activityId ?? ''),
+    enabled: !!activityId,
+    refetchOnMount: refreshOnEntry ? 'always' : true,
+  });
 }
 
 /** 新建控制面状态：mode / creationAvailability。 */
@@ -210,29 +214,44 @@ export function useCollaboratorOptions(activityId: string | undefined, keyword: 
 }
 
 /** 收尾工作台：成果指标与正式成果的事实（仅负责人 / 草稿发起人可读）。 */
-export function useEndingWorkbench(activityId: string | undefined, enabled = true) {
+// 整组刷新会在 React 再次渲染前同时触发子查询。先等本次详情确认读取范围。
+function useOverviewRead(activityId: string | undefined, allowed: boolean) {
+  const client = useQueryClient();
+  return () => {
+    if (!activityId || !allowed) return false;
+    const current = client.getQueryState(manageKeys.detail(activityId));
+    return current?.status === 'success' && !current.isInvalidated && current.fetchStatus === 'idle';
+  };
+}
+
+export function useEndingWorkbench(activityId: string | undefined, allowed: boolean) {
+  const enabled = useOverviewRead(activityId, allowed);
   return useQuery({
     queryKey: manageKeys.endingWorkbench(activityId ?? ''),
-    queryFn: async () =>
-      (await api.app.AppManagedActivitiesControllerGetEndingWorkbench(activityId ?? '')).data,
-    enabled: !!activityId && enabled,
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () => api.app.AppManagedActivitiesControllerGetEndingWorkbench(activityId ?? ''))
+        .then((response) => response.data),
+    enabled,
+    gcTime: 0,
     retry: false,
   });
 }
 
 /** 报名数（只取分页总数）；statusCode 省略为全部。读报名列表接口，不属于本域写操作。 */
-export function useRegistrationCount(activityId: string | undefined, statusCode?: string, enabled = true) {
+export function useRegistrationCount(activityId: string | undefined, allowed: boolean, statusCode?: string) {
+  const enabled = useOverviewRead(activityId, allowed);
   return useQuery({
     queryKey: manageKeys.registrationCount(activityId ?? '', statusCode ?? 'all'),
-    queryFn: async () =>
-      (
-        await api.app.AppManagedActivityRegistrationsControllerList(activityId ?? '', {
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityRegistrationsControllerList(activityId ?? '', {
           page: 1,
           pageSize: 1,
           statusCode,
-        })
-      ).data.total,
-    enabled: !!activityId && enabled,
+        }),
+      ).then((response) => response.data.total),
+    enabled,
+    gcTime: 0,
     retry: false,
   });
 }
