@@ -241,7 +241,7 @@ export default function LoginPage() {
                   label={showPassword ? '隐藏密码' : '显示密码'}
                   size="sm"
                   onClick={() => setShowPassword((value) => !value)}
-                  className="absolute top-1/2 right-1.5 -translate-y-1/2"
+                  className="absolute top-1/2 right-0 -translate-y-1/2"
                 >
                   {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                 </IconButton>
@@ -315,7 +315,7 @@ export default function LoginPage() {
           <Button variant="secondary" block onClick={() => void loginWecom()} disabled={busy}>
             企业微信登录
           </Button>
-          <Link to="/forgot-password" state={{ from }} className="shrink-0 text-sm font-medium text-navy">
+          <Link to="/forgot-password" state={{ from }} className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-navy">
             忘记密码
           </Link>
         </div>
@@ -325,7 +325,7 @@ export default function LoginPage() {
         <button
           type="button"
           onClick={() => setSourceOpen(true)}
-          className="mx-auto flex items-center gap-2 rounded-full px-3 py-2 text-sm text-ink-2 active:bg-surface-3"
+          className="mx-auto flex min-h-11 items-center gap-2 rounded-full px-3 py-2 text-sm text-ink-2 active:bg-surface-3"
         >
           <Server size={15} />
           数据源：{source === 'mock' ? '内置演示数据' : '真实 API'}

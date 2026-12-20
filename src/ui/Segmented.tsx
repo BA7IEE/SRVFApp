@@ -34,7 +34,7 @@ export function Segmented<T extends string>({
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              'h-9 rounded-[9px] px-2 text-sm font-medium transition-colors disabled:opacity-40',
+              'min-h-11 min-w-0 rounded-[9px] px-1.5 py-1.5 text-sm leading-snug font-medium transition-colors disabled:opacity-40',
               selected ? 'bg-surface text-ink shadow-[0_1px_2px_rgb(10_20_38/0.12)]' : 'text-ink-2 active:bg-surface-2',
             )}
           >
@@ -73,7 +73,7 @@ export function Tabs<T extends string>({
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              'relative shrink-0 px-4 py-3 text-base font-medium whitespace-nowrap transition-colors disabled:opacity-40',
+              'relative min-h-11 shrink-0 px-4 py-3 text-base font-medium whitespace-nowrap transition-colors disabled:opacity-40',
               selected ? 'text-ink' : 'text-ink-2',
             )}
           >

@@ -157,8 +157,14 @@ export default function TimeProofPage() {
 
       <div className="px-4">
         <Card>
-          <Segmented options={PRESETS} value={preset} onChange={choosePreset} ariaLabel="日期范围" />
-          <div className="mt-3 grid grid-cols-2 gap-3">
+          <Segmented
+            options={PRESETS}
+            value={preset}
+            onChange={choosePreset}
+            ariaLabel="日期范围"
+            className="max-[360px]:grid-flow-row max-[360px]:grid-cols-2 min-[360px]:grid-cols-[1fr_1fr_1.6fr_1fr]"
+          />
+          <div className="mt-3 grid gap-3 min-[390px]:grid-cols-2">
             <Field label="起始日期" htmlFor="proof-from">
               <Input
                 id="proof-from"
@@ -182,11 +188,12 @@ export default function TimeProofPage() {
               />
             </Field>
           </div>
-          <div className="mt-3 flex items-center justify-between gap-3">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-ink-2">{error ?? `当前范围 ${applied.from} 至 ${applied.to}`}</p>
             <Button
               variant="secondary"
               size="sm"
+              className="grow sm:grow-0"
               onClick={applyDraft}
               disabled={!!error || (draft.from === applied.from && draft.to === applied.to)}
             >

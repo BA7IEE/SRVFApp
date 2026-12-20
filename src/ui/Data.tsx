@@ -16,7 +16,7 @@ export function KeyValue({ items, className }: { items: KeyValueItem[]; classNam
       {items.map((item, index) => (
         <div key={index} className="flex items-start justify-between gap-4 py-2.5">
           <dt className="shrink-0 text-sm text-ink-2">{item.label}</dt>
-          <dd className="min-w-0 text-right text-base text-ink">{item.value}</dd>
+          <dd className="min-w-0 text-right text-base wrap-anywhere text-ink">{item.value}</dd>
         </div>
       ))}
     </dl>
@@ -297,7 +297,7 @@ export function ColumnChart({
     return (
       <div className={cn('min-w-0', className)}>
         <div className="mb-2 flex justify-end">
-          <button type="button" onClick={() => setTable(false)} className="text-xs font-medium text-navy">
+          <button type="button" onClick={() => setTable(false)} className="min-h-11 px-1 text-sm font-medium text-navy">
             返回图表
           </button>
         </div>
@@ -324,7 +324,7 @@ export function ColumnChart({
   return (
     <div className={cn('min-w-0', className)}>
       <div className="mb-1 flex justify-end">
-        <button type="button" onClick={() => setTable(true)} className="text-xs font-medium text-navy">
+        <button type="button" onClick={() => setTable(true)} className="min-h-11 px-1 text-sm font-medium text-navy">
           表格视图
         </button>
       </div>

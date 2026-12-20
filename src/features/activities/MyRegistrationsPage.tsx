@@ -36,7 +36,7 @@ export default function MyRegistrationsPage() {
     <div>
       <TopBar title="我的报名" back="/me" />
 
-      <div className="no-scrollbar mt-3 -mx-4 flex gap-2 overflow-x-auto px-4">
+      <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto px-4">
         <Chip selected={!status} onClick={() => update('')}>
           全部
         </Chip>
@@ -79,19 +79,19 @@ export default function MyRegistrationsPage() {
                   title={item.activityTitle}
                   subtitle={
                     <span className="tabular">
-                      {fmtRange(item.activityStartAt, item.activityEndAt)} · 报名于{' '}
-                      {fmtDateShort(item.registeredAt)}
+                      {fmtRange(item.activityStartAt, item.activityEndAt)}
+                      <span className="block text-xs text-ink-3">报名于 {fmtDateShort(item.registeredAt)}</span>
                     </span>
                   }
-                  meta={
-                    item.statusCode === 'waitlisted' && item.waitlistPosition != null ? (
-                      <span className="text-xs text-ink-3">候补第 {item.waitlistPosition} 位</span>
-                    ) : undefined
-                  }
                   trailing={
-                    <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.statusCode)}>
-                      报名{labelOf(REGISTRATION_STATUS, item.statusCode)}
-                    </StatusBadge>
+                    <span className="flex flex-col items-end gap-1">
+                      <StatusBadge tone={toneOf(REGISTRATION_STATUS, item.statusCode)}>
+                        报名{labelOf(REGISTRATION_STATUS, item.statusCode)}
+                      </StatusBadge>
+                      {item.statusCode === 'waitlisted' && item.waitlistPosition != null && (
+                        <span className="text-xs text-ink-3">候补第 {item.waitlistPosition} 位</span>
+                      )}
+                    </span>
                   }
                 />
               ))}

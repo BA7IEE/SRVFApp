@@ -119,12 +119,12 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={typeof title === 'string' ? title : undefined}
-        className={cn('relative w-full max-w-[400px] rounded-card bg-surface p-5 shadow-pop animate-[fade-in_180ms_ease-out]', className)}
+        className={cn('relative max-h-[calc(100dvh-2rem)] w-full max-w-[400px] overflow-y-auto overscroll-contain rounded-card bg-surface p-5 shadow-pop animate-[fade-in_180ms_ease-out]', className)}
       >
         <h2 className="text-lg font-semibold text-ink">{title}</h2>
         {description && <div className="mt-1.5 text-sm text-ink-2">{description}</div>}
         {children && <div className="mt-4">{children}</div>}
-        {footer && <div className="mt-5 flex gap-2">{footer}</div>}
+        {footer && <div className="mt-5 flex gap-2 [&>button]:flex-1">{footer}</div>}
       </div>
     </div>,
     document.body,

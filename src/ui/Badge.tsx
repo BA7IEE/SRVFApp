@@ -78,7 +78,7 @@ export function Chip({ selected = false, count, className, children, type = 'but
       type={type}
       aria-pressed={selected}
       className={cn(
-        'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm whitespace-nowrap transition-colors',
+        'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm whitespace-nowrap transition-colors',
         selected ? 'border-ink bg-ink text-surface' : 'border-hairline bg-surface text-ink-2 active:bg-surface-3',
         className,
       )}

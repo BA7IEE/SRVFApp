@@ -80,7 +80,7 @@ export function ErrorState({
         <button
           type="button"
           onClick={onRetry}
-          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-control border border-hairline-strong bg-surface px-3.5 text-sm font-medium text-ink active:bg-surface-3"
+          className="mt-4 inline-flex min-h-11 items-center gap-1.5 rounded-control border border-hairline-strong bg-surface px-3.5 text-sm font-medium text-ink active:bg-surface-3"
         >
           <RefreshCw size={15} />
           重新加载

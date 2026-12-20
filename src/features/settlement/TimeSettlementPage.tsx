@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { ArrowRight, Plus, Trash2 } from 'lucide-react';
 import { ActivityImageInput, uploadActivityImage, type ImageFeedback } from '@/features/manage/activity-media';
 import { errorMessage, isApiError } from '@/api/errors';
@@ -912,9 +912,9 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
             <p className="text-sm text-ink">
               {submittedReadOnly ? '送审' : '本次'}认定贡献分合计 {fmtDecimal(data.contributionProof.recognizedPointsTotal)} 分，入账时按日封顶。
               {!submittedReadOnly && (
-                <Link to={`/manage/activities/${activityId}/settlement`} className="font-medium text-navy">
+                <ButtonLink to={`/manage/activities/${activityId}/settlement`} variant="secondary" size="sm" className="mt-2" block>
                   逐人核对或调整
-                </Link>
+                </ButtonLink>
               )}
             </p>
           )}
@@ -1268,13 +1268,14 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
         onCancel={() => setConfirmSubmit(false)}
       />
 
-      <p className="px-4 text-xs text-ink-3">
-        分类时长决定队员端时长明细里的志愿服务、培训、组织与不计分四类时长；入账后只能通过
-        <Link to={`/manage/activities/${activityId}/time-corrections`} className="mx-1 text-navy">
+      <div className="space-y-2 px-4">
+        <p className="text-sm text-ink-2">
+          队员会看到志愿服务、培训、组织和不计分四类时长。入账后如需修改，请走时长更正。
+        </p>
+        <ButtonLink to={`/manage/activities/${activityId}/time-corrections`} variant="secondary" size="sm" block>
           时长更正
-        </Link>
-        修改。
-      </p>
+        </ButtonLink>
+      </div>
     </div>
   );
 }
