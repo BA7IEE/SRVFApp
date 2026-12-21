@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { MapLocationPicker } from './MapLocationPicker';
+import { MapPlaceField } from './MapPlaceField';
+import { locationError } from '@/lib/activity-defaults';
 import { MetricSelectionSection } from '@/features/outcomes/MetricSelectionSection';
 import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
@@ -265,6 +266,7 @@ interface SessionFormState {
   startAt: string | null;
   endAt: string | null;
   locationText: string;
+  locationSupplement: string;
   longitude: number | null;
   latitude: number | null;
   meetingPoint: string;
@@ -288,6 +290,7 @@ function defaultSessionForm(activity: AppManagedActivityProjectionDto): SessionF
     startAt: at(start, 0),
     endAt: at(end, 0),
     locationText: activity.location,
+    locationSupplement: activity.locationSupplement ?? '',
     longitude: activity.locationLongitude ?? null,
     latitude: activity.locationLatitude ?? null,
     meetingPoint: '',
@@ -310,6 +313,7 @@ function sessionFormOf(session: ChangeReviewSessionCreateDto): SessionFormState 
     startAt: session.startAt,
     endAt: session.endAt,
     locationText: session.locationText,
+    locationSupplement: session.locationSupplement ?? '',
     longitude: session.longitude ?? null,
     latitude: session.latitude ?? null,
     meetingPoint: session.meetingPoint ?? '',
@@ -346,7 +350,14 @@ function validateSessionForm(
 ): string | null {
   if (!form.name.trim()) return '请填写场次名称';
   if (!form.code.trim()) return '请填写场次编码';
-  if (!form.locationText.trim()) return '请填写场次地点';
+  const issue = locationError(
+    activity.isOnline,
+    form.locationText,
+    form.longitude !== null && form.latitude !== null
+      ? { longitude: form.longitude, latitude: form.latitude }
+      : null,
+  );
+  if (issue) return issue;
   if (!form.startAt || !form.endAt) return '请填写场次的开始与结束时间';
   if (Date.parse(form.startAt) >= Date.parse(form.endAt)) return '场次结束时间必须晚于开始时间';
   if (
@@ -422,6 +433,7 @@ export function SessionSheet({
     startAt: form.startAt ?? '',
     endAt: form.endAt ?? '',
     locationText: form.locationText.trim(),
+    locationSupplement: form.locationSupplement.trim(),
     ...(form.longitude === null || form.latitude === null
       ? {}
       : { longitude: form.longitude, latitude: form.latitude }),
@@ -540,23 +552,29 @@ export function SessionSheet({
             <DateTimeInput id={`${id}-end`} value={form.endAt} onChange={(value) => set('endAt', value)} />
           </Field>
         </div>
-        <Field label="地点" htmlFor={`${id}-location`} required>
-          <Input
-            id={`${id}-location`}
-            value={form.locationText}
-            onChange={(event) => set('locationText', event.target.value)}
-          />
-        </Field>
-        <MapLocationPicker
+
+        <MapPlaceField
+          online={activity.isOnline}
           address={form.locationText}
-          longitude={form.longitude}
-          latitude={form.latitude}
-          onSelect={({ address, longitude, latitude }) =>
-            setForm((current) => ({ ...current, locationText: address, longitude, latitude }))
+          supplement={form.locationSupplement}
+          point={
+            form.longitude !== null && form.latitude !== null
+              ? { longitude: form.longitude, latitude: form.latitude }
+              : null
           }
+          onPlace={(locationText, point, locationSupplement) =>
+            setForm((current) => ({
+              ...current,
+              locationText,
+              longitude: point?.longitude ?? null,
+              latitude: point?.latitude ?? null,
+              locationSupplement,
+            }))
+          }
+          onSupplement={(value) => set('locationSupplement', value)}
         />
         <div className="grid grid-cols-1 gap-3">
-          <Field label="集合点" htmlFor={`${id}-meeting`} hint="选填">
+          <Field label="工作人员集合点" htmlFor={`${id}-meeting`} hint="选填">
             <Input
               id={`${id}-meeting`}
               value={form.meetingPoint}
@@ -614,26 +632,30 @@ export function SessionSheet({
           </Field>
         </div>
 
-        <p className="pt-1 text-sm font-medium text-ink">定位</p>
-        <Switch
-          checked={form.locationRequired}
-          onChange={(checked) => set('locationRequired', checked)}
-          label="要求定位签到"
-          description="关闭后本场次不做地理围栏校验"
-        />
-        {form.locationRequired && (
-          <Field
-            label="签到半径（米）"
-            htmlFor={`${id}-radius`}
-            hint="留空沿用活动或系统规则，填写时为 50–10000 米"
-          >
-            <Input
-              id={`${id}-radius`}
-              inputMode="numeric"
-              value={form.radiusMeters}
-              onChange={(event) => set('radiusMeters', event.target.value)}
+        {!activity.isOnline && (
+          <>
+            <p className="pt-1 text-sm font-medium text-ink">定位</p>
+            <Switch
+              checked={form.locationRequired}
+              onChange={(checked) => set('locationRequired', checked)}
+              label="要求定位签到"
+              description="关闭后本场次不做地理围栏校验"
             />
-          </Field>
+            {form.locationRequired && (
+              <Field
+                label="签到半径（米）"
+                htmlFor={`${id}-radius`}
+                hint="留空沿用活动或系统规则，填写时为 50–10000 米"
+              >
+                <Input
+                  id={`${id}-radius`}
+                  inputMode="numeric"
+                  value={form.radiusMeters}
+                  onChange={(event) => set('radiusMeters', event.target.value)}
+                />
+              </Field>
+            )}
+          </>
         )}
       </div>
     </StructureEditorFrame>
@@ -950,32 +972,36 @@ export function PositionSheet({
                 ))}
               </Select>
             </Field>
-            <Field
-              label="定位要求"
-              htmlFor={`${id}-location`}
-              hint={`场次当前：${session.locationRequired ? `要求定位，${session.radiusMeters ?? '未设'} 米` : '不要求定位'}`}
-            >
-              <Select
-                id={`${id}-location`}
-                value={form.locationMode}
-                onChange={(event) =>
-                  set('locationMode', event.target.value as PositionFormState['locationMode'])
-                }
-              >
-                <option value="inherit">跟随场次</option>
-                <option value="required">要求定位</option>
-                <option value="off">不要求定位</option>
-              </Select>
-            </Field>
-            {form.locationMode === 'required' && (
-              <Field label="签到半径（米）" htmlFor={`${id}-radius`} required hint="50–10000 米">
-                <Input
-                  id={`${id}-radius`}
-                  inputMode="numeric"
-                  value={form.radiusMeters}
-                  onChange={(event) => set('radiusMeters', event.target.value)}
-                />
-              </Field>
+            {!activity.isOnline && (
+              <>
+                <Field
+                  label="定位要求"
+                  htmlFor={`${id}-location`}
+                  hint={`场次当前：${session.locationRequired ? `要求定位，${session.radiusMeters ?? '未设'} 米` : '不要求定位'}`}
+                >
+                  <Select
+                    id={`${id}-location`}
+                    value={form.locationMode}
+                    onChange={(event) =>
+                      set('locationMode', event.target.value as PositionFormState['locationMode'])
+                    }
+                  >
+                    <option value="inherit">跟随场次</option>
+                    <option value="required">要求定位</option>
+                    <option value="off">不要求定位</option>
+                  </Select>
+                </Field>
+                {form.locationMode === 'required' && (
+                  <Field label="签到半径（米）" htmlFor={`${id}-radius`} required hint="50–10000 米">
+                    <Input
+                      id={`${id}-radius`}
+                      inputMode="numeric"
+                      value={form.radiusMeters}
+                      onChange={(event) => set('radiusMeters', event.target.value)}
+                    />
+                  </Field>
+                )}
+              </>
             )}
             <Field label="装备说明" htmlFor={`${id}-equipment`} hint="选填">
               <Textarea
@@ -1183,7 +1209,10 @@ function StructureTab({
                     <KeyValue
                       className="mt-2"
                       items={[
-                        { label: '地点', value: session.locationText },
+                        { label: activity.isOnline ? '线上参与方式' : '地点', value: session.locationText },
+                        ...(session.locationSupplement
+                          ? [{ label: '具体集合点', value: session.locationSupplement }]
+                          : []),
                         ...(session.meetingPoint ? [{ label: '集合点', value: session.meetingPoint }] : []),
                         ...(session.executionPoint
                           ? [{ label: '执行点', value: session.executionPoint }]
@@ -1350,7 +1379,11 @@ function StructureTab({
         <SessionSheet
           activityId={activityId}
           activity={activity}
-          session={editingSession === 'new' ? null : editingSession}
+          session={
+            editingSession === 'new'
+              ? null
+              : { ...editingSession, locationSupplement: editingSession.locationSupplement ?? undefined }
+          }
           onClose={() => setEditingSession(null)}
         />
       )}

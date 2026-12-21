@@ -173,6 +173,9 @@ function RegisterForm({
           <h2 className="text-md font-semibold text-ink">{activity.title}</h2>
           <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(activity.startAt, activity.endAt)}</p>
           <p className="mt-1 text-sm text-ink-2">{activity.location || '地点待定'}</p>
+          {activity.location && activity.locationSupplement && (
+            <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {activity.locationSupplement}</p>
+          )}
           {deadline && <p className="mt-1 text-sm text-ink-2">报名截止 {fmtDateTime(deadline)}</p>}
           {asText(activity.registrationNotes) && (
             <p className="mt-3 border-t border-hairline pt-3 text-sm leading-relaxed whitespace-pre-line text-ink-2">

@@ -163,6 +163,7 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
     startAt: session.startAt,
     endAt: session.endAt,
     locationText: session.locationText,
+    locationSupplement: session.locationSupplement ?? null,
     locationRequired: session.locationRequired,
     capacity: toNullable(session.capacity),
     positions: activePositions(db, activity.id, session.id)
@@ -180,6 +181,8 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
     phase: phaseOf(activity, now),
     startAt: activity.startAt,
     endAt: activity.endAt,
+    isOnline: activity.isOnline ?? false,
+    locationSupplement: activity.locationSupplement ?? null,
     location: activity.location,
     capacity: toNullable(activity.capacity),
     registrationDeadline: toNullable(activity.registrationDeadline),

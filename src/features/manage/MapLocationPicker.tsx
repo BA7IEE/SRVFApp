@@ -86,7 +86,7 @@ export function MapLocationPicker({ address, onSelect, ...saved }: Props) {
     }
   }
 
-  if (!mapConfigured()) return <p className="text-sm text-ink-3">地图服务尚未配置。可先填写地址。</p>;
+  if (!mapConfigured()) return <p className="text-sm text-ink-3">地图暂不可用，请选择常用地点或稍后再试。</p>;
 
   return (
     <div className="space-y-2">

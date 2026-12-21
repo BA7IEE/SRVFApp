@@ -1,3 +1,4 @@
+import { assertPlace } from '../domain/activity-location';
 import type {
   ActivityTemplateResolutionResponseDto,
   AppActivityContributionPolicyPointerDto,
@@ -56,7 +57,7 @@ import type {
  * 路由模式写完整路径（/api/app/v1/my/managed-activities/...）。
  *
  * 错误码与后端 `biz-code.constant.ts` 一致；写操作只允许草稿活动（已发布 → 20037，其余 → 20030）。
- * 演示库的场次记录不带经纬度（打卡统一按演示场地判定），所以定位策略只校验「成对出现」与半径。
+ * 历史无坐标场次可以查看，新建或修改线下地点须经地图选点。
  */
 
 const BASE = '/api/app/v1/my/managed-activities/:activityId';
@@ -177,6 +178,7 @@ interface SessionInput {
   startAt: string;
   endAt: string;
   locationText: string;
+  locationSupplement: string | null;
   meetingPoint: string | null;
   executionPoint: string | null;
   evacuationPoint: string | null;
@@ -205,6 +207,7 @@ function sessionCreateInput(body: CreateAppManagedActivitySessionDto): SessionIn
     startAt: toIso(body.startAt, 20134, SESSION_TIME_MESSAGE),
     endAt: toIso(body.endAt, 20134, SESSION_TIME_MESSAGE),
     locationText: requiredText(body.locationText, '场次地点必填'),
+    locationSupplement: optionalText(body.locationSupplement, '具体集合点格式不正确'),
     meetingPoint: optionalText(body.meetingPoint, '集合点格式不正确'),
     executionPoint: optionalText(body.executionPoint, '执行点格式不正确'),
     evacuationPoint: optionalText(body.evacuationPoint, '撤离点格式不正确'),
@@ -230,6 +233,10 @@ function sessionUpdateInput(current: MockSession, body: UpdateAppManagedActivity
     name: body.name === undefined ? current.name : requiredText(body.name, '场次名称必填'),
     startAt: body.startAt === undefined ? current.startAt : toIso(body.startAt, 20134, SESSION_TIME_MESSAGE),
     endAt: body.endAt === undefined ? current.endAt : toIso(body.endAt, 20134, SESSION_TIME_MESSAGE),
+    locationSupplement:
+      body.locationSupplement === undefined
+        ? (current.locationSupplement ?? null)
+        : optionalText(body.locationSupplement, '具体集合点格式不正确'),
     locationText:
       body.locationText === undefined
         ? current.locationText
@@ -365,6 +372,7 @@ function toSessionDto(session: MockSession): AppManagedActivitySessionDto {
     startAt: session.startAt,
     endAt: session.endAt,
     locationText: session.locationText,
+    locationSupplement: session.locationSupplement ?? null,
     ...{ longitude: session.longitude ?? null, latitude: session.latitude ?? null },
     meetingPoint: session.meetingPoint,
     executionPoint: session.executionPoint,
@@ -1822,6 +1830,13 @@ export const managedSetupRoutes: RouteDef[] = [
     assertSessionCodeAvailable(ctx.db, activity.id, input.code);
     assertSessionNameAvailable(ctx.db, activity.id, input.name);
     assertSessionValid(activity, input);
+    assertPlace(
+      activity.isOnline ?? false,
+      input.locationText,
+      input.longitude,
+      input.latitude,
+      input.locationRequired,
+    );
     const now = ctx.now.toISOString();
     const session: MockSession = {
       id: ctx.id('ses'),
@@ -1831,6 +1846,7 @@ export const managedSetupRoutes: RouteDef[] = [
       startAt: input.startAt,
       endAt: input.endAt,
       locationText: input.locationText,
+      locationSupplement: input.locationSupplement,
       longitude: input.longitude,
       latitude: input.latitude,
       meetingPoint: input.meetingPoint,
@@ -1866,7 +1882,30 @@ export const managedSetupRoutes: RouteDef[] = [
     const input = sessionUpdateInput(current, ctx.body as unknown as UpdateAppManagedActivitySessionDto);
     assertSessionNameAvailable(ctx.db, activity.id, input.name, current.id);
     assertSessionValid(activity, input);
+    const { locationText, longitude, latitude, locationSupplement, locationRequired } = ctx.body;
+    const changed = locationText !== undefined && locationText !== current.locationText;
+    if (
+      !activity.isOnline &&
+      (changed || longitude !== undefined || latitude !== undefined) &&
+      (locationText === undefined || longitude == null || latitude == null)
+    )
+      throw fail.badRequest('请重新选择场次地点', 20260);
+    if (
+      changed ||
+      longitude !== undefined ||
+      latitude !== undefined ||
+      locationSupplement !== undefined ||
+      locationRequired === true
+    )
+      assertPlace(
+        activity.isOnline ?? false,
+        input.locationText,
+        input.longitude,
+        input.latitude,
+        input.locationRequired,
+      );
     const now = ctx.now.toISOString();
+    current.locationSupplement = input.locationSupplement;
     current.name = input.name;
     current.startAt = input.startAt;
     current.endAt = input.endAt;

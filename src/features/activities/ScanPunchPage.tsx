@@ -45,7 +45,10 @@ interface ProbeResult {
   state?: AppActivityPunchStateDto;
   updatedAt?: number;
 }
-type PunchSession = Pick<AppActivityDetailSessionDto, 'id' | 'name' | 'startAt' | 'endAt' | 'locationText'>;
+type PunchSession = Pick<
+  AppActivityDetailSessionDto,
+  'id' | 'name' | 'startAt' | 'endAt' | 'locationText'
+> & { locationSupplement?: string | null };
 
 // 同场可能由另一端或工作人员继续打卡。仅凭查询时间变新，不能认定刚才的回执已过期。
 function hasLaterPunch(state: AppActivityPunchStateDto | undefined, receipt: AppActivityPunchReceiptDto): boolean {
@@ -559,6 +562,9 @@ function PunchPanel({
         </div>
         <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(session.startAt, session.endAt)}</p>
         <p className="mt-1 text-sm text-ink-2">{session.locationText || '地点待定'}</p>
+        {session.locationText && session.locationSupplement && (
+          <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {session.locationSupplement}</p>
+        )}
         <HeroFigure
           className="mt-4 border-t border-hairline pt-4"
           label="当前状态"

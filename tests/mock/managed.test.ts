@@ -81,6 +81,8 @@ const professionalBody = (operationKey: string) => {
     startAt,
     endAt,
     location: '龙岗训练基地',
+    locationLongitude: 114.224,
+    locationLatitude: 22.66,
     description: '绳索系统搭建与上升下降练习。',
     capacity: 12,
     isPublicRegistration: true,
@@ -93,6 +95,8 @@ const professionalBody = (operationKey: string) => {
           startAt,
           endAt: shift(endAt, -60),
           locationText: '龙岗训练基地 A 区',
+          longitude: 114.224,
+          latitude: 22.66,
           capacity: 12,
           checkInOpenAt: shift(startAt, -30),
           checkInCloseAt: shift(startAt, 30),
@@ -235,6 +239,25 @@ describe('创建', () => {
   const startAt = shift(new Date().toISOString(), 24 * 60);
   const endAt = shift(startAt, 8 * 60);
 
+  it('常用地点仅本人可见，同一位置只保留最近补充，移除不影响别人', async () => {
+    const url = '/api/app/v1/my/activity-place-presets';
+    await login('chenlan');
+    const place = { addressText: '演练街 1 号', longitude: 114.224, latitude: 22.66 };
+    await expectCode(call('POST', url, { ...place, latitude: 99 }), 20260);
+    const first = (await call('POST', url, place)).data as { id: string };
+    expect((await call('POST', url, { ...place, instruction: '北门' })).data).toMatchObject({
+      id: first.id,
+      instruction: '北门',
+    });
+    await login('linhai');
+    expect((await call('GET', url)).data).toEqual([]);
+    await call('DELETE', url + '/' + first.id);
+    await login('chenlan');
+    expect((await call('GET', url)).data).toEqual([{ ...place, id: first.id, instruction: '北门' }]);
+    await call('DELETE', url + '/' + first.id);
+    expect((await call('GET', url)).data).toEqual([]);
+  });
+
   it('快速创建生成草稿，发起人是本人', async () => {
     await login('chenlan');
     const created = (
@@ -262,9 +285,33 @@ describe('创建', () => {
       content: { format: 'markdown', body: '# 详情正文' },
       registrationDeadline: startAt,
     });
-    const edited = (await call('PATCH', BASE + '/' + created.activity.id, { location: '现场入口' })).data;
+    const draftPath = BASE + '/' + created.activity.id;
+    await expectCode(call('PATCH', draftPath, { location: '现场入口' }), 20260);
+    const edited = (await call('PATCH', draftPath, { locationSupplement: '现场入口' })).data;
     expect(edited).toMatchObject({
-      activity: { location: '现场入口', locationLongitude: 114.02, locationLatitude: 22.54 },
+      activity: {
+        location: '笔架山公园',
+        locationSupplement: '现场入口',
+        locationLongitude: 114.02,
+        locationLatitude: 22.54,
+      },
+    });
+    expect(
+      (
+        await call('PATCH', draftPath, {
+          location: '中心公园',
+          locationLongitude: 114.03,
+          locationLatitude: 22.55,
+          locationSupplement: '',
+        })
+      ).data,
+    ).toMatchObject({
+      activity: {
+        location: '中心公园',
+        locationLongitude: 114.03,
+        locationLatitude: 22.55,
+        locationSupplement: null,
+      },
     });
 
     expect(created.initiator?.id).toBe('m-01');
@@ -378,16 +425,18 @@ describe('创建', () => {
       templateVersionId: 'tv-duty-v3',
       defaultPlaceVisibilityCode: 'public',
       confirmedCapacity: 12,
-      places: [{
-        roleCode: 'primary',
-        visibilityCode: 'public',
-        inline: {
-          name: '梧桐山集合点',
-          addressText: '梧桐山北门集合点',
-          checkInEligible: false,
-          coordinate: { longitude: 114.20123, latitude: 22.58234, coordinateSystemCode: 'wgs84' },
+      places: [
+        {
+          roleCode: 'primary',
+          visibilityCode: 'public',
+          inline: {
+            name: '梧桐山集合点',
+            addressText: '梧桐山北门集合点',
+            checkInEligible: false,
+            coordinate: { longitude: 114.20123, latitude: 22.58234, coordinateSystemCode: 'wgs84' },
+          },
         },
-      }],
+      ],
     };
     const first = (await call('POST', `${BASE}/from-template`, body)).data as CreationResult;
     expect(first).toMatchObject({ mode: 'quick', replayed: false });
@@ -417,32 +466,49 @@ describe('创建', () => {
       activity: { locationLongitude: 114.20123, locationLatitude: 22.58234 },
     });
 
-    const scoped = (await call('POST', `${BASE}/from-template`, {
-      ...body,
-      operationKey: 'op-template-scoped',
-      places: [...body.places, {
-        ...body.places[0],
-        sessionCode: 'S1',
-        inline: {
-          ...body.places[0].inline,
-          addressText: '另一个场次集合点',
-          coordinate: { longitude: 114.25, latitude: 22.59, coordinateSystemCode: 'wgs84' },
-        },
-      }],
-    })).data as CreationResult;
-    expect(getDb().sessions.find((session) => session.activityId === scoped.activity.activityId))
-      .toMatchObject({ locationText: '另一个场次集合点', longitude: 114.25, latitude: 22.59 });
+    const scoped = (
+      await call('POST', `${BASE}/from-template`, {
+        ...body,
+        operationKey: 'op-template-scoped',
+        places: [
+          ...body.places,
+          {
+            ...body.places[0],
+            sessionCode: 'S1',
+            inline: {
+              ...body.places[0].inline,
+              addressText: '另一个场次集合点',
+              coordinate: { longitude: 114.25, latitude: 22.59, coordinateSystemCode: 'wgs84' },
+            },
+          },
+        ],
+      })
+    ).data as CreationResult;
+    expect(
+      getDb().sessions.find((session) => session.activityId === scoped.activity.activityId),
+    ).toMatchObject({ locationText: '另一个场次集合点', longitude: 114.25, latitude: 22.59 });
 
-    getDb().catalog.templateVersions.find((version) => version.id === body.templateVersionId)!
-      .sessionLocationText = '模板独立集合点';
-    const distinct = (await call('POST', `${BASE}/from-template`, {
-      ...body,
-      operationKey: 'op-template-distinct',
-    })).data as CreationResult;
-    const distinctSession = getDb().sessions.find((session) => session.activityId === distinct.activity.activityId);
-    expect(distinctSession?.locationText).toBe('模板独立集合点');
-    expect(distinctSession?.longitude).toBeUndefined();
-    expect(distinctSession?.latitude).toBeUndefined();
+    getDb().catalog.templateVersions.find(
+      (version) => version.id === body.templateVersionId,
+    )!.sessionLocationText = '模板独立集合点';
+    await expectCode(
+      call('POST', `${BASE}/from-template`, { ...body, operationKey: 'op-template-distinct' }),
+      20260,
+    );
+    const inherited = (
+      await call('POST', `${BASE}/from-template`, {
+        ...body,
+        operationKey: 'op-template-inherit',
+        useActivityLocationForUnmappedSessions: true,
+      })
+    ).data as CreationResult;
+    expect(
+      getDb().sessions.find((session) => session.activityId === inherited.activity.activityId),
+    ).toMatchObject({
+      locationText: '梧桐山北门集合点',
+      longitude: 114.20123,
+      latitude: 22.58234,
+    });
 
     expect((await call('POST', `${BASE}/from-template`, body)).data).toMatchObject({ replayed: true });
     await expectCode(call('POST', `${BASE}/from-template`, { ...body, location: '别处' }), 20162);
@@ -465,12 +531,25 @@ describe('创建', () => {
       organizationId: 'org-city',
       startAt,
       endAt,
-      location: '梧桐山北坡（粗略）',
+      location: '梧桐山北坡',
+      locationSupplement: '演练入口',
+      coarseLocation: '罗湖区',
+      locationLongitude: 114.205,
+      locationLatitude: 22.593,
       initiatorMemberId: 'm-01',
       activityTypeCode: 'rescue_mission',
       allocationModeCode: 'first_come',
       organizationIds: ['org-city'],
     };
+    await expectCode(
+      call('POST', `${BASE}/emergency`, {
+        ...body,
+        operationKey: 'op-emergency-missing-area',
+        coarseLocation: ' ',
+      }),
+      40000,
+    );
+    expect(getDb().notifications).toHaveLength(before);
     const result = (await call('POST', `${BASE}/emergency`, body)).data as CreationResult;
     expect(result.mode).toBe('emergency');
     expect(result.followUpItems.find((item) => item.itemCode === 'session')?.statusCode).toBe('pending');
@@ -488,6 +567,10 @@ describe('创建', () => {
       (notification) => notification.title === '紧急呼叫：暴雨山体滑坡搜救',
     );
     expect(calls.length).toBeGreaterThan(0);
+    for (const notification of calls) {
+      expect(notification.body).toContain('罗湖区');
+      expect(notification.body).not.toMatch(/梧桐山北坡|演练入口/);
+    }
     expect(calls.some((notification) => notification.targetMemberId === 'm-05')).toBe(true);
     expect(calls.some((notification) => notification.targetMemberId === 'm-01')).toBe(false);
     expect(calls.some((notification) => notification.targetMemberId === 'm-02')).toBe(false); // 山地队，不在呼叫范围
@@ -656,6 +739,19 @@ describe('更新、删除与克隆', () => {
 });
 
 describe('生命周期', () => {
+  it('历史草稿允许查看，线下场次没坐标时不能送审', async () => {
+    await login('chenlan');
+    const session = getDb().sessions.find((row) => row.activityId === 'act-07')!;
+    session.longitude = null;
+    session.latitude = null;
+    expect((await call('GET', `${BASE}/act-07`)).data).toMatchObject({ activity: { id: 'act-07' } });
+    await expectCode(
+      call('POST', `${BASE}/act-07/publish-reviews`, { operationKey: 'op-unmapped', confirmation: true }),
+      20260,
+    );
+    expect(getDb().activities.find((row) => row.id === 'act-07')?.publishReview).toBeNull();
+  });
+
   it('提交初次发布审核：生成 pending、闭环状态同步、同键重放', async () => {
     await login('chenlan');
     const body = { operationKey: 'op-publish-0001', confirmation: true };

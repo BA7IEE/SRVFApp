@@ -10,7 +10,7 @@
  * - 金额/时长在记录里用 number；DTO 要求字符串时由 handler 转换。
  */
 
-import type { AppManagedActivityClosureDto } from '@/api/generated/app/types';
+import type { AppManagedActivityClosureDto, AppSavedActivityPlaceDto } from '@/api/generated/app/types';
 
 export type ActivityStatus = 'draft' | 'published' | 'cancelled' | 'completed' | 'terminated' | 'archived';
 export type RegistrationStatus = 'pending' | 'pass' | 'reject' | 'cancelled' | 'waitlisted';
@@ -111,6 +111,8 @@ export interface MockActivity {
   archiveWaitingDays: number;
   coverImageUrl: string | null;
   content?: { format: 'markdown'; body: string } | null;
+  isOnline?: boolean;
+  locationSupplement?: string | null;
   locationLongitude?: number | null;
   locationLatitude?: number | null;
   galleryImageUrls: string[];
@@ -135,6 +137,7 @@ export interface MockSession {
   startAt: string;
   endAt: string;
   locationText: string;
+  locationSupplement?: string | null;
   longitude?: number | null;
   latitude?: number | null;
   meetingPoint: string | null;
@@ -1052,6 +1055,7 @@ export interface MockAuthState {
 }
 
 export interface MockDb {
+  activityPlacePresets?: Record<string, AppSavedActivityPlaceDto[]>;
   version: number;
   seededAt: string;
   session: { userId: string | null; loginAt: string | null };

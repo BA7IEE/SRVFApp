@@ -47,7 +47,8 @@ const fieldLabels: Record<string, string> = {
   locationText: '地点',
   longitude: '地图选点经度',
   latitude: '地图选点纬度',
-  meetingPoint: '集合点',
+  locationSupplement: '具体集合点',
+  meetingPoint: '工作人员集合点',
   executionPoint: '执行点',
   evacuationPoint: '撤离点',
   capacity: '容量',
@@ -133,7 +134,10 @@ export function ChangeReviewForm(props: Props) {
   return (
     <ProposalEditor
       {...props}
-      sessions={activeSessions}
+      sessions={activeSessions.map((session) => ({
+        ...session,
+        locationSupplement: session.locationSupplement ?? undefined,
+      }))}
       positions={positions.flatMap((query) => query.data ?? [])}
     />
   );
@@ -191,6 +195,13 @@ function ProposalEditor({
     else if (cancelled) proposal.sessions.cancel.push({ sessionId });
     else {
       const { code: _code, ...patch } = changedFields(input, original);
+      if (patch.locationText !== undefined || patch.longitude !== undefined || patch.latitude !== undefined) {
+        patch.locationText = input.locationText;
+        if (input.longitude != null && input.latitude != null) {
+          patch.longitude = input.longitude;
+          patch.latitude = input.latitude;
+        }
+      }
       if (Object.keys(patch).length) proposal.sessions.update.push({ sessionId, ...patch });
     }
   }

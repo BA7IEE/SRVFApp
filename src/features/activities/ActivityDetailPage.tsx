@@ -303,7 +303,13 @@ export default function ActivityDetailPage() {
                   label: '时间',
                   value: <span className="tabular">{fmtRange(activity.startAt, activity.endAt)}</span>,
                 },
-                { label: '地点', value: activity.location || '地点待定' },
+                {
+                  label: activity.isOnline ? '线上参与方式' : '地点',
+                  value: activity.location || '地点待定',
+                },
+                ...(activity.location && activity.locationSupplement
+                  ? [{ label: '具体集合点', value: activity.locationSupplement }]
+                  : []),
                 {
                   label: '报名截止',
                   value: deadline ? (

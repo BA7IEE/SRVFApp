@@ -11,6 +11,21 @@ import CreateActivityPage from '@/features/manage/CreateActivityPage';
 import { resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
 
+vi.mock('@/features/manage/MapLocationPicker', () => ({
+  MapLocationPicker: ({
+    onSelect,
+  }: {
+    onSelect: (point: { address: string; longitude: number; latitude: number }) => void;
+  }) => (
+    <button
+      type="button"
+      onClick={() => onSelect({ address: '合成演练场', longitude: 114.21345, latitude: 22.60321 })}
+    >
+      地图选点
+    </button>
+  ),
+}));
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -42,38 +57,50 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
   mount();
   const field = (name: string, value: string) =>
     fireEvent.change(screen.getByLabelText(name, { exact: false }), { target: { value } });
-  const next = () => fireEvent.click(screen.getByRole('button', { name: '下一步' }));
+  expect(screen.queryByRole('button', { name: '下一步' })).toBeNull();
+  const create = () => fireEvent.click(screen.getByRole('button', { name: '创建草稿' }));
 
   await screen.findByLabelText(/活动标题/);
   field('活动标题', '夜间跨日演练');
   field('活动组织', 'org-city');
   await waitFor(() => expect(screen.getByLabelText(/活动类型/)).not.toBeDisabled());
   field('活动类型', 'team_training');
+  expect(screen.queryByLabelText(/录取方式/)).toBeNull();
+  expect(screen.queryByLabelText(/详情正文/)).toBeNull();
+  create();
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getAllByText(/请在地图上选点/).length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole('button', { name: /更多设置/ }));
   field('录取方式', 'lottery');
   field('活动说明', '列表短说明');
   field('报名说明', '参与装备要求');
   field('详情正文', '# 详细安排');
-  next();
-
   field('开始时间', '2030-01-02T20:00');
   field('结束时间', '2030-01-03T05:00');
-  field('活动地点', '合成演练场');
+  fireEvent.click(screen.getByRole('button', { name: '地图选点' }));
+  field('具体集合点', '北门停车场');
+  expect(screen.getByText(/合成演练场/)).toBeVisible();
+  expect(screen.getByText(/114.21345/)).toBeVisible();
+  expect(screen.queryByRole('textbox', { name: /地图标准地址|经纬度/ })).toBeNull();
   field('报名截止', '2030-01-02T20:01');
-  next();
-  expect(screen.getByText('报名截止时间不能晚于活动开始时间')).toBeTruthy();
+  create();
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getAllByText('报名截止时间不能晚于活动开始时间').length).toBeGreaterThan(0);
   field('报名截止', '2030-01-02T20:00');
-  next();
-
   field('报名方式', 'invitation_only');
   field('活动可见范围', 'invitation');
   field('性别要求', 'female');
   fireEvent.click(screen.getByRole('switch', { name: /要求有效保险/ }));
-  next();
-
-  fireEvent.click(screen.getByRole('button', { name: '创建草稿' }));
+  fireEvent.click(screen.getByRole('button', { name: /更多设置/ }));
+  create();
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   const [body] = save.mock.calls[0];
   expect(body).toMatchObject({
+    isOnline: false,
+    location: '合成演练场',
+    locationLongitude: 114.21345,
+    locationLatitude: 22.60321,
+    locationSupplement: '北门停车场',
     allocationModeCode: 'lottery',
     description: '列表短说明',
     registrationNotes: '参与装备要求',
@@ -134,7 +161,7 @@ it('套模板创建失败有表内说明，同意图重试成功只留成功反�
   next();
   field('开始时间', '2030-01-02T20:00');
   field('结束时间', '2030-01-02T22:00');
-  field('活动地点', '本地演练培训场地');
+  fireEvent.click(screen.getByRole('button', { name: '地图选点' }));
   field('名额', '2');
   next();
   next();
@@ -146,4 +173,66 @@ it('套模板创建失败有表内说明，同意图重试成功只留成功反�
   expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0]);
   expect(success).toHaveBeenCalledWith('草稿已创建');
   expect(failure).not.toHaveBeenCalled();
+});
+
+it('默认主组织，可切换到另一个已授权组织，改为线上时不提交旧地图或定位要求', async () => {
+  await login();
+  const list = vi.spyOn(api.app, 'AppManagedActivitiesControllerOrganizationOptions').mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: [
+      { organizationId: 'org-city', name: '协作组', pathLabel: '协作组', source: 'cross-org-grant' },
+      {
+        organizationId: 'org-test',
+        name: '主组织',
+        pathLabel: '主组织',
+        source: 'membership',
+        membershipType: 'PRIMARY',
+      },
+    ],
+  });
+  const save = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreate');
+  mount();
+  const organization = await screen.findByLabelText(/活动组织/);
+  expect(organization).toHaveValue('org-test');
+  fireEvent.change(organization, { target: { value: 'org-city' } });
+  fireEvent.change(screen.getByLabelText(/活动标题/), { target: { value: '线上会议' } });
+  await waitFor(() => expect(screen.getByLabelText(/活动类型/)).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText(/活动类型/), { target: { value: 'team_training' } });
+  fireEvent.click(screen.getByRole('button', { name: '地图选点' }));
+  fireEvent.change(screen.getByLabelText(/具体集合点/), { target: { value: '北门' } });
+  fireEvent.click(screen.getByRole('switch', { name: /线上活动/ }));
+  expect(screen.queryByText('北门')).toBeNull();
+  fireEvent.change(screen.getByLabelText(/线上参与方式/), { target: { value: '会前在群里发链接' } });
+  fireEvent.click(screen.getByRole('button', { name: '创建草稿' }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  const [body] = save.mock.calls[0];
+  expect(body).toMatchObject({
+    isOnline: true,
+    organizationId: 'org-city',
+    location: '会前在群里发链接',
+    defaultLocationRequired: false,
+    allocationModeCode: 'first_come',
+    registrationModeCode: 'open_apply',
+    visibilityCode: 'internal',
+    requiresInsurance: false,
+  });
+  expect(body.locationLongitude).toBeUndefined();
+  expect(body.locationLatitude).toBeUndefined();
+  expect(body.locationSupplement).toBeUndefined();
+  expect(list).toHaveBeenCalled();
+  expect(await screen.findByText('进入活动草稿')).toBeVisible();
+});
+
+it('只返回一个授权组织时，自动带入但仍显示选择框', async () => {
+  await login();
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerOrganizationOptions').mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: [{ organizationId: 'org-only', name: '一组', pathLabel: '一组', source: 'membership' }],
+  });
+  mount();
+  const field = await screen.findByRole('combobox', { name: /活动组织/ });
+  expect(field).toBeEnabled();
+  expect(field).toHaveValue('org-only');
 });

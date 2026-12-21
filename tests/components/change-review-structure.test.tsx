@@ -12,6 +12,21 @@ vi.mock('@/features/manage/setup-api', () => ({
   useInvalidateSetup: () => vi.fn(),
 }));
 
+vi.mock('@/features/manage/MapLocationPicker', () => ({
+  MapLocationPicker: ({
+    onSelect,
+  }: {
+    onSelect: (point: { address: string; longitude: number; latitude: number }) => void;
+  }) => (
+    <button
+      type="button"
+      onClick={() => onSelect({ address: '合成演练场', longitude: 114.21345, latitude: 22.60321 })}
+    >
+      地图选点
+    </button>
+  ),
+}));
+
 const startAt = '2026-12-10T01:00:23.456Z';
 const endAt = '2026-12-10T04:00:45.678Z';
 const session = {
@@ -22,6 +37,8 @@ const session = {
   startAt,
   endAt,
   locationText: '  合成地点  ',
+  longitude: 114.2,
+  latitude: 22.5,
   meetingPoint: '  原集合点  ',
   locationRequired: false,
   checkInOpenAt: '2026-12-10T00:30:00.000Z',
@@ -50,6 +67,9 @@ const detail = {
     startAt,
     endAt,
     location: '合成地点',
+    locationLongitude: 114.2,
+    locationLatitude: 22.5,
+    isOnline: false,
     workflowRevision: 7,
     defaultLocationRequired: false,
   },
@@ -183,8 +203,8 @@ describe('已发布活动结构变更', () => {
     show(submit);
 
     click('编辑场次');
-    fill('地点', '合成地点');
-    fill('集合点', '');
+    click('地图选点');
+    fill('工作人员集合点', '');
     click('保存到变更申请');
     click('编辑场次');
     click('保存到变更申请');
@@ -202,7 +222,15 @@ describe('已发布活动结构变更', () => {
       activityPatch: {},
       sessions: {
         create: [],
-        update: [{ sessionId: session.sessionId, locationText: '合成地点', meetingPoint: null }],
+        update: [
+          {
+            sessionId: session.sessionId,
+            locationText: '合成演练场',
+            longitude: 114.21345,
+            latitude: 22.60321,
+            meetingPoint: null,
+          },
+        ],
         cancel: [],
       },
       positions: {

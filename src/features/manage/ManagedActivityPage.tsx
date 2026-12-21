@@ -61,7 +61,8 @@ import { PhaseBadge } from '@/features/activities/components/ActivityCard';
 import { ActivityMarkdown, markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
 import { useTimeSettlementWorkbench } from '@/features/settlement/api';
 import { SETTLEMENT_RUN_STATUS } from '@/features/settlement/dict';
-import { MapLocationPicker } from './MapLocationPicker';
+import { MapPlaceField } from './MapPlaceField';
+import { locationError } from '@/lib/activity-defaults';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
 import { ActivityImageInput, type ImageFeedback, uploadActivityImage } from './activity-media';
 import {
@@ -439,7 +440,10 @@ function BasicInfoCard({
   const { activity } = detail;
   const items = [
     { label: '时间', value: fmtRange(activity.startAt, activity.endAt) },
-    { label: '地点', value: activity.location },
+    { label: activity.isOnline ? '线上参与方式' : '地点', value: activity.location },
+    ...(activity.location && activity.locationSupplement
+      ? [{ label: '具体集合点', value: activity.locationSupplement }]
+      : []),
     { label: '类型', value: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode) },
     { label: '分配方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
     { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
@@ -503,6 +507,8 @@ function EditForm({
   const [startAt, setStartAt] = useState(toDateTimeLocal(activity.startAt));
   const [endAt, setEndAt] = useState(toDateTimeLocal(activity.endAt));
   const [location, setLocation] = useState(activity.location);
+  const [isOnline, setOnline] = useState(activity.isOnline);
+  const [supplement, setSupplement] = useState(activity.locationSupplement ?? '');
   const [capacity, setCapacity] = useState(activity.capacity ? String(activity.capacity) : '');
   const [description, setDescription] = useState(activity.description ?? '');
   const [registrationModeCode, setRegistrationModeCode] = useState(
@@ -516,7 +522,11 @@ function EditForm({
   );
   const [gender, setGender] = useState(activity.genderRequirementCode ?? 'any');
   const [content, setContent] = useState(markdownBody(activity.content));
-  const [coordinates, setCoordinates] = useState<{ longitude: number; latitude: number } | null>(null);
+  const [coordinates, setCoordinates] = useState<{ longitude: number; latitude: number } | null>(
+    activity.locationLongitude != null && activity.locationLatitude != null
+      ? { longitude: activity.locationLongitude, latitude: activity.locationLatitude }
+      : null,
+  );
   const [defaultLocationRequired, setDefaultLocationRequired] = useState(
     activity.defaultLocationRequired ?? false,
   );
@@ -537,7 +547,19 @@ function EditForm({
     if (!title.trim()) found.title = '请填写活动标题';
     if (title.trim() !== activity.title && [...title.trim()].length > 100)
       found.title = '活动标题不能超过 100 字';
-    if (!location.trim()) found.location = '请填写活动地点';
+    const moved =
+      location.trim() !== activity.location.trim() ||
+      isOnline !== activity.isOnline ||
+      (coordinates?.longitude ?? null) !== (activity.locationLongitude ?? null) ||
+      (coordinates?.latitude ?? null) !== (activity.locationLatitude ?? null);
+    const noteChanged = supplement.trim() !== (activity.locationSupplement ?? '');
+    const issue = locationError(isOnline, location, coordinates);
+    if (
+      !published &&
+      (moved || noteChanged || (defaultLocationRequired && !activity.defaultLocationRequired)) &&
+      issue
+    )
+      found.location = issue;
     const start = Date.parse(fromDateTimeLocal(startAt));
     const end = Date.parse(fromDateTimeLocal(endAt));
     if (Number.isNaN(start) || Number.isNaN(end)) found.time = '请选择起止时间';
@@ -567,8 +589,10 @@ function EditForm({
       if (allocationModeCode !== activity.allocationModeCode) patch.allocationModeCode = allocationModeCode;
       if (startChanged) patch.startAt = fromDateTimeLocal(startAt);
       if (endAt !== toDateTimeLocal(activity.endAt)) patch.endAt = fromDateTimeLocal(endAt);
-      if (location.trim() !== activity.location) patch.location = location.trim();
-      if (coordinates) {
+      if (isOnline !== activity.isOnline) patch.isOnline = isOnline;
+      if (moved) patch.location = location.trim();
+      if (moved || noteChanged) patch.locationSupplement = supplement.trim();
+      if (moved && coordinates) {
         patch.locationLongitude = coordinates.longitude;
         patch.locationLatitude = coordinates.latitude;
       }
@@ -672,22 +696,37 @@ function EditForm({
                 />
               </Field>
             </div>
-            <Field label="活动地点" required htmlFor="edit-location" error={errors.location}>
-              <Input
-                id="edit-location"
-                value={location}
-                onChange={(event) => setLocation(event.target.value)}
-                invalid={!!errors.location}
-              />
-            </Field>
-            <MapLocationPicker
-              address={location}
-              longitude={coordinates?.longitude ?? activity.locationLongitude}
-              latitude={coordinates?.latitude ?? activity.locationLatitude}
-              onSelect={({ address, longitude, latitude }) => {
-                setLocation(address);
-                setCoordinates({ longitude, latitude });
+
+            <Switch
+              label="线上活动"
+              checked={isOnline}
+              disabled={(detail.counts.sessions ?? 0) > 0}
+              description={
+                (detail.counts.sessions ?? 0) > 0 ? '已有场次，活动和场次须使用同一种参与方式。' : undefined
+              }
+              onChange={(value) => {
+                setOnline(value);
+                setLocation('');
+                setSupplement('');
+                setCoordinates(null);
+                setDefaultLocationRequired(false);
+                setDefaultRadius('');
               }}
+            />
+            <MapPlaceField
+              key={String(isOnline)}
+              online={isOnline}
+              address={location}
+              point={coordinates}
+              supplement={supplement}
+              error={errors.location}
+              onPlace={(address, point, note) => {
+                setLocation(address);
+                setCoordinates(point);
+                setSupplement(note);
+                setErrors((old) => ({ ...old, location: '' }));
+              }}
+              onSupplement={setSupplement}
             />
             <Field
               label="报名截止"
@@ -773,23 +812,27 @@ function EditForm({
                 ))}
               </Select>
             </Field>
-            <Switch
-              checked={defaultLocationRequired}
-              onChange={setDefaultLocationRequired}
-              label="要求定位签到"
-              description="用于新建场次，已有场次可分别调整"
-            />
-            {defaultLocationRequired && (
-              <Field label="默认允许距离（米）" htmlFor="edit-radius" error={errors.radius}>
-                <Input
-                  id="edit-radius"
-                  type="number"
-                  min={50}
-                  max={10000}
-                  value={defaultRadius}
-                  onChange={(event) => setDefaultRadius(event.target.value)}
+            {!isOnline && (
+              <>
+                <Switch
+                  checked={defaultLocationRequired}
+                  onChange={setDefaultLocationRequired}
+                  label="要求定位签到"
+                  description="用于新建场次，已有场次可分别调整"
                 />
-              </Field>
+                {defaultLocationRequired && (
+                  <Field label="默认允许距离（米）" htmlFor="edit-radius" error={errors.radius}>
+                    <Input
+                      id="edit-radius"
+                      type="number"
+                      min={50}
+                      max={10000}
+                      value={defaultRadius}
+                      onChange={(event) => setDefaultRadius(event.target.value)}
+                    />
+                  </Field>
+                )}
+              </>
             )}
             <Switch
               checked={requiresInsurance}

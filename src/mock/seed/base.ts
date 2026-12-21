@@ -70,6 +70,8 @@ function addActivity(db: MockDb, input: ActivityInput): MockActivity {
 }
 
 interface SessionInput {
+  longitude?: number;
+  latitude?: number;
   id: string;
   activityId: string;
   code: string;
@@ -526,6 +528,8 @@ export function seedBase(db: MockDb): void {
   // ═══════════════════════════════════════════════════════════════
   addActivity(db, {
     id: 'act-02',
+    locationLongitude: 114.058,
+    locationLatitude: 22.541,
     code: 'A-2026-1202',
     title: '2026 深圳马拉松赛事保障',
     description:
@@ -545,8 +549,8 @@ export function seedBase(db: MockDb): void {
     origin: 'professional',
     nextAction: '审核报名',
   });
-  addSession(db, { id: 's-02a', activityId: 'act-02', code: 'S1', name: '起点保障', startAt: at(3, 6, 0), endAt: at(3, 12, 0), locationText: '市民中心广场', sortOrder: 0, checkInOpenAt: at(3, 5, 30), checkInCloseAt: at(3, 7, 0), checkOutOpenAt: at(3, 11, 30), checkOutCloseAt: at(3, 12, 30), capacity: 26, meetingPoint: '市民中心广场东侧保障点' });
-  addSession(db, { id: 's-02b', activityId: 'act-02', code: 'S2', name: '终点保障', startAt: at(3, 11, 0), endAt: at(3, 17, 0), locationText: '深圳湾体育中心', sortOrder: 1, checkInOpenAt: at(3, 10, 30), checkInCloseAt: at(3, 12, 0), checkOutOpenAt: at(3, 16, 30), checkOutCloseAt: at(3, 17, 30), capacity: 22, radiusMeters: 250 });
+  addSession(db, { id: 's-02a', longitude: 114.058, latitude: 22.541, activityId: 'act-02', code: 'S1', name: '起点保障', startAt: at(3, 6, 0), endAt: at(3, 12, 0), locationText: '市民中心广场', sortOrder: 0, checkInOpenAt: at(3, 5, 30), checkInCloseAt: at(3, 7, 0), checkOutOpenAt: at(3, 11, 30), checkOutCloseAt: at(3, 12, 30), capacity: 26, meetingPoint: '市民中心广场东侧保障点' });
+  addSession(db, { id: 's-02b', longitude: 113.948, latitude: 22.515, activityId: 'act-02', code: 'S2', name: '终点保障', startAt: at(3, 11, 0), endAt: at(3, 17, 0), locationText: '深圳湾体育中心', sortOrder: 1, checkInOpenAt: at(3, 10, 30), checkInCloseAt: at(3, 12, 0), checkOutOpenAt: at(3, 16, 30), checkOutCloseAt: at(3, 17, 30), capacity: 22, radiusMeters: 250 });
   addPosition(db, { id: 'pos-02a-member', activityId: 'act-02', sessionId: 's-02a', code: 'member', name: '保障队员', attendanceRoleCode: 'member', capacity: 20, sortOrder: 0, description: '赛道秩序维护与选手引导', equipmentNotes: '对讲机、警示背心' });
   addPosition(db, { id: 'pos-02a-front', activityId: 'act-02', sessionId: 's-02a', code: 'front_command', name: '前指', attendanceRoleCode: 'front_command', capacity: 2, sortOrder: 1 });
   addPosition(db, { id: 'pos-02a-info', activityId: 'act-02', sessionId: 's-02a', code: 'info', name: '信息员', attendanceRoleCode: 'info', capacity: 3, sortOrder: 2 });
@@ -883,6 +887,8 @@ export function seedBase(db: MockDb): void {
   // ═══════════════════════════════════════════════════════════════
   addActivity(db, {
     id: 'act-07',
+    locationLongitude: 114.496,
+    locationLatitude: 22.574,
     code: 'A-2026-1207',
     title: '12 月水域救援演练',
     description: '静水与激流基础科目演练，正在补充场次与岗位。',
@@ -902,7 +908,7 @@ export function seedBase(db: MockDb): void {
     nextAction: '完善场次与岗位后提交发布审核',
     origin: 'professional',
   });
-  addSession(db, { id: 's-07a', activityId: 'act-07', code: 'S1', name: '上午演练', startAt: at(12, 8, 30), endAt: at(12, 12, 0), locationText: '大鹏湾训练水域', sortOrder: 0, radiusMeters: 400 });
+  addSession(db, { id: 's-07a', longitude: 114.496, latitude: 22.574, activityId: 'act-07', code: 'S1', name: '上午演练', startAt: at(12, 8, 30), endAt: at(12, 12, 0), locationText: '大鹏湾训练水域', sortOrder: 0, radiusMeters: 400 });
   addPosition(db, { id: 'pos-07a-member', activityId: 'act-07', sessionId: 's-07a', code: 'member', name: '演练队员', attendanceRoleCode: 'member', capacity: 16, sortOrder: 0 });
   addPosition(db, { id: 'pos-07a-coach', activityId: 'act-07', sessionId: 's-07a', code: 'coach', name: '教练', attendanceRoleCode: 'coach', capacity: 2, sortOrder: 1 });
   addPosition(db, { id: 'pos-07a-info', activityId: 'act-07', sessionId: 's-07a', code: 'info', name: '信息员', attendanceRoleCode: 'info', capacity: 2, sortOrder: 2 });
@@ -912,6 +918,8 @@ export function seedBase(db: MockDb): void {
   // ═══════════════════════════════════════════════════════════════
   addActivity(db, {
     id: 'act-08',
+    locationLongitude: 114.063,
+    locationLatitude: 22.546,
     code: 'A-2026-1208',
     title: '无人机小组轮值',
     description: '无人机小组周末轮值与设备巡检。',
@@ -928,7 +936,7 @@ export function seedBase(db: MockDb): void {
     nextAction: '等待发布审核',
     publishReview: { requestId: 'pr-08-01', requestType: 'initial', requestVersion: 1, status: 'pending', reviewNote: null, submittedAt: at(-1, 11, 30), reviewedAt: null, directPublish: false },
   });
-  addSession(db, { id: 's-08a', activityId: 'act-08', code: 'S1', name: '轮值', startAt: at(8, 9, 0), endAt: at(8, 18, 0), locationText: '队部无人机库房', sortOrder: 0 });
+  addSession(db, { id: 's-08a', longitude: 114.063, latitude: 22.546, activityId: 'act-08', code: 'S1', name: '轮值', startAt: at(8, 9, 0), endAt: at(8, 18, 0), locationText: '队部无人机库房', sortOrder: 0 });
   addPosition(db, { id: 'pos-08a-member', activityId: 'act-08', sessionId: 's-08a', code: 'member', name: '轮值队员', attendanceRoleCode: 'member', capacity: 6, sortOrder: 0 });
   addPosition(db, { id: 'pos-08a-info', activityId: 'act-08', sessionId: 's-08a', code: 'info', name: '信息员', attendanceRoleCode: 'info', capacity: 2, sortOrder: 1 });
 

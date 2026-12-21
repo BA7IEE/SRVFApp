@@ -89,7 +89,7 @@ export function PreferencePicker({
                 disabled={sessionBlocked && !joined}
                 onChange={(checked) => toggleSession(session, checked)}
                 label={session.name}
-                description={`${fmtRange(session.startAt, session.endAt)} · ${session.locationText || '地点待定'}`}
+                description={`${fmtRange(session.startAt, session.endAt)} · ${session.locationText || '地点待定'}${session.locationText && session.locationSupplement ? ` · 集合点 ${session.locationSupplement}` : ''}`}
               />
               <QualificationNotice qualification={session.qualification} compact className="mt-2.5" />
               {joined && session.positions.length > 0 && (

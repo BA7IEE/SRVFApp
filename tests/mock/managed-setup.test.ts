@@ -37,6 +37,8 @@ function sessionBody(overrides: Record<string, unknown> = {}): Record<string, un
     startAt: at('act-07', 240),
     endAt: at('act-07', 480),
     locationText: '大鹏湾训练水域',
+    longitude: 114.496,
+    latitude: 22.574,
     checkInOpenAt: at('act-07', 210),
     checkInCloseAt: at('act-07', 270),
     checkOutOpenAt: at('act-07', 450),
@@ -167,7 +169,11 @@ describe('场次', () => {
     await expectCode(post({ radiusMeters: null }), 20136);
     await expectCode(post({ radiusMeters: 20 }), 20136);
     await expectCode(post({ locationRequired: false }), 20136);
-    await expectCode(post({ longitude: 114.05 }), 20136);
+    await expectCode(post({ longitude: 114.05, latitude: undefined }), 20136);
+    await expectCode(
+      post({ longitude: undefined, latitude: undefined, locationRequired: false, radiusMeters: null }),
+      20260,
+    );
     await expectCode(post({ startAt: 'not-a-date' }), 20134);
     expect(getDb().sessions.filter((session) => session.activityId === 'act-07')).toHaveLength(1);
   });
