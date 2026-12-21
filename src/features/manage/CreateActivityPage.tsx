@@ -1,3 +1,4 @@
+import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -77,7 +78,7 @@ type Mode = 'quick' | 'professional' | 'template' | 'emergency';
 type AllocationMode = CreateAppManagedActivityDto['allocationModeCode'];
 type RegistrationMode = NonNullable<CreateAppManagedActivityDto['registrationModeCode']>;
 type VisibilityCode = NonNullable<CreateAppManagedActivityDto['visibilityCode']>;
-type PlaceVisibility = AppQuickActivityCreationDto['defaultPlaceVisibilityCode'];
+type PlaceVisibility = NonNullable<AppQuickActivityCreationDto['defaultPlaceVisibilityCode']>;
 
 function radius(value: string): number | null {
   const number = value.trim() ? Number(value) : null;
@@ -168,6 +169,7 @@ interface FormState {
   requiresInsurance: boolean;
   genderRequirementCode: string;
   templateVersionId: string;
+  templateVisibilityCode: VisibilityCode;
   placeVisibility: PlaceVisibility;
   callOrganizationIds: string[];
   metricChoice: string;
@@ -209,6 +211,7 @@ function initialForm(): FormState {
     requiresInsurance: false,
     genderRequirementCode: '',
     templateVersionId: '',
+    templateVisibilityCode: 'internal',
     placeVisibility: 'public',
     callOrganizationIds: [],
     metricChoice: '',
@@ -397,6 +400,7 @@ function buildPayload(
         isOnline: form.isOnline,
         useActivityLocationForUnmappedSessions: true,
         templateVersionId: form.templateVersionId,
+        visibilityCode: form.visibilityCode,
         useActivityScheduleForSimpleTemplate: true,
         registrationDeadline,
         defaultPlaceVisibilityCode: form.placeVisibility,
@@ -990,6 +994,8 @@ export default function CreateActivityPage() {
   const previousOrganization = useMemo(() => lastOrganization(organizationKey), [organizationKey]);
   const form = {
     ...draftForm,
+    // 模板的范围只属于本次套用。切回快建时恢复之前明确选择的范围。
+    visibilityCode: mode === 'template' ? draftForm.templateVisibilityCode : draftForm.visibilityCode,
     organizationId: resolveOrganization(
       organizations.data ?? [],
       draftForm.organizationId,
@@ -1394,7 +1400,11 @@ export default function CreateActivityPage() {
           <Select
             id="templateVersionId"
             value={form.templateVersionId}
-            onChange={(event) => patch({ templateVersionId: event.target.value })}
+            onChange={(event) => {
+              const templateVersionId = event.target.value;
+              const selected = templates.data?.find((template) => template.id === templateVersionId);
+              patch({ templateVersionId, templateVisibilityCode: selected?.visibilityCode ?? 'internal' });
+            }}
             disabled={!form.organizationId || templates.isPending}
             invalid={!!errors.templateVersionId}
           >
@@ -1609,6 +1619,30 @@ export default function CreateActivityPage() {
       )}
     </>
   );
+  const visibilityField = (
+    <Field
+      label="活动可见范围"
+      htmlFor="visibilityCode"
+      hint={
+        form.visibilityCode === 'department' ? '本部门在册成员、发起人和有权限的管理审核人员可查看。报名仍要满足活动条件。' : undefined
+      }
+    >
+      <Select
+        id="visibilityCode"
+        value={form.visibilityCode}
+        onChange={(event) => {
+          const visibilityCode = event.target.value as VisibilityCode;
+          patch(mode === 'template' ? { templateVisibilityCode: visibilityCode } : { visibilityCode });
+        }}
+      >
+        {Object.entries(activityVisibility).map(([code, label]) => (
+          <option key={code} value={code}>
+            {label}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
   const settings = (
     <>
       <Field label="报名方式" htmlFor="registrationModeCode">
@@ -1624,16 +1658,7 @@ export default function CreateActivityPage() {
           ))}
         </Select>
       </Field>
-      <Field label="活动可见范围" htmlFor="visibilityCode">
-        <Select
-          id="visibilityCode"
-          value={form.visibilityCode}
-          onChange={(event) => patch({ visibilityCode: event.target.value as VisibilityCode })}
-        >
-          <option value="internal">队员可见</option>
-          <option value="invitation">仅受邀人可见</option>
-        </Select>
-      </Field>
+      {visibilityField}
       <Card className="space-y-4">
         <Switch
           checked={form.requiresInsurance}
@@ -1780,6 +1805,11 @@ export default function CreateActivityPage() {
                 {basic}
                 {schedule}
                 {description}
+                {!expanded && form.visibilityCode !== 'internal' && (
+                  <p className="text-sm text-ink-2">
+                    活动可见范围 {activityVisibilityLabel(form.visibilityCode)}
+                  </p>
+                )}
                 <div className="border-y border-hairline">
                   <button
                     type="button"
@@ -1835,27 +1865,33 @@ export default function CreateActivityPage() {
                 {step === 2 && mode === 'template' && (
                   <>
                     <Card className="text-sm text-ink-2">
-                      名额、报名方式、可见范围和保险要求沿用模板。常规单场使用你填写的起止时间。
+                      名额、报名方式和保险要求沿用模板。修改可见范围只影响这次活动。
                     </Card>
-                    <Field
-                      label="地点可见范围"
-                      htmlFor="placeVisibility"
-                      hint="决定哪些人能看到标准地址和集合点"
-                    >
-                      <Select
-                        id="placeVisibility"
-                        value={form.placeVisibility}
-                        onChange={(event) =>
-                          patch({ placeVisibility: event.target.value as PlaceVisibility })
-                        }
+                    {visibilityField}
+                    <details className="text-sm text-ink-2">
+                      <summary className="py-3">
+                        地点设置（选填） · {PLACE_VISIBILITY[form.placeVisibility]}
+                      </summary>
+                      <Field
+                        label="地点可见范围"
+                        htmlFor="placeVisibility"
+                        hint="决定哪些人能看到标准地址和集合点"
                       >
-                        {(Object.keys(PLACE_VISIBILITY) as PlaceVisibility[]).map((code) => (
-                          <option key={code} value={code}>
-                            {PLACE_VISIBILITY[code]}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
+                        <Select
+                          id="placeVisibility"
+                          value={form.placeVisibility}
+                          onChange={(event) =>
+                            patch({ placeVisibility: event.target.value as PlaceVisibility })
+                          }
+                        >
+                          {(Object.keys(PLACE_VISIBILITY) as PlaceVisibility[]).map((code) => (
+                            <option key={code} value={code}>
+                              {PLACE_VISIBILITY[code]}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                    </details>
                   </>
                 )}
 
@@ -1941,10 +1977,6 @@ export default function CreateActivityPage() {
                                   label: '报名方式',
                                   value: labelOf(REGISTRATION_MODE, form.registrationModeCode),
                                 },
-                                {
-                                  label: '可见范围',
-                                  value: form.visibilityCode === 'invitation' ? '仅受邀人可见' : '队员可见',
-                                },
                                 { label: '保险', value: form.requiresInsurance ? '要求有效保险' : '不要求' },
                               ]
                             : []),
@@ -1982,6 +2014,9 @@ export default function CreateActivityPage() {
                                     )?.policyName ?? '沿用默认',
                                 },
                               ]
+                            : []),
+                          ...(mode !== 'emergency'
+                            ? [{ label: '活动可见范围', value: activityVisibilityLabel(form.visibilityCode) }]
                             : []),
                           ...(mode === 'template'
                             ? [{ label: '地点可见范围', value: PLACE_VISIBILITY[form.placeVisibility] }]

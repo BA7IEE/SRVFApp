@@ -13,6 +13,25 @@ function show(checking: boolean, error: boolean, revision?: number, issueCodes: 
 }
 
 describe('发布前时长政策提示', () => {
+  it('发布确认按本次草稿展示部门范围，不承诺向全队公开', () => {
+    render(
+      <MemoryRouter>
+        <TimePolicyPublishDialog
+          open
+          busy={false}
+          checking={false}
+          error={false}
+          revision={1}
+          visibilityCode="department"
+          setupPath="/setup"
+          onClose={vi.fn()}
+          onConfirm={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/仅本部门可见/)).toBeVisible();
+    expect(screen.queryByText(/全队可见/)).toBeNull();
+  });
   it('等待政策读取时不能提交；读取失败明确提示后仍可由发起人决定', () => {
     const confirm = vi.fn();
     const view = render(<MemoryRouter><TimePolicyPublishDialog open busy={false} checking error={false} revision={undefined} setupPath="/setup" onClose={vi.fn()} onConfirm={confirm} /></MemoryRouter>);

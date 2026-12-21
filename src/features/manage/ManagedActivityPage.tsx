@@ -1,3 +1,4 @@
+import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -21,7 +22,6 @@ import {
   closureBadge,
   GENDER_REQUIREMENT,
   REGISTRATION_MODE,
-  VISIBILITY,
   labelOf,
   toneOf,
 } from '@/lib/labels';
@@ -448,7 +448,7 @@ function BasicInfoCard({
     { label: '分配方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
     { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
     { label: '报名方式', value: labelOf(REGISTRATION_MODE, activity.registrationModeCode) },
-    { label: '可见范围', value: labelOf(VISIBILITY, activity.visibilityCode) },
+    { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
     { label: '公开报名', value: activity.isPublicRegistration ? '是' : '否' },
     { label: '保险', value: activity.requiresInsurance ? '要求有效保险' : '不要求' },
     ...(organizationName ? [{ label: '组织', value: organizationName }] : []),
@@ -799,8 +799,11 @@ function EditForm({
                   )
                 }
               >
-                <option value="internal">内部</option>
-                <option value="invitation">邀请制</option>
+                {Object.entries(activityVisibility).map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
               </Select>
             </Field>
             <Field label="性别要求" htmlFor="edit-gender">
@@ -2029,6 +2032,7 @@ export default function ManagedActivityPage() {
       </div>
 
       <TimePolicyPublishDialog
+        visibilityCode={activity.visibilityCode}
         open={dialog.kind === 'submit-review'}
         checking={timePolicy.isFetching}
         error={timePolicy.isError}

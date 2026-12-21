@@ -22,9 +22,9 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 describe('首页活动数据加载失败', () => {
   it('不会把请求失败当成没有活动，并能分别重试', () => {
     render(<MemoryRouter><HomePage /></MemoryRouter>);
-    expect(screen.queryByText('暂时没有可报名的活动')).not.toBeInTheDocument();
+    expect(screen.queryByText('暂时没有开放报名的活动')).not.toBeInTheDocument();
     const mineError = screen.getByText('我的活动暂时加载失败').closest('[role="alert"]');
-    const availableError = screen.getByText('可报名活动暂时加载失败').closest('[role="alert"]');
+    const availableError = screen.getByText('开放报名活动暂时加载失败').closest('[role="alert"]');
     expect(mineError).not.toBeNull();
     expect(availableError).not.toBeNull();
     fireEvent.click(within(mineError as HTMLElement).getByRole('button', { name: '重新加载' }));

@@ -486,6 +486,33 @@ describe('创建', () => {
       activity: { locationLongitude: 114.20123, locationLatitude: 22.58234 },
     });
 
+    expect(activity?.placeVisibility).toBe('public');
+    const hidden = (
+      await call('POST', `${BASE}/from-template`, {
+        ...body,
+        operationKey: 'op-template-private-meeting',
+        visibilityCode: 'internal',
+        places: [
+          {
+            ...body.places[0],
+            visibilityCode: 'accepted',
+            inline: { ...body.places[0].inline, instruction: '北门' },
+          },
+        ],
+      })
+    ).data as typeof first;
+    const restricted = getDb().activities.find((a) => a.id === hidden.activity.activityId)!;
+    expect(restricted).toMatchObject({
+      visibilityCode: 'internal',
+      placeVisibility: 'accepted',
+      locationSupplement: '北门',
+    });
+    restricted.statusCode = 'published';
+    expect((await call('GET', `/api/app/v1/activities/${restricted.id}`)).data).toMatchObject({
+      location: '',
+      locationSupplement: null,
+      sessions: [expect.objectContaining({ locationText: '', locationSupplement: null })],
+    });
     const scoped = (
       await call('POST', `${BASE}/from-template`, {
         ...body,
