@@ -550,7 +550,9 @@ function toDetail(
     ARCHIVABLE_STATUSES.includes(activity.statusCode)
       ? { settledArchiveReadiness: settledArchiveReadiness(db, activity, now) }
       : {}),
-    hasTemplate: !!activity.templateVersionId,
+    ...(activity.statusCode === 'draft' && activity.initiatorMemberId === member.id
+      ? { draftCreationMode: activity.templateVersionId ? ('template' as const) : ('managed' as const) }
+      : {}),
     initiator: memberSummary(db, activity.initiatorMemberId),
     owner: owner ? memberSummary(db, owner.memberId) : undefined,
     myResponsibility: mine
@@ -1383,6 +1385,8 @@ export const managedRoutes: RouteDef[] = [
         (candidate) => candidate.id === body.templateVersionId && candidate.statusCode === 'active',
       );
       if (!template) throw fail.conflict('该活动模板版本当前不可用于创建活动', 20161);
+      if (body.confirmedCapacity !== undefined && body.confirmedCapacity !== (template.capacity ?? null))
+        throw fail.badRequest('名额与所选模板不一致');
       const visibility = required(body, 'defaultPlaceVisibilityCode', '请选择地点可见范围');
       if (!PLACE_VISIBILITY_CODES.includes(visibility as (typeof PLACE_VISIBILITY_CODES)[number]))
         throw fail.badRequest('地点可见范围无效');
@@ -1403,7 +1407,7 @@ export const managedRoutes: RouteDef[] = [
         location: required(body, 'location', '请填写活动地点'),
         isOnline: body.isOnline === true,
         locationSupplement: primary?.instruction ?? null,
-        capacity: optionalInt(body.confirmedCapacity, 1, null, '活动名额配置无效', 20014),
+        capacity: template.capacity ?? null,
         registrationDeadline: optionalIso(body.registrationDeadline, '报名截止时间无效'),
         ...readPlacePoint(primary?.coordinate),
       };
@@ -1589,7 +1593,7 @@ export const managedRoutes: RouteDef[] = [
     assertInitiationEligible(ctx.db, member, required(ctx.query, 'organizationId', 'organizationId 必填'));
     const items: AppActivityTemplateVersionOptionDto[] = ctx.db.catalog.templateVersions
       .filter((template) => template.statusCode === 'active')
-      .map(({ sessionLocationText: _sessionLocationText, ...option }) => option);
+      .map(({ sessionLocationText: _sessionLocationText, capacity: _capacity, ...option }) => option);
     return pageOf(items, ctx.query);
   }),
 

@@ -119,14 +119,28 @@ export function useActivityTypeOptions(enabled = true) {
 export function useTemplateVersionOptions(organizationId: string) {
   return useQuery({
     queryKey: manageKeys.templateOptions(organizationId),
-    queryFn: async () =>
-      (
-        await api.app.AppManagedActivityMetricsControllerTemplateVersionOptions({
+    queryFn: async ({ signal }) => {
+      const items: AppActivityTemplateVersionOptionDto[] = [];
+      let page = 1;
+      const seen = new Set<string>();
+      while (!signal.aborted) {
+        const { data } = await api.app.AppManagedActivityMetricsControllerTemplateVersionOptions({
           organizationId,
-          page: 1,
+          page,
           pageSize: 100,
-        })
-      ).data.items as AppActivityTemplateVersionOptionDto[],
+        });
+        const rows: AppActivityTemplateVersionOptionDto[] = data.items;
+        const previous = items.length;
+        for (const item of rows) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+          items.push(item);
+        }
+        if (items.length === previous || page * data.pageSize >= data.total) break;
+        page++;
+      }
+      return items;
+    },
     enabled: !!organizationId,
     retry: false,
   });
@@ -238,8 +252,9 @@ export function useEndingWorkbench(activityId: string | undefined, allowed: bool
   return useQuery({
     queryKey: [...manageKeys.endingWorkbench(activityId ?? ''), revision],
     queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerGetEndingWorkbench(activityId ?? ''))
-        .then((response) => response.data),
+      withSignal(signal, () =>
+        api.app.AppManagedActivitiesControllerGetEndingWorkbench(activityId ?? ''),
+      ).then((response) => response.data),
     enabled,
     gcTime: 0,
     retry: false,

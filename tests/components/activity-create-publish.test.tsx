@@ -8,7 +8,7 @@ import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import CreateActivityPage from '@/features/manage/CreateActivityPage';
-import { resetDb } from '@/mock/engine';
+import { getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
 
 vi.mock('@/features/manage/MapLocationPicker', () => ({
@@ -141,11 +141,45 @@ it('字典请求失败时停用活动类型选择，重试后才出现服务器�
   expect(list).toHaveBeenCalledTimes(2);
 });
 
+it('模板列表取到第二页，名称和版本相同的模板能区分，切换组织后清空所选模板', async () => {
+  await login();
+  const catalog = getDb().catalog.templateVersions;
+  const original = catalog[0];
+  catalog.splice(
+    0,
+    catalog.length,
+    ...Array.from({ length: 101 }, (_, i) => ({
+      ...original,
+      id: 'version-' + i,
+      family: { ...original.family, id: 'training-group-' + i },
+    })),
+  );
+  const list = vi.spyOn(api.app, 'AppManagedActivityMetricsControllerTemplateVersionOptions');
+  mount();
+  fireEvent.click(await screen.findByRole('radio', { name: /从模板创建/ }));
+  const org = screen.getByLabelText(/活动组织/) as HTMLSelectElement;
+  await waitFor(() => expect(org.value).toBeTruthy());
+  const current = org.value;
+  const select = screen.getByLabelText(/模板版本/) as HTMLSelectElement;
+  await waitFor(() => expect(select.options).toHaveLength(102));
+  expect(list).toHaveBeenCalledWith({ organizationId: current, page: 2, pageSize: 100 });
+  expect(select.options[1].text).not.toBe(select.options[101].text);
+  fireEvent.change(select, { target: { value: 'version-100' } });
+  expect(select.value).toBe('version-100');
+  const other = Array.from(org.options).find((row) => row.value && row.value !== current);
+  expect(other).toBeDefined();
+  fireEvent.change(org, { target: { value: other!.value } });
+  await waitFor(() => expect(select.options).toHaveLength(102));
+  expect(select.value).toBe('');
+  expect(list).toHaveBeenCalledWith({ organizationId: other!.value, page: 2, pageSize: 100 });
+});
+
 it('套模板创建失败有表内说明，同意图重试成功只留成功反馈', async () => {
   await login();
   const failure = vi.spyOn(toast, 'error');
   const success = vi.spyOn(toast, 'success');
-  const save = vi.spyOn(api.app, 'AppManagedActivityCreationControllerQuick')
+  const save = vi
+    .spyOn(api.app, 'AppManagedActivityCreationControllerQuick')
     .mockRejectedValueOnce(new ApiError({ code: -1, status: 0, method: 'POST', message: '断连' }));
   mount();
   const field = (name: string, value: string) =>
@@ -162,10 +196,14 @@ it('套模板创建失败有表内说明，同意图重试成功只留成功反�
   field('开始时间', '2030-01-02T20:00');
   field('结束时间', '2030-01-02T22:00');
   fireEvent.click(screen.getByRole('button', { name: '地图选点' }));
-  field('名额', '2');
+  expect(screen.queryByLabelText(/名额/)).not.toBeInTheDocument();
   next();
   next();
+  expect(screen.getByText('沿用模板')).toBeVisible();
   submit();
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0]).not.toHaveProperty('confirmedCapacity');
+  expect(save.mock.calls[0][0]).toHaveProperty('useActivityScheduleForSimpleTemplate', true);
   expect(await screen.findByRole('alert')).toHaveTextContent('操作结果暂时无法确认');
   submit();
   expect(await screen.findByText('进入活动草稿')).toBeVisible();

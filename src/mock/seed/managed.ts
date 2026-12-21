@@ -145,6 +145,7 @@ function seedCatalog(db: MockDb): void {
     },
     {
       id: 'tv-duty-v3',
+      capacity: 12,
       code: 'wutongshan_duty_v3',
       name: '轮值模板',
       version: 3,

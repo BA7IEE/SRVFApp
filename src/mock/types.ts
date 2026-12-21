@@ -187,14 +187,7 @@ export interface MockPosition {
 }
 
 export type FormFieldType =
-  | 'short_text'
-  | 'long_text'
-  | 'number'
-  | 'date'
-  | 'single_choice'
-  | 'multi_choice'
-  | 'file'
-  | 'confirmation';
+  'short_text' | 'long_text' | 'number' | 'date' | 'single_choice' | 'multi_choice' | 'file' | 'confirmation';
 
 export interface MockFormField {
   fieldCode: string;
@@ -635,7 +628,12 @@ export interface MockTimeShadowItem {
 }
 
 export interface MockTimeSettlementState {
-  run: { settlementRunId: string; statusCode: string; currentDraftVersion: number | null; currentSubmittedVersion: number | null };
+  run: {
+    settlementRunId: string;
+    statusCode: string;
+    currentDraftVersion: number | null;
+    currentSubmittedVersion: number | null;
+  };
   revisions: MockTimeRevision[];
   /** timeRevisionId → 桶 */
   buckets: Record<string, MockTimeBucket[]>;
@@ -764,13 +762,32 @@ export interface MockOutcomeState {
 }
 
 export interface MockPolicySelectionItem {
-  scope: { layerCode: 'activity' | 'session' | 'position'; sessionId: string | null; positionId: string | null };
-  selection: { mode: 'inherit' | 'explicit'; pointer: { policyId: string; versionId: string; definitionHash: string } };
+  scope: {
+    layerCode: 'activity' | 'session' | 'position';
+    sessionId: string | null;
+    positionId: string | null;
+  };
+  selection: {
+    mode: 'inherit' | 'explicit';
+    pointer: { policyId: string; versionId: string; definitionHash: string };
+  };
 }
 
 export interface MockPolicySelectionState {
-  time: { selectionRevisionId: string | null; revision: number; selectionHash: string | null; createdAt: string | null; items: MockPolicySelectionItem[] } | null;
-  contribution: { selectionRevisionId: string | null; revision: number; selectionHash: string | null; createdAt: string | null; items: MockPolicySelectionItem[] } | null;
+  time: {
+    selectionRevisionId: string | null;
+    revision: number;
+    selectionHash: string | null;
+    createdAt: string | null;
+    items: MockPolicySelectionItem[];
+  } | null;
+  contribution: {
+    selectionRevisionId: string | null;
+    revision: number;
+    selectionHash: string | null;
+    createdAt: string | null;
+    items: MockPolicySelectionItem[];
+  } | null;
 }
 
 // ───────────────────────── 现场作业 / 批任务 ─────────────────────────
@@ -873,7 +890,14 @@ export interface MockBatchJob {
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
-  items: { itemId: string; itemKey: string; statusCode: string; attempts: number; lastErrorCode: string | null; safeMessage: string | null }[];
+  items: {
+    itemId: string;
+    itemKey: string;
+    statusCode: string;
+    attempts: number;
+    lastErrorCode: string | null;
+    safeMessage: string | null;
+  }[];
 }
 
 // ───────────────────────── 会员侧内容 ─────────────────────────
@@ -904,7 +928,14 @@ export interface MockContent {
   visibleOrganizationIds?: string[];
   tags: string[];
   coverImageUrl: string | null;
-  attachments: { id: string; kind: string; mime: string; originalName: string; size: number; url: string | null }[];
+  attachments: {
+    id: string;
+    kind: string;
+    mime: string;
+    originalName: string;
+    size: number;
+    url: string | null;
+  }[];
   pinned: boolean;
   viewCount: number;
   publishedAt: string;
@@ -1036,10 +1067,50 @@ export interface MockMetricBinding {
 }
 
 export interface MockCatalog {
-  timePolicies: { policyId: string; versionId: string; definitionHash: string; policyCode: string; policyName: string; effectiveFrom: string; effectiveUntil: string | null }[];
-  contributionPolicies: { policyId: string; versionId: string; definitionHash: string; evaluatorVersion: number; policyCode: string; policyName: string; effectiveFrom: string; effectiveUntil: string | null }[];
-  metricSets: { id: string; code: string; version: number; schemaVersion: 1; definitionHash: string; name: string }[];
-  templateVersions: { sessionLocationText?: string; id: string; code: string; name: string; version: number; schemaVersion: 1 | 2 | 3 | 4 | 5; definitionHash: string; statusCode: 'active'; activityTypeCode: string; family: { id: string; code: string; name: string; categoryCode: string }; effectiveFrom: string; effectiveTo: string | null; createdAt: string; updatedAt: string }[];
+  timePolicies: {
+    policyId: string;
+    versionId: string;
+    definitionHash: string;
+    policyCode: string;
+    policyName: string;
+    effectiveFrom: string;
+    effectiveUntil: string | null;
+  }[];
+  contributionPolicies: {
+    policyId: string;
+    versionId: string;
+    definitionHash: string;
+    evaluatorVersion: number;
+    policyCode: string;
+    policyName: string;
+    effectiveFrom: string;
+    effectiveUntil: string | null;
+  }[];
+  metricSets: {
+    id: string;
+    code: string;
+    version: number;
+    schemaVersion: 1;
+    definitionHash: string;
+    name: string;
+  }[];
+  templateVersions: {
+    capacity?: number | null;
+    sessionLocationText?: string;
+    id: string;
+    code: string;
+    name: string;
+    version: number;
+    schemaVersion: 1 | 2 | 3 | 4 | 5;
+    definitionHash: string;
+    statusCode: 'active';
+    activityTypeCode: string;
+    family: { id: string; code: string; name: string; categoryCode: string };
+    effectiveFrom: string;
+    effectiveTo: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }[];
   /** metricSetVersionId → 指标集条目（含指标定义）。 */
   metricDefinitions: Record<string, MockMetricSetItem[]>;
   /** 系统指标规则绑定（bindingId → 规则）。 */
@@ -1101,5 +1172,8 @@ export interface MockDb {
   /** operationKey → 首次意图指纹与结果（幂等重放）。 */
   opKeys: Record<string, { fingerprint: string; result: unknown }>;
   /** 活动新建控制面（后端读部署配置）；缺省按 active / enabled 处理。 */
-  controlPlane?: { mode: 'off' | 'shadow' | 'active'; creationAvailability: 'unavailable' | 'pilot' | 'enabled' };
+  controlPlane?: {
+    mode: 'off' | 'shadow' | 'active';
+    creationAvailability: 'unavailable' | 'pilot' | 'enabled';
+  };
 }

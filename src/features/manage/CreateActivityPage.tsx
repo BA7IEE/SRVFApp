@@ -265,7 +265,7 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
     if (placeError) errors.location = placeError;
     if (mode === 'emergency' && !form.coarseLocation.trim())
       errors.coarseLocation = '请填写通知中显示的大致区域';
-    if (mode !== 'emergency' && form.capacity && !isPositiveInteger(form.capacity))
+    if (mode !== 'emergency' && mode !== 'template' && form.capacity && !isPositiveInteger(form.capacity))
       errors.capacity = '名额必须是大于 0 的整数';
     if (mode !== 'emergency' && !Number.isNaN(deadline) && !Number.isNaN(start) && deadline > start)
       errors.registrationDeadline = '报名截止时间不能晚于活动开始时间';
@@ -397,7 +397,7 @@ function buildPayload(
         isOnline: form.isOnline,
         useActivityLocationForUnmappedSessions: true,
         templateVersionId: form.templateVersionId,
-        confirmedCapacity: capacity,
+        useActivityScheduleForSimpleTemplate: true,
         registrationDeadline,
         defaultPlaceVisibilityCode: form.placeVisibility,
         ...(form.coordinates
@@ -622,7 +622,15 @@ function SaveDraftMetrics({
   );
 }
 
-function ModeSelector({ mode, onChange, canCall }: { mode: Mode; canCall: boolean; onChange: (mode: Mode) => void }) {
+function ModeSelector({
+  mode,
+  onChange,
+  canCall,
+}: {
+  mode: Mode;
+  canCall: boolean;
+  onChange: (mode: Mode) => void;
+}) {
   return (
     <div
       role="radiogroup"
@@ -1018,8 +1026,10 @@ export default function CreateActivityPage() {
   const organizationName =
     organizations.data?.find((organization) => organization.organizationId === form.organizationId)?.name ??
     '—';
-  const templateName =
-    templates.data?.find((template) => template.id === form.templateVersionId)?.name ?? '—';
+  const templateLabel = (item: NonNullable<typeof templates.data>[number]) =>
+    `${item.family.name} · ${item.name}（v${item.version} · ${item.family.id.slice(-8)}）`;
+  const chosenTemplate = templates.data?.find((template) => template.id === form.templateVersionId);
+  const templateName = chosenTemplate ? templateLabel(chosenTemplate) : '—';
   const creationUnavailable = controlPlane.data?.creationAvailability === 'unavailable';
 
   /**
@@ -1160,11 +1170,14 @@ export default function CreateActivityPage() {
           throw error;
         }
       }
-      return { id: null, pending: {
-        operationKey,
-        metric: payload.metricSelection,
-        qualification: payload.body.allocationModeCode === 'qualification_rank',
-      } };
+      return {
+        id: null,
+        pending: {
+          operationKey,
+          metric: payload.metricSelection,
+          qualification: payload.body.allocationModeCode === 'qualification_rank',
+        },
+      };
     },
     onSuccess: ({ id, pending }, payload) => {
       if (pending && createStorageKey) {
@@ -1259,14 +1272,18 @@ export default function CreateActivityPage() {
         <div className="space-y-4 px-4 py-4">
           <Card>
             <p role="status" className="text-sm text-ink-2">
-              {receipt.isFetching ? '正在核对上一次创建…'
-                : receipt.isError ? '暂时读不到上一次创建结果。'
-                : recoveredActivityId ? '草稿已创建，可以打开原草稿继续。'
-                : '暂时没查到创建回执。可以稍后再核对。'}
+              {receipt.isFetching
+                ? '正在核对上一次创建…'
+                : receipt.isError
+                  ? '暂时读不到上一次创建结果。'
+                  : recoveredActivityId
+                    ? '草稿已创建，可以打开原草稿继续。'
+                    : '暂时没查到创建回执。可以稍后再核对。'}
             </p>
             {recoveredActivityId && (
               <Button
-                variant="primary" className="mt-3"
+                variant="primary"
+                className="mt-3"
                 onClick={() => {
                   clearAttempt();
                   openDraft(recoveredActivityId, attempt?.metric, attempt?.qualification ?? false);
@@ -1276,13 +1293,20 @@ export default function CreateActivityPage() {
               </Button>
             )}
           </Card>
-          <Button variant="secondary" block disabled={receipt.isFetching}
-            onClick={() => void receipt.refetch()}>
+          <Button
+            variant="secondary"
+            block
+            disabled={receipt.isFetching}
+            onClick={() => void receipt.refetch()}
+          >
             重新核对
           </Button>
-          <Link className={buttonClass('secondary', 'md')} to="/manage">查看我管理的活动</Link>
+          <Link className={buttonClass('secondary', 'md')} to="/manage">
+            查看我管理的活动
+          </Link>
           <Button
-            variant="ghost" block
+            variant="ghost"
+            block
             onClick={() => {
               clearAttempt();
               setForm(initialForm());
@@ -1377,10 +1401,13 @@ export default function CreateActivityPage() {
             <option value="">{templates.isPending ? '正在读取模板' : '请选择'}</option>
             {templates.data?.map((template) => (
               <option key={template.id} value={template.id}>
-                {template.family.name} · {template.name}（v{template.version}）
+                {templateLabel(template)}
               </option>
             ))}
           </Select>
+          {templates.data?.length === 0 && (
+            <p className="text-sm text-ink-2">这个组织暂无可用模板，可以切回「快速创建」。</p>
+          )}
           {form.templateVersionId && (
             <p className="text-sm text-ink-2">
               从模板创建需要全局活动创建权限和所选组织的发起资格。使用时长或贡献政策还需对应的选择权限。
@@ -1518,7 +1545,7 @@ export default function CreateActivityPage() {
   const limits = (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
-        {mode !== 'emergency' && (
+        {mode !== 'emergency' && mode !== 'template' && (
           <Field label="名额" htmlFor="capacity" error={errors.capacity} hint="留空为不限">
             <Input
               id="capacity"
@@ -1808,7 +1835,7 @@ export default function CreateActivityPage() {
                 {step === 2 && mode === 'template' && (
                   <>
                     <Card className="text-sm text-ink-2">
-                      报名方式、可见范围与保险要求由模板决定，创建后可在活动设置里调整。
+                      名额、报名方式、可见范围和保险要求沿用模板。常规单场使用你填写的起止时间。
                     </Card>
                     <Field
                       label="地点可见范围"
@@ -1893,7 +1920,15 @@ export default function CreateActivityPage() {
                           ...(mode === 'emergency'
                             ? [{ label: '通知区域', value: form.coarseLocation }]
                             : []),
-                          { label: '名额', value: form.capacity ? `${form.capacity} 人` : '不限' },
+                          {
+                            label: '名额',
+                            value:
+                              mode === 'template'
+                                ? '沿用模板'
+                                : form.capacity
+                                  ? `${form.capacity} 人`
+                                  : '不限',
+                          },
                           ...(mode === 'professional'
                             ? [
                                 {

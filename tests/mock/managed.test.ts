@@ -438,6 +438,26 @@ describe('创建', () => {
         },
       ],
     };
+    await expectCode(
+      call('POST', `${BASE}/from-template`, {
+        ...body,
+        operationKey: 'op-template-wrong-cap',
+        confirmedCapacity: null,
+      }),
+      40000,
+    );
+    const inheritedCapacity = (
+      await call('POST', `${BASE}/from-template`, {
+        ...body,
+        operationKey: 'op-template-keep-cap',
+        confirmedCapacity: undefined,
+        useActivityScheduleForSimpleTemplate: true,
+      })
+    ).data as CreationResult;
+    expect(
+      getDb().activities.find((candidate) => candidate.id === inheritedCapacity.activity.activityId)
+        ?.capacity,
+    ).toBe(12);
     const first = (await call('POST', `${BASE}/from-template`, body)).data as CreationResult;
     expect(first).toMatchObject({ mode: 'quick', replayed: false });
     const activity = getDb().activities.find((candidate) => candidate.id === first.activity.activityId);
