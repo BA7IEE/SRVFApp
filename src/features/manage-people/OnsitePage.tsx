@@ -37,7 +37,7 @@ import {
   shortId,
   toDateTimeLocal,
 } from '@/lib/format';
-import { useCopyToClipboard, useGeolocation, useNow } from '@/lib/hooks';
+import { useCopyToClipboard, useGeolocation, useNow, useOnline } from '@/lib/hooks';
 import {
   BATCH_JOB_STATUS,
   OFFLINE_ANOMALY,
@@ -110,6 +110,7 @@ import {
   useOnsiteSessions,
   useOnsiteRefresh,
   useSessionRoster,
+  LivePunchNotSent,
   isRosterAccessDenied,
   useProxyPunch,
   QR_IMAGE_MAX_AGE_MS,
@@ -996,9 +997,9 @@ type ProxyBulkProps = TabProps & {
 };
 
 function ProxyBulkTab(props: ProxyBulkProps) {
-  const { activityId, session, demo } = props;
+  const { activityId, session } = props;
   const roster = useSessionRoster(activityId, session.sessionId, true);
-  if (isRosterAccessDenied(roster.error) || (!demo.available && !roster.data)) {
+  if (isRosterAccessDenied(roster.error) || !roster.data) {
     return (
       <Card>
         <CardHeader title="本场次名单" />
@@ -1061,21 +1062,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     return () => { active = false; window.removeEventListener('storage', onStorage); window.removeEventListener(ONSITE_WRITE_CHANGED, refreshGuard); };
   }, [source, accountId, activityId, session.sessionId, context]);
   const refresh = useOnsiteRefresh(activityId);
-  const participants = demo.available
-    ? demo.snapshot.participants.map((item) => ({
-        ...item,
-        memberLabel: item.name,
-        allowedAction: item.nextAction,
-        locationRequired: session.locationRequired,
-      }))
-    : [
-        ...new Map(
-          flattenPages(roster.data?.pages).map((item) => [item.participationIdentityId, item]),
-        ).values(),
-      ];
+  // Demo and real screens follow the same allowed actions. A display
+  // snapshot cannot tell whether a sealed session still accepts punches.
+  const participants = [...new Map(
+    flattenPages(roster.data?.pages).map((item) => [item.participationIdentityId, item]),
+  ).values()];
   const present = participants.filter((item) => item.state === 'present');
-  const loading = demo.available ? demo.loading : roster.isPending;
-  const ready = !loading && (demo.available || (!roster.error && !roster.isFetching));
+  const loading = roster.isPending;
+  const online = useOnline();
   const proxy = useProxyPunch(activityId, session.sessionId);
   const early = useEarlyDepartureClose(activityId, session.sessionId);
   const bulk = useBulkPunchJob(activityId, session.sessionId);
@@ -1152,12 +1146,16 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   // roster still offers live punches, keep them available. Never use the
   // separate zero-hour action after the local cutoff as a fallback.
   const localCutoff = !!firstPage && expiredAt === deadline;
+  const readPastDeadline = (firstPage?.readStartedAt ?? 0) > deadline;
+  const fresh = !localCutoff || readPastDeadline;
+  const ready = online && fresh && !loading && !roster.error && roster.fetchStatus === 'idle';
   const afterWindow = firstPage?.canPostEndCheckout === true ||
-    (localCutoff && proxyTargets.length === 0);
+    (localCutoff && fresh && proxyTargets.length === 0);
   const canEarly = !localCutoff && !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
   const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
-  const canBulk = !afterWindow && !!bulkReason.trim() && !bulkLocation.missing && (
-    bulkMode === 'session-all' ? !demo.available : ready && selected.length > 0 && selected.length <= 500
+  const canBulk = !afterWindow && ready && !!bulkReason.trim() && !bulkLocation.missing && (
+    bulkMode === 'session-all' ? !demo.available && (!!roster.hasNextPage || bulkTargets.length > 0)
+      : selected.length > 0 && selected.length <= 500
   );
   const terminalJob =
     job.data && job.data.statusCode !== 'pending' && job.data.statusCode !== 'processing'
@@ -1184,6 +1182,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         await releaseOnsiteWrite(scope, operationKey);
         return null;
       }
+      if (kind !== 'early' && pastCheckoutDeadline(deadline) && !readPastDeadline) {
+        // Time crossed the boundary while this tab was waiting to write.
+        await releaseOnsiteWrite(scope, operationKey);
+        setExpiredAt(deadline);
+        void reread();
+        toast.info('已到签退截止时间，请重新核对名单。');
+        return null;
+      }
       return scope;
     } catch {
       if (contextRef.current === context) setGuard({ context, scope, state: 'unavailable' });
@@ -1197,7 +1203,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       return;
     }
     // A success receipt or an explicitly verified pre-commit business rejection clears the guard.
-    const definitive = error === undefined || isDefinitiveOnsiteRejection(error, kind, activityId, session.sessionId);
+    const definitive = error === undefined || error instanceof LivePunchNotSent || isDefinitiveOnsiteRejection(error, kind, activityId, session.sessionId);
     if (!definitive) {
       if (contextRef.current === context) setGuard({ context, scope, state: 'blocked' });
       return;
@@ -1385,6 +1391,9 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           无法安全核对操作状态。请先查看打卡记录或批任务，再检查浏览器存储。
         </div>
       )}
+      {!online && (
+        <p role="status" className="text-sm text-warn">网络已断开，暂时不能打卡。请联网后重新核对名单。</p>
+      )}
       {afterWindow && firstPage ? (
         <Card className="space-y-3">
           <CardHeader title="考勤整理" subtitle={firstPage.canPostEndCheckout ? "打卡时间已过。核对实际离开时间后，可以为已签到的队员补签退。" : "打卡已截止，请核对本场名单。"} />
@@ -1392,8 +1401,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             key={context}
             activityId={activityId}
             sessionId={session.sessionId}
-            readOnly={busy || !firstPage.canPostEndCheckout}
-            source={{ firstPage, readAt: firstPage.readStartedAt ?? 0, error: roster.error, fetching: roster.isFetching, refetch: () => void roster.refetch() }}
+            readOnly={busy || !online || !firstPage.canPostEndCheckout}
+            source={{ firstPage, readAt: firstPage.readStartedAt ?? 0, error: roster.error, fetching: roster.fetchStatus !== 'idle', refetch: () => void roster.refetch() }}
           />
         </Card>
       ) : (
@@ -1403,21 +1412,19 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           title="本场次名单"
           subtitle={!loading && !roster.error ? `已加载 ${participants.length} 人` : undefined}
           action={
-            !demo.available && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={roster.isFetching || busy}
-                onClick={() => void roster.refetch()}
-              >
-                刷新名单
-              </Button>
-            )
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={roster.isFetching || busy || !online}
+              onClick={() => void roster.refetch()}
+            >
+              刷新名单
+            </Button>
           }
         />
         <PageState
           loading={loading}
-          error={!demo.available && !roster.isFetchNextPageError ? roster.error : null}
+          error={!roster.isFetchNextPageError ? roster.error : null}
           empty={participants.length === 0}
           onRetry={() => void roster.refetch()}
           emptyState={<EmptyState title="本场次没有考勤名单" />}
@@ -1437,14 +1444,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             ))}
           </List>
         </PageState>
-        {!demo.available && roster.isFetchNextPageError && (
+        {roster.isFetchNextPageError && (
           <ErrorState
             title="更多队员加载失败"
             error={roster.error}
             onRetry={() => void roster.fetchNextPage()}
           />
         )}
-        {!demo.available && !!roster.hasNextPage && !roster.error && (
+        {!!roster.hasNextPage && !roster.error && (
           <LoadMore
             hasMore={!!roster.hasNextPage}
             loading={roster.isFetchingNextPage}
@@ -1494,7 +1501,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         </Card>
       )}
 
-      <Card>
+      {!localCutoff && (
+        <Card>
           <CardHeader
             title="提前离场闭合"
             subtitle="特殊提前离场会闭合本服务段，该段工时和贡献均记为 0。"
@@ -1542,6 +1550,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             </>
           )}
         </Card>
+      )}
 
       <Card>
         <CardHeader

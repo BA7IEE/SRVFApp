@@ -1,4 +1,5 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import * as onsiteApi from '@/features/manage-people/onsite-api';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { webcrypto } from 'node:crypto';
@@ -158,6 +159,91 @@ it('手机时钟偏快时，名单重新读回仍可代签退，以实际可操�
   fireEvent.change(member, {target:{value:'ineligible'}});
   fireEvent.change(screen.getByLabelText(/^代签原因/), {target:{value:'现场核对'}});
   expect(screen.getByRole('button',{name:'提交代签'})).toBeEnabled();
+});
+
+it('现场页断网跨过截止时不能使用旧名单代签，整场次也不能排队', async () => {
+  const deadline = new Date(Date.now() + 700).toISOString();
+  const first = {items:[eligible], page:1, pageSize:50, total:1, checkOutDeadline:deadline,canPostEndCheckout:false};
+  const read = vi.spyOn(api.app,'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValueOnce(response(first))
+    .mockResolvedValue(response({...first, items:[{...eligible,allowedAction:null}],canPostEndCheckout:true}));
+  const submit = vi.spyOn(api.app,'AppManagedActivityOnsiteOperationsControllerCreateBulkPunchJob');
+  await mount();
+  const all = await screen.findByRole('radio',{name:'整场次'});
+  await waitFor(()=>expect(all).toBeEnabled());
+  fireEvent.click(all);
+  fireEvent.change(screen.getByLabelText(/^批量原因/), { target: { value: '现场核实全员已到场' } });
+  const whole = screen.getByRole('button',{name:'为整场次批量签到'});
+  expect(whole).toBeEnabled();
+  try {
+    await act(async () => {
+      onlineManager.setOnline(false);
+      window.dispatchEvent(new Event('offline'));
+      await new Promise(resolve=>setTimeout(resolve,760));
+    });
+    expect(read).toHaveBeenCalledOnce();
+    expect(whole.isConnected && !whole.hasAttribute('disabled')).toBe(false);
+    expect(screen.queryByText('按提前离场闭合')).toBeNull();
+  } finally {
+    await act(async () => { onlineManager.setOnline(true); window.dispatchEvent(new Event('online')); });
+  }
+  expect(await screen.findByText('考勤整理')).toBeVisible();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+function pagedRoster(lastAllowed: boolean) {
+  const rows = Array.from({length:51}, (_,index) => ({
+    ...ineligible,
+    participationIdentityId: 'demo-' + index,
+    memberLabel: '名单队员' + (index+1),
+    openCheckInAt:'2026-12-06T07:00:00Z',
+    allowedAction:index===50 && lastAllowed ? 'check_out' as const : null,
+  }));
+  let canPost = false;
+  const read=vi.spyOn(api.app,'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockImplementation(async (_a,_s,query)=>{
+      const page=query?.page ?? 1;
+      const pageSize=query?.pageSize ?? 50;
+      return response({items:rows.slice((page-1)*pageSize,page*pageSize), page, pageSize, total:51,
+        checkOutDeadline:at, canPostEndCheckout:canPost});
+    });
+  return {read, release:()=>{canPost=true;}};
+}
+
+it('手机时钟偏快，只在最后一页有可代签队员时仍能选到', async () => {
+  const {read} = pagedRoster(true);
+  await mount();
+  await waitFor(()=>expect(read.mock.calls.some(c=>c[2]?.page===2 || c[2]?.pageSize===100)).toBe(true));
+  const member = await screen.findByRole('combobox',{name:/^队员/});
+  await waitFor(()=>expect(member).toBeEnabled());
+  expect(within(member).getByText(/名单队员51/)).toBeVisible();
+  expect(screen.queryByText('按提前离场闭合')).toBeNull();
+});
+
+it('多页名单刷新获准整理后，不受首屏旧只读状态影响', async () => {
+  const {release} = pagedRoster(false);
+  await mount();
+  expect(await screen.findByText('名单队员51')).toBeVisible();
+  release();
+  fireEvent.click(screen.getByRole('button',{name:'刷新名单'}));
+  expect(await screen.findByRole('checkbox',{name:/名单队员51/})).toBeEnabled();
+});
+
+it('演示快照有队员但名单已禁止代签，不能重新开放已封场的操作', async () => {
+  const historical = { name:'演示队员', state:'checked_out' as const, nextAction:'check_in' as const,
+    memberId:'demo',organization:'演示',positionName:null,participationIdentityId:'demo' };
+  vi.spyOn(onsiteApi,'useDemoSnapshot').mockReturnValue({
+    available:true, loading:false, snapshot:{participants:[historical],segments:{},packages:[],previews:[],memberNames:{}},
+  });
+  vi.spyOn(api.app,'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({
+    items:[{...ineligible,memberLabel:'演示队员',state:'checked_out' as const}], page:1,pageSize:50,total:1,
+    checkOutDeadline:at,canPostEndCheckout:false,
+  }));
+  await mount();
+  expect(await screen.findByText('考勤整理')).toBeVisible();
+  expect(screen.getByText('演示队员')).toBeVisible();
+  expect(screen.queryByText('提交代签')).toBeNull();
+  expect(screen.queryByLabelText(/^批量原因/)).toBeNull();
 });
 
 it('现场操作没收到回执，截止后依然能查看已封场的名单，不开放修改', async () => {

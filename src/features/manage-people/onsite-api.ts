@@ -176,6 +176,52 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
   });
 }
 
+// One roster governs both the live buttons and the switch to post-event
+// work. At/beyond the device cutoff the last eligible person may be on
+// another page. Never infer that everyone finished from a partial list.
+async function readRoster(
+  activityId: string,
+  sessionId: string,
+  accountId: string,
+  signal: AbortSignal | undefined,
+  requestedPage = 1,
+  preparation = false,
+) {
+  const readStartedAt = Date.now();
+  const scope = authBridge.getIdentityVersion();
+  const pageSize = preparation ? LOOKUP_PAGE_SIZE : LIST_PAGE_SIZE;
+  let first: AppManagedSessionRosterPageDto | undefined;
+  const people = new Map<string, AppManagedSessionRosterItemDto>();
+  for (let page = requestedPage; ; page++) {
+    signal?.throwIfAborted();
+    const { data } = await withSignal(signal, () =>
+      api.app.AppManagedActivityAttendancesControllerListSessionRoster(activityId, sessionId, { page, pageSize }),
+    );
+    signal?.throwIfAborted();
+    if (scope !== authBridge.getIdentityVersion() || accountId !== useSession.getState().me?.userId) {
+      throw new DOMException('登录身份已变化', 'AbortError');
+    }
+    if (!first && !preparation && (requestedPage !== 1 ||
+        (!data.canPostEndCheckout && !(readStartedAt > Date.parse(data.checkOutDeadline ?? ''))))) {
+      return { ...data, readStartedAt };
+    }
+    first ??= data;
+    const changed = '名单或签退时间变了，请重新加载后核对。';
+    if (data.total !== first.total || data.page !== page || data.pageSize !== first.pageSize ||
+        data.canPostEndCheckout !== first.canPostEndCheckout || data.paperCheckInDeadline !== first.paperCheckInDeadline ||
+        data.attendanceStartAt !== first.attendanceStartAt || data.checkOutDeadline !== first.checkOutDeadline) throw new Error(changed);
+    for (const row of data.items) {
+      if (people.has(row.participationIdentityId)) throw new Error(changed);
+      people.set(row.participationIdentityId, row);
+    }
+    if (people.size === first.total) {
+      // A complete snapshot is one logical page for the list's next-page check.
+      return { ...first, pageSize: Math.max(first.pageSize, first.total), readStartedAt, items: Array.from(people.values()) };
+    }
+    if (!data.items.length || people.size > first.total || page * data.pageSize >= first.total) throw new Error(changed);
+  }
+}
+
 /** 考勤责任人查看本场次可操作名单；返回按服务端权限裁剪。 */
 export function useSessionRoster(activityId: string, sessionId: string, enabled: boolean) {
   const accountId = useSession((state) => state.me?.userId ?? '');
@@ -185,11 +231,7 @@ export function useSessionRoster(activityId: string, sessionId: string, enabled:
     queryKey,
     async (page, signal) => {
       try {
-        const readStartedAt = Date.now();
-        const { data } = await api.app.AppManagedActivityAttendancesControllerListSessionRoster(
-          activityId, sessionId, { page, pageSize: LIST_PAGE_SIZE },
-        );
-        return { ...data, readStartedAt };
+        return await readRoster(activityId, sessionId, accountId, signal, page);
       } catch (error) {
         if (!signal?.aborted && accountId === useSession.getState().me?.userId && isRosterAccessDenied(error)) {
           const cache = client.getQueryCache();
@@ -216,32 +258,7 @@ export function usePreparationRoster(activityId: string, sessionId: string) {
     gcTime: 0,
     staleTime: 0,
     enabled: !!sessionId && !!accountId,
-    queryFn: async ({ signal }): Promise<AppManagedSessionRosterPageDto & { readStartedAt: number }> => {
-      const readStartedAt = Date.now();
-      const scope = authBridge.getIdentityVersion();
-      let first: AppManagedSessionRosterPageDto | undefined;
-      const people = new Map<string, AppManagedSessionRosterItemDto>();
-      for (let page = 1; ; page++) {
-        signal.throwIfAborted();
-        const { data } = await withSignal(signal, () =>
-          api.app.AppManagedActivityAttendancesControllerListSessionRoster(activityId, sessionId, { page, pageSize: LOOKUP_PAGE_SIZE }),
-        );
-        signal.throwIfAborted();
-        if (scope !== authBridge.getIdentityVersion() || accountId !== useSession.getState().me?.userId) {
-          throw new DOMException('登录身份已变化', 'AbortError');
-        }
-        first ??= data;
-        const changed = '名单或签退时间变了，请重新加载后核对。';
-        if (data.total !== first.total || data.page !== page || data.canPostEndCheckout !== first.canPostEndCheckout ||
-          data.paperCheckInDeadline !== first.paperCheckInDeadline || data.attendanceStartAt !== first.attendanceStartAt || data.checkOutDeadline !== first.checkOutDeadline) throw new Error(changed);
-        for (const row of data.items) {
-          if (people.has(row.participationIdentityId)) throw new Error(changed);
-          people.set(row.participationIdentityId, row);
-        }
-        if (people.size === first.total) return { ...first, readStartedAt, items: Array.from(people.values()) };
-        if (!data.items.length || people.size > first.total || page * data.pageSize >= first.total) throw new Error(changed);
-      }
-    },
+    queryFn: ({ signal }) => readRoster(activityId, sessionId, accountId, signal, 1, true),
   });
 }
 
@@ -488,7 +505,12 @@ export function useOnsiteRefresh(activityId: string, changesQr = false) {
   }, [activityId, changesQr, queryClient]);
 }
 
+// This specific rejection happens before dispatch. Only this type may
+// release a live punch reservation without a server receipt.
+export class LivePunchNotSent extends Error {}
+
 interface CommandOptions<TData> {
+  livePunch?: boolean;
   changesQr?: boolean;
   successMessage?: string;
   onSuccess?: (data: TData) => void;
@@ -502,7 +524,14 @@ function useOnsiteCommand<TData, TVars>(
 ) {
   const refresh = useOnsiteRefresh(activityId, options.changesQr);
   return useAppMutation({
-    mutationFn: run,
+    ...(options.livePunch ? immediateWrite : {}),
+    mutationFn: (vars: TVars) => {
+      if (options.livePunch) {
+        try { requireConnection(); }
+        catch { throw new LivePunchNotSent('网络已断开，尚未提交。请联网后重新核对名单。'); }
+      }
+      return run(vars);
+    },
     successMessage: options.successMessage,
     onSuccess: (data) => {
       refresh();
@@ -584,7 +613,7 @@ export function useProxyPunch(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityOnsiteOperationsControllerProxyPunch(activityId, sessionId, input)
         .then((r) => r.data),
-    { successMessage: '代签已记录' },
+    { livePunch: true, successMessage: '代签已记录' },
   );
 }
 
@@ -601,7 +630,7 @@ export function useEarlyDepartureClose(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityOnsitePunchesControllerEarlyClose(activityId, sessionId, input)
         .then((r) => r.data),
-    { successMessage: '已按提前离场闭合' },
+    { livePunch: true, successMessage: '已按提前离场闭合' },
   );
 }
 
@@ -621,7 +650,7 @@ export function useBulkPunchJob(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityOnsiteOperationsControllerCreateBulkPunchJob(activityId, sessionId, input)
         .then((r) => r.data),
-    { successMessage: '批量任务已创建' },
+    { livePunch: true, successMessage: '批量任务已创建' },
   );
 }
 
@@ -792,7 +821,6 @@ export interface DemoParticipant {
   organization: string;
   positionName: string | null;
   state: 'not_checked_in' | 'present' | 'checked_out';
-  nextAction: 'check_in' | 'check_out';
 }
 
 export interface DemoSegmentEvents {
@@ -897,7 +925,6 @@ async function loadDemoSnapshot(activityId: string, sessionId: string): Promise<
         organization: organizationName(member?.primaryOrganizationId ?? null),
         positionName: position?.name ?? null,
         state: open ? 'present' : mine.length > 0 ? 'checked_out' : 'not_checked_in',
-        nextAction: open ? 'check_out' : 'check_in',
       };
     });
 
