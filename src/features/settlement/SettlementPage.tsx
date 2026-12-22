@@ -52,6 +52,7 @@ import {
   EDITABLE_RESULT_CODES,
   SETTLEMENT_GAP,
   SETTLEMENT_GAP_NEXT,
+  SEALED_OPEN_GUIDE,
   SETTLEMENT_RUN_STATUS,
 } from './dict';
 
@@ -646,7 +647,7 @@ export default function SettlementPage() {
       <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
 
       {!seal && (data?.attendancePreparation || blockedByCheckouts) && (
-        <fieldset className="min-w-0" disabled={sealEvidence.isPending}>
+        <fieldset className="min-w-0" disabled={sealEvidence.isPending || sealEvidence.preparing}>
           <AttendancePreparation
             key={activityId}
             activityId={activityId}
@@ -698,12 +699,20 @@ export default function SettlementPage() {
               }}>去考勤整理</Button>
             </div>
           )}
+          {!seal && data?.attendancePreparation && (
+            <p className="text-sm text-ink-2">
+              封场后不能再补签退或录入纸质表。请先核对各场次名单和实际到离时间。
+            </p>
+          )}
+          {sealEvidence.awaitingCheck && !seal && (
+            <p role="alert" className="text-sm text-danger">还有考勤没核实。请在「考勤整理」切换到对应场次，重新读取并核对名单后再封场。</p>
+          )}
           {(!seal || (canSeal && sealStale)) && (
             <Button
               variant="primary"
               block
               onClick={() => sealEvidence.mutate()}
-              disabled={workbench.isFetching || sealEvidence.preparing}
+              disabled={workbench.isFetching || sealEvidence.preparing || sealEvidence.awaitingCheck}
               loading={sealEvidence.isPending}
             >
               {sealEvidence.preparing ? '正在保存考勤…' : seal ? '重新封场' : '封场'}
@@ -801,7 +810,9 @@ export default function SettlementPage() {
                   <p className="mt-0.5 text-sm text-ink-2">
                     {sealed && gap.gapCode === 'settlement_run_missing'
                       ? '生成草稿后将建立结算记录'
-                      : SETTLEMENT_GAP_NEXT[gap.gapCode]}
+                      : gap.gapCode === 'open_segment' && seal
+                        ? SEALED_OPEN_GUIDE
+                        : SETTLEMENT_GAP_NEXT[gap.gapCode]}
                   </p>
                 </div>
                 <span className="shrink-0">
@@ -886,9 +897,11 @@ export default function SettlementPage() {
             />
           </div>
 
-          {canDecide && draft && data?.canEditDraftItems && !itemsQuery.isError && (
+          {canDecide && draft && data?.canEditDraftItems && (
             <BatchDecision key={`${activityId}:${draft.id}`} activityId={activityId} version={draft.version}
               rows={visible.filter(item => item.decisionCode === 'pending')} hasMore={!!itemsQuery.hasNextPage}
+              readFailed={itemsQuery.isError}
+              retry={() => void itemsQuery.refetch()}
               refreshing={itemsQuery.isFetching || workbench.isFetching || keyword !== debounced} />
           )}
           {itemsQuery.isPending ? (
@@ -917,29 +930,31 @@ export default function SettlementPage() {
             </Card>
           ) : visible.length === 0 ? (
             <Card>
-              <EmptyState title="这个筛选下没有人次" description="换一个筛选条件再试。" className="py-8" />
+              <EmptyState
+                title={itemsQuery.hasNextPage ? '已加载的名单里没有符合条件的人' : '这个筛选下没有人次'}
+                description={itemsQuery.hasNextPage ? '可以继续加载下一页。' : '换一个筛选条件再试。'}
+                className="py-8"
+              />
             </Card>
           ) : (
-            <>
-              <List>
-                {visible.map((item) => (
-                  <ItemRow
-                    key={item.identityId}
-                    item={item}
-                    editable={canDecide}
-                    onEdit={() => draft && setEditing({ draftId: draft.id, item })}
-                  />
-                ))}
-              </List>
-              {!itemsQuery.isFetchNextPageError && (
-                <LoadMore
-                  loading={itemsQuery.isFetchingNextPage}
-                  hasMore={itemsQuery.hasNextPage}
-                  onClick={() => void itemsQuery.fetchNextPage()}
-                  endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
+            <List>
+              {visible.map((item) => (
+                <ItemRow
+                  key={item.identityId}
+                  item={item}
+                  editable={canDecide}
+                  onEdit={() => draft && setEditing({ draftId: draft.id, item })}
                 />
-              )}
-            </>
+              ))}
+            </List>
+          )}
+          {items.length > 0 && !itemsQuery.isError && !itemsQuery.isFetchNextPageError && (
+            <LoadMore
+              loading={itemsQuery.isFetchingNextPage}
+              hasMore={itemsQuery.hasNextPage}
+              onClick={() => void itemsQuery.fetchNextPage()}
+              endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
+            />
           )}
           {itemsQuery.isFetchNextPageError && (
             <ErrorState

@@ -2108,9 +2108,12 @@ export const managedRoutes: RouteDef[] = [
         }
       }
       for (const session of activeSessions(ctx.db, activity.id)) {
-        if (unfinished.has(session.id)) session.terminationCheckOutDeadline = session.checkOutCloseAt;
+        if (unfinished.has(session.id)) {
+          session.terminationCheckOutDeadline = new Date(ctx.now.getTime() + 30 * 60_000).toISOString();
+        }
       }
       activity.statusCode = 'terminated';
+      activity.terminatedAt = occurredAt;
       touch(activity, ctx.now);
       syncClosure(ctx.db, activity, ctx.now);
       const result: AppActivityLifecycleResultDto = {

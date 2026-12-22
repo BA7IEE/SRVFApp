@@ -1,4 +1,4 @@
-import { attendanceFrozen, checkoutDeadline } from '../domain/attendance-preparation';
+import { attendanceFrozen, checkoutDeadline, paperCheckInDeadline } from '../domain/attendance-preparation';
 import QRCode from 'qrcode';
 import type {
   AppManagedSessionRosterItemDto,
@@ -313,7 +313,7 @@ function writeManagedPunch(db: MockDb, input: ManagedPunchInput): AppActivityPun
 
   if (activity.statusCode === 'terminated' && action !== 'check_out') throw biz.activityStatusInvalid();
 
-  assertPunchWindow(activity, action, at);
+  assertPunchWindow(activity, action, at, session);
 
   const open = openSegmentOf(db, activity.id, session.id, participation.id);
   if (action === 'check_in') {
@@ -951,7 +951,9 @@ function roster(ctx: RouteContext) {
   const byId=new Map(db.punchEvents.map(event=>[event.id,event]));
   const currentByIdentity = new Map(buildSegments(db, activity.id, session.id)
     .filter(s => s.status !== 'voided').map(s => [s.participationIdentityId, s]));
-  const { checkInOpen, checkOutOpen } = sessionWindows(activity, now);
+  const windows = sessionWindows(activity, now);
+  const checkInOpen = windows.checkInOpen && activity.statusCode === 'published';
+  const checkOutOpen = windows.checkOutOpen && now.getTime() <= Date.parse(checkoutDeadline(activity, session));
   const rows = people.map((p): AppManagedSessionRosterItemDto => {
     const current = currentByIdentity.get(p.id);
     const open = current?.checkOutAt === null;
@@ -965,12 +967,15 @@ function roster(ctx: RouteContext) {
       locationRequired: position?.locationRequired ?? session.locationRequired,
       openCheckInAt: open ? current.checkInAt : null,
       openCheckInEventId:open?current.checkInEventId:null,
-      manualAttendance:current?byId.get(current.checkInEventId)?.manualAttendance??null:null,
+      manualAttendance: current
+        ? byId.get(current.checkInEventId)?.manualAttendance ??
+          (current.checkOutEventId ? byId.get(current.checkOutEventId)?.manualAttendance : null) ?? null
+        : null,
       state: open ? 'present' : current ? 'checked_out' : 'not_checked_in',
       allowedAction: open ? (canLeave ? 'check_out' : null) : checkInOpen ? 'check_in' : null,
     };
   });
-  return { ...pageOf(rows, ctx.query),attendanceStartAt:activity.startAt, checkOutDeadline: checkoutDeadline(activity, session), canPostEndCheckout: canComplete(ctx, activity, session) };
+  return { ...pageOf(rows, ctx.query),attendanceStartAt:activity.startAt, paperCheckInDeadline:paperCheckInDeadline(activity,session), checkOutDeadline: checkoutDeadline(activity, session), canPostEndCheckout: canComplete(ctx, activity, session) };
 }
 
 function recordManualAttendance(ctx:RouteContext){
@@ -985,6 +990,13 @@ function recordManualAttendance(ctx:RouteContext){
     intent:[member.id,session.id,items,reason,mode],conflict:biz.idempotencyConflict,
     run:()=>{
       if(!canComplete(ctx,activity,session))throw biz.activityStatusInvalid();
+      // An orphaned checkout must never silently close a paper arrival.
+      const facts = ctx.db.punchEvents.filter(p => p.activityId === activity.id && p.sessionId === session.id);
+      const retiredIds = new Set(facts.filter(p => p.eventTypeCode === 'void').map(p => p.targetEventId));
+      const activeCloses = new Set(facts
+        .filter(p => (p.eventTypeCode === 'check_out' || p.eventTypeCode === 'early_departure_close') && !retiredIds.has(p.id))
+        .map(p => p.participationIdentityId));
+      const replacedArrivals = new Set(facts.filter(p => p.eventTypeCode === 'replace').map(p => p.id));
       const deadline=Date.parse(checkoutDeadline(activity,session));
       const byIdentity=new Map(buildSegments(ctx.db,activity.id,session.id).filter(s=>s.status!=='voided').map(s=>[s.participationIdentityId,s]));
       const seen=new Set<string>();
@@ -998,7 +1010,7 @@ function recordManualAttendance(ctx:RouteContext){
         const start=Date.parse(item.checkInAt), end=Date.parse(item.checkOutAt);
         if(!Number.isFinite(start)||!Number.isFinite(end)||start>=end||end>deadline)throw biz.badRequest();
         if(mode==='paper'){
-          if(current||item.sourceCheckInEventId!==undefined||start<Date.parse(activity.startAt))throw biz.badRequest();
+          if(current||activeCloses.has(id)||item.sourceCheckInEventId!==undefined||start<Date.parse(activity.startAt)||start>Date.parse(paperCheckInDeadline(activity,session)))throw biz.badRequest();
         }else if(current?.status!=='open'||current.checkInEventId!==item.sourceCheckInEventId||
           start!==Date.parse(current.checkInAt)||end-start>=CHECK_OUT_MIN_MS)throw biz.badRequest();
         return {participation,current,start,end};
@@ -1006,16 +1018,21 @@ function recordManualAttendance(ctx:RouteContext){
       return {items:prepared.map(({participation,current,start,end},i)=>{
         const eventKey=`post-end:${operationKey}:${i}`;
         const basis=(mode==='short'?'【短时转手工认定】':'【纸质表录入】')+reason;
-        if(mode==='short'&&current){
+        const retainArrival = mode === 'short' && current && replacedArrivals.has(current.checkInEventId);
+        if (mode === 'short' && current && !retainArrival) {
           const retired=recordPunch(ctx.db,{activity,session,participation,sourceCode:'staff',action:'check_in',
              eventKey:eventKey+':void',now:ctx.now,reason:basis,id:ctx.id('pe'),targetEventId:current.checkInEventId});
-          retired.eventTypeCode='void';
+          retired.eventTypeCode = 'void';
+          retired.manualAttendance = 'short';
         }
-        const arrival=recordPunch(ctx.db,{activity,session,participation,sourceCode:'proxy',action:'check_in',
-          eventKey:eventKey+':in',now:new Date(start),reason:basis,id:ctx.id('pe')});
-        arrival.manualAttendance=mode;
+        if (!retainArrival) {
+          const arrival = recordPunch(ctx.db, { activity, session, participation, sourceCode: 'proxy', action: 'check_in',
+            eventKey: eventKey + ':in', now: new Date(start), reason: basis, id: ctx.id('pe') });
+          arrival.manualAttendance = mode;
+        }
         const departure=recordPunch(ctx.db,{activity,session,participation,sourceCode:'proxy',action:'check_out',
           eventKey,now:new Date(end),reason:'【结束后补签退】'+basis,id:ctx.id('pe')});
+        if (retainArrival) departure.manualAttendance = 'short';
         return {participationIdentityId:participation.id,eventId:departure.id,occurredAt:departure.occurredAt,receivedAt:ctx.now.toISOString()};
       })};
     },
@@ -1047,6 +1064,9 @@ function postEndCheckouts(ctx: RouteContext) {
         const participation = participationOf(ctx.db, activity.id, session.id, id);
         const open = openByIdentity.get(id);
         if (!open) throw biz.checkOutRequiresOpen();
+        if (item.sourceCheckInEventId !== undefined && item.sourceCheckInEventId !== open.checkInEventId) {
+          throw biz.badRequest();
+        }
         const at = item.checkOutAt === undefined ? deadline : item.checkOutAt;
         if (typeof at !== 'string' || !Number.isFinite(Date.parse(at)) || Date.parse(at) <= Date.parse(open.checkInAt) || Date.parse(at) > Date.parse(deadline)) throw biz.badRequest();
         const now = new Date(at);
@@ -1088,6 +1108,8 @@ export const onsiteRoutes: RouteDef[] = [
         checkInCloseAt: s.checkInCloseAt,
         checkOutOpenAt: s.checkOutOpenAt,
         checkOutCloseAt: s.checkOutCloseAt,
+        activityStatusCode: activity.statusCode,
+        terminationCheckOutDeadline: s.terminationCheckOutDeadline ?? null,
         locationRequired: s.locationRequired,
         radiusMeters: s.radiusMeters,
         lateGraceMinutes: s.lateGraceMinutes,

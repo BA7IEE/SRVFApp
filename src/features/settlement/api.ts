@@ -1,3 +1,4 @@
+import { usePreparationReceipts } from '@/features/manage-people/preparation-receipts';
 import { useCallback, useRef } from 'react';
 import { onsiteKeys } from '@/features/manage-people/onsite-api';
 import { useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
@@ -472,11 +473,13 @@ export function useSealEvidence(activityId: string | undefined) {
   const client = useQueryClient();
   const invalidate = useInvalidateSettlement();
   const preparation = { mutationKey: onsiteKeys.preparationWrite(activityId ?? '') };
+  const receipts = usePreparationReceipts(activityId ?? '');
   const preparing = useIsMutating(preparation) > 0;
   const command = useAppMutation<AppEvidenceSealResultDto, void>({
     mutationFn: async () => {
       // Check again at dispatch, before the next render can disable the button.
       if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再封场。');
+      if (receipts.hasPending()) throw new Error('考勤保存结果还不确定，请先核对该场次名单。');
       return (await api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '')).data;
     },
     showErrorToast: false,
@@ -494,7 +497,7 @@ export function useSealEvidence(activityId: string | undefined) {
       }
     },
   });
-  return { ...command, preparing };
+  return { ...command, preparing, awaitingCheck: receipts.pending.length > 0 };
 }
 
 interface GenerateVars {

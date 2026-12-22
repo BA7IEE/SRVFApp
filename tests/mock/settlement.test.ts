@@ -12,6 +12,8 @@ import TimeSettlementPage from '@/features/settlement/TimeSettlementPage';
 import { bj } from '@/lib/format';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
+import { buildSegments } from '@/mock/domain/segments';
+import { readSourceSet, requireTimeDraft } from '@/mock/handlers/time-settlement';
 import type { MockPunchEvent } from '@/mock/types';
 
 const call = (
@@ -309,13 +311,112 @@ describe('结算种子', () => {
 });
 
 describe('考勤整理与批量认定', () => {
-  it('短时另行确认，原始签到保留。纸质表先校验整批再记录，封场后两人都等负责人认定',async()=>{
+  it('提前终止后以真实签退截止时间整理，宽限期不能用作纸质表新到场时间', async () => {
+    const activity = getDb().activities.find((a) => a.id === 'act-01')!;
+    const sessions = getDb().sessions.filter(s => s.activityId === activity.id && !s.deletedAt);
+    const now = Date.now();
+    const time = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+    activity.startAt = time(-60);
+    activity.endAt = time(120);
+    for (const s of sessions) {
+      s.startAt = time(-60);
+      s.endAt = s.checkOutCloseAt = time(120);
+    }
+    await login('chenlan');
+    const anchor = `${base}/act-01`;
+    const path = `${anchor}/sessions/s-01a`;
+    vi.useFakeTimers({toFake:['Date']});
+    try {
+      vi.setSystemTime(now);
+      await call('POST', `${anchor}/terminate`, {reason: '大雨', operationKey: 'stop-early-31'});
+      const roster = async () => (await call('GET',`${path}/attendance-roster`)).data as {
+        items:{participationIdentityId:string; state:string}[];
+        canPostEndCheckout:boolean;checkOutDeadline:string;paperCheckInDeadline:string;
+      };
+      vi.setSystemTime(Date.parse(time(30)));
+      expect((await roster()).canPostEndCheckout).toBe(false);
+      await expectCode(call('POST', `${anchor}/evidence-seals`), 20040);
+      vi.setSystemTime(Date.parse(time(31)));
+      const current = await roster();
+      expect(current).toMatchObject({canPostEndCheckout:true, checkOutDeadline:time(30),paperCheckInDeadline:time(0)});
+      const unclosed = current.items.find(row => row.state === 'present')!;
+      expect(unclosed).toBeTruthy();
+      await expectCode(call('POST', `${anchor}/onsite/sessions/s-01a/proxy-punch`, {
+        participationIdentityId: unclosed.participationIdentityId, actionCode:'check_out',
+        eventKey:'no-live-after-cutoff', reason:'已超过提前终止后的截止时间',
+      }), 22089);
+      expect(getDb().punchEvents.some(e => e.eventKey === 'no-live-after-cutoff')).toBe(false);
+      const onsite = (await call('GET',`${anchor}/onsite/sessions`)).data as {items: {sessionId:string}[]};
+      expect(onsite.items.find(s=>s.sessionId === 's-01a')).toMatchObject({terminationCheckOutDeadline:time(30),activityStatusCode:'terminated'});
+      const candidate = current.items.find(p=>p.state==='not_checked_in')!;
+      expect(candidate).toBeTruthy();
+      await expect(call('POST',`${path}/manual-attendance`,{
+        operationKey:'late-paper',mode:'paper',confirmed:true,reason:'纸质签到表',
+        items:[{participationIdentityId:candidate.participationIdentityId, checkInAt:time(2),checkOutAt:time(20)}],
+      })).rejects.toBeTruthy();
+      await expectCode(call('POST', `${anchor}/evidence-seals`), 20041);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+
+  it('旧签到已作废但仍有签退时，拒绝把纸质表的新到场配给旧签退', async () => {
+    await login('chenlan');
+    const db = getDb();
+    const pair = buildSegments(db, 'act-04', 's-04a').find(s => s.status === 'closed_valid')!;
+    const old = db.punchEvents.find(e => e.id === pair.checkInEventId)!;
+    db.punchEvents.push({ ...old, id:'retire-original', eventKey:'retire-check-in', targetEventId:old.id,
+      eventTypeCode:'void', reason:'作废原签到' });
+    const count = db.punchEvents.length;
+    await expect(call('POST', `${base}/act-04/sessions/s-04a/manual-attendance`, {
+      operationKey:'paper-orphan',mode:'paper',reason:'留有未处理的签退',confirmed:true,
+      items:[{participationIdentityId:old.participationIdentityId,checkInAt:at(-2,9,30),checkOutAt:at(-2,12,25)}],
+    })).rejects.toBeTruthy();
+    expect(db.punchEvents).toHaveLength(count);
+  });
+
+  it('已更正签到转手工后只追加签退，依据和实际时长来自更正后的签到', async () => {
+    await login('chenlan');
+    const db = getDb();
+    const open = buildSegments(db, 'act-04', 's-04b').find(s => s.status === 'open')!;
+    const old = db.punchEvents.find(e => e.id === open.checkInEventId)!;
+    const start = at(-2,16,30);
+    db.punchEvents.push({ ...old, id:'updated-arrival',eventKey:'changed-open',eventTypeCode:'replace',
+      targetEventId:old.id,occurredAt:start,reason:'已核对真实到达时间' });
+    const path = `${base}/act-04/sessions/s-04b`;
+    const read = async () => (await call('GET', `${path}/attendance-roster`,undefined,{pageSize:200})).data as {
+      items: {participationIdentityId:string;state:string;openCheckInAt:string;openCheckInEventId:string}[]
+    };
+    const id=old.participationIdentityId;
+    expect((await read()).items.find(i=>i.participationIdentityId===id)).toMatchObject({
+      openCheckInAt:start, openCheckInEventId:'updated-arrival',
+    });
+    const count=db.punchEvents.length;
+    await call('POST', `${path}/manual-attendance`, { operationKey:'short-amended',mode:'short',confirmed:true,
+      reason:'由考勤负责人确认',items:[{participationIdentityId:id,sourceCheckInEventId:'updated-arrival',checkInAt:start,
+        checkOutAt:at(-2,16,45)}] });
+    expect(db.punchEvents).toHaveLength(count+1);
+    expect((await read()).items.find(i=>i.participationIdentityId===id)).toMatchObject({state:'checked_out',manualAttendance:'short'});
+    expect(buildSegments(db,'act-04','s-04b').filter(s=>s.participationIdentityId===id))
+      .toEqual([expect.objectContaining({checkInEventId:'updated-arrival',durationSeconds:900})]);
+  });
+  it.each(['seed', 'proxy'])('%s 短时另行确认，原始签到保留。纸质表先校验整批再记录，封场后两人都等负责人认定',async(source)=>{
     await login('chenlan');
     const activity=`${base}/act-04`;
     const session=`${activity}/sessions/s-04b`;
     const manual=(mode:string,items:unknown[],confirmed=true)=>call('POST',`${session}/manual-attendance`,{
       operationKey:'test-'+mode,mode,items,confirmed,reason:'到离记录已核实',
     });
+    if (source === 'proxy') {
+      // A new proxy punch can sort before the replacement at the same instant.
+      const db = getDb();
+      const row = db.participations.find(p=>p.sessionId==='s-04b' && p.memberId==='m-06')!;
+      const prior = db.punchEvents.find(p=>p.participationIdentityId === row.id && p.eventTypeCode==='check_in')!;
+      db.punchEvents.splice(db.punchEvents.indexOf(prior), 1, {
+        ...prior, id:'000-proxy',eventKey:'proxy-late-start',sourceCode:'proxy',reason:'负责人现场代签',
+      });
+    }
     const before=getDb().punchEvents.length;
     const {items}=(await call('GET',`${session}/attendance-roster`,undefined,{pageSize:200})).data as {
       items:{participationIdentityId:string;state:string;openCheckInEventId:string;openCheckInAt:string}[] };
@@ -340,6 +441,12 @@ describe('考勤整理与批量认定', () => {
     await call('POST',`${other}/post-end-checkouts`,{operationKey:'other-session-seal',items:unfinished,reason:'确认另一场次离场'});
     await call('POST',`${activity}/evidence-seals`);
     await call('POST',`${activity}/settlement/generate`,{operationKey:'paper-and-short'});
+    const db = getDb();
+    const act = db.activities.find(a => a.id === 'act-04')!;
+    const sources = readSourceSet(db, act, requireTimeDraft(db, act)).segments;
+    expect(sources.some(s => s.checkInEventId === target.openCheckInEventId)).toBe(false);
+    expect(sources.filter(s => s.participationIdentityId === target.participationIdentityId))
+      .toEqual([expect.objectContaining({ durationSeconds: 900, status: 'closed_valid' })]);
     const result=(await call('GET',`${activity}/settlement/items`,undefined,{pageSize:200})).data as {items:DraftItem[]};
     for (const [id,limit] of [[target.participationIdentityId,0.25],[paper.participationIdentityId,1.5]] as const){
        expect(result.items.find(r=>r.identityId===id)).toMatchObject({decisionCode:'pending',evidenceHoursLimit:limit,recognizedServiceHours:null,recognizedContributionPoints:null});
@@ -364,11 +471,39 @@ describe('考勤整理与批量认定', () => {
     const item = { participationIdentityId: target.participationIdentityId, checkOutAt: at(-2, 17, 30) };
     await expect(complete('reject', [item, item])).rejects.toBeTruthy();
     expect(getDb().punchEvents).toHaveLength(existing);
+    await expect(complete('changed', [{...item, sourceCheckInEventId:'superseded-check-in'}])).rejects.toBeTruthy();
+    expect(getDb().punchEvents).toHaveLength(existing);
     const result = await complete('commit', [item]);
     expect((await complete('commit', [item])).data).toEqual(result.data);
     expect(getDb().punchEvents).toHaveLength(existing + 1);
     expect((await list()).items.find(row => row.participationIdentityId === item.participationIdentityId)?.state)
       .toBe('checked_out');
+  });
+
+  it('重复签到的异常行仍然按闭合段限制批量认定时长', async () => {
+    await login('chenlan');
+    closeOpenSegments();
+    const prefix = `${base}/act-04`;
+    await call('POST', `${prefix}/evidence-seals`);
+    const { settlementVersion } = (await call('POST', `${prefix}/settlement/generate`, {
+      operationKey: 'limit-04',
+    })).data as { settlementVersion: number };
+    const path = `${prefix}/settlement/items`;
+    const list = async () => (await call('GET', path, undefined, { pageSize: 200 })).data as {
+      items: Array<DraftItem & { evidenceHoursLimit: number | null }>;
+    };
+    const original = await list();
+    const row = original.items.find(r => r.decisionCode === 'pending' && r.evidenceHoursLimit !== null)!;
+    expect(row.evidenceHoursLimit).toBe(3.17);
+    const update = (hours: number) => call('PATCH', path, {
+      expectedDraftVersion: settlementVersion,
+      reason: '重复签到，按实际到离时间核对',
+      items: [{ identityId: row.identityId, resultCode: 'present', recognizedServiceHours: hours, recognizedContributionPoints: 1 }],
+    });
+    await expectCode(update(3.18), 22071);
+    expect(await list()).toEqual(original);
+    await update(3.17);
+    expect((await list()).items.find(r => r.identityId === row.identityId)?.recognizedServiceHours).toBe(3.17);
   });
 
   it('未决行成批保存，第二行非法时不残留第一行；证据变动后不得继续编辑旧稿', async () => {

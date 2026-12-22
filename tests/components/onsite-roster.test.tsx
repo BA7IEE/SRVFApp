@@ -6,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { ApiError } from '@/api/errors';
 import type { AppManagedSessionRosterItemDto } from '@/api/generated/app/types';
+import { toDateTimeLocal } from '@/lib/format';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import * as hooks from '@/lib/hooks';
 import { toNullable } from '@/lib/nullable';
-import { useOnsiteSessions } from '@/features/manage-people/onsite-api';
+import { useOnsiteSessions, usePostEndCheckouts, useRecordManualAttendance } from '@/features/manage-people/onsite-api';
 import OnsitePage from '@/features/manage-people/OnsitePage';
 import { onsiteWriteScope, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
 
@@ -71,6 +72,53 @@ async function mount(tab = '代签与批量') {
   return client;
 }
 
+it('活动结算里补签退和纸质表也要等待同场尚未核实的打卡更正', async () => {
+  useSettings.setState({ source: 'real' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'operator-one' } as never });
+  const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+  const target = { targetEventId: 'original', actionCode: 'void' as const };
+  await reserveOnsiteWrite(scope, 'correction', 'to-verify', target, target);
+  const checkout = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerPostEndCheckouts').mockResolvedValue(response({ items: [] }));
+  const manual = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerRecordManualAttendance').mockResolvedValue(response({ items: [] }));
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const page = renderHook(() => ({
+    close: usePostEndCheckouts('activity-one', 'session-one'),
+    record: useRecordManualAttendance('activity-one', 'session-one'),
+  }), { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+  const item = { participationIdentityId: 'participant-one', checkOutAt: at };
+  const body = { operationKey: 'postend-key', reason: '已核对名单', items: [item] };
+  await act(async () => {
+    await expect(page.result.current.close.mutateAsync(body)).rejects.toThrow(/先到.*现场签到/);
+    await expect(page.result.current.record.mutateAsync({
+      ...body, mode: 'paper', confirmed: true, items: [{ ...item, checkInAt: '2026-12-06T07:00:00Z' }],
+    })).rejects.toThrow(/先到.*现场签到/);
+  });
+  expect(checkout).not.toHaveBeenCalled();
+  expect(manual).not.toHaveBeenCalled();
+  expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).toContain('to-verify');
+});
+
+it('考勤整理保存期间锁定当前场次，失败后留在原表单', async () => {
+  const open = { ...ineligible, openCheckInAt: '2026-12-06T07:00:00Z' };
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({
+    items: [open], page: 1, total: 1, pageSize: 50, checkOutDeadline: at, canPostEndCheckout: true,
+  }));
+  let reject!: (error: Error) => void;
+  const save = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerPostEndCheckouts')
+    .mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+  await mount();
+  fireEvent.click(await screen.findByRole('checkbox', { name: /测试成员乙/ }));
+  fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '纸质表核对' } });
+  fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  const picker = document.querySelector('#onsite-session');
+  await waitFor(() => expect(picker).toBeDisabled());
+  await act(async () => reject(new Error('离开时间已变更')));
+  expect(await screen.findByText('离开时间已变更')).toBeVisible();
+  await waitFor(() => expect(picker).toBeEnabled());
+  expect(screen.getByLabelText(/补签退原因/)).toHaveValue('纸质表核对');
+});
+
 it('仅负责考勤的协办在签退截止后可直接整理，不能误用零时长闭合', async () => {
   const open = { ...ineligible, openCheckInAt: '2026-12-06T07:00:00Z' };
   const saved = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerPostEndCheckouts')
@@ -92,6 +140,67 @@ it('仅负责考勤的协办在签退截止后可直接整理，不能误用零�
     items: [{ participationIdentityId: 'ineligible' }],
   });
   expect(roster).toHaveBeenCalledTimes(2);
+});
+
+
+it('纸质表回执和名单都未读回时，隐藏旧名单，恢复后同一意图可原键重试', async () => {
+  const start = '2026-12-06T07:00:00Z';
+  const row = { ...eligible, allowedAction: null };
+  const roster = response({
+    items: [row], page: 1, total: 1, pageSize: 50, attendanceStartAt: start,
+    checkOutDeadline: at, canPostEndCheckout: true,
+  });
+  const save = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerRecordManualAttendance')
+    .mockRejectedValueOnce(new ApiError({ code: -1, status: 0, message: '断网', method: 'POST' }))
+    .mockResolvedValue(response({ items: [] }));
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValueOnce(roster)
+    .mockRejectedValueOnce(new ApiError({ code: -1, status: 0, message: '断网', method: 'GET' }))
+    .mockResolvedValueOnce(roster)
+    .mockResolvedValue(response({ ...roster.data, items: [{ ...row, state: 'checked_out', manualAttendance: 'paper' }] }));
+  await mount();
+  fireEvent.click(await screen.findByRole('button', { name: '按纸质表录入到离时间' }));
+  const panel = within(screen.getByRole('dialog'));
+  fireEvent.click(panel.getByRole('checkbox', { name: /测试成员甲/ }));
+  fireEvent.change(panel.getByLabelText(/统一到场时间/), { target: { value: toDateTimeLocal(start) } });
+  fireEvent.change(panel.getByLabelText(/统一离开时间/), { target: { value: toDateTimeLocal(at) } });
+  fireEvent.change(panel.getByLabelText(/录入依据/), { target: { value: '纸质表第5行' } });
+  fireEvent.click(panel.getByLabelText(/我已按纸质表核对/));
+  fireEvent.click(panel.getByRole('button', { name: '确认录入 1 人' }));
+  expect(await screen.findByText('名单读取失败')).toBeInTheDocument();
+  expect(screen.getByText(/操作结果暂时无法确认/)).toBeInTheDocument();
+  expect(screen.queryByText(/测试成员甲/)).toBeNull();
+  expect(save).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: /重试|重新加载/ }));
+  expect(await screen.findByLabelText(/录入依据/)).toHaveValue('纸质表第5行');
+  fireEvent.click(screen.getByRole('button', { name: '确认录入 1 人' }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('其他负责人更正了同一人的签到，刷新名单要求重选，不能沿用旧离开时间', async () => {
+  const row = { ...ineligible, openCheckInAt: '2026-12-06T06:00:00Z', openCheckInEventId: 'e-1' };
+  const roster = {items: [row], page: 1, total: 1, pageSize: 50, checkOutDeadline: at, canPostEndCheckout: true};
+  const save = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerPostEndCheckouts')
+    .mockResolvedValue(response({ items: [] }));
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValueOnce(response(roster))
+    .mockResolvedValue(response({ ...roster, items: [{...row, openCheckInAt: '2026-12-06T06:45:00Z', openCheckInEventId: 'e-2'}] }));
+  await mount();
+  fireEvent.click(await screen.findByRole('checkbox', { name: /测试成员乙/ }));
+  fireEvent.change(screen.getByLabelText(/测试成员乙的离开时间/), { target: { value: toDateTimeLocal('2026-12-06T07:30:00Z') } });
+  fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '现场核实' } });
+  fireEvent.click(screen.getByRole('button', { name: '刷新名单' }));
+  expect(await screen.findByText(/名单已变化/)).toBeVisible();
+  expect(screen.getByRole('button', { name: '为 1 人补签退' })).toBeDisabled();
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '清除选择' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /测试成员乙/ }));
+  expect(screen.getByLabelText(/测试成员乙的离开时间/)).toHaveValue(toDateTimeLocal(at));
+  fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][2].items).toEqual([{participationIdentityId: 'ineligible', sourceCheckInEventId: 'e-2'}]);
 });
 
 it('补签退回执丢失且名单读回失败时不展示旧名单，恢复后保留提交内容及原键', async () => {
@@ -118,6 +227,38 @@ it('补签退回执丢失且名单读回失败时不展示旧名单，恢复后�
   expect(await screen.findByLabelText(/补签退原因/)).toHaveValue('纸质表复核');
   expect(screen.getByRole('checkbox', { name: /测试成员乙/ })).toBeChecked();
   fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
+  expect(await screen.findByText('本场没有需要补签退的人。')).toBeInTheDocument();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);
+});
+
+it('两人补签退丢失回执，刷新名单顺序变化也按原顺序、原操作键重试', async () => {
+  const open = ['甲', '乙'].map((name, i) => ({
+    ...ineligible,
+    participationIdentityId: 'person-' + i,
+    memberLabel: '成员' + name,
+    openCheckInEventId: 'event-' + i,
+    openCheckInAt: '2026-12-06T07:00:00Z',
+  }));
+  const save = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerPostEndCheckouts')
+    .mockRejectedValueOnce(new ApiError({ code: -1, status: 0, message: '断网', method: 'POST' }))
+    .mockResolvedValue(response({ items: open.map(({ participationIdentityId }) => ({
+      eventId: 'out-' + participationIdentityId, participationIdentityId, occurredAt: at, receivedAt: at,
+    })) }));
+  const roster = { items: open, page: 1, total: 2, pageSize: 50, checkOutDeadline: at, canPostEndCheckout: true };
+  const read = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValueOnce(response(roster))
+    .mockResolvedValueOnce(response({ ...roster, items: [...open].reverse() }))
+    .mockResolvedValue(response({ ...roster, items: open.map((row) => ({ ...row, state: 'checked_out', openCheckInAt: null })) }));
+  await mount();
+  fireEvent.click(await screen.findByRole('checkbox', { name: '全选未签退人员' }));
+  fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '已核实离场时间' } });
+  const submit = () => screen.getByRole('button', { name: '为 2 人补签退' });
+  fireEvent.click(submit());
+  expect(await screen.findByText(/操作结果暂时无法确认/)).toBeVisible();
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(submit()).toBeEnabled());
+  fireEvent.click(submit());
   expect(await screen.findByText('本场没有需要补签退的人。')).toBeInTheDocument();
   expect(save).toHaveBeenCalledTimes(2);
   expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);

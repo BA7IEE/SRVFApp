@@ -8,17 +8,22 @@ import { departureError } from '@/features/manage-people/PostEndCheckout';
 const state = vi.hoisted(() => ({
   drafting: false,
   sealed: false,
+  readFailed: false,
+  recheck: vi.fn(),
   authorized: true,
   frozen: false,
   sealError: false,
   stale: '',
   resetSeal: vi.fn(),
   checkout: vi.fn(),
+  paperDeadline: undefined as string | undefined,
   paper: false,
   manual: vi.fn(),
   limits: false,
   save: vi.fn(),
   roster: vi.fn(),
+  more: vi.fn(),
+  pageDone: false,
 }));
 
 const session = {
@@ -48,15 +53,19 @@ const workbench = () => ({
 vi.mock('@/features/settlement/api', () => ({
   useSettlementWorkbench: () => workbench(),
   useSettlementItems: () => ({
-    isSuccess: true,
+    isError: state.readFailed,
+    refetch: state.recheck,
+    error: state.readFailed ? new ApiError({method:'GET',code:-1,status:0,message:'网络异常'}) : null,
+    isSuccess: !state.readFailed,
     hasNextPage: true,
+    fetchNextPage: state.more,
     data: {
       pages: [
         {
           items: state.drafting
             ? members.map((label, i) => ({
                 identityId: 'id' + i,
-                decisionCode: i === 2 ? 'determined' : 'pending',
+                decisionCode: state.pageDone || i === 2 ? 'determined' : 'pending',
                 session,
                 member: { label },
                 calculatedContributionPoints: null,
@@ -81,7 +90,11 @@ vi.mock('@/features/settlement/api', () => ({
   useSubmitSettlement: () => ({}),
   useCloseSettlement: () => ({}),
   useUpdateDraftItem: () => ({}),
-  useUpdateDraftItems: () => ({ mutate: state.save, reset: vi.fn() }),
+  useUpdateDraftItems: () => ({
+    mutate: state.save, reset: vi.fn(),
+    isError: state.readFailed,
+    error: state.readFailed ? new ApiError({method:'PATCH',code:-1,status:0,message:'响应丢失'}) : null,
+  }),
 }));
 vi.mock('@/features/manage-people/onsite-api', () => ({
   useIntentKey: () => ({ next: () => 'post-end-001', reset: vi.fn() }),
@@ -91,6 +104,7 @@ vi.mock('@/features/manage-people/onsite-api', () => ({
     return {
       data: {
         checkOutDeadline: session.endAt,
+        paperCheckInDeadline: state.paperDeadline,
         attendanceStartAt: session.startAt,
         canPostEndCheckout: !state.frozen,
         items: members.map((label, i) => ({
@@ -128,8 +142,11 @@ function change(el: HTMLElement, value: string) {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  state.pageDone = false;
+  state.readFailed = false;
   Object.assign(state, {
     limits: false,
+    paperDeadline: undefined,
     paper: false,
     stale: '',
     drafting: false,
@@ -164,8 +181,8 @@ it('封场被 20041 拦下可直达整理，按场次勾选未签退人员、改
     operationKey: 'post-end-001',
     reason: '现场核实',
     items: [
-      { participationIdentityId: 'one-0', checkOutAt: '2026-12-22T01:30:00.000Z' },
-      { participationIdentityId: 'one-1' },
+      { participationIdentityId: 'one-0', sourceCheckInEventId: 'start-0', checkOutAt: '2026-12-22T01:30:00.000Z' },
+      { participationIdentityId: 'one-1', sourceCheckInEventId: 'start-1' },
     ],
   });
   act(() => state.checkout.mock.calls[0][1].onSuccess());
@@ -273,6 +290,40 @@ it.each(['draft_version_stale', 'evidence_seal_stale'])('出现 %s 后，旧草�
   expect(screen.getByText('小林')).toBeInTheDocument();
 });
 
+it('批量认定没有收到回执且读回失败时保留表单，让操作人先核对结果', () => {
+  state.drafting = true;
+  const page = () => (
+    <MemoryRouter initialEntries={['/manage/activities/test/settlement']}>
+      <Routes>
+        <Route path="/manage/activities/:activityId/settlement" element={<SettlementPage />} />
+      </Routes>
+    </MemoryRouter>
+  );
+  const view = render(page());
+  fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
+  const form = within(screen.getByRole('dialog'));
+  fireEvent.click(form.getByLabelText('全选下列待认定人员'));
+  change(form.getByLabelText(/认定依据/), '负责人已在电话中核对');
+  fireEvent.click(form.getByRole('button', { name: '保存 2 人次' }));
+  expect(state.save).toHaveBeenCalledTimes(1);
+  state.readFailed = true;
+  view.rerender(page());
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(form.getByText(/保存结果暂时无法确认/)).toBeVisible();
+  expect(form.getByLabelText(/认定依据/)).toHaveValue('负责人已在电话中核对');
+  expect(form.getByRole('button', { name: '保存 2 人次' })).toBeDisabled();
+  fireEvent.click(form.getByRole('button', { name: '重新读取待认定名单' }));
+  expect(state.recheck).toHaveBeenCalledTimes(1);
+  expect(state.save).toHaveBeenCalledTimes(1);
+});
+
+it('封场后有未签退记录时提示核对原记录，不指向已不可用的考勤整理', () => {
+  Object.assign(state, { sealed: true, stale: 'open_segment' });
+  open();
+  expect(screen.getByText(/已有封场记录，请联系考勤负责人/)).toBeVisible();
+  expect(screen.queryByText(/到「考勤整理」核对/)).toBeNull();
+});
+
 it('重新封场返回 20041 时说明错误，不诱导绕过原封场', () => {
   Object.assign(state, { sealed: true, sealError: true, stale: 'evidence_seal_stale' });
   open();
@@ -309,6 +360,30 @@ it('不足半小时只允许单人明确确认转手工，取消不写，不能�
     ],
   });
   expect(state.checkout).not.toHaveBeenCalled();
+});
+
+it('提前终止的活动在签退宽限期内不能补记新到场，改到终止前才能确认', () => {
+  state.paper = true;
+  state.paperDeadline = '2026-12-22T02:00:00.000Z';
+  open();
+  fireEvent.click(screen.getByRole('button', { name: '按纸质表录入到离时间' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByLabelText(/全选以下未打卡人员/));
+  const arrival = dialog.getByLabelText(/统一到场时间/);
+  expect(arrival).toHaveAttribute('max', '2026-12-22T10:00');
+  expect(dialog.getByLabelText(/统一离开时间/)).toHaveAttribute('max', '2026-12-22T10:30');
+  change(arrival, '2026-12-22T10:01');
+  change(dialog.getByLabelText(/统一离开时间/), '2026-12-22T10:29');
+  change(dialog.getByLabelText(/录入依据/), '纸质签到表');
+  const confirm = dialog.getByLabelText(/我已按纸质表核对/);
+  fireEvent.click(confirm);
+  const save = dialog.getByRole('button', {name:'确认录入 2 人'});
+  expect(save).toBeDisabled();
+  expect(dialog.getByText(/到场时间不能晚于/)).toBeVisible();
+  change(arrival, '2026-12-22T09:55');
+  expect(save).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(save).toBeEnabled();
 });
 
 it('纸质表不假定实际时间，负责人可以统一填写后单人调整，改动后重新确认', () => {
@@ -366,4 +441,14 @@ it('待认定时长不超过已确认的到离时间，缺时间的可以标记�
   fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
   fireEvent.click(screen.getByLabelText(/全选下列待认定人员/));
   expect(screen.getByRole('button', { name: '保存 2 人次' })).toBeVisible();
+});
+
+
+it('本页认定完后停在待认定筛选也能继续处理下一页', () => {
+  Object.assign(state, { drafting: true, pageDone: true });
+  open();
+  fireEvent.click(screen.getByRole('radio', { name: /待认定/ }));
+  expect(screen.queryByText('批量认定到场')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+  expect(state.more).toHaveBeenCalledTimes(1);
 });

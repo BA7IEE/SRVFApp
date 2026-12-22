@@ -37,6 +37,8 @@ export const SETTLEMENT_GAP: Dict = {
 };
 
 /** 缺口对应的下一步。 */
+export const SEALED_OPEN_GUIDE = '已有封场记录，请联系考勤负责人核对打卡记录，处理后重新封场。';
+
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
   contribution_pending: '到「分类时长结算」准备分类时长，再核对贡献分',
   settlement_run_missing: '先封场，再生成草稿',

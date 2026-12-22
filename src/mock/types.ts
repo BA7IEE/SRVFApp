@@ -97,6 +97,7 @@ export interface MockActivity {
   allocationModeCode: AllocationMode;
   organizationId: string;
   statusCode: ActivityStatus;
+  terminatedAt?: string;
   archivedFromStatusCode: ActivityStatus | null;
   startAt: string;
   endAt: string;

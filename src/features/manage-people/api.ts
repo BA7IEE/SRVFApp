@@ -1,3 +1,4 @@
+import { usePreparationReceipts } from './preparation-receipts';
 import { onsiteKeys } from './onsite-api';
 import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -505,6 +506,7 @@ export function useVoidAllocationBatch(
 
 /** 现场补录参与（直接落位并占用名额）。 */
 export function useCreateOnsiteParticipation(activityId: string) {
+  const receipts = usePreparationReceipts(activityId);
   const queryClient = useQueryClient();
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
@@ -512,12 +514,17 @@ export function useCreateOnsiteParticipation(activityId: string) {
     mutationFn: (body: CreateAppManagedActivityOnsiteParticipationDto) =>
       api.app.AppManagedActivityOnsiteParticipationsControllerCreate(activityId, body).then((r) => r.data),
     successMessage: '已补录并占用名额',
-    onSuccess: () => {
+    onSuccess: (_, body) => {
+      receipts.received(body.sessionId, body.operationKey);
       invalidate();
       void queryClient.invalidateQueries({ queryKey: ['manage', 'onsite', activityId] });
       void queryClient.invalidateQueries({ queryKey: ['settlement', activityId] });
     },
-    onError: (error) => {
+    onError: (error, body) => {
+      if (isResultUnknown(error)) {
+        receipts.remember(body.sessionId, body.operationKey);
+        void queryClient.invalidateQueries({ queryKey: ['manage', 'onsite', activityId] });
+      }
       const hint = errorHint(error);
       if (hint) toast.error('补录结果未知', hint);
     },

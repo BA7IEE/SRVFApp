@@ -32,48 +32,104 @@ function checkoutTime(raw: string | undefined, deadline: string | undefined) {
   }
 }
 
-export function PostEndList({
+function PostEndList({
   activityId,
   sessionId,
   page,
+  readAt,
   refreshing,
   readFailure,
+  onRefresh,
+  loading,
   onSaved,
 }: {
   activityId: string;
   sessionId: string;
   page: AppManagedSessionRosterPageDto;
+  readAt: number;
   refreshing: boolean;
   readFailure?: { error: unknown; retry: () => void };
+  onRefresh: () => void;
+  loading?: boolean;
   onSaved?: () => void;
 }) {
   const checkout = usePostEndCheckouts(activityId, sessionId);
   const keys = useIntentKey();
   const [manual, setManual] = useState<ManualTarget>();
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState(new Map<string, string>());
   const [times, setTimes] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
-  if (readFailure) {
+  const manualForm = manual && (
+    <ManualAttendance
+      key="manual"
+      hidden={!!readFailure || loading}
+      activityId={activityId}
+      sessionId={sessionId}
+      page={page}
+      target={manual}
+      refreshing={refreshing}
+      close={() => setManual(undefined)}
+      finish={() => {
+        if (manual.mode === 'short') {
+          setSelected((current) => {
+            const next = new Map(current);
+            next.delete(manual.row.participationIdentityId);
+            return next;
+          });
+          setTimes((current) => {
+            const next = { ...current };
+            delete next[manual.row.participationIdentityId];
+            return next;
+          });
+          checkout.reset();
+          keys.reset();
+        }
+        setManual(undefined);
+        onSaved?.();
+      }}
+    />
+  );
+  if (readFailure || loading) {
     return (
       <div className="space-y-2">
+        {manualForm}
         {checkout.isError && (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(checkout.error)}
           </p>
         )}
-        <ErrorState title="名单读取失败" error={readFailure.error} onRetry={readFailure.retry} />
+        {readFailure ? (
+          <ErrorState title="名单读取失败" error={readFailure.error} onRetry={readFailure.retry} />
+        ) : (
+          <Skeleton className="h-16" />
+        )}
       </div>
     );
   }
   const { items, canPostEndCheckout, checkOutDeadline } = page;
+  const uncertain = checkout.receipts?.pending.filter((row) => row.sessionId === sessionId) ?? [];
+  const canVerify = !refreshing && !manual && !checkout.isPending &&
+    items.length === page.total && uncertain.every((row) => readAt > row.since);
   const open = items.filter((row) => row.state === 'present');
-  const picked = open.filter((row) => selected.includes(row.participationIdentityId));
+  // 网络中断后名单可能重新排序。按原勾选顺序重试，保证请求内容和操作键都不变。
+  const openById = new Map(open.map((row) => [row.participationIdentityId, row]));
+  const picked = Array.from(selected.keys(), (id) => openById.get(id)).filter((row) => row !== undefined);
   const all = open.length > 0 && picked.length === open.length;
-  const repeated = selected.length !== picked.length;
+  const fingerprint = (row: (typeof open)[number]) =>
+    JSON.stringify([row.openCheckInEventId, row.openCheckInAt, checkOutDeadline]);
+  const changed =
+    picked.length !== selected.size ||
+    picked.some((row) => selected.get(row.participationIdentityId) !== fingerprint(row));
+  const clearSelection = () => {
+    checkout.reset();
+    keys.reset();
+    setSelected(new Map());
+    setTimes({});
+  };
   const valid =
     picked.length > 0 &&
     picked.length <= maximum &&
-    !repeated &&
+    !changed &&
     reason.trim() &&
     picked.every(
       (row) =>
@@ -87,21 +143,22 @@ export function PostEndList({
     if (!valid || checkout.isPending || refreshing || !canPostEndCheckout) return;
     const body = {
       reason: reason.trim(),
-      items: picked.map(({ participationIdentityId }) => {
+      items: picked.map(({ participationIdentityId, openCheckInEventId }) => {
         const value = times[participationIdentityId];
         return {
           participationIdentityId,
+          ...(openCheckInEventId ? { sourceCheckInEventId: openCheckInEventId } : {}),
           ...(value === undefined ? {} : { checkOutAt: fromDateTimeLocal(value) }),
         };
       }),
     };
-    const intent = [activityId, sessionId, checkOutDeadline, body];
+    const intent = [activityId, sessionId, picked.map(fingerprint), body];
     checkout.mutate(
       { ...body, operationKey: keys.next(intent) },
       {
         onSuccess: () => {
           keys.reset();
-          setSelected([]);
+          setSelected(new Map());
           setTimes({});
           setReason('');
           onSaved?.();
@@ -112,6 +169,27 @@ export function PostEndList({
 
   return (
     <div className="space-y-3">
+      {manualForm}
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={refreshing || checkout.isPending || !!manual}
+        onClick={onRefresh}
+      >
+        刷新名单
+      </Button>
+      {uncertain.length > 0 && (
+        <div className="space-y-2 text-sm">
+          <p role="alert" className="text-danger">
+            {canVerify
+              ? '上次保存没收到回执。请核对下面的名单，漏记的先补齐，再确认这场考勤。'
+              : '这场还有操作没收到回执，请先刷新名单。'}
+          </p>
+          <Button variant="secondary" disabled={!canVerify} onClick={() => checkout.receipts.verified(sessionId, readAt)}>
+            已核对这场的考勤
+          </Button>
+        </div>
+      )}
       <p className="text-sm text-ink-2">
         共 {items.length} 人 · 已签退 {items.filter((row) => row.state === 'checked_out').length} 人 · 未签到{' '}
         {items.filter((row) => row.state === 'not_checked_in').length} 人
@@ -120,6 +198,14 @@ export function PostEndList({
         <p role="alert" className="text-sm text-danger">
           {errorMessage(checkout.error)}
         </p>
+      )}
+      {changed && (
+        <div role="alert" className="space-y-2">
+          <p>名单已变化，请重新勾选需要补签退的人。</p>
+          <Button variant="secondary" onClick={clearSelection} disabled={checkout.isPending}>
+            清除选择
+          </Button>
+        </div>
       )}
       {!open.length ? (
         <p role="status">本场没有需要补签退的人。</p>
@@ -134,7 +220,10 @@ export function PostEndList({
               目前不能补签退。请核对签退截止时间和封场状态。
             </p>
           )}
-          <fieldset className="min-w-0 space-y-3" disabled={!canPostEndCheckout || checkout.isPending}>
+          <fieldset
+            className="min-w-0 space-y-3"
+            disabled={!canPostEndCheckout || checkout.isPending || changed}
+          >
             {open.length <= maximum && open.length > 1 && (
               <Checkbox
                 label="全选未签退人员"
@@ -142,14 +231,16 @@ export function PostEndList({
                 className="py-2"
                 onChange={(on) => {
                   checkout.reset();
-                  setSelected(on ? open.map((row) => row.participationIdentityId) : []);
+                  if (on)
+                    setSelected(new Map(open.map((row) => [row.participationIdentityId, fingerprint(row)])));
+                  else clearSelection();
                 }}
               />
             )}
             {open.length > maximum && <p className="text-sm">每次最多补签退 {maximum} 人，请分批处理。</p>}
             {open.map((row) => {
               const id = row.participationIdentityId;
-              const checked = selected.includes(id);
+              const checked = selected.has(id);
               const shown = times[id] ?? toDateTimeLocal(checkOutDeadline);
               const departure = checkoutTime(times[id], checkOutDeadline);
               const distance = Date.parse(departure ?? '') - Date.parse(row.openCheckInAt ?? '');
@@ -171,7 +262,15 @@ export function PostEndList({
                     disabled={!checked && picked.length >= maximum}
                     onChange={(on) => {
                       checkout.reset();
-                      setSelected(on ? [...selected, id] : selected.filter((value) => value !== id));
+                      const next = new Map(selected);
+                      if (on) next.set(id, fingerprint(row));
+                      else {
+                        next.delete(id);
+                        const remaining = { ...times };
+                        delete remaining[id];
+                        setTimes(remaining);
+                      }
+                      setSelected(next);
                     }}
                   />
                   {checked && (
@@ -200,21 +299,6 @@ export function PostEndList({
                 </div>
               );
             })}
-            {repeated && (
-              <div role="alert" className="space-y-2">
-                <p>名单已变化，请重新勾选需要补签退的人。</p>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setSelected([]);
-                    setTimes({});
-                    checkout.reset();
-                  }}
-                >
-                  清除选择
-                </Button>
-              </div>
-            )}
             <Field label="补签退原因" required htmlFor="checkout-reason">
               <Textarea
                 id="checkout-reason"
@@ -250,30 +334,6 @@ export function PostEndList({
           按纸质表录入到离时间
         </Button>
       )}
-      {manual && (
-        <ManualAttendance
-          activityId={activityId}
-          sessionId={sessionId}
-          page={page}
-          target={manual}
-          refreshing={refreshing}
-          close={() => setManual(undefined)}
-          finish={() => {
-            if (manual.mode === 'short') {
-              setSelected((current) => current.filter((id) => id !== manual.row.participationIdentityId));
-              setTimes((current) => {
-                const next = { ...current };
-                delete next[manual.row.participationIdentityId];
-                return next;
-              });
-              checkout.reset();
-              keys.reset();
-            }
-            setManual(undefined);
-            onSaved?.();
-          }}
-        />
-      )}
       <details className="border-t border-hairline pt-3">
         <summary className="cursor-pointer text-navy">查看本场全部名单</summary>
         <ul className="divide-y divide-hairline">
@@ -299,22 +359,40 @@ export function PostEndRoster({
   activityId,
   sessionId,
   onSaved,
+  source,
 }: {
   activityId: string;
   sessionId: string;
   onSaved?: () => void;
+  source?: {
+    firstPage: AppManagedSessionRosterPageDto;
+    readAt: number;
+    error: unknown;
+    fetching: boolean;
+    refetch: () => void;
+  };
 }) {
-  const roster = usePreparationRoster(activityId, sessionId);
-  if (roster.isError && (!roster.data || isRosterAccessDenied(roster.error)))
-    return <ErrorState title="名单读取失败" error={roster.error} onRetry={() => void roster.refetch()} />;
-  if (!roster.data) return <Skeleton className="h-16" />;
+  // The onsite screen may already have every row. Keep the form mounted
+  // when a new walk-in pushes the roster onto a second page.
+  const complete = source && source.firstPage.total === source.firstPage.items.length;
+  const roster = usePreparationRoster(activityId, complete ? '' : sessionId);
+  const page = complete ? source.firstPage : roster.data;
+  const refresh = complete ? source.refetch : () => void roster.refetch();
+  const error = complete ? source.error : roster.error;
+  const snapshot = page ?? source?.firstPage;
+  if (error && (!snapshot || isRosterAccessDenied(error)))
+    return <ErrorState title="名单读取失败" error={error} onRetry={refresh} />;
+  if (!snapshot) return <Skeleton className="h-16" />;
   return (
     <PostEndList
       activityId={activityId}
       sessionId={sessionId}
-      page={roster.data}
-      refreshing={roster.isFetching}
-      readFailure={roster.isError ? { error: roster.error, retry: () => void roster.refetch() } : undefined}
+      page={snapshot}
+      readAt={complete ? source.readAt : roster.dataUpdatedAt}
+      loading={!page}
+      refreshing={complete ? source.fetching : roster.isFetching}
+      readFailure={error ? { error, retry: refresh } : undefined}
+      onRefresh={refresh}
       onSaved={onSaved}
     />
   );

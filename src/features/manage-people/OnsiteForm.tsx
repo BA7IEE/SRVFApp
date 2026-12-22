@@ -183,7 +183,7 @@ export function OnsiteForm({
       )}
       {onsite.isSuccess && (
         <p role="status" className="mt-3 text-sm text-ok">
-          已补录 {lastName}，请在结算草稿里核对实际时长。
+          已把 {lastName} 加入名单。活动结束后，没打卡的人请先到「考勤整理」按纸质表录入实际到离时间，再封场。
         </p>
       )}
     </Card>

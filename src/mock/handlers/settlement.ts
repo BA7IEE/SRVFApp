@@ -330,7 +330,7 @@ export function populationOf(db: MockDb, activityId: string): MockParticipation[
 }
 
 export function segmentsOf(db: MockDb, activityId: string): ServiceSegment[] {
-  return buildSegments(db, activityId);
+  return buildSegments(db, activityId).filter((segment) => segment.status !== 'voided');
 }
 
 /** 人口名下当前未闭合的服务段。 */
@@ -407,7 +407,9 @@ export function projectSettlementItems(
     }
     if (mine.some((segment) => segment.checkOutAt === null)) pendingReasons.push('open_segment');
     if (mine.length === 0) pendingReasons.push('no_punch_event');
-    if(mine.some(s=>manual.has(s.checkInEventId)))pendingReasons.push('manual_attendance');
+    if (mine.some(s => manual.has(s.checkInEventId) || (s.checkOutEventId && manual.has(s.checkOutEventId)))) {
+      pendingReasons.push('manual_attendance');
+    }
     if (pendingReasons.length > 0) return { item: base, pendingReasons };
 
     const valid = mine.filter((segment) => segment.status === 'closed_valid');
@@ -725,9 +727,7 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
     );
   }
 
-  const openSegmentCount = buildSegments(db, activity.id).filter(
-    (segment) => segment.checkOutAt === null,
-  ).length;
+  const openSegmentCount = openSegmentsOf(db, activity.id).length;
   if (openSegmentCount > 0) throw fail.conflict('仍有未闭合的服务段，不可封场', CODE.sealOpenSegmentExists);
 
   const manualReviewPendingCount = pendingManualReviewCount(db, activity.id);
@@ -990,14 +990,9 @@ function assertManualHoursWithinEvidence(
   const unresolved = segments.some((segment) =>
     segment.anomalies.some((anomaly) => CHAIN_CONFLICT_ANOMALIES.has(anomaly)),
   );
-  if (open || unresolved) {
-    if (recognizedHours === 0) {
-      throw fail.conflict(
-        open ? '仍有未闭合的服务段，请先处理签退后再提交' : '仍有队员的结算结果未认定，请先逐一认定后再提交',
-        open ? CODE.submitOpenSegment : CODE.submitPendingResult,
-      );
-    }
-    return;
+  if (open) throw fail.conflict('仍有未闭合的服务段，请先整理考勤。', CODE.submitOpenSegment);
+  if (unresolved && recognizedHours === 0) {
+    throw fail.conflict('仍有队员的结算结果未认定，请先逐一认定后再提交', CODE.submitPendingResult);
   }
   if (segments.length === 0) return;
   const limit = segments

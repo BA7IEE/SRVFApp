@@ -28,6 +28,7 @@ function validTimes(
   start: string | undefined,
   deadline: string | undefined,
   short: boolean,
+  lastArrival?: string,
 ) {
   const since = Date.parse(item.checkInAt);
   const until = Date.parse(item.checkOutAt);
@@ -36,7 +37,9 @@ function validTimes(
     Number.isFinite(until) &&
     until > since &&
     until <= Date.parse(deadline ?? '') &&
-    (short ? until - since < 30 * 60_000 : since >= Date.parse(start ?? ''))
+    (short
+      ? until - since < 30 * 60_000
+      : since >= Date.parse(start ?? '') && since <= Date.parse(lastArrival ?? deadline ?? ''))
   );
 }
 
@@ -47,6 +50,7 @@ function TimeFields({
   set,
   from,
   to,
+  lastArrival,
 }: {
   id: string;
   label: string;
@@ -54,6 +58,7 @@ function TimeFields({
   set: (input: Times) => void;
   from?: string;
   to?: string;
+  lastArrival?: string;
 }) {
   return (
     <div className="min-w-0 space-y-2">
@@ -67,7 +72,7 @@ function TimeFields({
               id={inputId}
               value={value[key]}
               min={toDateTimeLocal(from)}
-              max={toDateTimeLocal(to)}
+              max={toDateTimeLocal(key === 'arrival' ? (lastArrival ?? to) : to)}
               onChange={(event) => set({ ...value, [key]: event.target.value })}
             />
           </Field>
@@ -83,6 +88,7 @@ export function ManualAttendance({
   page,
   target,
   refreshing,
+  hidden,
   close,
   finish,
 }: {
@@ -91,6 +97,7 @@ export function ManualAttendance({
   page: AppManagedSessionRosterPageDto;
   target: ManualTarget;
   refreshing: boolean;
+  hidden?: boolean;
   close: () => void;
   finish: () => void;
 }) {
@@ -102,6 +109,14 @@ export function ManualAttendance({
   const [common, setCommon] = useState(empty);
   const [edits, setEdits] = useState<Record<string, Times>>({});
   const [selected, setSelected] = useState<string[]>([]);
+  if (hidden) {
+    return save.isError ? (
+      <p role="alert" className="text-danger">
+        {errorMessage(save.error)}
+      </p>
+    ) : null;
+  }
+  const lastArrival = initial.paperCheckInDeadline;
   const paper = target.mode === 'paper';
   const rows = initial.items.filter((row) => row.state === 'not_checked_in');
   const { attendanceStartAt: from, checkOutDeadline: to } = initial;
@@ -126,6 +141,7 @@ export function ManualAttendance({
   const changed =
     !page.canPostEndCheckout ||
     from !== page.attendanceStartAt ||
+    lastArrival !== page.paperCheckInDeadline ||
     to !== page.checkOutDeadline ||
     items.some((item) => {
       const row = current.get(item.participationIdentityId);
@@ -142,7 +158,7 @@ export function ManualAttendance({
     !reason.trim() ||
     changed ||
     refreshing ||
-    items.some((item) => !validTimes(item, from, to, !paper));
+    items.some((item) => !validTimes(item, from, to, !paper, lastArrival));
   const reset = () => {
     setConfirmed(false);
     save.reset();
@@ -189,7 +205,7 @@ export function ManualAttendance({
             </p>
             <p>
               实际参加不足 30
-              分钟。确认后，原签到会标为作废并保留记录，改用上面这段时间手工认定。不会自动记零。
+              分钟。确认后，原签到记录会保留，普通签到会追加作废记录，更正过的签到沿用更正时间。这段时间需要手工认定，不会自动记零。
             </p>
           </div>
         ) : (
@@ -197,6 +213,9 @@ export function ManualAttendance({
             <p>只列出没有打卡的人。请勾选实际到场者，缺席的留到结算时处理。每次最多 200 人。</p>
             <p className="text-sm text-ink-2">
               多人时间相同可先填在这里，再逐人调整。个人时间优先，不会被覆盖。
+              {lastArrival && lastArrival !== to && (
+                <>活动已提前终止，到场时间不能晚于 {fmtDateTime(lastArrival)}。</>
+              )}
             </p>
             <TimeFields
               id="common"
@@ -204,6 +223,7 @@ export function ManualAttendance({
               value={common}
               from={from}
               to={to}
+              lastArrival={lastArrival}
               set={(v) => {
                 reset();
                 setCommon(v);
@@ -237,6 +257,7 @@ export function ManualAttendance({
                         value={times}
                         from={from}
                         to={to}
+                        lastArrival={lastArrival}
                         set={(v) => {
                           reset();
                           setEdits({ ...edits, [id]: v });
@@ -255,10 +276,10 @@ export function ManualAttendance({
                           改用统一时间
                         </Button>
                       )}
-                      {!validTimes(prepared(id), from, to, false) && (
+                      {!validTimes(prepared(id), from, to, false, lastArrival) && (
                         <p className="text-danger text-sm">
-                          请核对到场和离开时间，须在 {fmtDateTime(from)} 至 {fmtDateTime(to)}{' '}
-                          内，离开要晚于到场。
+                          请核对到场时间（{fmtDateTime(from)} 至 {fmtDateTime(lastArrival ?? to)}
+                          ）。离开要晚于到场，且不能晚于 {fmtDateTime(to)}。
                         </p>
                       )}
                     </>

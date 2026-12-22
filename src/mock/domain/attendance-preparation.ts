@@ -15,10 +15,15 @@ export function attendanceFrozen(db: MockDb, id: string) {
 }
 
 export function checkoutDeadline(activity: MockActivity, session: MockSession) {
-  const stopped = session.statusCode === 'terminated' ||
-    (activity.statusCode === 'terminated' && session.terminationCheckOutDeadline != null);
-  const deadline = session.terminationCheckOutDeadline ?? session.checkOutCloseAt;
-  return stopped && Date.parse(deadline) < Date.parse(activity.endAt) ? deadline : activity.endAt;
+  const deadline = session.terminationCheckOutDeadline;
+  return deadline && Date.parse(deadline) < Date.parse(activity.endAt) ? deadline : activity.endAt;
+}
+
+export function paperCheckInDeadline(activity: MockActivity, session: MockSession) {
+  const deadline = checkoutDeadline(activity, session);
+  return activity.terminatedAt && Date.parse(activity.terminatedAt) < Date.parse(deadline)
+    ? activity.terminatedAt
+    : deadline;
 }
 
 export function acceptsWalkIns(db: MockDb, activity: MockActivity) {

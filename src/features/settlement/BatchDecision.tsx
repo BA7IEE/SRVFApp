@@ -27,6 +27,8 @@ interface BatchProps {
   rows: AppSettlementItemDto[];
   refreshing: boolean;
   hasMore: boolean;
+  readFailed?: boolean;
+  retry?: () => void;
 }
 
 function DecisionForm({
@@ -34,6 +36,8 @@ function DecisionForm({
   version,
   rows,
   refreshing,
+  readFailed,
+  retry,
   result,
   close,
 }: BatchProps & {
@@ -66,6 +70,7 @@ function DecisionForm({
     !reason.trim() ||
     changed ||
     uncertain ||
+    readFailed ||
     refreshing ||
     (present &&
       selected.some(
@@ -117,7 +122,13 @@ function DecisionForm({
         </div>
       }
     >
-      <fieldset className="min-w-0 space-y-4" disabled={save.isPending || uncertain}>
+      {readFailed && (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-danger">名单读取失败，已保留填写的内容。请先核对保存结果，别重复提交。</p>
+          <Button variant="secondary" disabled={refreshing} onClick={retry}>重新读取待认定名单</Button>
+        </div>
+      )}
+      <fieldset className="min-w-0 space-y-4" disabled={save.isPending || readFailed || uncertain}>
         {present && available.length !== initial.length && (
           <p className="text-sm text-warn">
             没有到离时间的人员不能批量认定到场。请联系考勤负责人核对记录，确实未到场的请标记缺席。
@@ -253,7 +264,7 @@ function DecisionForm({
 
 export function BatchDecision(props: BatchProps) {
   const [result, setResult] = useState<Result>();
-  if (!props.rows.length && !result) return null;
+  if ((!props.rows.length || props.readFailed) && !result) return null;
   return (
     <Card className="space-y-3">
       <p className="text-sm text-ink-2">
@@ -261,10 +272,10 @@ export function BatchDecision(props: BatchProps) {
         {props.hasMore ? '点「加载更多」后可继续选择。' : ''}
       </p>
       <div className="grid grid-cols-2 gap-2">
-        <Button variant="secondary" disabled={props.refreshing} onClick={() => setResult('present')}>
+        <Button variant="secondary" disabled={props.refreshing || props.readFailed} onClick={() => setResult('present')}>
           批量认定到场
         </Button>
-        <Button variant="secondary" disabled={props.refreshing} onClick={() => setResult('absent')}>
+        <Button variant="secondary" disabled={props.refreshing || props.readFailed} onClick={() => setResult('absent')}>
           批量标记缺席
         </Button>
       </div>

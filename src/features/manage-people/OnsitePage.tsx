@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useIsMutating } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { Copy, MapPin, ScanLine } from 'lucide-react';
 import type {
@@ -10,7 +11,7 @@ import type {
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
 } from '@/api/generated/app/types';
-import { PostEndList, PostEndRoster } from './PostEndCheckout';
+import { PostEndRoster } from './PostEndCheckout';
 import { isApiError, isResultUnknown } from '@/api/errors';
 import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
@@ -86,6 +87,7 @@ import {
 import type { SegmentOption } from '@/ui/Segmented';
 import { PunchCorrectionPanel } from './PunchCorrectionPanel';
 import {
+  onsiteKeys,
   buildDemoImportCsv,
   buildDemoOfflineDraft,
   useBulkJob,
@@ -1343,13 +1345,10 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       {afterWindow ? (
         <Card className="space-y-3">
           <CardHeader title="考勤整理" subtitle="打卡时间已过。核对实际离开时间后，可以为已签到的队员补签退。" />
-          {!busy && (firstPage.total === firstPage.items.length ? (
-            <PostEndList key={context} activityId={activityId} sessionId={session.sessionId} page={firstPage}
-              refreshing={roster.isFetching}
-              readFailure={roster.isError ? { error: roster.error, retry: () => void roster.refetch() } : undefined} />
-          ) : (
-            <PostEndRoster key={context} activityId={activityId} sessionId={session.sessionId} />
-          ))}
+          {!busy && (
+            <PostEndRoster key={context} activityId={activityId} sessionId={session.sessionId}
+              source={{ firstPage, readAt: roster.dataUpdatedAt, error: roster.error, fetching: roster.isFetching, refetch: () => void roster.refetch() }} />
+          )}
         </Card>
       ) : (
       <>
@@ -2729,6 +2728,7 @@ function ImportTab({
 
 export default function OnsitePage() {
   const { activityId = '' } = useParams();
+  const preparing = useIsMutating({ mutationKey: onsiteKeys.preparationWrite(activityId) }) > 0;
   const accountId = useSession((state) => state.me?.userId ?? '');
   const source = useSettings((state) => state.source);
   const activity = useOnsiteActivity(activityId);
@@ -2780,6 +2780,7 @@ export default function OnsitePage() {
               <Field label="场次" htmlFor="onsite-session">
                 <Select
                   id="onsite-session"
+                  disabled={preparing}
                   value={sessionId}
                   onChange={(event) => setPickedSessionId(event.target.value)}
                 >

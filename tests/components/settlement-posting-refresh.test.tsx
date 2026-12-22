@@ -2,11 +2,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
+import { useSession } from '@/auth/session';
+import { useSettings } from '@/api/settings';
 import { api } from '@/api/client';
 import { ApiError } from '@/api/errors';
 import { useSealEvidence, useSettlementWorkbench } from '@/features/settlement/api';
 import { useCreateOnsiteParticipation } from '@/features/manage-people/api';
-import { usePostEndCheckouts } from '@/features/manage-people/onsite-api';
+import { useRecordManualAttendance, usePostEndCheckouts, usePreparationRoster } from '@/features/manage-people/onsite-api';
 
 it.each(['posted', 'drafting'])('终审入账中自动读回 %s，离开入账中后停止轮询', async (statusCode) => {
   vi.useFakeTimers();
@@ -72,6 +74,10 @@ it.each(['onsite', 'checkout'] as const)('等待本活动的 %s 实际保存后�
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
+  const priorSession = useSession.getState();
+  const priorSettings = useSettings.getState();
+  useSettings.setState({ source: 'mock' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'attendance-staff' } as never });
   let complete!: () => void;
   const pause = new Promise<void>((resolve) => { complete = resolve; });
   const endpoint = op === 'onsite'
@@ -90,6 +96,7 @@ it.each(['onsite', 'checkout'] as const)('等待本活动的 %s 实际保存后�
   }), { wrapper });
   try {
     act(() => { view.result.current[op].mutate({} as never); });
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(view.result.current.current.preparing).toBe(true));
     expect(view.result.current.other.preparing).toBe(false);
     await act(async () => {
@@ -104,7 +111,63 @@ it.each(['onsite', 'checkout'] as const)('等待本活动的 %s 实际保存后�
     complete();
     view.unmount();
     write.mockRestore();
+    useSession.setState(priorSession, true);
+    useSettings.setState(priorSettings, true);
     seal.mockRestore();
+    client.clear();
+  }
+});
+
+it('纸质表写入和名单核对均断网时，切出再回来也不能封场；原键重试成功才放行', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const priorSession = useSession.getState();
+  const priorSettings = useSettings.getState();
+  useSettings.setState({ source: 'mock' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'attendance-staff' } as never });
+  const roster = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValueOnce({ data: { items: [], page: 1, pageSize: 50, total: 0 } } as never)
+    .mockRejectedValue(new ApiError({ method: 'GET', code: -1, status: 0, message: '断网' }));
+  const seal = vi.spyOn(api.app, 'AppManagedActivitiesControllerEvidenceSeal').mockResolvedValue({ data: {} } as never);
+  const save = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerRecordManualAttendance')
+    .mockRejectedValueOnce(new ApiError({ method: 'POST', code: -1, status: 0, message: '断网' }))
+    .mockResolvedValue({ data: { items: [{}] } } as never);
+  const first = renderHook(() => ({
+    record: useRecordManualAttendance('A', 'S'),
+    roster: usePreparationRoster('A', 'S'),
+  }), { wrapper });
+  const body = { operationKey: 'op-retry', mode: 'paper', items: [{ participationIdentityId: 'test' }] } as never;
+  try {
+    await waitFor(() => expect(first.result.current.roster.isSuccess).toBe(true));
+    await act(async () => { await expect(first.result.current.record.mutateAsync(body)).rejects.toThrow(); });
+    await waitFor(() => expect(first.result.current.roster.isError).toBe(true));
+    first.unmount();
+    const view = renderHook(() => ({
+      retry: useRecordManualAttendance('A', 'S'),
+      current: useSealEvidence('A'),
+      other: useSealEvidence('B'),
+    }), { wrapper });
+    try {
+      await act(async () => {
+        await expect(view.result.current.current.mutateAsync()).rejects.toThrow(/核对/);
+      });
+      expect(seal).not.toHaveBeenCalled();
+      await act(async () => { await view.result.current.other.mutateAsync(); });
+      expect(seal).toHaveBeenCalledTimes(1);
+      await act(async () => { await view.result.current.retry.mutateAsync(body); });
+      expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
+      await act(async () => { await view.result.current.current.mutateAsync(); });
+      expect(seal).toHaveBeenCalledTimes(2);
+    } finally { view.unmount(); }
+  } finally {
+    first.unmount();
+    roster.mockRestore();
+    save.mockRestore();
+    seal.mockRestore();
+    useSession.setState(priorSession, true);
+    useSettings.setState(priorSettings, true);
     client.clear();
   }
 });
