@@ -79,7 +79,7 @@ type SettlementReadback = {
   state: 'checking' | 'unknown' | 'retry';
 };
 
-const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'evidence_seal_stale', 'draft_version_stale'];
+const BLOCKING_GAPS = ['onsite_times_missing', 'pending_result', 'open_segment', 'missing_contribution_rule', 'evidence_seal_stale', 'draft_version_stale'];
 
 function statusSentence(status: string, hasDraft: boolean, returned: boolean): string {
   switch (status) {
@@ -137,25 +137,33 @@ function ItemRow({
     ? `${item.session.name} · 现场计算 ${fmtDecimal(item.calculatedServiceHours)} 小时，需要人工认定`
     : `${item.session.name} · 认定 ${hours == null ? '—' : displayHours(hours)} 小时 · 贡献分 ${fmtDecimal(points)}`;
   return (
-    <ListRow
-      title={item.member.label}
-      subtitle={subtitle}
-      meta={
-        <div className="flex flex-col items-end gap-1">
-          <StatusBadge tone={pending ? 'warn' : toneOf(SETTLEMENT_RESULT, item.resultCode)}>
-            {pending ? '待认定' : labelOf(SETTLEMENT_RESULT, item.resultCode)}
-          </StatusBadge>
-          {(item.lateFlag || item.earlyLeaveFlag) && (
-            <div className="flex gap-1">
-              {item.lateFlag && <Tag>迟到</Tag>}
-              {item.earlyLeaveFlag && <Tag>早退</Tag>}
-            </div>
-          )}
-        </div>
-      }
-      onClick={editable ? onEdit : undefined}
-      className={editable ? '' : 'cursor-default'}
-    />
+    <div>
+      <ListRow
+        title={item.member.label}
+        subtitle={subtitle}
+        meta={
+          <div className="flex flex-col items-end gap-1">
+            <StatusBadge tone={pending ? 'warn' : toneOf(SETTLEMENT_RESULT, item.resultCode)}>
+              {pending ? '待认定' : labelOf(SETTLEMENT_RESULT, item.resultCode)}
+            </StatusBadge>
+            {(item.lateFlag || item.earlyLeaveFlag) && (
+              <div className="flex gap-1">
+                {item.lateFlag && <Tag>迟到</Tag>}
+                {item.earlyLeaveFlag && <Tag>早退</Tag>}
+              </div>
+            )}
+          </div>
+        }
+        onClick={editable ? onEdit : undefined}
+        className={editable ? '' : 'cursor-default'}
+      />
+      {!editable && item.adjustmentReason?.trim() && (
+        <p className="whitespace-pre-wrap break-words px-4 pb-3 text-sm text-ink-2">
+          <span className="mr-2 font-medium">认定依据</span>
+          {item.adjustmentReason}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -440,6 +448,7 @@ export default function SettlementPage() {
   const close = useCloseSettlement(activityId);
 
   const gaps = data?.gaps ?? [];
+  const missingTimes = gaps.find(gap => gap.gapCode === 'onsite_times_missing')?.count ?? 0;
   const blocking = gaps.filter((gap) => BLOCKING_GAPS.includes(gap.gapCode));
   const counts = useMemo(() => {
     const pending = items.filter((item) => item.decisionCode === 'pending').length;
@@ -704,6 +713,16 @@ export default function SettlementPage() {
               封场后不能再补签退或录入纸质表。请先核对各场次名单和实际到离时间。
             </p>
           )}
+          {!seal && missingTimes > 0 && (
+            <p role="alert" className="text-sm text-danger">
+              还有 {missingTimes} 人次缺到离时间。请先{data?.attendancePreparation?.canReadRoster ? '在「考勤整理」录入纸质表' : '联系考勤负责人补齐'}，再封场。
+            </p>
+          )}
+          {!seal && canSeal && (
+            <Button variant="secondary" block loading={workbench.isFetching} onClick={() => void workbench.refetch()}>
+              刷新结算状态
+            </Button>
+          )}
           {sealEvidence.awaitingCheck && !seal && (
             <p role="alert" className="text-sm text-danger">还有考勤没核实。请在「考勤整理」切换到对应场次，重新读取并核对名单后再封场。</p>
           )}
@@ -711,8 +730,17 @@ export default function SettlementPage() {
             <Button
               variant="primary"
               block
-              onClick={() => sealEvidence.mutate()}
-              disabled={workbench.isFetching || sealEvidence.preparing || sealEvidence.awaitingCheck}
+              onClick={async () => {
+                if (!seal && !data?.attendancePreparation && canSeal) {
+                  // An already open page can cross the cutoff. Show the newly
+                  // available roster before allowing an irreversible seal.
+                  const result = await workbench.refetch();
+                  if (!result.isSuccess || result.data.seal || result.data.attendancePreparation ||
+                      result.data.gaps.some(gap => gap.gapCode === 'onsite_times_missing')) return;
+                }
+                sealEvidence.mutate();
+              }}
+              disabled={missingTimes > 0 || workbench.isFetching || workbench.isError || sealEvidence.preparing || sealEvidence.awaitingCheck}
               loading={sealEvidence.isPending}
             >
               {sealEvidence.preparing ? '正在保存考勤…' : seal ? '重新封场' : '封场'}

@@ -1,4 +1,4 @@
-import { usePreparationReceipts } from './preparation-receipts';
+import { immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from './preparation-receipts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
@@ -258,6 +258,7 @@ function useAfterAttendanceSave(activityId: string, sessionId: string) {
     const scope = await onsiteWriteScope(source, account, activityId, sessionId);
     return withOnsiteWriteLock(scope, () => {
       if (!current()) throw new IdentityChangedError();
+      requireConnection();
       if (hasOnsitePendingWrite(scope)) {
         throw new Error('本场有一笔操作还没核实。请先到「现场签到」核对操作结果，再整理考勤。');
       }
@@ -272,13 +273,13 @@ function useAfterAttendanceSave(activityId: string, sessionId: string) {
     void client.invalidateQueries({ queryKey: ['manage', 'activity', activityId] });
   };
   return {
+    ...immediateWrite,
     mutationKey: onsiteKeys.preparationWrite(activityId),
     guarded,
     receipts,
     reload,
-    onError: (error: unknown, body: { operationKey: string }) => {
-      if (!isResultUnknown(error)) return reload();
-      receipts.remember(sessionId, body.operationKey);
+    onError: (error: unknown) => {
+      if (!isUncertainSave(error)) return reload();
       // Lost receipt: keep the form and its operation key mounted. Refresh only
       // the affected rosters before letting the operator act on this selection.
       void client.invalidateQueries({ queryKey: onsiteKeys.roster(activityId, sessionId) });
@@ -291,27 +292,25 @@ export function usePostEndCheckouts(activityId: string,sessionId:string) {
   const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
   const checkout = useAppMutation<PostEndCheckoutsReceiptDto, PostEndCheckoutsDto>({
     ...options, showErrorToast:false,
-    mutationFn: (body) => guarded(() =>
+    mutationFn: (body) => receipts.track(sessionId, body.operationKey, () => guarded(() =>
       api.app.AppManagedActivityAttendancesControllerPostEndCheckouts(activityId, sessionId, body).then(r => r.data),
-    ),
-    onSuccess: (receipt, body) => {
-      receipts.received(sessionId, body.operationKey);
+    )),
+    onSuccess: (receipt) => {
       toast.success(`已补签退 ${receipt.items.length} 人`);
       reload();
     },
   });
-  return { ...checkout, receipts };
+  return { ...checkout, receipts, refreshAfterCheck: reload };
 }
 
 export function useRecordManualAttendance(activityId:string,sessionId:string){
   const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
   return useAppMutation<PostEndCheckoutsReceiptDto,ManualAttendanceDto>({
     ...options,showErrorToast:false,
-    mutationFn: (body) => guarded(() =>
+    mutationFn: (body) => receipts.track(sessionId, body.operationKey, () => guarded(() =>
       api.app.AppManagedActivityAttendancesControllerRecordManualAttendance(activityId, sessionId, body).then(r => r.data),
-    ),
-    onSuccess: (receipt, body) => {
-      receipts.received(sessionId, body.operationKey);
+    )),
+    onSuccess: (receipt) => {
       toast.success(`已记录 ${receipt.items.length} 人。封场后请认定时长和贡献分。`);
       reload();
     },

@@ -27,7 +27,10 @@ export function paperCheckInDeadline(activity: MockActivity, session: MockSessio
 }
 
 export function acceptsWalkIns(db: MockDb, activity: MockActivity) {
-  return activity.statusCode === 'published' && !attendanceFrozen(db, activity.id) &&
+  return (
+    activity.statusCode === 'published' &&
+    !attendanceFrozen(db, activity.id) &&
     !db.registrationForms[activity.id]?.fields.length &&
-    db.sessions.some(s => s.activityId === activity.id && !s.deletedAt && s.statusCode === 'scheduled');
+    db.sessions.some((s) => s.activityId === activity.id && !s.deletedAt && s.statusCode === 'scheduled')
+  );
 }

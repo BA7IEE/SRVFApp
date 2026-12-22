@@ -1,38 +1,130 @@
-import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSettings } from '@/api/settings';
+import { onlineManager, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSyncExternalStore } from 'react';
+import { isApiError, isResultUnknown } from '@/api/errors';
+import { getSettings, useSettings } from '@/api/settings';
+import { IdentityChangedError } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
+import { onsiteWriteScope } from './onsite-write-guard';
+
+export function isUncertainSave(error: unknown) {
+  return isResultUnknown(error) || (isApiError(error) && (error.status === 408 || error.status >= 500));
+}
+
+// Do not let TanStack queue an old roster for automatic submission on reconnect.
+export const immediateWrite = { networkMode: 'always', retry: false } as const;
+export function requireConnection() {
+  if (!onlineManager.isOnline() || navigator.onLine === false) {
+    throw new Error('网络已断开，尚未提交。请联网后重新核对名单。');
+  }
+}
 
 type Pending = { sessionId: string; operationKey: string; since: number };
+const eventName = 'srvf:preparation-changed';
+function subscribe(notify: () => void) {
+  window.addEventListener('storage', notify);
+  window.addEventListener(eventName, notify);
+  return () => {
+    window.removeEventListener('storage', notify);
+    window.removeEventListener(eventName, notify);
+  };
+}
 
-// The write may have committed even after a timeout. Keep the seal barrier
-// across tabs of the activity in this app, without storing any names or form data.
+// One key per request so an acknowledgement cannot erase a different tab's
+// submission. No names, member IDs, form contents or location are persisted.
+const key = (scope: string, row: Pick<Pending, 'sessionId' | 'operationKey'>) =>
+  scope + JSON.stringify([row.sessionId, row.operationKey]);
+
+function read(scope: string): Pending[] {
+  return Object.keys(localStorage)
+    .filter((k) => k.startsWith(scope))
+    .map((k) => {
+      const [sessionId, operationKey] = JSON.parse(k.slice(scope.length)) as [string, string];
+      return { sessionId, operationKey, since: Number(localStorage.getItem(k)) };
+    });
+}
+function change(k: string, since: number | null) {
+  if (since === null) localStorage.removeItem(k);
+  else localStorage.setItem(k, String(since));
+  window.dispatchEvent(new Event(eventName));
+}
+
 export function usePreparationReceipts(activityId: string) {
   const client = useQueryClient();
   const account = useSession((state) => state.me?.userId ?? '');
   const source = useSettings((state) => state.source);
-  const queryKey = ['unverified-attendance', source, account, activityId] as const;
-  const { data = [] } = useQuery<Pending[]>({ queryKey, queryFn: skipToken, gcTime: Infinity });
-  const matches = (item: Pending, sessionId: string, operationKey: string) =>
-    item.sessionId === sessionId && item.operationKey === operationKey;
-  return {
-    pending: data,
-    hasPending: () => !!client.getQueryData<Pending[]>(queryKey)?.length,
-    remember(sessionId: string, operationKey: string) {
-      client.setQueryData<Pending[]>(queryKey, (previous = []) => [
-        ...previous.filter((item) => !matches(item, sessionId, operationKey)),
-        { sessionId, operationKey, since: Date.now() },
-      ]);
+  const scopeQuery = {
+    queryKey: ['preparation-scope', source, account, activityId] as const,
+    queryFn: async () => {
+      const scope =
+        source === 'mock'
+          ? JSON.stringify(['mock', account, activityId])
+          : await onsiteWriteScope(source, account, activityId, 'preparation');
+      return `srvf.preparation.v1.${scope}:`;
     },
-    received(sessionId: string, operationKey: string) {
-      client.setQueryData<Pending[]>(queryKey, (previous) =>
-        previous?.filter((item) => !matches(item, sessionId, operationKey)),
-      );
+    staleTime: Infinity,
+    ...immediateWrite,
+  };
+  const { data: scope } = useQuery({ ...scopeQuery, enabled: !!activityId });
+  const snapshot = useSyncExternalStore(subscribe, () => {
+    try {
+      return scope ? JSON.stringify(read(scope)) : '[]';
+    } catch {
+      return 'unavailable';
+    }
+  });
+  const pending: Pending[] = snapshot === 'unavailable' ? [] : JSON.parse(snapshot);
+  const getScope = async () => {
+    const prefix = await client.ensureQueryData(scopeQuery);
+    if (getSettings().source !== source || (useSession.getState().me?.userId ?? '') !== account)
+      throw new IdentityChangedError();
+    return prefix;
+  };
+  return {
+    pending,
+    async hasPending() {
+      const prefix = await getScope();
+      try {
+        return read(prefix).length > 0;
+      } catch {
+        throw new Error('无法读取本机的考勤回执。请检查浏览器存储设置再核对名单。');
+      }
+    },
+    async track<T>(sessionId: string, operationKey: string, write: () => Promise<T>) {
+      requireConnection();
+      const prefix = await getScope();
+      const k = key(prefix, { sessionId, operationKey });
+      const since = Date.now();
+      let before: string | null;
+      // Reserve before dispatch, including when the page closes mid-request.
+      try {
+        before = localStorage.getItem(k);
+        change(k, since);
+      } catch {
+        throw new Error('无法保存核对标记，未提交。请检查浏览器存储设置。');
+      }
+      try {
+        requireConnection();
+        const result = await write();
+        change(k, null);
+        return result;
+      } catch (error) {
+        if (isUncertainSave(error)) {
+          if (localStorage.getItem(k) === String(since)) change(k, Date.now());
+        } else if (before === null && localStorage.getItem(k) === String(since)) change(k, null);
+        throw error;
+      }
     },
     verified(sessionId: string, readAt: number) {
-      // An earlier roster or another session cannot confirm a later request.
-      client.setQueryData<Pending[]>(queryKey, (previous) =>
-        previous?.filter((item) => item.sessionId !== sessionId || item.since >= readAt),
-      );
+      if (!scope) return;
+      for (const row of pending) {
+        const k = key(scope, row);
+        if (
+          row.sessionId === sessionId &&
+          row.since < readAt &&
+          localStorage.getItem(k) === String(row.since)
+        )
+          change(k, null);
+      }
     },
   };
 }

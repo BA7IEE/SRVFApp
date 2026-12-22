@@ -438,7 +438,11 @@ describe('考勤整理与批量认定', () => {
     const unclosed=(await call('GET',`${other}/attendance-roster`,undefined,{pageSize:200})).data as {items:typeof items};
     const unfinished=unclosed.items.filter(row=>row.state==='present').map(({participationIdentityId})=>({participationIdentityId}));
     expect(unfinished).toHaveLength(1);
-    await call('POST',`${other}/post-end-checkouts`,{operationKey:'other-session-seal',items:unfinished,reason:'确认另一场次离场'});
+    const complete = (items: typeof unfinished) => call('POST',`${other}/post-end-checkouts`,
+      {operationKey:'other-session-seal',items,reason:'确认另一场次离场'});
+    // 上午忘记签退，默认补到当天 17:30 会覆盖本人下午已有的记录。
+    await expect(complete(unfinished)).rejects.toThrow(/重叠/);
+    await complete(unfinished.map(row => ({...row,checkOutAt:at(-2,12,0)})));
     await call('POST',`${activity}/evidence-seals`);
     await call('POST',`${activity}/settlement/generate`,{operationKey:'paper-and-short'});
     const db = getDb();
@@ -593,6 +597,19 @@ describe('非法状态转移', () => {
     await expectCode(seal(), 20041);
     activity.statusCode = 'terminated';
     await expectCode(seal(), 20040);
+  });
+
+  it('只提前终止了下午场，上午场仍需等活动结束才可以封场', async () => {
+    await login('chenlan');
+    const db = getDb();
+    const act = db.activities.find(a => a.id === 'act-04')!;
+    act.statusCode = 'terminated';
+    act.endAt = at(1,12);
+    const sessions = db.sessions.filter(s => s.activityId === act.id && !s.deletedAt);
+    expect(sessions.length).toBeGreaterThan(1);
+    for(const s of sessions) s.checkOutCloseAt = at(-1,12);
+    sessions[1].terminationCheckOutDeadline = at(-1,14);
+    await expectCode(call('POST', `${base}/act-04/evidence-seals`), 20040);
   });
 
   it('有未闭合服务段时不能封场', async () => {

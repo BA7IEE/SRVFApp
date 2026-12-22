@@ -108,8 +108,12 @@ function PostEndList({
   }
   const { items, canPostEndCheckout, checkOutDeadline } = page;
   const uncertain = checkout.receipts?.pending.filter((row) => row.sessionId === sessionId) ?? [];
-  const canVerify = !refreshing && !manual && !checkout.isPending &&
-    items.length === page.total && uncertain.every((row) => readAt > row.since);
+  const canVerify =
+    !refreshing &&
+    !manual &&
+    !checkout.isPending &&
+    items.length === page.total &&
+    uncertain.every((row) => readAt > row.since);
   const open = items.filter((row) => row.state === 'present');
   // 网络中断后名单可能重新排序。按原勾选顺序重试，保证请求内容和操作键都不变。
   const openById = new Map(open.map((row) => [row.participationIdentityId, row]));
@@ -120,6 +124,7 @@ function PostEndList({
   const changed =
     picked.length !== selected.size ||
     picked.some((row) => selected.get(row.participationIdentityId) !== fingerprint(row));
+  const selectionClosed = changed && open.length === 0;
   const clearSelection = () => {
     checkout.reset();
     keys.reset();
@@ -185,7 +190,16 @@ function PostEndList({
               ? '上次保存没收到回执。请核对下面的名单，漏记的先补齐，再确认这场考勤。'
               : '这场还有操作没收到回执，请先刷新名单。'}
           </p>
-          <Button variant="secondary" disabled={!canVerify} onClick={() => checkout.receipts.verified(sessionId, readAt)}>
+          <Button
+            variant="secondary"
+            disabled={!canVerify}
+            onClick={() => {
+              checkout.receipts.verified(sessionId, readAt);
+              checkout.refreshAfterCheck();
+              onSaved?.();
+              if (selectionClosed) clearSelection();
+            }}
+          >
             已核对这场的考勤
           </Button>
         </div>
@@ -194,12 +208,12 @@ function PostEndList({
         共 {items.length} 人 · 已签退 {items.filter((row) => row.state === 'checked_out').length} 人 · 未签到{' '}
         {items.filter((row) => row.state === 'not_checked_in').length} 人
       </p>
-      {checkout.isError && (
+      {checkout.isError && !(selectionClosed && uncertain.length > 0) && (
         <p role="alert" className="text-sm text-danger">
           {errorMessage(checkout.error)}
         </p>
       )}
-      {changed && (
+      {changed && !selectionClosed && (
         <div role="alert" className="space-y-2">
           <p>名单已变化，请重新勾选需要补签退的人。</p>
           <Button variant="secondary" onClick={clearSelection} disabled={checkout.isPending}>
@@ -360,7 +374,9 @@ export function PostEndRoster({
   sessionId,
   onSaved,
   source,
+  sessionsUnavailable = false,
 }: {
+  sessionsUnavailable?: boolean;
   activityId: string;
   sessionId: string;
   onSaved?: () => void;
@@ -390,7 +406,7 @@ export function PostEndRoster({
       page={snapshot}
       readAt={complete ? source.readAt : roster.dataUpdatedAt}
       loading={!page}
-      refreshing={complete ? source.fetching : roster.isFetching}
+      refreshing={sessionsUnavailable || (complete ? source.fetching : roster.isFetching)}
       readFailure={error ? { error, retry: refresh } : undefined}
       onRefresh={refresh}
       onSaved={onSaved}

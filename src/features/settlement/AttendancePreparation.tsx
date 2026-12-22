@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AppSettlementPreparationDto } from '@/api/generated/app/types';
-import { useOnsiteSessions } from '@/features/manage-people/onsite-api';
+import { isRosterAccessDenied, useOnsiteSessions } from '@/features/manage-people/onsite-api';
 import { OnsiteForm } from '@/features/manage-people/OnsiteForm';
 import { PostEndRoster } from '@/features/manage-people/PostEndCheckout';
 import { Button, Card, ErrorState, Field, Select, Skeleton } from '@/ui';
@@ -18,6 +18,7 @@ export function AttendancePreparation({
   const [picked, setPicked] = useState('');
   const [adding, setAdding] = useState(false);
   const options = sessions.data ?? [];
+  const keepCached = sessions.isError && sessions.data && !isRosterAccessDenied(sessions.error);
   const sessionId = options.some((s) => s.sessionId === picked) ? picked : options[0]?.sessionId;
   return (
     <div id="attendance-preparation" className="scroll-mt-20 space-y-3" tabIndex={-1}>
@@ -25,16 +26,17 @@ export function AttendancePreparation({
         <h2 className="text-base font-semibold">考勤整理</h2>
         {access?.canReadRoster ? (
           <>
-            {sessions.isError ? (
+            {sessions.isError && (
               <ErrorState
                 title="场次读取失败"
                 error={sessions.error}
                 onRetry={() => void sessions.refetch()}
               />
-            ) : sessions.isPending ? (
+            )}
+            {sessions.isError && !keepCached ? null : sessions.isPending ? (
               <Skeleton className="h-16" />
             ) : sessionId ? (
-              <>
+              <fieldset className="min-w-0 space-y-3" disabled={sessions.isError}>
                 <Field label="核对场次" htmlFor="checkout-session">
                   <Select
                     id="checkout-session"
@@ -55,9 +57,10 @@ export function AttendancePreparation({
                   key={sessionId}
                   activityId={activityId}
                   sessionId={sessionId}
+                  sessionsUnavailable={sessions.isError}
                   onSaved={onSaved}
                 />
-              </>
+              </fieldset>
             ) : (
               <p>没有可核对的场次。</p>
             )}
@@ -78,7 +81,16 @@ export function AttendancePreparation({
             <Button variant="secondary" block aria-expanded={adding} onClick={() => setAdding(!adding)}>
               {adding ? '收起补录表单' : '补录到场队员'}
             </Button>
-            {adding && <OnsiteForm activityId={activityId} initialSessionId={sessionId} />}
+            {adding && (
+              <OnsiteForm
+                activityId={activityId}
+                initialSessionId={sessionId}
+                onAdded={(id) => {
+                  setPicked(id);
+                  onSaved();
+                }}
+              />
+            )}
           </>
         )}
       </Card>

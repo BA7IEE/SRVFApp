@@ -13,9 +13,11 @@ import {
 export function OnsiteForm({
   activityId,
   initialSessionId,
+  onAdded,
 }: {
   activityId: string;
   initialSessionId?: string;
+  onAdded?: (sessionId: string) => void;
 }) {
   const sessionQuery = useManagedSessions(activityId);
   const memberQuery = useMemberOptions(activityId);
@@ -169,7 +171,12 @@ export function OnsiteForm({
                 positionId: positions.data?.length ? positionId : undefined,
                 reason: reason.trim(),
               },
-              { onSuccess: reset },
+              {
+                onSuccess: () => {
+                  reset();
+                  onAdded?.(sessionId);
+                },
+              },
             )
           }
         >

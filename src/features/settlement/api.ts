@@ -1,4 +1,4 @@
-import { usePreparationReceipts } from '@/features/manage-people/preparation-receipts';
+import { immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from '@/features/manage-people/preparation-receipts';
 import { useCallback, useRef } from 'react';
 import { onsiteKeys } from '@/features/manage-people/onsite-api';
 import { useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
@@ -476,10 +476,14 @@ export function useSealEvidence(activityId: string | undefined) {
   const receipts = usePreparationReceipts(activityId ?? '');
   const preparing = useIsMutating(preparation) > 0;
   const command = useAppMutation<AppEvidenceSealResultDto, void>({
+    ...immediateWrite,
     mutationFn: async () => {
+      requireConnection();
       // Check again at dispatch, before the next render can disable the button.
       if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再封场。');
-      if (receipts.hasPending()) throw new Error('考勤保存结果还不确定，请先核对该场次名单。');
+      if (await receipts.hasPending()) throw new Error('考勤保存结果还不确定，请先核对该场次名单。');
+      requireConnection();
+      if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再封场。');
       return (await api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '')).data;
     },
     showErrorToast: false,
@@ -491,7 +495,14 @@ export function useSealEvidence(activityId: string | undefined) {
     },
     onError: (error) => {
       // 另一窗口已封场或本次响应丢失。只重读工作台，不重放封场命令。
-      if (isApiError(error) && (error.code === 20046 || error.code === 20041 || error.isNetwork)) {
+      if (
+        isApiError(error) &&
+        (error.code === 20046 ||
+          error.code === 20041 ||
+          error.code === 20042 ||
+          error.isNetwork ||
+          isUncertainSave(error))
+      ) {
         void client.invalidateQueries({ queryKey: ['manage', 'onsite', activityId] });
         void client.invalidateQueries({ queryKey: settlementKeys.workbench(activityId ?? ''), exact: true });
       }
@@ -537,13 +548,19 @@ export function useUpdateDraftItems(activityId: string) {
   const client = useQueryClient();
   const refresh = () => client.invalidateQueries({ queryKey: ['settlement', activityId] });
   return useAppMutation<AppSettlementBatchResponseDto, AppSettlementBatchUpdateDto>({
-    mutationFn: (body) => api.app.AppManagedActivitiesControllerUpdateSettlementDraftItems(activityId, body).then(r => r.data),
+    ...immediateWrite,
+    mutationFn: async (body) => {
+      requireConnection();
+      return (await api.app.AppManagedActivitiesControllerUpdateSettlementDraftItems(activityId, body)).data;
+    },
     showErrorToast: false,
     onSuccess: (result) => {
       toast.success(`已保存 ${result.items.length} 项认定`);
       void refresh();
     },
-    onError: () => { void refresh(); },
+    onError: () => {
+      void refresh();
+    },
   });
 }
 

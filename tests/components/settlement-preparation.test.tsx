@@ -8,6 +8,8 @@ import { departureError } from '@/features/manage-people/PostEndCheckout';
 const state = vi.hoisted(() => ({
   drafting: false,
   sealed: false,
+  sessionReadFailed: false,
+  waitingEnd: false,
   readFailed: false,
   recheck: vi.fn(),
   authorized: true,
@@ -34,16 +36,19 @@ const session = {
 };
 const members = ['小林', '小叶', '小吴'];
 const workbench = () => ({
+  refetch: state.recheck,
   isSuccess: true,
   data: {
     run: { statusCode: state.drafting ? 'drafting' : 'not_started' },
     ...(state.sealed || state.drafting
       ? { seal: { id: 'seal', sealRevision: 1 } }
       : {
-          attendancePreparation: {
-            canReadRoster: state.authorized,
-            canAddOnsiteParticipation: state.authorized,
-          },
+          attendancePreparation: state.waitingEnd
+            ? undefined
+            : {
+                canReadRoster: state.authorized,
+                canAddOnsiteParticipation: state.authorized,
+              },
         }),
     ...(state.drafting ? { draft: { id: 'draft', version: 3, statusCode: 'draft' } } : {}),
     gaps: state.stale ? [{ gapCode: state.stale, count: 1 }] : [],
@@ -55,7 +60,9 @@ vi.mock('@/features/settlement/api', () => ({
   useSettlementItems: () => ({
     isError: state.readFailed,
     refetch: state.recheck,
-    error: state.readFailed ? new ApiError({method:'GET',code:-1,status:0,message:'网络异常'}) : null,
+    error: state.readFailed
+      ? new ApiError({ method: 'GET', code: -1, status: 0, message: '网络异常' })
+      : null,
     isSuccess: !state.readFailed,
     hasNextPage: true,
     fetchNextPage: state.more,
@@ -65,6 +72,7 @@ vi.mock('@/features/settlement/api', () => ({
           items: state.drafting
             ? members.map((label, i) => ({
                 identityId: 'id' + i,
+                adjustmentReason: i === 2 ? '核对了纸质表第三行' : null,
                 decisionCode: state.pageDone || i === 2 ? 'determined' : 'pending',
                 session,
                 member: { label },
@@ -91,14 +99,25 @@ vi.mock('@/features/settlement/api', () => ({
   useCloseSettlement: () => ({}),
   useUpdateDraftItem: () => ({}),
   useUpdateDraftItems: () => ({
-    mutate: state.save, reset: vi.fn(),
+    mutate: state.save,
+    reset: vi.fn(),
     isError: state.readFailed,
-    error: state.readFailed ? new ApiError({method:'PATCH',code:-1,status:0,message:'响应丢失'}) : null,
+    error: state.readFailed
+      ? new ApiError({ method: 'PATCH', code: -1, status: 0, message: '响应丢失' })
+      : null,
   }),
 }));
 vi.mock('@/features/manage-people/onsite-api', () => ({
   useIntentKey: () => ({ next: () => 'post-end-001', reset: vi.fn() }),
-  useOnsiteSessions: () => ({ data: [session, { ...session, sessionId: 'two', name: '第二场' }] }),
+  isRosterAccessDenied: () => false,
+  useOnsiteSessions: () => ({
+    isError: state.sessionReadFailed,
+    error: state.sessionReadFailed
+      ? new ApiError({ status: 0, code: -1, message: '暂时无法连接' })
+      : undefined,
+    refetch: state.recheck,
+    data: [session, { ...session, sessionId: 'two', name: '第二场' }],
+  }),
   usePreparationRoster: (id: string, sid: string) => {
     state.roster(id, sid);
     return {
@@ -127,14 +146,17 @@ vi.mock('@/features/manage-people/api', () => ({
   useManagedSessionPositions: () => ({ data: [] }),
 }));
 
-function open() {
-  render(
+function ui() {
+  return (
     <MemoryRouter initialEntries={['/manage/activities/test/settlement']}>
       <Routes>
         <Route path="/manage/activities/:activityId/settlement" element={<SettlementPage />} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+function open() {
+  return render(ui());
 }
 function change(el: HTMLElement, value: string) {
   fireEvent.change(el, { target: { value } });
@@ -143,6 +165,8 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   state.pageDone = false;
+  state.sessionReadFailed = false;
+  state.waitingEnd = false;
   state.readFailed = false;
   Object.assign(state, {
     limits: false,
@@ -181,7 +205,11 @@ it('封场被 20041 拦下可直达整理，按场次勾选未签退人员、改
     operationKey: 'post-end-001',
     reason: '现场核实',
     items: [
-      { participationIdentityId: 'one-0', sourceCheckInEventId: 'start-0', checkOutAt: '2026-12-22T01:30:00.000Z' },
+      {
+        participationIdentityId: 'one-0',
+        sourceCheckInEventId: 'start-0',
+        checkOutAt: '2026-12-22T01:30:00.000Z',
+      },
       { participationIdentityId: 'one-1', sourceCheckInEventId: 'start-1' },
     ],
   });
@@ -280,6 +308,30 @@ it('无认定权限时保留名单但不可批改', () => {
   open();
   expect(screen.queryByText('批量认定到场')).toBeNull();
   expect(screen.getByText('小林')).toBeVisible();
+  expect(screen.getByText(/核对了纸质表第三行/)).toBeVisible();
+});
+
+it('结束后到场补录缺纸质时间时明确提示，不允许直接封场', () => {
+  state.stale = 'onsite_times_missing';
+  open();
+  expect(screen.getByRole('button', { name: '封场' })).toBeDisabled();
+  expect(screen.getByText(/还有 1 人次缺到离时间/)).toBeVisible();
+  expect(screen.queryByText(/onsite_times_missing/)).toBeNull();
+});
+
+it('结算页提前打开可以刷新，若此时有整理权限先核对名单再封场', async () => {
+  state.waitingEnd = true;
+  state.recheck.mockResolvedValueOnce({
+    isSuccess: true,
+    data: { attendancePreparation: { canReadRoster: true }, gaps: [] },
+  });
+  open();
+  expect(screen.queryByText('考勤整理')).toBeNull();
+  expect(screen.getByRole('button', { name: '刷新结算状态' })).toBeVisible();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '封场' }));
+  });
+  expect(state.recheck).toHaveBeenCalledTimes(1);
 });
 
 it.each(['draft_version_stale', 'evidence_seal_stale'])('出现 %s 后，旧草稿不允许批量或逐人编辑', (stale) => {
@@ -377,7 +429,7 @@ it('提前终止的活动在签退宽限期内不能补记新到场，改到终�
   change(dialog.getByLabelText(/录入依据/), '纸质签到表');
   const confirm = dialog.getByLabelText(/我已按纸质表核对/);
   fireEvent.click(confirm);
-  const save = dialog.getByRole('button', {name:'确认录入 2 人'});
+  const save = dialog.getByRole('button', { name: '确认录入 2 人' });
   expect(save).toBeDisabled();
   expect(dialog.getByText(/到场时间不能晚于/)).toBeVisible();
   change(arrival, '2026-12-22T09:55');
@@ -443,7 +495,6 @@ it('待认定时长不超过已确认的到离时间，缺时间的可以标记�
   expect(screen.getByRole('button', { name: '保存 2 人次' })).toBeVisible();
 });
 
-
 it('本页认定完后停在待认定筛选也能继续处理下一页', () => {
   Object.assign(state, { drafting: true, pageDone: true });
   open();
@@ -451,4 +502,46 @@ it('本页认定完后停在待认定筛选也能继续处理下一页', () => {
   expect(screen.queryByText('批量认定到场')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
   expect(state.more).toHaveBeenCalledTimes(1);
+});
+
+it('纸质表不足半小时要单独核对，不能混在其他人中一起确认', () => {
+  state.paper = true;
+  open();
+  fireEvent.click(screen.getByRole('button', { name: '按纸质表录入到离时间' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByLabelText(/全选以下未打卡人员/));
+  change(dialog.getByLabelText(/统一到场时间/), '2026-12-22T09:00');
+  change(dialog.getByLabelText(/统一离开时间/), '2026-12-22T10:30');
+  change(dialog.getByLabelText(/小林的离开时间/), '2026-12-22T09:29');
+  change(dialog.getByLabelText(/录入依据/), '纸质签到第1页');
+  fireEvent.click(dialog.getByLabelText(/我已按纸质表核对/));
+  expect(dialog.getByText(/请单独勾选/)).toBeVisible();
+  expect(dialog.getByRole('button', { name: '确认录入 2 人' })).toBeDisabled();
+  fireEvent.click(dialog.getByRole('checkbox', { name: /小叶/ }));
+  expect(dialog.getByRole('button', { name: '确认录入 1 人' })).toBeDisabled();
+  fireEvent.click(dialog.getByLabelText(/同意转手工认定/));
+  fireEvent.click(dialog.getByRole('button', { name: '确认录入 1 人' }));
+  expect(state.manual.mock.calls[0][0].items).toEqual([
+    {
+      participationIdentityId: 'one-0',
+      checkInAt: session.startAt,
+      checkOutAt: '2026-12-22T01:29:00.000Z',
+    },
+  ]);
+});
+
+it('重读场次失败保留原勾选和离开时间，重读成功才允许继续提交', () => {
+  const page = open();
+  fireEvent.click(screen.getByLabelText('全选未签退人员'));
+  change(screen.getByLabelText(/补签退原因/), '纸质签退记录');
+  change(screen.getByLabelText(/小林的离开时间/), '2026-12-22T09:45');
+  state.sessionReadFailed = true;
+  page.rerender(ui());
+  expect(screen.getByText('场次读取失败')).toBeVisible();
+  expect(screen.getByRole('button', { name: '为 2 人补签退' })).toBeDisabled();
+  state.sessionReadFailed = false;
+  page.rerender(ui());
+  expect(screen.getByLabelText(/小林的离开时间/)).toHaveValue('2026-12-22T09:45');
+  expect(screen.getByLabelText(/补签退原因/)).toHaveValue('纸质签退记录');
+  expect(screen.getByRole('button', { name: '为 2 人补签退' })).toBeEnabled();
 });

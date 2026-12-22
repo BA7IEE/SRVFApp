@@ -23,6 +23,7 @@ export const SETTLEMENT_RUN_STATUS: Dict = {
 
 /** 工作台缺口：还差什么才能提交。 */
 export const SETTLEMENT_GAP: Dict = {
+  onsite_times_missing: d('补录人员还缺到离时间', 'warn'),
   contribution_pending: d('贡献初分待计算', 'warn'),
   settlement_run_missing: d('还没有结算记录', 'neutral'),
   evidence_seal_missing: d('现场证据尚未封场', 'warn'),
@@ -40,6 +41,7 @@ export const SETTLEMENT_GAP: Dict = {
 export const SEALED_OPEN_GUIDE = '已有封场记录，请联系考勤负责人核对打卡记录，处理后重新封场。';
 
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
+  onsite_times_missing: '请在「考勤整理」选择场次，核对纸质表并录入真实到离时间',
   contribution_pending: '到「分类时长结算」准备分类时长，再核对贡献分',
   settlement_run_missing: '先封场，再生成草稿',
   evidence_seal_missing: '确认现场作业已全部结束后封场',

@@ -333,6 +333,31 @@ export function segmentsOf(db: MockDb, activityId: string): ServiceSegment[] {
   return buildSegments(db, activityId).filter((segment) => segment.status !== 'voided');
 }
 
+function missingWalkInTimes(db: MockDb, activity: MockActivity) {
+  const recorded = new Set(
+    segmentsOf(db, activity.id)
+      .filter((s) => s.checkOutAt !== null)
+      .map((s) => s.participationIdentityId),
+  );
+  const scheduled = new Set(
+    db.sessions
+      .filter((s) => s.activityId === activity.id && !s.deletedAt && s.statusCode === 'scheduled')
+      .map((s) => s.id),
+  );
+  const onsite = new Set(
+    db.registrations
+      .filter((r) => r.activityId === activity.id && r.sourceCode === 'onsite')
+      .map((r) => r.id),
+  );
+  return populationOf(db, activity.id).filter(
+    (p) =>
+      scheduled.has(p.sessionId) &&
+      onsite.has(p.registrationId) &&
+      Date.parse(p.createdAt) > Date.parse(activity.endAt) &&
+      !recorded.has(p.id),
+  ).length;
+}
+
 /** 人口名下当前未闭合的服务段。 */
 export function openSegmentsOf(db: MockDb, activityId: string): ServiceSegment[] {
   const population = new Set(populationOf(db, activityId).map((participation) => participation.id));
@@ -605,6 +630,10 @@ export function settlementGaps(
   const gaps: { gapCode: string; count: number }[] = [];
   const run = state?.run;
   const seal = activeSealOf(state);
+  if (!seal && !attendanceFrozen(db, activity.id)) {
+    const count = missingWalkInTimes(db, activity);
+    if (count) gaps.push({ gapCode: 'onsite_times_missing', count });
+  }
   if (!run) gaps.push({ gapCode: 'settlement_run_missing', count: 1 });
   if (!seal) gaps.push({ gapCode: 'evidence_seal_missing', count: 1 });
   else if (seal.manualReviewPendingCount > 0)
@@ -717,8 +746,12 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
       session.activityId === activity.id && !session.deletedAt && session.statusCode !== 'cancelled',
   );
   // 封场沿用证据截止规则，与打卡接口的可操作时间分别校验。
-  const deadlines = sessions.map((session) => Date.parse(session.terminationCheckOutDeadline ??
-    (activity.statusCode === 'terminated' || session.statusCode === 'terminated' ? session.checkOutCloseAt : activity.endAt)));
+  const deadlines = sessions.map(session => {
+    if (session.terminationCheckOutDeadline) return Date.parse(session.terminationCheckOutDeadline);
+    const endAt = Date.parse(activity.endAt);
+    return activity.statusCode === 'terminated' || session.statusCode === 'terminated'
+      ? Math.max(endAt, Date.parse(session.checkOutCloseAt)) : endAt;
+  });
 
   if (deadlines.some((deadline) => deadline >= now.getTime())) {
     throw fail.conflict(
@@ -729,6 +762,8 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
 
   const openSegmentCount = openSegmentsOf(db, activity.id).length;
   if (openSegmentCount > 0) throw fail.conflict('仍有未闭合的服务段，不可封场', CODE.sealOpenSegmentExists);
+  if (missingWalkInTimes(db, activity) > 0)
+    throw fail.conflict('请先在「考勤整理」按纸质表录入补录人员的到离时间', CODE.sealManualReviewPending);
 
   const manualReviewPendingCount = pendingManualReviewCount(db, activity.id);
   if (manualReviewPendingCount > 0)

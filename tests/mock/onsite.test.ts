@@ -479,6 +479,22 @@ describe('提前离场与事件更正', () => {
     expect(checkIns.items.some((item) => item.member.id === 'm-05')).toBe(false);
   });
 
+  it('结束后不能把原签到替换为已经越过签退截止的当前时间', async () => {
+    const db = getDb();
+    const original = db.punchEvents.find(
+      (e) => e.memberId === 'm-01' && e.sessionId === 's-01a' && e.eventTypeCode === 'check_in',
+    )!;
+    db.activities.find((a) => a.id === 'act-01')!.endAt = new Date(Date.now() - 1_000).toISOString();
+    const count = db.punchEvents.length;
+    await expect(
+      call('POST', `${ONSITE}/punch-events/${original.id}/replace`, {
+        operationKey: 'no-out-of-period',
+        reason: '核对原件',
+      }),
+    ).rejects.toThrow(/不能用当前时间替换/);
+    expect(db.punchEvents).toHaveLength(count);
+  });
+
   it('替换签退事件后服务段按新时间闭合', async () => {
     const checkOut = getDb().punchEvents.find(
       (event) =>

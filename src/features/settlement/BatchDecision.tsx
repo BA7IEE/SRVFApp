@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { errorMessage, isResultUnknown } from '@/api/errors';
+import { errorMessage } from '@/api/errors';
+import { isUncertainSave } from '@/features/manage-people/preparation-receipts';
 import type { AppSettlementItemDto } from '@/api/generated/app/types';
 import { Button, Card, Checkbox, Field, Input, Sheet, Textarea } from '@/ui';
 import { useUpdateDraftItems } from './api';
@@ -58,7 +59,7 @@ function DecisionForm({
   const selected = initial.filter((r) => chosen.includes(r.identityId));
   const pending = new Set(rows.map((r) => r.identityId));
   const changed = initialVersion !== version || selected.some((r) => !pending.has(r.identityId));
-  const uncertain = save.isError && isResultUnknown(save.error);
+  const uncertain = save.isError && isUncertainSave(save.error);
   const values = (r: AppSettlementItemDto) =>
     edits[r.identityId] ?? {
       hours: proposedHours(r),
@@ -124,8 +125,12 @@ function DecisionForm({
     >
       {readFailed && (
         <div className="space-y-2">
-          <p role="alert" className="text-sm text-danger">名单读取失败，已保留填写的内容。请先核对保存结果，别重复提交。</p>
-          <Button variant="secondary" disabled={refreshing} onClick={retry}>重新读取待认定名单</Button>
+          <p role="alert" className="text-sm text-danger">
+            名单读取失败，已保留填写的内容。请先核对保存结果，别重复提交。
+          </p>
+          <Button variant="secondary" disabled={refreshing} onClick={retry}>
+            重新读取待认定名单
+          </Button>
         </div>
       )}
       <fieldset className="min-w-0 space-y-4" disabled={save.isPending || readFailed || uncertain}>
@@ -272,10 +277,18 @@ export function BatchDecision(props: BatchProps) {
         {props.hasMore ? '点「加载更多」后可继续选择。' : ''}
       </p>
       <div className="grid grid-cols-2 gap-2">
-        <Button variant="secondary" disabled={props.refreshing || props.readFailed} onClick={() => setResult('present')}>
+        <Button
+          variant="secondary"
+          disabled={props.refreshing || props.readFailed}
+          onClick={() => setResult('present')}
+        >
           批量认定到场
         </Button>
-        <Button variant="secondary" disabled={props.refreshing || props.readFailed} onClick={() => setResult('absent')}>
+        <Button
+          variant="secondary"
+          disabled={props.refreshing || props.readFailed}
+          onClick={() => setResult('absent')}
+        >
           批量标记缺席
         </Button>
       </div>

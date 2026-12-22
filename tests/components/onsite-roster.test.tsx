@@ -232,6 +232,29 @@ it('补签退回执丢失且名单读回失败时不展示旧名单，恢复后�
   expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);
 });
 
+it('补签退已保存但手机没收到结果，最新名单已全部签退时不再要求重选', async () => {
+  const row = { ...ineligible, openCheckInEventId: 'event-1', openCheckInAt: '2026-12-06T07:00:00Z' };
+  const roster = { items: [row], page: 1, total: 1, pageSize: 50, checkOutDeadline: at, canPostEndCheckout: true };
+  const save = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerPostEndCheckouts')
+    .mockRejectedValue(new ApiError({ code: -1, status: 0, message: '断网', method: 'POST' }));
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValueOnce(response(roster))
+    .mockResolvedValue(response({ ...roster, items: [{ ...row, state: 'checked_out', openCheckInAt: null }] }));
+  await mount();
+  fireEvent.click(await screen.findByRole('checkbox', { name: /测试成员乙/ }));
+  fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '逐人核对离场时间' } });
+  fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
+  expect(await screen.findByText('本场没有需要补签退的人。')).toBeVisible();
+  expect(screen.queryByText(/请重新勾选/)).toBeNull();
+  expect(screen.queryByRole('button', { name: '清除选择' })).toBeNull();
+  const verify = screen.getByRole('button', { name: '已核对这场的考勤' });
+  if (verify.hasAttribute('disabled')) fireEvent.click(screen.getByRole('button', { name: '刷新名单' }));
+  await waitFor(() => expect(verify).toBeEnabled());
+  fireEvent.click(verify);
+  await waitFor(() => expect(screen.queryByText(/没收到回执|操作结果暂时无法确认/)).toBeNull());
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
 it('两人补签退丢失回执，刷新名单顺序变化也按原顺序、原操作键重试', async () => {
   const open = ['甲', '乙'].map((name, i) => ({
     ...ineligible,

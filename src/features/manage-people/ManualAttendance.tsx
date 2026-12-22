@@ -151,7 +151,14 @@ export function ManualAttendance({
             row.openCheckInEventId !== target.row.openCheckInEventId ||
             row.openCheckInAt !== target.row.openCheckInAt;
     });
+  const shortPaper =
+    paper &&
+    items.some((item) => {
+      const elapsed = Date.parse(item.checkOutAt) - Date.parse(item.checkInAt);
+      return elapsed > 0 && elapsed < 30 * 60_000;
+    });
   const invalid =
+    (shortPaper && items.length > 1) ||
     !items.length ||
     items.length > maximum ||
     !confirmed ||
@@ -302,10 +309,21 @@ export function ManualAttendance({
             placeholder={paper ? '如：核对了当日纸质签到表第 1 至 3 行' : '说明实际离开时间和核实方式'}
           />
         </Field>
+        {shortPaper && (
+          <p role="alert" className="text-danger">
+            {items.length > 1
+              ? '有人到场不足 30 分钟。请单独勾选这位队员，核实后再录入。'
+              : '这位队员到场不足 30 分钟。将保留纸质表到离时间，封场后请单独认定时长和贡献分。'}
+          </p>
+        )}
         <Checkbox
           checked={confirmed}
           label={
-            paper ? '我已按纸质表核对每个人的到场和离开时间' : '我已核实离开时间，同意保留原签到并转手工认定'
+            shortPaper && items.length === 1
+              ? '我已核实这位队员的实际到离时间，同意转手工认定'
+              : paper
+                ? '我已按纸质表核对每个人的到场和离开时间'
+                : '我已核实离开时间，同意保留原签到并转手工认定'
           }
           onChange={setConfirmed}
         />

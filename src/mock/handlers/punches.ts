@@ -1,3 +1,4 @@
+import { checkoutDeadline } from '../domain/attendance-preparation';
 import QRCode from 'qrcode';
 import type { AppActivityPunchReceiptDto, AppActivityPunchStateDto } from '@/api/generated/app/types';
 import { decodeTokenPayload, fail, findActivity, hash, mockToken, rawRoute, requireMember, requiredString, route, type RawRouteDef, type RouteContext, type RouteDef } from '../kit';
@@ -125,7 +126,8 @@ export const punchRoutes: RouteDef[] = [
       .at(-1);
     const action = open ? 'check_out' : 'check_in';
     const opens = action === 'check_in' ? session.checkInOpenAt : new Date(Math.max(Date.parse(session.checkOutOpenAt), Date.parse(checkOutAllowedAt(open!.checkInAt)))).toISOString();
-    const closes = action === 'check_in' ? session.checkInCloseAt : session.checkOutCloseAt;
+    const closes = action === 'check_in' ? session.checkInCloseAt :
+      (session.terminationCheckOutDeadline ? checkoutDeadline(activity, session) : session.checkOutCloseAt);
     const now = ctx.now.getTime();
     const unavailable = activity.statusCode === 'terminated' && action === 'check_in' ? 'activity_unavailable' : session.statusCode !== 'scheduled' ? 'session_unavailable' : Date.parse(opens) > Date.parse(closes) ? 'no_valid_window' : null;
     const before = now < Date.parse(opens);
