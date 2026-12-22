@@ -1119,6 +1119,32 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const deadline = Date.parse(firstPage?.checkOutDeadline ?? '');
   const [expiredAt, setExpiredAt] = useState<number>();
   const { refetch: reread } = roster;
+  // A short outage can straddle the server cutoff while the page remains
+  // "fresh" in the query cache. Never reuse the old confirmation on reconnect.
+  const connection = useRef(0);
+  const [rechecking, setRechecking] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const disconnect = () => {
+      connection.current++;
+      setConfirm(null);
+    };
+    const reconnect = () => {
+      const revision = ++connection.current;
+      setConfirm(null);
+      setRechecking(true);
+      void reread().finally(() => {
+        if (active && connection.current === revision) setRechecking(false);
+      });
+    };
+    window.addEventListener('offline', disconnect);
+    window.addEventListener('online', reconnect);
+    return () => {
+      active = false;
+      window.removeEventListener('offline', disconnect);
+      window.removeEventListener('online', reconnect);
+    };
+  }, [reread]);
   // One cutoff timer, including pages left open through an early termination.
   // Never present the zero-hour action as an alternative to a late checkout.
   useEffect(() => {
@@ -1148,7 +1174,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const localCutoff = !!firstPage && expiredAt === deadline;
   const readPastDeadline = (firstPage?.readStartedAt ?? 0) > deadline;
   const fresh = !localCutoff || readPastDeadline;
-  const ready = online && fresh && !loading && !roster.error && roster.fetchStatus === 'idle';
+  const ready = online && !rechecking && fresh && !loading && !roster.error && roster.fetchStatus === 'idle';
   const afterWindow = firstPage?.canPostEndCheckout === true ||
     (localCutoff && fresh && proxyTargets.length === 0);
   const canEarly = !localCutoff && !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
@@ -1157,6 +1183,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     bulkMode === 'session-all' ? !demo.available && (!!roster.hasNextPage || bulkTargets.length > 0)
       : selected.length > 0 && selected.length <= 500
   );
+  const loadMore = () => {
+    if (!online || rechecking || roster.fetchStatus !== 'idle') return;
+    if (pastCheckoutDeadline(deadline)) {
+      void reread();
+      return;
+    }
+    void roster.fetchNextPage({ cancelRefetch: false });
+  };
   const terminalJob =
     job.data && job.data.statusCode !== 'pending' && job.data.statusCode !== 'processing'
       ? job.data.jobId
@@ -1170,6 +1204,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     const scope = guard.scope;
     const version = authBridge.getIdentityVersion();
     if (!scope || !accountId || !guardReady) return null;
+    const connectedAt = connection.current;
     setGuard({ context, scope, state: 'checking' });
     try {
       const accepted = await reserveOnsiteWrite(scope, kind, operationKey, payload);
@@ -1180,6 +1215,11 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       if (contextRef.current !== context || useSession.getState().me?.userId !== accountId || authBridge.getIdentityVersion() !== version) {
         // No business request has been sent, so this reservation is safe to release.
         await releaseOnsiteWrite(scope, operationKey);
+        return null;
+      }
+      if (connection.current !== connectedAt) {
+        await releaseOnsiteWrite(scope, operationKey);
+        toast.info('网络已变化，尚未提交。请重新核对名单。');
         return null;
       }
       if (kind !== 'early' && pastCheckoutDeadline(deadline) && !readPastDeadline) {
@@ -1401,7 +1441,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             key={context}
             activityId={activityId}
             sessionId={session.sessionId}
-            readOnly={busy || !online || !firstPage.canPostEndCheckout}
+            readOnly={busy || !online || rechecking || !firstPage.canPostEndCheckout}
             source={{ firstPage, readAt: firstPage.readStartedAt ?? 0, error: roster.error, fetching: roster.fetchStatus !== 'idle', refetch: () => void roster.refetch() }}
           />
         </Card>
@@ -1448,14 +1488,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           <ErrorState
             title="更多队员加载失败"
             error={roster.error}
-            onRetry={() => void roster.fetchNextPage()}
+            onRetry={loadMore}
           />
         )}
-        {!!roster.hasNextPage && !roster.error && (
+        {online && !!roster.hasNextPage && !roster.error && (
           <LoadMore
             hasMore={!!roster.hasNextPage}
-            loading={roster.isFetchingNextPage}
-            onClick={() => void roster.fetchNextPage()}
+            loading={rechecking || roster.fetchStatus !== 'idle'}
+            onClick={loadMore}
           />
         )}
       </Card>

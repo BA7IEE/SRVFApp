@@ -50,7 +50,7 @@ function response<T>(data: T) {
   return { code: 0, message: 'ok', data };
 }
 
-async function mount(tab = '代签与批量') {
+async function mount(tab = '代签与批量', staleTime = 0) {
   useSettings.setState({ source: 'real' });
   useSession.setState({ status: 'authenticated', me: { userId: 'operator-one' } as never });
   vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(
@@ -60,7 +60,7 @@ async function mount(tab = '代签与批量') {
     response({ items: sessions, page: 1, pageSize: 100, total: sessions.length }) as never,
   );
   vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerList').mockResolvedValue(response([]));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/manage/activity-one/onsite']}>
@@ -244,6 +244,69 @@ it('演示快照有队员但名单已禁止代签，不能重新开放已封场�
   expect(screen.getByText('演示队员')).toBeVisible();
   expect(screen.queryByText('提交代签')).toBeNull();
   expect(screen.queryByLabelText(/^批量原因/)).toBeNull();
+});
+
+it('截止重读第二页时，不能用加载更多打断整份名单的核对', async () => {
+  const deadline = new Date(Date.now() + 650).toISOString();
+  const rows = Array.from({length:51}, (_,i) => ({...ineligible,
+    participationIdentityId:'id-'+i, memberLabel:'场次队员'+(i+1), openCheckInAt:at}));
+  let release!: () => void;
+  const slow=new Promise<void>(resolve=>{release=resolve;});
+  let firstPageReads=0;
+  const read=vi.spyOn(api.app,'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockImplementation(async (_a,_s,params)=>{
+      const page=params?.page ?? 1;
+      if(page===1) firstPageReads++;
+      else await slow;
+      return response({items:rows.slice((page-1)*50,page*50),page,pageSize:50,total:51,
+        checkOutDeadline:deadline,canPostEndCheckout:firstPageReads>1});
+    });
+  await mount();
+  expect(await screen.findByRole('button',{name:'加载更多'})).toBeEnabled();
+  await waitFor(()=>expect(read).toHaveBeenCalledTimes(3), {timeout:2500});
+  const button=screen.queryByRole('button',{name:'加载更多'});
+  try {
+    expect(!button || button.hasAttribute('disabled')).toBe(true);
+  } finally {
+    await act(async()=>release());
+  }
+  expect(await screen.findByRole('checkbox',{name:/场次队员51/})).toBeEnabled();
+  expect(read.mock.calls.map(c=>c[2]?.page)).toEqual([1,1,2]);
+});
+
+it('短暂断网后即使缓存未过期也重读，不能继续用断网前的代签权限', async () => {
+  let finished=false;
+  let release!: () => void;
+  const pending=new Promise<void>(resolve=>{release=resolve;});
+  const read=vi.spyOn(api.app,'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockImplementation(async ()=>{
+      if(finished) await pending;
+      return response({items:[{...ineligible, openCheckInAt:'2026-12-06T06:00:00Z',
+        allowedAction:finished?null:'check_out' as const}], page:1, pageSize:50,total:1,
+        checkOutDeadline:at,canPostEndCheckout:finished});
+    });
+  await mount('代签与批量', 30_000);
+  await waitFor(()=>expect(read).toHaveBeenCalledTimes(2));
+  const member=await screen.findByRole('combobox',{name:/^队员/});
+  await waitFor(()=>expect(member).toBeEnabled());
+  fireEvent.change(member,{target:{value:'ineligible'}});
+  fireEvent.change(screen.getByLabelText(/^代签原因/),{target:{value:'经本人确认'}});
+  const send=screen.getByRole('button',{name:'提交代签'});
+  expect(send).toBeEnabled();
+  fireEvent.click(send);
+  expect(await screen.findByRole('button',{name:'确认代签'})).toBeVisible();
+  await act(async()=>{onlineManager.setOnline(false);window.dispatchEvent(new Event('offline'));});
+  finished=true;
+  try {
+    await act(async()=>{onlineManager.setOnline(true);window.dispatchEvent(new Event('online'));});
+    await waitFor(()=>expect(read).toHaveBeenCalledTimes(3));
+    expect(send).toBeDisabled();
+    expect(screen.queryByRole('button',{name:'确认代签'})).toBeNull();
+  } finally {
+    await act(async()=>release());
+  }
+  expect(await screen.findByText('考勤整理')).toBeVisible();
+  expect(screen.queryByText('提交代签')).toBeNull();
 });
 
 it('现场操作没收到回执，截止后依然能查看已封场的名单，不开放修改', async () => {
