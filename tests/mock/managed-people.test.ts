@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
 import type { MockActivity, MockDb, MockRegistration } from '@/mock/types';
@@ -1024,7 +1024,16 @@ describe('现场补录', () => {
     const read = async () =>
       ((await call('GET', `${path}/settlement`)).data as { gaps: { gapCode: string }[] }).gaps;
     expect(await read()).toContainEqual({ gapCode: 'onsite_times_missing', count: 1 });
-    await expectCode(call('POST', `${path}/evidence-seals`), 20042);
+    app.endAt = new Date(Date.now() + 5_000).toISOString();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now()+10_000);
+      expect(await read()).toContainEqual({ gapCode: 'onsite_times_missing', count: 1 });
+      await expectCode(call('POST', `${path}/evidence-seals`), 20042);
+    } finally {
+      vi.useRealTimers();
+      app.endAt = ago(30);
+    }
     await call('POST', `${path}/sessions/s-01a/manual-attendance`, {
       operationKey: 'confirmed-walkin',
       mode: 'paper',

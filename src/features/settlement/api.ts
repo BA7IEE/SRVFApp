@@ -508,7 +508,10 @@ export function useSealEvidence(activityId: string | undefined) {
       }
     },
   });
-  return { ...command, preparing, awaitingCheck: receipts.pending.length > 0 };
+  return {
+    ...command, preparing, awaitingCheck: receipts.pending.length > 0,
+    pendingSessions: Array.from(new Set(receipts.pending.map(row => row.sessionId))),
+  };
 }
 
 interface GenerateVars {

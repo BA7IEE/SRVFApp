@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { onlineManager } from '@tanstack/react-query';
+import { requireConnection } from '@/features/manage-people/preparation-receipts';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Search } from 'lucide-react';
 import { AttendancePreparation } from './AttendancePreparation';
 import { BatchDecision } from './BatchDecision';
-import { IdentityChangedError } from '@/api/auth-bridge';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
 import { fmtDateTime, fmtDecimal, shortId } from '@/lib/format';
@@ -394,6 +396,17 @@ function CloseGateSheet({
 export default function SettlementPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
   const workbench = useSettlementWorkbench(activityId);
+  const sealIntent = useRef<symbol | null>(null);
+  useEffect(() => {
+    const cancel = () => { sealIntent.current = null; };
+    const stop = onlineManager.subscribe(online => { if (!online) cancel(); });
+    window.addEventListener('offline', cancel);
+    return () => {
+      cancel();
+      stop();
+      window.removeEventListener('offline', cancel);
+    };
+  }, [activityId]);
   const [filter, setFilter] = useState<ItemFilter>('all');
   const [keyword, setKeyword] = useState('');
   const debounced = useDebouncedValue(keyword, 300);
@@ -460,7 +473,7 @@ export default function SettlementPage() {
     return { pending, determined, hours, points };
   }, [items]);
   const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
-  const canSubmit = editable && !!seal && blocking.length === 0 && !usesPolicy;
+  const canSubmit = workbench.isSuccess && editable && !!seal && blocking.length === 0 && !usesPolicy;
   const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
   const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
   const canDecide = editable && data?.canEditDraftItems !== false && !sealStale && !draftStale && !generationInProgress;
@@ -655,12 +668,20 @@ export default function SettlementPage() {
     <div className="space-y-6 pb-8">
       <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
 
-      {!seal && (data?.attendancePreparation || blockedByCheckouts) && (
+      {workbench.isError && (
+        <ErrorState
+          title="结算状态未能更新，请先重新读取再操作"
+          error={workbench.error}
+          onRetry={() => void workbench.refetch()}
+        />
+      )}
+      {((!seal && (data?.attendancePreparation || blockedByCheckouts)) || (seal && sealEvidence.awaitingCheck)) && (
         <fieldset className="min-w-0" disabled={sealEvidence.isPending || sealEvidence.preparing}>
           <AttendancePreparation
             key={activityId}
             activityId={activityId}
-            access={data?.attendancePreparation}
+            access={seal ? undefined : data?.attendancePreparation}
+            verifyOnly={seal ? sealEvidence.pendingSessions : undefined}
             onSaved={sealEvidence.reset}
           />
         </fieldset>
@@ -723,7 +744,7 @@ export default function SettlementPage() {
               刷新结算状态
             </Button>
           )}
-          {sealEvidence.awaitingCheck && !seal && (
+          {sealEvidence.awaitingCheck && (
             <p role="alert" className="text-sm text-danger">还有考勤没核实。请在「考勤整理」切换到对应场次，重新读取并核对名单后再封场。</p>
           )}
           {(!seal || (canSeal && sealStale)) && (
@@ -734,7 +755,18 @@ export default function SettlementPage() {
                 if (!seal && !data?.attendancePreparation && canSeal) {
                   // An already open page can cross the cutoff. Show the newly
                   // available roster before allowing an irreversible seal.
+                  try {
+                    requireConnection();
+                  } catch {
+                    toast.error('网络已断开，未封场。请联网后重新核对名单。');
+                    return;
+                  }
+                  const intent = Symbol();
+                  const identity = authBridge.getIdentityVersion();
+                  sealIntent.current = intent;
                   const result = await workbench.refetch();
+                  if (identity !== authBridge.getIdentityVersion() || sealIntent.current !== intent) return;
+                  sealIntent.current = null;
                   if (!result.isSuccess || result.data.seal || result.data.attendancePreparation ||
                       result.data.gaps.some(gap => gap.gapCode === 'onsite_times_missing')) return;
                 }
@@ -928,8 +960,14 @@ export default function SettlementPage() {
           {canDecide && draft && data?.canEditDraftItems && (
             <BatchDecision key={`${activityId}:${draft.id}`} activityId={activityId} version={draft.version}
               rows={visible.filter(item => item.decisionCode === 'pending')} hasMore={!!itemsQuery.hasNextPage}
-              readFailed={itemsQuery.isError}
-              retry={() => void itemsQuery.refetch()}
+              readFailed={itemsQuery.isError || workbench.isError}
+              retry={async () => {
+                if (workbench.isError) {
+                  const current = await workbench.refetch();
+                  if (!current.isSuccess || current.data.draft?.id !== draft.id) return;
+                }
+                await itemsQuery.refetch();
+              }}
               refreshing={itemsQuery.isFetching || workbench.isFetching || keyword !== debounced} />
           )}
           {itemsQuery.isPending ? (
@@ -970,7 +1008,7 @@ export default function SettlementPage() {
                 <ItemRow
                   key={item.identityId}
                   item={item}
-                  editable={canDecide}
+                  editable={canDecide && workbench.isSuccess}
                   onEdit={() => draft && setEditing({ draftId: draft.id, item })}
                 />
               ))}

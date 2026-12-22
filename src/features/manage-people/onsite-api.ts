@@ -185,10 +185,11 @@ export function useSessionRoster(activityId: string, sessionId: string, enabled:
     queryKey,
     async (page, signal) => {
       try {
+        const readStartedAt = Date.now();
         const { data } = await api.app.AppManagedActivityAttendancesControllerListSessionRoster(
           activityId, sessionId, { page, pageSize: LIST_PAGE_SIZE },
         );
-        return data;
+        return { ...data, readStartedAt };
       } catch (error) {
         if (!signal?.aborted && accountId === useSession.getState().me?.userId && isRosterAccessDenied(error)) {
           const cache = client.getQueryCache();
@@ -215,7 +216,8 @@ export function usePreparationRoster(activityId: string, sessionId: string) {
     gcTime: 0,
     staleTime: 0,
     enabled: !!sessionId && !!accountId,
-    queryFn: async ({ signal }): Promise<AppManagedSessionRosterPageDto> => {
+    queryFn: async ({ signal }): Promise<AppManagedSessionRosterPageDto & { readStartedAt: number }> => {
+      const readStartedAt = Date.now();
       const scope = authBridge.getIdentityVersion();
       let first: AppManagedSessionRosterPageDto | undefined;
       const people = new Map<string, AppManagedSessionRosterItemDto>();
@@ -236,7 +238,7 @@ export function usePreparationRoster(activityId: string, sessionId: string) {
           if (people.has(row.participationIdentityId)) throw new Error(changed);
           people.set(row.participationIdentityId, row);
         }
-        if (people.size === first.total) return { ...first, items: Array.from(people.values()) };
+        if (people.size === first.total) return { ...first, readStartedAt, items: Array.from(people.values()) };
         if (!data.items.length || people.size > first.total || page * data.pageSize >= first.total) throw new Error(changed);
       }
     },
@@ -251,6 +253,7 @@ function useAfterAttendanceSave(activityId: string, sessionId: string) {
   // Both entry points share the field staff's per-session guard. Keep the
   // lock through dispatch, so a correction cannot reserve between check/save.
   const guarded = async (write: () => Promise<PostEndCheckoutsReceiptDto>) => {
+    requireConnection();
     const current = () => getSettings().source === source && authBridge.getIdentityVersion() === version &&
       useSession.getState().me?.userId === account;
     if (!current()) throw new IdentityChangedError();
@@ -292,7 +295,7 @@ export function usePostEndCheckouts(activityId: string,sessionId:string) {
   const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
   const checkout = useAppMutation<PostEndCheckoutsReceiptDto, PostEndCheckoutsDto>({
     ...options, showErrorToast:false,
-    mutationFn: (body) => receipts.track(sessionId, body.operationKey, () => guarded(() =>
+    mutationFn: (body) => guarded(() => receipts.track(sessionId, body.operationKey, () =>
       api.app.AppManagedActivityAttendancesControllerPostEndCheckouts(activityId, sessionId, body).then(r => r.data),
     )),
     onSuccess: (receipt) => {
@@ -307,7 +310,7 @@ export function useRecordManualAttendance(activityId:string,sessionId:string){
   const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
   return useAppMutation<PostEndCheckoutsReceiptDto,ManualAttendanceDto>({
     ...options,showErrorToast:false,
-    mutationFn: (body) => receipts.track(sessionId, body.operationKey, () => guarded(() =>
+    mutationFn: (body) => guarded(() => receipts.track(sessionId, body.operationKey, () =>
       api.app.AppManagedActivityAttendancesControllerRecordManualAttendance(activityId, sessionId, body).then(r => r.data),
     )),
     onSuccess: (receipt) => {

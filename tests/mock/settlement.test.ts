@@ -397,6 +397,11 @@ describe('考勤整理与批量认定', () => {
       reason:'由考勤负责人确认',items:[{participationIdentityId:id,sourceCheckInEventId:'updated-arrival',checkInAt:start,
         checkOutAt:at(-2,16,45)}] });
     expect(db.punchEvents).toHaveLength(count+1);
+    const departure = db.punchEvents.at(-1)!;
+    await expect(call('POST', `${base}/act-04/onsite/punch-events/${departure.id}/replace`, {
+      operationKey:'refuse-short-overwrite', reason:'不应覆盖核定离场',
+    })).rejects.toThrow(/不能直接替换/);
+    expect(db.punchEvents).toHaveLength(count+1);
     expect((await read()).items.find(i=>i.participationIdentityId===id)).toMatchObject({state:'checked_out',manualAttendance:'short'});
     expect(buildSegments(db,'act-04','s-04b').filter(s=>s.participationIdentityId===id))
       .toEqual([expect.objectContaining({checkInEventId:'updated-arrival',durationSeconds:900})]);
@@ -444,6 +449,11 @@ describe('考勤整理与批量认定', () => {
     await expect(complete(unfinished)).rejects.toThrow(/重叠/);
     await complete(unfinished.map(row => ({...row,checkOutAt:at(-2,12,0)})));
     await call('POST',`${activity}/evidence-seals`);
+    const checkout=(receipt.data as {items:{eventId:string}[]}).items[0].eventId;
+    await expect(call('POST',`${activity}/onsite/punch-events/${checkout}/void`, {
+      operationKey:'void-after-seal',reason:'不应解封',
+    })).rejects.toBeTruthy();
+    expect(getDb().punchEvents.some(event=>event.targetEventId===checkout)).toBe(false);
     await call('POST',`${activity}/settlement/generate`,{operationKey:'paper-and-short'});
     const db = getDb();
     const act = db.activities.find(a => a.id === 'act-04')!;

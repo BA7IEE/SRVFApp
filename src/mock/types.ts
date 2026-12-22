@@ -279,6 +279,7 @@ export interface MockRegistration {
 
 /** 参与身份：一次「某人参加某场次」的事实，结算与时长账本都挂在它上面。 */
 export interface MockParticipation {
+  requiresAttendanceTimes?: boolean;
   id: string;
   activityId: string;
   sessionId: string;

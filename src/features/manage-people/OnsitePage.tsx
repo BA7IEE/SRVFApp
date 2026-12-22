@@ -131,6 +131,10 @@ type PunchAction = 'check_in' | 'check_out';
 type TabKey = 'qr' | 'records' | 'proxy' | 'offline' | 'import';
 type DemoState = ReturnType<typeof useDemoSnapshot>;
 
+function pastCheckoutDeadline(deadline: number, now = Date.now()) {
+  return Number.isFinite(deadline) && now > deadline;
+}
+
 const IMPORT_PARSER_VERSION = 'attendance-import-csv/v1' as const;
 const EMPTY_SESSIONS: AppManagedOnsiteSessionDto[] = [];
 
@@ -1117,8 +1121,34 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   ]);
   const guardReady = guard.context === context && guard.state === 'ready';
   const busy = proxy.isPending || early.isPending || bulk.isPending || unknownOutcome || !guardReady;
-  const firstPage: AppManagedSessionRosterPageDto | undefined = roster.data?.pages[0];
-  const afterWindow = firstPage?.canPostEndCheckout === true;
+  const firstPage: (AppManagedSessionRosterPageDto & { readStartedAt?: number }) | undefined = roster.data?.pages[0];
+  const deadline = Date.parse(firstPage?.checkOutDeadline ?? '');
+  const [expiredAt, setExpiredAt] = useState<number>();
+  const { refetch: reread } = roster;
+  // One cutoff timer, including pages left open through an early termination.
+  // Never present the zero-hour action as an alternative to a late checkout.
+  useEffect(() => {
+    if (!Number.isFinite(deadline) || firstPage?.canPostEndCheckout) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      clearTimeout(timer);
+      const remaining = deadline - Date.now();
+      if (remaining < 0) {
+        setExpiredAt(deadline);
+        void reread();
+      } else timer = setTimeout(check, Math.min(remaining + 1, 2_000_000_000));
+    };
+    check();
+    const resume = () => {
+      if (document.visibilityState === 'visible') void reread();
+    };
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [deadline, firstPage?.canPostEndCheckout, reread]);
+  const afterWindow = firstPage?.canPostEndCheckout === true || (!!firstPage && expiredAt === deadline);
   const canEarly = !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
   const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
   const canBulk = !afterWindow && !!bulkReason.trim() && !bulkLocation.missing && (
@@ -1267,6 +1297,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     setConfirm(null);
     if (scope === null) return;
     try {
+      if (pastCheckoutDeadline(deadline)) {
+        setExpiredAt(deadline);
+        void reread();
+        // No request was dispatched. Release this reservation, not a pending write.
+        settle(scope, eventKey, 'early');
+        toast.info('已过签退截止时间，请在考勤整理里核对离开时间。');
+        return;
+      }
       const result = await early.mutateAsync({ ...payload, eventKey });
       if (!result || result.eventTypeCode !== 'early_departure_close' || result.segmentStatusCode !== 'closed_zero' || typeof result.eventId !== 'string' || !result.eventId || typeof result.occurredAt !== 'string' || !Number.isFinite(Date.parse(result.occurredAt))) throw new Error('提前离场回执不完整');
       settle(scope, eventKey, 'early');
@@ -1342,12 +1380,12 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           无法安全核对操作状态。请先查看打卡记录或批任务，再检查浏览器存储。
         </div>
       )}
-      {afterWindow ? (
+      {afterWindow && firstPage ? (
         <Card className="space-y-3">
-          <CardHeader title="考勤整理" subtitle="打卡时间已过。核对实际离开时间后，可以为已签到的队员补签退。" />
+          <CardHeader title="考勤整理" subtitle={firstPage.canPostEndCheckout ? "打卡时间已过。核对实际离开时间后，可以为已签到的队员补签退。" : "打卡已截止，请核对本场名单。"} />
           {!busy && (
             <PostEndRoster key={context} activityId={activityId} sessionId={session.sessionId}
-              source={{ firstPage, readAt: roster.dataUpdatedAt, error: roster.error, fetching: roster.isFetching, refetch: () => void roster.refetch() }} />
+              source={{ firstPage, readAt: firstPage.readStartedAt ?? 0, error: roster.error, fetching: roster.isFetching, refetch: () => void roster.refetch() }} />
           )}
         </Card>
       ) : (

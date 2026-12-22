@@ -334,26 +334,16 @@ export function segmentsOf(db: MockDb, activityId: string): ServiceSegment[] {
 }
 
 function missingWalkInTimes(db: MockDb, activity: MockActivity) {
-  const recorded = new Set(
-    segmentsOf(db, activity.id)
-      .filter((s) => s.checkOutAt !== null)
-      .map((s) => s.participationIdentityId),
-  );
+  const recorded = new Set(segmentsOf(db, activity.id).map((s) => s.participationIdentityId));
   const scheduled = new Set(
     db.sessions
       .filter((s) => s.activityId === activity.id && !s.deletedAt && s.statusCode === 'scheduled')
       .map((s) => s.id),
   );
-  const onsite = new Set(
-    db.registrations
-      .filter((r) => r.activityId === activity.id && r.sourceCode === 'onsite')
-      .map((r) => r.id),
-  );
   return populationOf(db, activity.id).filter(
     (p) =>
       scheduled.has(p.sessionId) &&
-      onsite.has(p.registrationId) &&
-      Date.parse(p.createdAt) > Date.parse(activity.endAt) &&
+      p.requiresAttendanceTimes &&
       !recorded.has(p.id),
   ).length;
 }
@@ -626,6 +616,7 @@ export function settlementGaps(
   db: MockDb,
   activity: MockActivity,
   state: MockSettlementState | undefined,
+  now = new Date(),
 ): { gapCode: string; count: number }[] {
   const gaps: { gapCode: string; count: number }[] = [];
   const run = state?.run;
@@ -642,6 +633,11 @@ export function settlementGaps(
   const draft = state ? versionAt(state, run?.currentDraftVersion) : undefined;
   if (!draft) {
     gaps.push({ gapCode: 'draft_missing', count: 1 });
+    if (!seal && !attendanceFrozen(db, activity.id) &&
+        (activity.statusCode === 'terminated' || now.getTime() > Date.parse(activity.endAt))) {
+      const count = openSegmentsOf(db, activity.id).length;
+      if (count) gaps.push({ gapCode: 'open_segment', count });
+    }
     return gaps;
   }
   const live = evidenceRevisions(db, activity);
@@ -690,7 +686,7 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
   const posted = state && run ? versionAt(state, run.currentPostedVersion) : undefined;
   const postingBatchId = run?.statusCode === 'posted' || run?.statusCode === 'closed' ? posted?.postingBatchId ?? null : null;
   const member = requireMember(ctx);
-  const gaps = settlementGaps(db, activity, state);
+  const gaps = settlementGaps(db, activity, state, ctx.now);
   const prepare = !attendanceFrozen(db, activity.id) && (activity.statusCode === 'terminated' ||
     (activity.statusCode === 'published' && ctx.now.getTime() > Date.parse(activity.endAt)));
   return {

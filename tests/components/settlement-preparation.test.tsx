@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
@@ -17,6 +18,10 @@ const state = vi.hoisted(() => ({
   sealError: false,
   stale: '',
   resetSeal: vi.fn(),
+  saveSeal: vi.fn(),
+  workbenchFailed: false,
+  verifyOnly: false,
+  confirmRead: vi.fn(),
   checkout: vi.fn(),
   paperDeadline: undefined as string | undefined,
   paper: false,
@@ -37,7 +42,9 @@ const session = {
 const members = ['小林', '小叶', '小吴'];
 const workbench = () => ({
   refetch: state.recheck,
-  isSuccess: true,
+  isSuccess: !state.workbenchFailed,
+  isError: state.workbenchFailed,
+  error: state.workbenchFailed ? new ApiError({ method:'GET',code:-1,status:503,message:'连接不稳定' }) : null,
   data: {
     run: { statusCode: state.drafting ? 'drafting' : 'not_started' },
     ...(state.sealed || state.drafting
@@ -93,7 +100,7 @@ vi.mock('@/features/settlement/api', () => ({
           reset: state.resetSeal,
           error: new ApiError({ code: 20041, status: 409, message: '未签退' }),
         }
-      : {},
+      : { mutate: state.saveSeal, awaitingCheck: state.verifyOnly, pendingSessions: state.verifyOnly ? ['two'] : [] },
   useGenerateSettlement: () => ({}),
   useSubmitSettlement: () => ({}),
   useCloseSettlement: () => ({}),
@@ -123,6 +130,8 @@ vi.mock('@/features/manage-people/onsite-api', () => ({
     return {
       data: {
         checkOutDeadline: session.endAt,
+        readStartedAt: 200,
+        total: members.length,
         paperCheckInDeadline: state.paperDeadline,
         attendanceStartAt: session.startAt,
         canPostEndCheckout: !state.frozen,
@@ -137,7 +146,12 @@ vi.mock('@/features/manage-people/onsite-api', () => ({
     };
   },
   useRecordManualAttendance: () => ({ mutate: state.manual, reset: vi.fn() }),
-  usePostEndCheckouts: () => ({ mutate: state.checkout, reset: vi.fn() }),
+  usePostEndCheckouts: () => ({
+    mutate: state.checkout,
+    reset: vi.fn(),
+    receipts:{ pending: state.verifyOnly ? [{sessionId:'two',since:100,marker:100}] : [], verified: state.confirmRead },
+    refreshAfterCheck: vi.fn(),
+  }),
 }));
 vi.mock('@/features/manage-people/api', () => ({
   useCreateOnsiteParticipation: () => ({ mutate: vi.fn() }),
@@ -167,6 +181,8 @@ afterEach(() => {
   state.pageDone = false;
   state.sessionReadFailed = false;
   state.waitingEnd = false;
+  state.workbenchFailed = false;
+  state.verifyOnly = false;
   state.readFailed = false;
   Object.assign(state, {
     limits: false,
@@ -544,4 +560,58 @@ it('重读场次失败保留原勾选和离开时间，重读成功才允许继�
   expect(screen.getByLabelText(/小林的离开时间/)).toHaveValue('2026-12-22T09:45');
   expect(screen.getByLabelText(/补签退原因/)).toHaveValue('纸质签退记录');
   expect(screen.getByRole('button', { name: '为 2 人补签退' })).toBeEnabled();
+});
+
+
+it('其他设备已封场时仅能核对遗留记录，不能恢复考勤写入', () => {
+  Object.assign(state,{sealed:true,verifyOnly:true,stale:'evidence_seal_stale'});
+  open();
+  expect(state.roster).toHaveBeenCalledWith('test','two');
+  expect(screen.getByText(/已封场，只能核对/)).toBeVisible();
+  expect(screen.getByRole('button',{name:'重新封场'})).toBeDisabled();
+  expect(screen.queryByText('补录到场队员')).toBeNull();
+  expect(screen.queryByLabelText('全选未签退人员')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'已核对这场的考勤'}));
+  expect(state.confirmRead).toHaveBeenCalledWith('two',200);
+  expect(state.checkout).not.toHaveBeenCalled();
+  expect(state.saveSeal).not.toHaveBeenCalled();
+});
+
+it('名单读回成功，工作台失败，必须先重新核对草稿状态才可以批量认定', () => {
+  Object.assign(state,{drafting:true,workbenchFailed:true});
+  open();
+  expect(screen.getByText(/结算状态未能更新/)).toBeVisible();
+  expect(screen.queryByText('批量认定到场')).toBeNull();
+  expect(screen.queryByRole('button',{ name:/小林/ })).toBeNull();
+  expect(state.save).not.toHaveBeenCalled();
+});
+
+it('提前打开的结算页在离线点击或查询中途断网后都不能自动封场', async () => {
+  state.waitingEnd=true;
+  open();
+  const seal=screen.getByRole('button',{name:'封场'});
+  let finish!:()=>void;
+  const pending = new Promise<void>(resolve => {finish=resolve;});
+  state.recheck.mockImplementationOnce(async()=>{
+    await pending;
+    return {isSuccess:true,data:{gaps:[]}};
+  });
+  try {
+    onlineManager.setOnline(false);
+    fireEvent.click(seal);
+    expect(state.recheck).not.toHaveBeenCalled();
+    onlineManager.setOnline(true);
+    fireEvent.click(seal);
+    expect(state.recheck).toHaveBeenCalledTimes(1);
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await act(async()=>{ finish(); await pending; });
+    expect(state.saveSeal).not.toHaveBeenCalled();
+    state.recheck.mockResolvedValueOnce({isSuccess:true,data:{gaps:[]}});
+    await act(async()=>{ fireEvent.click(seal); });
+    expect(state.saveSeal).toHaveBeenCalledTimes(1);
+  } finally {
+    finish();
+    onlineManager.setOnline(true);
+  }
 });

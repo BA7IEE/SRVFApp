@@ -18,7 +18,11 @@ export function requireConnection() {
   }
 }
 
-type Pending = { sessionId: string; operationKey: string; since: number };
+// A negative marker reserves this operation until the request settles. Renew it
+// while the writer lives; a crashed tab must still allow recovery from a fresh
+// roster. Older positive markers are already waiting for a readback.
+const leaseMs = 90_000;
+type Pending = { sessionId: string; operationKey: string; since: number; marker: number };
 const eventName = 'srvf:preparation-changed';
 function subscribe(notify: () => void) {
   window.addEventListener('storage', notify);
@@ -39,7 +43,8 @@ function read(scope: string): Pending[] {
     .filter((k) => k.startsWith(scope))
     .map((k) => {
       const [sessionId, operationKey] = JSON.parse(k.slice(scope.length)) as [string, string];
-      return { sessionId, operationKey, since: Number(localStorage.getItem(k)) };
+      const marker = Number(localStorage.getItem(k));
+      return { sessionId, operationKey, since: Math.abs(marker), marker };
     });
 }
 function change(k: string, since: number | null) {
@@ -93,35 +98,54 @@ export function usePreparationReceipts(activityId: string) {
       requireConnection();
       const prefix = await getScope();
       const k = key(prefix, { sessionId, operationKey });
-      const since = Date.now();
+      let reserved = -(Date.now() + leaseMs);
       let before: string | null;
-      // Reserve before dispatch, including when the page closes mid-request.
       try {
         before = localStorage.getItem(k);
-        change(k, since);
+      } catch {
+        throw new Error('无法读取核对标记，未提交。请检查浏览器存储设置。');
+      }
+      if (Number(before) < -Date.now()) throw new Error('这笔考勤还在保存，请等保存结束再核对。');
+      try {
+        change(k, reserved);
       } catch {
         throw new Error('无法保存核对标记，未提交。请检查浏览器存储设置。');
       }
+      const owns = () => localStorage.getItem(k) === String(reserved);
+      const timer = window.setInterval(() => {
+        if (owns()) {
+          reserved = -(Date.now() + leaseMs);
+          change(k, reserved);
+        }
+      }, leaseMs / 3);
+      let dispatched = false;
       try {
         requireConnection();
+        dispatched = true;
         const result = await write();
-        change(k, null);
+        if (owns()) change(k, null);
         return result;
       } catch (error) {
-        if (isUncertainSave(error)) {
-          if (localStorage.getItem(k) === String(since)) change(k, Date.now());
-        } else if (before === null && localStorage.getItem(k) === String(since)) change(k, null);
+        // The response can become inaccessible when another tab signs out
+        // after dispatch. The original operator still needs a readback.
+        if (dispatched && (isUncertainSave(error) || error instanceof IdentityChangedError)) {
+          if (owns() || localStorage.getItem(k) === null) change(k, Date.now());
+        } else if (owns()) {
+          change(k, before === null ? null : Math.abs(Number(before)));
+        }
         throw error;
+      } finally {
+        window.clearInterval(timer);
       }
     },
     verified(sessionId: string, readAt: number) {
-      if (!scope) return;
+      if (!scope || !Number.isFinite(readAt) || readAt > Date.now()) return;
       for (const row of pending) {
         const k = key(scope, row);
         if (
           row.sessionId === sessionId &&
           row.since < readAt &&
-          localStorage.getItem(k) === String(row.since)
+          localStorage.getItem(k) === String(row.marker)
         )
           change(k, null);
       }

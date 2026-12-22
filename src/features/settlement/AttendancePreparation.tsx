@@ -9,22 +9,26 @@ export function AttendancePreparation({
   activityId,
   access,
   onSaved,
+  verifyOnly,
 }: {
+  verifyOnly?: string[];
   activityId: string;
   access?: AppSettlementPreparationDto;
   onSaved: () => void;
 }) {
-  const sessions = useOnsiteSessions(access?.canReadRoster ? activityId : undefined);
+  const canRead = access?.canReadRoster || !!verifyOnly?.length;
+  const sessions = useOnsiteSessions(canRead ? activityId : undefined);
   const [picked, setPicked] = useState('');
   const [adding, setAdding] = useState(false);
-  const options = sessions.data ?? [];
+  const options = (sessions.data ?? []).filter(s => !verifyOnly || verifyOnly.includes(s.sessionId));
   const keepCached = sessions.isError && sessions.data && !isRosterAccessDenied(sessions.error);
   const sessionId = options.some((s) => s.sessionId === picked) ? picked : options[0]?.sessionId;
   return (
     <div id="attendance-preparation" className="scroll-mt-20 space-y-3" tabIndex={-1}>
       <Card className="space-y-3">
         <h2 className="text-base font-semibold">考勤整理</h2>
-        {access?.canReadRoster ? (
+        {verifyOnly && <p className="text-sm text-ink-2">已封场，只能核对上次保存的结果。若记录不符，请联系结算负责人。</p>}
+        {canRead ? (
           <>
             {sessions.isError && (
               <ErrorState
@@ -58,6 +62,7 @@ export function AttendancePreparation({
                   activityId={activityId}
                   sessionId={sessionId}
                   sessionsUnavailable={sessions.isError}
+                  readOnly={!!verifyOnly}
                   onSaved={onSaved}
                 />
               </fieldset>

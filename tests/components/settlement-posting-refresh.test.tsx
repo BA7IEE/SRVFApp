@@ -1,4 +1,5 @@
 import { webcrypto } from 'node:crypto';
+import { IdentityChangedError } from '@/api/auth-bridge';
 import { usePreparationReceipts } from '@/features/manage-people/preparation-receipts';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -306,7 +307,9 @@ it('网关 504 后刷新整个应用和换标签仍须先查新名单，不能�
         await expect(fresh.result.current.seal.mutateAsync()).rejects.toThrow(/还不确定/);
       });
       await waitFor(() => expect(fresh.result.current.guard.pending).toHaveLength(1));
-      act(() => fresh.result.current.guard.verified('s2', Date.now() + 1));
+      await waitFor(() => expect(Date.now()).toBeGreaterThan(fresh.result.current.guard.pending[0].since));
+      act(() => fresh.result.current.guard.verified('s2', Date.now()));
+      act(() => fresh.result.current.guard.verified('s1', Date.now() + 60_000));
       act(() => fresh.result.current.guard.verified('s1', staleRead));
       expect(await fresh.result.current.guard.hasPending()).toBe(true);
       expect(seal).not.toHaveBeenCalled();
@@ -314,7 +317,7 @@ it('网关 504 后刷新整个应用和换标签仍须先查新名单，不能�
       expect(await fresh.result.current.guard.hasPending()).toBe(false);
       act(() => useSession.setState({ me: { userId: 'opaque-operator' } as never }));
       await waitFor(() => expect(fresh.result.current.guard.pending).toHaveLength(1));
-      act(() => fresh.result.current.guard.verified('s1', Date.now() + 1));
+      act(() => fresh.result.current.guard.verified('s1', Date.now()));
       await waitFor(() => expect(otherTab.result.current.seal.awaitingCheck).toBe(false));
       await act(async () => {
         await fresh.result.current.seal.mutateAsync();
@@ -334,5 +337,68 @@ it('网关 504 后刷新整个应用和换标签仍须先查新名单，不能�
     useSession.setState(priorSession, true);
     useSettings.setState(priorSettings, true);
     vi.unstubAllGlobals();
+  }
+});
+
+
+it.each(['gateway', 'identity'])('另一页不能确认正在写入的考勤，%s 中断后必须从第一页重新核对', async (kind) => {
+  const priorSettings = useSettings.getState();
+  const priorSession = useSession.getState();
+  useSettings.setState({ source: 'mock' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'person' } as never });
+  let settle!: () => void;
+  let releasePage!: () => void;
+  const sent = new Promise<void>((done) => { settle = done; });
+  const paused = new Promise<void>((done) => { releasePage = done; });
+  const list = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockImplementation(async (_a, _s, query) => {
+      const page = query?.page ?? 1;
+      if (page === 2) await paused;
+      return { data: { items: [{ participationIdentityId: 'p'+page }], page, total: 2, pageSize: 1 } } as never;
+    });
+  const clients: QueryClient[] = [];
+  const mount = (enabled:boolean) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    clients.push(client);
+    return renderHook(() => ({
+      guard: usePreparationReceipts('timed'),
+      roster: usePreparationRoster('timed',enabled ? 'one' : ''),
+      seal: useSealEvidence('timed'),
+    }), { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+  };
+  const first = mount(false);
+  const other = mount(true);
+  try {
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    const failure = kind === 'gateway'
+      ? new ApiError({ method: 'POST',status:504,code:-1,message:'超时' })
+      : new IdentityChangedError();
+    const result = first.result.current.guard.track('one','same-key',async () => {
+      await sent;
+      throw failure;
+    }).catch(e => e);
+    await waitFor(() => expect(other.result.current.seal.awaitingCheck).toBe(true));
+    act(() => other.result.current.guard.verified('one', Date.now()+1));
+    expect(await other.result.current.guard.hasPending()).toBe(true);
+    await act(async () => { settle(); expect(await result).toBe(failure); releasePage(); });
+    await waitFor(() => expect(other.result.current.roster.isSuccess).toBe(true));
+    act(() => other.result.current.guard.verified('one',other.result.current.roster.data!.readStartedAt));
+    expect(await other.result.current.guard.hasPending()).toBe(true);
+    await waitFor(() => expect(Date.now()).toBeGreaterThan(other.result.current.guard.pending[0].since));
+    await act(async () => {
+      const fresh=await other.result.current.roster.refetch();
+      expect(fresh.data?.items).toHaveLength(2);
+      other.result.current.guard.verified('one',fresh.data!.readStartedAt);
+    });
+    await waitFor(() => expect(first.result.current.seal.awaitingCheck).toBe(false));
+    expect(list).toHaveBeenCalledTimes(4);
+  } finally {
+    settle(); releasePage();
+    first.unmount(); other.unmount();
+    clients.forEach(c => c.clear());
+    for (const k of Object.keys(localStorage)) if (k.startsWith('srvf.preparation.')) localStorage.removeItem(k);
+    list.mockRestore();
+    useSession.setState(priorSession, true);
+    useSettings.setState(priorSettings, true);
   }
 });

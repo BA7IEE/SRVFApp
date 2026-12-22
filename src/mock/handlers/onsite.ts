@@ -324,6 +324,14 @@ function writeManagedPunch(db: MockDb, input: ManagedPunchInput): AppActivityPun
     assertCheckOutDelay(open.checkInAt, at);
   }
 
+  if (eventKey.startsWith('attendance-import:')) {
+    if (attendanceFrozen(db, activity.id)) throw biz.activityStatusInvalid();
+    ensureNoOverlap(db, activity.id)(
+      participation,
+      open ? Date.parse(open.checkInAt) : at.getTime(),
+      open ? at.getTime() : at.getTime() + 1,
+    );
+  }
   const geo = evaluateGeo(activity, session, input.location);
   const event = recordPunch(db, {
     activity,
@@ -945,16 +953,17 @@ function ensureNoOverlap(db: MockDb, activityId: string) {
       .map((p) => p.id),
   );
   const spans = buildSegments(db, activityId).filter(
-    (s) => s.status === 'closed_valid' && participants.has(s.participationIdentityId),
+    (s) => (s.status === 'closed_valid' || s.status === 'open') && participants.has(s.participationIdentityId),
   );
-  return (memberId: string, from: number, to: number) => {
+  return (person: MockParticipation, from: number, to: number) => {
     if (
       spans.some(
         (s) =>
-          s.memberId === memberId &&
-          s.checkOutAt &&
+          s.memberId === person.memberId &&
           Date.parse(s.checkInAt) < to &&
-          from < Date.parse(s.checkOutAt),
+          (s.checkOutAt
+            ? from < Date.parse(s.checkOutAt)
+            : s.participationIdentityId !== person.id && Date.parse(s.checkInAt) >= from),
       )
     ) {
       throw biz.badRequest('这段时间和该队员的其他打卡时间重叠，请核对实际到离时间。');
@@ -1099,7 +1108,7 @@ function recordManualAttendance(ctx: RouteContext) {
           throw biz.badRequest();
         if (items.length > 1 && end - start < CHECK_OUT_MIN_MS)
           throw biz.badRequest('不足 30 分钟的纸质表记录请单独确认');
-        checkOverlap(participation.memberId, start, end);
+        checkOverlap(participation, start, end);
         return { participation, current, start, end };
       });
       return {
@@ -1210,7 +1219,7 @@ function postEndCheckouts(ctx: RouteContext) {
           throw biz.badRequest();
         const now = new Date(at);
         assertCheckOutDelay(open.checkInAt, now);
-        checkOverlap(participation.memberId, Date.parse(open.checkInAt), now.getTime());
+        checkOverlap(participation, Date.parse(open.checkInAt), now.getTime());
         return { participation, now };
       });
       return {
@@ -1984,6 +1993,22 @@ function correctEvent(ctx: RouteContext, action: 'void' | 'replace'): AppActivit
       const posted =
         settlement?.versions.some((version) => version.statusCode === 'posted') || !!settlement?.closure;
       if (posted) throw biz.activityStatusInvalid();
+      if (target.eventKey.startsWith('attendance-import:') && attendanceFrozen(ctx.db, activity.id)) {
+        throw biz.activityStatusInvalid();
+      }
+      const retrospective = new Set(ctx.db.punchEvents
+        .filter(e => e.participationIdentityId === participation.id && e.sourceCode === 'proxy' && e.eventKey.startsWith('post-end:'))
+        .map(e => e.id));
+      const linked = buildSegments(ctx.db, activity.id, target.sessionId).some(
+        s => s.status !== 'voided' && s.checkInEventId === target.id && s.checkOutEventId &&
+          (retrospective.has(s.checkOutEventId) || retrospective.has(target.id)),
+      );
+      if (retrospective.has(target.id) || linked) {
+        if (attendanceFrozen(ctx.db, activity.id)) throw biz.activityStatusInvalid();
+        if (linked || action === 'replace') {
+          throw biz.badRequest('不能直接替换事后核实的时间。封场前如需重录，请先作废相应签退，再核对签到。');
+        }
+      }
       if (action === 'replace' && target.eventTypeCode === 'check_in' &&
         ctx.now.getTime() > Date.parse(paperCheckInDeadline(activity, session))) {
         throw biz.badRequest('已过签到时间，不能用当前时间替换原签到。');

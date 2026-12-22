@@ -37,6 +37,7 @@ function PostEndList({
   sessionId,
   page,
   readAt,
+  readOnly,
   refreshing,
   readFailure,
   onRefresh,
@@ -47,6 +48,7 @@ function PostEndList({
   sessionId: string;
   page: AppManagedSessionRosterPageDto;
   readAt: number;
+  readOnly: boolean;
   refreshing: boolean;
   readFailure?: { error: unknown; retry: () => void };
   onRefresh: () => void;
@@ -81,8 +83,9 @@ function PostEndList({
             delete next[manual.row.participationIdentityId];
             return next;
           });
+          // A different person's unresolved checkout can still be retried with
+          // its original intent. keys.next rotates only when that intent changes.
           checkout.reset();
-          keys.reset();
         }
         setManual(undefined);
         onSaved?.();
@@ -108,6 +111,7 @@ function PostEndList({
   }
   const { items, canPostEndCheckout, checkOutDeadline } = page;
   const uncertain = checkout.receipts?.pending.filter((row) => row.sessionId === sessionId) ?? [];
+  const savingElsewhere = uncertain.some((row) => row.marker < 0 && readAt <= row.since);
   const canVerify =
     !refreshing &&
     !manual &&
@@ -186,7 +190,9 @@ function PostEndList({
       {uncertain.length > 0 && (
         <div className="space-y-2 text-sm">
           <p role="alert" className="text-danger">
-            {canVerify
+            {savingElsewhere
+              ? '考勤正在保存。请等保存结束再刷新名单。如果提交页面已关闭，请稍后重新核对。'
+              : canVerify
               ? '上次保存没收到回执。请核对下面的名单，漏记的先补齐，再确认这场考勤。'
               : '这场还有操作没收到回执，请先刷新名单。'}
           </p>
@@ -221,7 +227,9 @@ function PostEndList({
           </Button>
         </div>
       )}
-      {!open.length ? (
+      {readOnly ? (
+        <p role="status" className="text-sm text-ink-2">目前只能核对名单，不能修改考勤。</p>
+      ) : !open.length ? (
         <p role="status">本场没有需要补签退的人。</p>
       ) : (
         <>
@@ -348,7 +356,7 @@ function PostEndList({
           按纸质表录入到离时间
         </Button>
       )}
-      <details className="border-t border-hairline pt-3">
+      <details className="border-t border-hairline pt-3" open={!canPostEndCheckout || uncertain.length > 0}>
         <summary className="cursor-pointer text-navy">查看本场全部名单</summary>
         <ul className="divide-y divide-hairline">
           {items.map((row) => (
@@ -375,7 +383,9 @@ export function PostEndRoster({
   onSaved,
   source,
   sessionsUnavailable = false,
+  readOnly = false,
 }: {
+  readOnly?: boolean;
   sessionsUnavailable?: boolean;
   activityId: string;
   sessionId: string;
@@ -403,8 +413,9 @@ export function PostEndRoster({
     <PostEndList
       activityId={activityId}
       sessionId={sessionId}
-      page={snapshot}
-      readAt={complete ? source.readAt : roster.dataUpdatedAt}
+      page={readOnly ? { ...snapshot, canPostEndCheckout: false } : snapshot}
+      readOnly={readOnly}
+      readAt={complete ? source.readAt : (roster.data?.readStartedAt ?? 0)}
       loading={!page}
       refreshing={sessionsUnavailable || (complete ? source.fetching : roster.isFetching)}
       readFailure={error ? { error, retry: refresh } : undefined}

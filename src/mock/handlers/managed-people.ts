@@ -1448,6 +1448,7 @@ export const managedPeopleRoutes: RouteDef[] = [
           registration.updatedAt = now;
         }
         const participation = createParticipation(db, registration, session, position, now);
+        participation.requiresAttendanceTimes = ctx.now.getTime() > Date.parse(activity.endAt);
         const receipt: AppManagedActivityOnsiteParticipationReceiptDto = {
           registrationId: registration.id,
           registrationRevisionId: registration.revisionId,
