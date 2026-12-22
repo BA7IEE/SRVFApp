@@ -18,6 +18,7 @@ import type {
   AppManagedResponsibilitiesDto,
   AppManagedResponsibilityAssignmentDto,
 } from '@/api/generated/app/types';
+import { assertPlace } from '../domain/activity-location';
 import { bj } from '@/lib/format';
 import { ACTIVITY_TYPE, ATTENDANCE_ROLE } from '@/lib/labels';
 import { toNullable } from '@/lib/nullable';
@@ -79,7 +80,7 @@ const REGISTRATION_MODES: readonly RegistrationMode[] = [
   'admin_only',
   'paused',
 ];
-const VISIBILITY_CODES = ['internal', 'invitation'] as const;
+const VISIBILITY_CODES = ['internal', 'department', 'invitation'] as const;
 const GENDER_CODES = ['any', 'male', 'female'];
 const PLACE_VISIBILITY_CODES = ['public', 'accepted', 'staff', 'command'] as const;
 const ARCHIVABLE_STATUSES = ['draft', 'published', 'completed', 'terminated'];
@@ -160,6 +161,8 @@ interface CoreInput {
   location: string;
   description: string | null;
   content?: MockActivity['content'];
+  isOnline?: boolean;
+  locationSupplement?: string | null;
   locationLongitude?: number | null;
   locationLatitude?: number | null;
   capacity: number | null;
@@ -169,7 +172,7 @@ interface CoreInput {
   isPublicRegistration: boolean;
   requiresInsurance: boolean;
   registrationModeCode: RegistrationMode;
-  visibilityCode: 'internal' | 'invitation';
+  visibilityCode: (typeof VISIBILITY_CODES)[number];
   defaultLocationRequired: boolean;
   defaultCheckInRadiusMeters: number | null;
   archiveWaitingDays: number;
@@ -220,6 +223,8 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
   if ('organizationId' in body) out.organizationId = required(body, 'organizationId', '请选择活动组织');
   if ('startAt' in body) out.startAt = iso(body.startAt, '活动开始时间无效');
   if ('endAt' in body) out.endAt = iso(body.endAt, '活动结束时间无效');
+  if ('isOnline' in body) out.isOnline = bool(body.isOnline, '活动形式无效');
+  if ('locationSupplement' in body) out.locationSupplement = text(body.locationSupplement);
   if ('location' in body) out.location = required(body, 'location', '请填写活动地点');
   if ('description' in body) out.description = text(body.description);
   if (body.content !== undefined) {
@@ -435,7 +440,12 @@ function syncClosure(db: MockDb, activity: MockActivity, now: Date): void {
   const reviewStatus = activity.publishReview?.status ?? null;
   if (activity.statusCode === 'draft') {
     activity.closureStatus = reviewStatus === 'pending' ? 'publish-review-pending' : 'draft';
-    activity.nextAction = activity.origin === 'emergency' ? '完善应急草稿（不可发布）' : reviewStatus === 'pending' ? '等待发布审核' : '提交发布审核';
+    activity.nextAction =
+      activity.origin === 'emergency'
+        ? '完善应急草稿（不可发布）'
+        : reviewStatus === 'pending'
+          ? '等待发布审核'
+          : '提交发布审核';
     return;
   }
   if (activity.statusCode === 'cancelled') {
@@ -472,6 +482,8 @@ function toProjection(activity: MockActivity): AppManagedActivityProjectionDto {
     startAt: activity.startAt,
     endAt: activity.endAt,
     location: activity.location,
+    isOnline: activity.isOnline ?? false,
+    locationSupplement: activity.locationSupplement ?? null,
     description: activity.description,
     ...{
       registrationNotes: activity.registrationNotes,
@@ -499,24 +511,28 @@ function toProjection(activity: MockActivity): AppManagedActivityProjectionDto {
 }
 
 function settledArchiveReadiness(
-  db: MockDb, activity: MockActivity, now: Date,
+  db: MockDb,
+  activity: MockActivity,
+  now: Date,
 ): NonNullable<AppManagedActivityDetailDto['settledArchiveReadiness']> {
   const closedAt = db.settlement[activity.id]?.closure?.closedAt;
   if (!closedAt) return 'not_closed';
-  return now.getTime() < Date.parse(closedAt) + activity.archiveWaitingDays * DAY_MS
-    ? 'waiting'
-    : 'ready';
+  return now.getTime() < Date.parse(closedAt) + activity.archiveWaitingDays * DAY_MS ? 'waiting' : 'ready';
 }
 
 function canReadEndingWorkbench(activity: MockActivity, memberId: string) {
-  const status = activity.statusCode === 'archived'
-    ? (activity.archivedFromStatusCode ?? activity.statusCode)
-    : activity.statusCode;
+  const status =
+    activity.statusCode === 'archived'
+      ? (activity.archivedFromStatusCode ?? activity.statusCode)
+      : activity.statusCode;
   return status === 'draft' ? isInitiator(activity, memberId) : isOwner(activity, memberId);
 }
 
 function toDetail(
-  db: MockDb, activity: MockActivity, member: MockMember, now: Date,
+  db: MockDb,
+  activity: MockActivity,
+  member: MockMember,
+  now: Date,
 ): AppManagedActivityDetailDto {
   const assignments = activeAssignments(db, activity.id);
   const owner = assignments.find((row) => row.responsibilityType === 'owner');
@@ -528,9 +544,14 @@ function toDetail(
     canReadRegistrations: canManageRegistrations(db, activity, member.id),
     canReadEndingWorkbench: canReadEndingWorkbench(activity, member.id),
     staleDraft: isStaleDraft(activity, now),
-    ...(mine?.responsibilityType === 'owner' && activity.closureStatus === 'closed' &&
-      activity.statusCode !== 'draft' && ARCHIVABLE_STATUSES.includes(activity.statusCode)
+    ...(mine?.responsibilityType === 'owner' &&
+    activity.closureStatus === 'closed' &&
+    activity.statusCode !== 'draft' &&
+    ARCHIVABLE_STATUSES.includes(activity.statusCode)
       ? { settledArchiveReadiness: settledArchiveReadiness(db, activity, now) }
+      : {}),
+    ...(activity.statusCode === 'draft' && activity.initiatorMemberId === member.id
+      ? { draftCreationMode: activity.templateVersionId ? ('template' as const) : ('managed' as const) }
       : {}),
     initiator: memberSummary(db, activity.initiatorMemberId),
     owner: owner ? memberSummary(db, owner.memberId) : undefined,
@@ -689,12 +710,47 @@ function toReview(
 
 // ───────────────────────── 创建 ─────────────────────────
 
+function checkLocationPatch(activity: MockActivity, patch: Partial<CoreInput>) {
+  const online = patch.isOnline ?? activity.isOnline ?? false;
+  const modeChanged = online !== (activity.isOnline ?? false);
+  const moved = patch.location !== undefined && patch.location !== activity.location;
+  if (
+    !modeChanged &&
+    patch.location === undefined &&
+    patch.locationLongitude === undefined &&
+    patch.locationSupplement === undefined &&
+    !patch.defaultLocationRequired
+  )
+    return;
+  if (
+    (modeChanged && !patch.location) ||
+    (!online &&
+      (((moved || modeChanged) && patch.locationLongitude == null) ||
+        (patch.locationLongitude != null && !patch.location)))
+  )
+    throw fail.badRequest('请重新选择活动地点', 20260);
+  assertPlace(
+    online,
+    patch.location ?? activity.location,
+    patch.locationLongitude ?? (modeChanged ? null : activity.locationLongitude),
+    patch.locationLatitude ?? (modeChanged ? null : activity.locationLatitude),
+    patch.defaultLocationRequired ?? activity.defaultLocationRequired,
+  );
+}
+
 function newActivity(
   ctx: RouteContext,
   core: CoreInput,
   initiatorMemberId: string,
   origin: MockActivity['origin'],
 ): MockActivity {
+  assertPlace(
+    core.isOnline ?? false,
+    core.location,
+    core.locationLongitude,
+    core.locationLatitude,
+    core.defaultLocationRequired,
+  );
   const now = ctx.now.toISOString();
   const id = ctx.id('act');
   const activity: MockActivity = {
@@ -713,6 +769,8 @@ function newActivity(
     startAt: core.startAt,
     endAt: core.endAt,
     location: core.location,
+    isOnline: core.isOnline ?? false,
+    locationSupplement: core.locationSupplement ?? null,
     capacity: core.capacity,
     genderRequirementCode: core.genderRequirementCode,
     registrationDeadline: core.registrationDeadline,
@@ -751,6 +809,7 @@ function addSession(
     startAt: string;
     endAt: string;
     locationText: string;
+    locationSupplement?: string | null;
     longitude?: number | null;
     latitude?: number | null;
     meetingPoint?: string | null;
@@ -764,6 +823,13 @@ function addSession(
   },
   sortOrder: number,
 ): MockSession {
+  assertPlace(
+    activity.isOnline ?? false,
+    input.locationText,
+    input.longitude,
+    input.latitude,
+    input.locationRequired,
+  );
   const now = ctx.now.toISOString();
   const session: MockSession = {
     id: ctx.id('ses'),
@@ -773,6 +839,7 @@ function addSession(
     startAt: input.startAt,
     endAt: input.endAt,
     locationText: input.locationText,
+    locationSupplement: input.locationSupplement ?? null,
     longitude: input.longitude,
     latitude: input.latitude,
     meetingPoint: input.meetingPoint ?? null,
@@ -886,6 +953,9 @@ function createSessions(ctx: RouteContext, activity: MockActivity, raw: unknown)
         startAt,
         endAt,
         locationText: required(source, 'locationText', '场次地点必填'),
+        locationSupplement: text(source.locationSupplement),
+        longitude: typeof source.longitude === 'number' ? source.longitude : null,
+        latitude: typeof source.latitude === 'number' ? source.latitude : null,
         meetingPoint: text(source.meetingPoint),
         capacity: optionalInt(source.capacity, 1, null, '场次名额配置无效', 20133),
         checkInOpenAt,
@@ -1089,6 +1159,7 @@ function creationCommand(
 function queueEmergencyCall(
   ctx: RouteContext,
   activity: MockActivity,
+  coarseLocation: string,
   organizationIds: string[],
   memberIds: string[],
 ): number {
@@ -1107,7 +1178,7 @@ function queueEmergencyCall(
     ctx.db.notifications.push({
       id: ctx.id('ntf'),
       title: `紧急呼叫：${activity.title}`,
-      body: `${range} · ${activity.location}。请尽快确认能否参加。`,
+      body: `${range} · ${coarseLocation}。请尽快确认能否参加。`,
       notificationTypeCode: 'emergency',
       visibilityCode: 'member',
       pinned: false,
@@ -1164,6 +1235,17 @@ function submitInitial(
     throw fail.conflict('紧急活动补齐事项完成前不能提交正式发布审核', 20030);
   const run = () => {
     assertInitialPublishable(activity, ctx.now);
+    assertPlace(
+      activity.isOnline ?? false,
+      activity.location,
+      activity.locationLongitude,
+      activity.locationLatitude,
+      activity.defaultLocationRequired,
+    );
+    for (const s of activeSessions(ctx.db, activity.id)) {
+      if (s.statusCode === 'scheduled')
+        assertPlace(activity.isOnline ?? false, s.locationText, s.longitude, s.latitude, s.locationRequired);
+    }
     if (activity.publishReview?.status === 'pending') throw fail.conflict('活动已有待处理的发布审核', 20032);
     return toReview(ctx.db, activity, createReview(ctx, activity, 'initial'));
   };
@@ -1189,6 +1271,7 @@ function submitChange(
     }
     if (activity.publishReview?.status === 'pending') throw fail.conflict('活动已有待处理的发布审核', 20032);
     const next = readCore(patch);
+    checkLocationPatch(activity, next);
     if (next.organizationId && next.organizationId !== activity.organizationId)
       throw fail.conflict('活动审核快照无效或已过期', 20022);
     assertCoreConsistent({ ...activity, ...next });
@@ -1218,7 +1301,36 @@ function withdrawReview(
 
 // ───────────────────────── 路由 ─────────────────────────
 
+const PLACES = '/api/app/v1/my/activity-place-presets';
+
+function myPlaces(ctx: RouteContext) {
+  requireMember(ctx);
+  if (!ctx.user) throw fail.forbidden();
+  const places = (ctx.db.activityPlacePresets ??= {});
+  return (places[ctx.user.id] ??= []);
+}
+
 export const managedRoutes: RouteDef[] = [
+  route('GET', PLACES, (ctx) => myPlaces(ctx)),
+  route('POST', PLACES, (ctx) => {
+    const mine = myPlaces(ctx);
+    const addressText = required(ctx.body, 'addressText', '请先在地图上选点');
+    const { longitude, latitude } = ctx.body;
+    if (typeof longitude !== 'number' || typeof latitude !== 'number')
+      throw fail.badRequest('请先在地图上选点', 20260);
+    assertPlace(false, addressText, longitude, latitude);
+    const existing = mine.findIndex((row) => row.longitude === longitude && row.latitude === latitude);
+    const id = existing < 0 ? ctx.id('place') : mine.splice(existing, 1)[0].id;
+    const item = { id, addressText, longitude, latitude, instruction: text(ctx.body.instruction) };
+    mine.unshift(item);
+    return item;
+  }),
+  route('DELETE', `${PLACES}/:id`, (ctx) => {
+    const mine = myPlaces(ctx);
+    const index = mine.findIndex((row) => row.id === ctx.params.id);
+    if (index >= 0) mine.splice(index, 1);
+    return { id: ctx.params.id };
+  }),
   route('GET', '/api/app/v1/my/activity-authoring/activity-types', (ctx) => {
     requireMember(ctx);
     return Object.entries(ACTIVITY_TYPE).map(([code, { label }]) => ({ code, label }));
@@ -1273,12 +1385,26 @@ export const managedRoutes: RouteDef[] = [
         (candidate) => candidate.id === body.templateVersionId && candidate.statusCode === 'active',
       );
       if (!template) throw fail.conflict('该活动模板版本当前不可用于创建活动', 20161);
-      const visibility = required(body, 'defaultPlaceVisibilityCode', '请选择地点可见范围');
+      if (body.confirmedCapacity !== undefined && body.confirmedCapacity !== (template.capacity ?? null))
+        throw fail.badRequest('名额与所选模板不一致');
+      const visibility =
+        body.defaultPlaceVisibilityCode === undefined
+          ? 'public'
+          : required(body, 'defaultPlaceVisibilityCode', '地点可见范围无效');
       if (!PLACE_VISIBILITY_CODES.includes(visibility as (typeof PLACE_VISIBILITY_CODES)[number]))
         throw fail.badRequest('地点可见范围无效');
       const places = Array.isArray(body.places) ? (body.places as AppActivityCreationPlaceDto[]) : [];
-      const primary = places.find((place) => place?.roleCode === 'primary' && !place.sessionCode)?.inline;
-      const readPlacePoint = (coordinate: NonNullable<AppActivityCreationPlaceDto['inline']>['coordinate']) =>
+      const primaryPlace = places.find((place) => place?.roleCode === 'primary' && !place.sessionCode);
+      const primary = primaryPlace?.inline;
+      const placeVisibility = (place?: AppActivityCreationPlaceDto) => {
+        const code = place ? (place.visibilityCode ?? 'public') : visibility;
+        const accepted = PLACE_VISIBILITY_CODES.find((candidate) => candidate === code);
+        if (!accepted) throw fail.badRequest('地点可见范围无效');
+        return accepted;
+      };
+      const readPlacePoint = (
+        coordinate: NonNullable<AppActivityCreationPlaceDto['inline']>['coordinate'],
+      ) =>
         coordinate?.coordinateSystemCode === 'wgs84'
           ? readCore({ locationLongitude: coordinate.longitude, locationLatitude: coordinate.latitude })
           : {};
@@ -1286,18 +1412,25 @@ export const managedRoutes: RouteDef[] = [
         ...coreDefaults(organizationId),
         title: required(body, 'title', '活动标题必填'),
         activityTypeCode: template.activityTypeCode,
+        visibilityCode: template.visibilityCode,
+        ...(body.visibilityCode === undefined ? {} : readCore({ visibilityCode: body.visibilityCode })),
         startAt: iso(body.startAt, '活动开始时间无效'),
         endAt: iso(body.endAt, '活动结束时间无效'),
         location: required(body, 'location', '请填写活动地点'),
-        capacity: optionalInt(body.confirmedCapacity, 1, null, '活动名额配置无效', 20014),
+        isOnline: body.isOnline === true,
+        locationSupplement: primary?.instruction ?? null,
+        capacity: template.capacity ?? null,
         registrationDeadline: optionalIso(body.registrationDeadline, '报名截止时间无效'),
         ...readPlacePoint(primary?.coordinate),
       };
-      // The synthetic template starts at the requested location; an explicit scoped
-      // primary always wins, including an address-only choice.
-      const templateLocation = template.sessionLocationText ?? core.location;
+      // 模板的独立场次须有自己的有效地图点，或明确改用本次活动地点。
+      const templateLocation = body.useActivityLocationForUnmappedSessions
+        ? core.location
+        : (template.sessionLocationText ?? core.location);
       core.location = text(primary?.addressText) ?? core.location;
-      const scopedPrimary = places.find((place) => place?.roleCode === 'primary' && place.sessionCode === 'S1');
+      const scopedPrimary = places.find(
+        (place) => place?.roleCode === 'primary' && place.sessionCode === 'S1',
+      );
       const sessionPoint = scopedPrimary
         ? readPlacePoint(scopedPrimary.inline?.coordinate)
         : templateLocation.trim() === core.location.trim()
@@ -1307,6 +1440,7 @@ export const managedRoutes: RouteDef[] = [
       const initiator = resolveInitiator(ctx.db, member, organizationId, body.initiatorMemberId);
       const activity = newActivity(ctx, core, initiator, 'quick');
       activity.templateVersionId = template.id;
+      activity.placeVisibility = placeVisibility(primaryPlace);
       // 模板物化：一个与活动同期的场次，队员与前指两个岗位。
       const session = addSession(
         ctx,
@@ -1317,6 +1451,8 @@ export const managedRoutes: RouteDef[] = [
           startAt: core.startAt,
           endAt: core.endAt,
           locationText: text(scopedPrimary?.inline?.addressText) ?? templateLocation,
+          locationSupplement:
+            scopedPrimary?.inline?.instruction ?? (sessionPoint === core ? core.locationSupplement : null),
           longitude: sessionPoint.locationLongitude,
           latitude: sessionPoint.locationLatitude,
           capacity: core.capacity,
@@ -1329,6 +1465,7 @@ export const managedRoutes: RouteDef[] = [
         },
         0,
       );
+      session.placeVisibility = scopedPrimary ? placeVisibility(scopedPrimary) : activity.placeVisibility;
       addPosition(
         ctx,
         activity,
@@ -1436,10 +1573,12 @@ export const managedRoutes: RouteDef[] = [
         throw fail.forbidden('呼叫成员不在你获准的组织范围内');
       }
       const initiator = resolveInitiator(ctx.db, member, organizationId, body.initiatorMemberId ?? member.id);
+      const coarseLocation = required(body, 'coarseLocation', '请填写通知中显示的大致区域');
+      if (coarseLocation.length > 200) throw fail.badRequest('大致区域最多 200 字');
       const activity = newActivity(ctx, core, initiator, 'emergency');
       applyMetricSelection(ctx.db, activity, body.metricSelection);
       applyPolicySelections(ctx, activity, body);
-      queueEmergencyCall(ctx, activity, organizationIds, memberIds);
+      queueEmergencyCall(ctx, activity, coarseLocation, organizationIds, memberIds);
       return creationResult(activity, 'emergency', false, emergencyFollowUps(ctx.db, activity));
     });
   }),
@@ -1468,7 +1607,7 @@ export const managedRoutes: RouteDef[] = [
     assertInitiationEligible(ctx.db, member, required(ctx.query, 'organizationId', 'organizationId 必填'));
     const items: AppActivityTemplateVersionOptionDto[] = ctx.db.catalog.templateVersions
       .filter((template) => template.statusCode === 'active')
-      .map(({ sessionLocationText: _sessionLocationText, ...option }) => option);
+      .map(({ sessionLocationText: _sessionLocationText, capacity: _capacity, ...option }) => option);
     return pageOf(items, ctx.query);
   }),
 
@@ -1537,6 +1676,13 @@ export const managedRoutes: RouteDef[] = [
     if (!displayOnly && activity.publishReview?.status === 'pending')
       throw fail.conflict('活动已有待处理的发布审核', 20032);
     const next = readCore(ctx.body);
+    checkLocationPatch(activity, next);
+    if (next.isOnline !== undefined && next.isOnline !== (activity.isOnline ?? false)) {
+      for (const s of activeSessions(ctx.db, activity.id)) {
+        if (s.statusCode === 'scheduled')
+          assertPlace(next.isOnline, s.locationText, s.longitude, s.latitude, s.locationRequired);
+      }
+    }
     if (next.startAt !== undefined || next.endAt !== undefined || next.registrationDeadline !== undefined)
       assertCoreConsistent({ ...activity, ...next });
     if (next.organizationId && next.organizationId !== activity.organizationId) {
@@ -1550,6 +1696,14 @@ export const managedRoutes: RouteDef[] = [
     if (next.organizationId !== undefined) activity.organizationId = next.organizationId;
     if (next.startAt !== undefined) activity.startAt = next.startAt;
     if (next.endAt !== undefined) activity.endAt = next.endAt;
+    if (next.isOnline !== undefined) {
+      activity.isOnline = next.isOnline;
+      if (next.isOnline) {
+        activity.locationLongitude = null;
+        activity.locationLatitude = null;
+      }
+    }
+    if (next.locationSupplement !== undefined) activity.locationSupplement = next.locationSupplement;
     if (next.location !== undefined) activity.location = next.location;
     if (next.description !== undefined) activity.description = next.description;
     if (next.content !== undefined) activity.content = next.content;
@@ -1606,6 +1760,10 @@ export const managedRoutes: RouteDef[] = [
       startAt: source.startAt,
       endAt: source.endAt,
       location: source.location,
+      isOnline: source.isOnline,
+      locationSupplement: source.locationSupplement,
+      locationLongitude: source.locationLongitude,
+      locationLatitude: source.locationLatitude,
       description: source.description,
       capacity: source.capacity,
       genderRequirementCode: source.genderRequirementCode,
@@ -1634,6 +1792,9 @@ export const managedRoutes: RouteDef[] = [
           startAt: sourceSession.startAt,
           endAt: sourceSession.endAt,
           locationText: sourceSession.locationText,
+          locationSupplement: sourceSession.locationSupplement ?? null,
+          longitude: sourceSession.longitude,
+          latitude: sourceSession.latitude,
           meetingPoint: sourceSession.meetingPoint,
           capacity: sourceSession.capacity,
           checkInOpenAt: sourceSession.checkInOpenAt,
@@ -1868,8 +2029,7 @@ export const managedRoutes: RouteDef[] = [
       } else {
         const readiness = settledArchiveReadiness(ctx.db, activity, ctx.now);
         if (readiness === 'not_closed') throw fail.conflict('活动尚未机器关账，不能按结算路径归档', 20156);
-        if (readiness === 'waiting')
-          throw fail.conflict('归档等待期尚未结束', 20157);
+        if (readiness === 'waiting') throw fail.conflict('归档等待期尚未结束', 20157);
         reasonCode = 'settled';
       }
       const archivedFromStatusCode = activity.statusCode;

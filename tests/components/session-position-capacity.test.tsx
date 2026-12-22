@@ -24,8 +24,17 @@ function position(
 
 function session(id: string, name: string, positions: AppActivityDetailSessionPositionDto[]): AppActivityDetailSessionDto {
   return {
-    id, code: id, name, positions, startAt: '2026-12-11T00:00:00Z', endAt: '2026-12-11T01:00:00Z',
-    locationText: '合成场地', locationRequired: false, capacity: toNullable(10), qualification: passed,
+    id,
+    code: id,
+    name,
+    positions,
+    startAt: '2026-12-11T00:00:00Z',
+    endAt: '2026-12-11T01:00:00Z',
+    locationText: '合成场地',
+    locationSupplement: null,
+    locationRequired: false,
+    capacity: toNullable(10),
+    qualification: passed,
   };
 }
 

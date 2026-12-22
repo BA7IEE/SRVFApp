@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { locationError, resolveOrganization } from '@/lib/activity-defaults';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -63,4 +64,36 @@ describe('activity map coordinates', () => {
     map.destroy();
     expect(destroy).toHaveBeenCalledOnce();
   });
+});
+
+describe('发起活动时只使用当前授权范围', () => {
+  const a = { organizationId: 'a' };
+  const b = { organizationId: 'b' };
+  const primary = { ...b, membershipType: 'PRIMARY' };
+  it('优先手动选择，再用主组织，无主组织才沿用上次仍可选的组织', () => {
+    expect(resolveOrganization([a, primary], 'a', 'b')).toBe('a');
+    expect(resolveOrganization([a, primary], '', 'a')).toBe('b');
+    expect(resolveOrganization([a, b], '', 'b')).toBe('b');
+    expect(resolveOrganization([a], '', 'lost')).toBe('a');
+    expect(resolveOrganization([], '', 'b')).toBe('');
+  });
+  it('手选的组织失去权限后必须重新选择，不自动替换成另一组织提交', () => {
+    expect(resolveOrganization([a, primary], 'lost', 'a')).toBe('');
+  });
+});
+
+it('常用地点也要核对标准地址及成对坐标，线上说明不能夹带坐标', () => {
+  const point = { longitude: 114.2, latitude: 22.5 };
+  expect(locationError(false, '合成地址', point)).toBe('');
+  expect(locationError(false, '   ', point)).toMatch(/地图/);
+  expect(locationError(false, '旧地点', null)).toMatch(/地图/);
+  for (const invalid of [
+    { longitude: 0, latitude: 0 },
+    { ...point, longitude: 181 },
+    { ...point, latitude: 91 },
+    { ...point, latitude: Number.NaN },
+  ])
+    expect(locationError(false, '旧地点', invalid)).toMatch(/地图/);
+  expect(locationError(true, '线上会场', point)).toMatch(/清除/);
+  expect(locationError(true, '线上会场', null)).toBe('');
 });

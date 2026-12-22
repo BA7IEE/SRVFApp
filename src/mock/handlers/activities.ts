@@ -1,25 +1,41 @@
 import type { AppActivityFeedbackDto, AppActivityFeedbackResponseDto } from '@/api/generated/app/types';
-import { fail, findActivity, isFormalMember, pageOf, qStr, requireMember, route, type RouteContext, type RouteDef } from '../kit';
+import {
+  fail,
+  findActivity,
+  isFormalMember,
+  pageOf,
+  qStr,
+  requireMember,
+  route,
+  type RouteContext,
+  type RouteDef,
+} from '../kit';
 import { insuranceEligibility } from '../domain/qualification';
 import { toActivityDetail, toAvailableItem, toDirectoryItem, toPublicPositions } from '../domain/projection';
 import type { MockActivity, MockDb, MockMember } from '../types';
 
 /**
- * 队员可见性（与后端 memberVisibilityWhere 同口径）：
+ * 队员可见性（与后端 memberActivityVisibilityWhere 同口径）：
  * - 仅 published、未软删。
  * - 邀请制活动：本人须有 accepted 邀请，或未过期的 pending 邀请。
- * - 非正式队员（志愿者 / 后备）只能看到受邀的邀请制活动。
+ * - 活动可见范围不按等级区分。演示库中的部门范围按实际归属和发起人判断。
  */
 export function visibleTo(db: MockDb, activity: MockActivity, member: MockMember, now: Date): boolean {
-  if (activity.deletedAt || activity.statusCode !== 'published') return false;
-  const invited = db.invitations.some(
+  if (member.status !== 'ACTIVE' || activity.deletedAt || activity.statusCode !== 'published') return false;
+  if (activity.visibilityCode === 'department') {
+    return (
+      member.organizationIds.includes(activity.organizationId) || member.id === activity.initiatorMemberId
+    );
+  }
+  if (activity.visibilityCode !== 'invitation')
+    return activity.visibilityCode === 'internal' || activity.visibilityCode === null;
+  return db.invitations.some(
     (invitation) =>
       invitation.activityId === activity.id &&
       invitation.memberId === member.id &&
-      (invitation.status === 'accepted' || (invitation.status === 'pending' && Date.parse(invitation.expiresAt) > now.getTime())),
+      (invitation.status === 'accepted' ||
+        (invitation.status === 'pending' && Date.parse(invitation.expiresAt) > now.getTime())),
   );
-  if (!isFormalMember(member)) return activity.visibilityCode === 'invitation' && invited;
-  return activity.visibilityCode !== 'invitation' || invited;
 }
 
 const FEEDBACK_WINDOW_MS = 30 * 24 * 3600_000;
@@ -83,24 +99,30 @@ export const activityRoutes: RouteDef[] = [
         (a, b) =>
           Date.parse(a.startAt) - Date.parse(b.startAt) || Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id),
       );
-    return pageOf(items.map(toDirectoryItem), ctx.query);
+    return pageOf(
+      items.map((activity) => toDirectoryItem(activity, ctx.db, member)),
+      ctx.query,
+    );
   }),
 
   route('GET', '/api/app/v1/activities/available', (ctx) => {
-    // 可报名池：published + 公开报名 + 未结束；非正式队员返回空页。按创建时间倒序。
+    // 本人可见且公开报名、未结束的活动。报名资格另行核对。
     const member = requireMember(ctx);
-    if (!isFormalMember(member)) return pageOf([], ctx.query);
     const items = ctx.db.activities
-      .filter((activity) => !activity.deletedAt && activity.statusCode === 'published')
+      .filter((activity) => visibleTo(ctx.db, activity, member, ctx.now))
       .filter((activity) => activity.isPublicRegistration && Date.parse(activity.endAt) >= ctx.now.getTime())
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return pageOf(items.map(toAvailableItem), ctx.query);
+    return pageOf(
+      items.map((activity) => toAvailableItem(activity, ctx.db, member)),
+      ctx.query,
+    );
   }),
 
   route('GET', '/api/app/v1/activities/:activityId/positions', (ctx) => {
     const member = requireMember(ctx);
     const activity = findActivity(ctx.db, ctx.params.activityId);
-    if (!visibleTo(ctx.db, activity, member, ctx.now)) throw fail.notFound('活动不存在', 20001);
+    if (!isFormalMember(member) || !activity.isPublicRegistration || !visibleTo(ctx.db, activity, member, ctx.now))
+      throw fail.notFound('活动不存在', 20001);
     return toPublicPositions(ctx.db, activity, member, ctx.now);
   }),
 

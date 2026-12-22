@@ -33,6 +33,9 @@ export function SessionList({ sessions }: { sessions: AppActivityDetailSessionDt
               <MapPin aria-hidden size={14} className="shrink-0 text-ink-3" />
               {session.locationText || '地点待定'}
             </p>
+            {session.locationText && session.locationSupplement && (
+              <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {session.locationSupplement}</p>
+            )}
             <QualificationNotice qualification={session.qualification} compact className="mt-2.5" />
 
             {session.positions.length > 0 && (

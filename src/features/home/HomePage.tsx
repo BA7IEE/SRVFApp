@@ -184,7 +184,7 @@ export default function HomePage() {
       </Section>
 
       <Section
-        title="可报名"
+        title="开放报名"
         action={
           <Link to="/activities?tab=available" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-0.5 font-medium text-navy">
             全部
@@ -198,9 +198,9 @@ export default function HomePage() {
             <Skeleton className="h-24 rounded-card" />
           </div>
         ) : available.isError && !available.data ? (
-          <ErrorState title="可报名活动暂时加载失败" description="请检查网络后重新加载。" onRetry={() => void available.refetch()} className="py-6" />
+          <ErrorState title="开放报名活动暂时加载失败" description="请检查网络后重新加载。" onRetry={() => void available.refetch()} className="py-6" />
         ) : upcoming.length === 0 ? (
-          <EmptyState title="暂时没有可报名的活动" description="有新活动发布后会出现在这里。" className="py-8" />
+          <EmptyState title="暂时没有开放报名的活动" description="有新活动发布后会出现在这里。" className="py-8" />
         ) : (
           <div className="space-y-2.5">
             {upcoming.map((item) => (

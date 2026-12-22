@@ -130,6 +130,7 @@ function seedCatalog(db: MockDb): void {
   db.catalog.templateVersions.push(
     {
       id: 'tv-rescue-v2',
+      visibilityCode: 'department',
       code: 'rescue_mission_v2',
       name: '救援行动模板',
       version: 2,
@@ -145,6 +146,8 @@ function seedCatalog(db: MockDb): void {
     },
     {
       id: 'tv-duty-v3',
+      visibilityCode: 'internal',
+      capacity: 12,
       code: 'wutongshan_duty_v3',
       name: '轮值模板',
       version: 3,

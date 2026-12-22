@@ -21,7 +21,13 @@ afterEach(() => {
 });
 
 const times = { startAt: '2026-12-19T03:00:00Z', endAt: '2026-12-19T04:00:00Z' };
-const activity = { ...times, location: '合成地点' } as AppManagedActivityProjectionDto;
+const activity = {
+  ...times,
+  location: '合成地点',
+  locationLongitude: 114.2,
+  locationLatitude: 22.5,
+  isOnline: false,
+} as AppManagedActivityProjectionDto;
 const session = { ...times, sessionId: 's01', name: '第一场', locationRequired: false, radiusMeters: null };
 
 function Draft({ position }: { position: boolean }) {

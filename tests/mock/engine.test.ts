@@ -98,13 +98,62 @@ describe('活动可见性', () => {
     expect(detail.myInvitations[0]?.status).toBe('pending');
   });
 
-  it('非正式队员只看得到受邀的邀请制活动；可报名列表为空', async () => {
+  it.each(['volunteer','reserve',null])('在册 %s 可看全队与本部门，邀请、报名资格仍单独判断', async gradeCode => {
     await login('zhoumo');
-    const directory = (await call('GET', '/api/app/v1/activities')).data as { items: unknown[]; total: number };
-    expect(directory.total).toBe(0);
-    const available = (await call('GET', '/api/app/v1/activities/available')).data as { total: number };
-    expect(available.total).toBe(0);
-    await expectCode(call('GET', '/api/app/v1/activities/act-01'), 20001);
+    const db = getDb();
+    const member = db.members.find((m) => m.gradeCode === 'volunteer')!;
+    member.gradeCode = gradeCode;
+    const activity = db.activities.find((a) => a.id === 'act-01')!;
+    activity.isPublicRegistration = true;
+    const path = '/api/app/v1/activities';
+    const ids = async (route: string) =>
+      (
+        (await call('GET', route, undefined, { pageSize: 100 })).data as { items: { id: string }[] }
+      ).items.map((a) => a.id);
+    const detail = async () => (await call('GET', path + '/act-01')).data;
+    expect(await ids(path)).toContain('act-01');
+    expect(await ids(path + '/available')).toContain('act-01');
+    expect(await detail()).toMatchObject({ visibilityCode: 'internal', publicRegistrationOpen: false });
+    await expectCode(call('GET', path + '/act-03'), 20001);
+    activity.visibilityCode = 'department';
+    activity.organizationId = member.primaryOrganizationId;
+    expect(await ids(path)).toContain('act-01');
+    expect(await detail()).toMatchObject({ visibilityCode: 'department', publicRegistrationOpen: false });
+    await expectCode(call('GET', path + '/act-01/positions'), 20001);
+    await expectCode(call('POST', path + '/act-01/registrations', {}), 20001);
+    activity.organizationId = 'another-org';
+    expect(await ids(path)).not.toContain('act-01');
+    expect(await ids(path + '/available')).not.toContain('act-01');
+    await expectCode(detail(), 20001);
+    await expectCode(call('POST', path + '/act-01/registrations', {}), 20001);
+    await expectCode(call('POST', path + '/act-01/registration-upload-sessions', {}), 20001);
+
+    const invited = db.activities.find((a) => a.id === 'act-03')!;
+    db.invitations.find((i) => i.invitationId === 'inv-03-01')!.memberId = member.id;
+    const readInvitation = async () => (await call('GET', path + '/act-03')).data;
+    expect(await readInvitation()).toMatchObject({ publicRegistrationOpen: false });
+    invited.isPublicRegistration = true;
+    invited.registrationModeCode = 'open_apply';
+    expect(await readInvitation()).toMatchObject({ publicRegistrationOpen: true });
+    await expectCode(call('GET', path + '/act-03/positions'), 20001);
+  });
+
+  it('我的活动与详情按同一地点范围展示，待审不展示录取后可见地点', async () => {
+    await login('linhai');
+    const db = getDb();
+    const activity = db.activities.find((a) => a.id === 'act-01')!;
+    const registration = db.registrations.find((r) => r.activityId === activity.id && r.memberId === 'm-02')!;
+    activity.placeVisibility = 'accepted';
+    const check = async (location: string) => {
+      const page = (await call('GET', '/api/app/v1/my/activities')).data as { items: { activityId: string }[] };
+      expect(page.items.find((item) => item.activityId === activity.id)).toMatchObject({ location });
+      expect((await call('GET', '/api/app/v1/activities/act-01')).data).toMatchObject({ location });
+    };
+    registration.statusCode = 'pending';
+    await check('');
+    registration.statusCode = 'pass';
+    await check(activity.location);
+    await expectCode(call('GET', '/api/app/v1/activities/act-03/positions'), 20001);
   });
 
   it('目录按开始时间升序，q 只匹配标题', async () => {

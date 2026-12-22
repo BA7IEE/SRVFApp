@@ -1,3 +1,4 @@
+import { activityVisibilityLabel } from '@/lib/activity-visibility';
 import { useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { QrCode, ShieldAlert, ShieldCheck } from 'lucide-react';
@@ -303,7 +304,13 @@ export default function ActivityDetailPage() {
                   label: '时间',
                   value: <span className="tabular">{fmtRange(activity.startAt, activity.endAt)}</span>,
                 },
-                { label: '地点', value: activity.location || '地点待定' },
+                {
+                  label: activity.isOnline ? '线上参与方式' : '地点',
+                  value: activity.location || '地点待定',
+                },
+                ...(activity.location && activity.locationSupplement
+                  ? [{ label: '具体集合点', value: activity.locationSupplement }]
+                  : []),
                 {
                   label: '报名截止',
                   value: deadline ? (
@@ -315,6 +322,7 @@ export default function ActivityDetailPage() {
                     '活动结束前'
                   ),
                 },
+                { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
                 {
                   label: '报名方式',
                   value: registrationMode ? labelOf(REGISTRATION_MODE, registrationMode) : '—',
@@ -377,7 +385,7 @@ export default function ActivityDetailPage() {
             )}
             {!canScan && !canRegister && !myStatus && (
               <p className="mt-2 text-sm text-ink-2">
-                {activity.publicRegistrationOpen ? '当前不能报名。' : '这个活动现在不接受自助报名。'}
+                {activity.publicRegistrationOpen ? '当前不能报名。' : '你暂时不能自助报名，请核对报名条件或查看邀请。'}
               </p>
             )}
           </Card>
