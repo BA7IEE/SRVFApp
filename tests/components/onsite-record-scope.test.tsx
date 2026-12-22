@@ -10,6 +10,9 @@ vi.mock('@/features/manage-people/onsite-api', async (original) => ({
   useOnsiteActivity: () => ({ data: { activity: { title: '测试活动' } } }),
   useOnsiteSessions: () => ({ isPending: false, isError: false, data: ['a', 'b'].map((id) => ({
     sessionId: id, code: id, name: `场次 ${id}`, startAt: '2026-12-06T01:00:00Z', endAt: '2026-12-06T02:00:00Z',
+    checkInOpenAt:'2026-12-06T01:00:00Z', checkInCloseAt:'2026-12-06T01:20:00Z',
+    checkOutOpenAt:'2026-12-06T01:30:00Z', checkOutCloseAt:'2026-12-06T02:00:00Z',
+    terminationCheckOutDeadline:id==='b'?'2026-12-06T01:40:00Z':null,
     locationRequired: false,
   })) }),
   useDemoSnapshot: () => ({ available: false, loading: false, snapshot: { segments: {} } }),
@@ -39,6 +42,17 @@ function mount() {
 afterEach(() => { cleanup(); state.empty = false; state.close = 'open'; });
 
 describe('现场签到记录范围', () => {
+  it('按场次查看签到和签退安排，提前终止以实际签退码为准', () => {
+    mount();
+    fireEvent.change(screen.getByLabelText('场次'), { target: { value: 'a' } });
+    expect(screen.getByText('签到时间：12月6日 09:00–09:20')).toBeVisible();
+    expect(screen.getByText('签退时间：12月6日 09:30–10:00')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('场次'), { target: { value: 'b' } });
+    expect(screen.getByText('本场提前结束。请在「签到码」里查看签退码是否仍有效。')).toBeVisible();
+    expect(screen.queryByText(/签退截止|09:40/)).toBeNull();
+    expect(screen.queryByText(/09:30–10:00/)).toBeNull();
+  });
+
   it('明确显示活动级范围，开放段显示未签退，切换场次不会冒充筛选', () => {
     mount();
     expect(screen.getByText('这里显示本活动所有场次的签到记录，包括未签退的记录，暂不能按场次筛选。')).toBeInTheDocument();

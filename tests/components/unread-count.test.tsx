@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { qk } from '@/api/query';
@@ -15,7 +15,12 @@ vi.mock('@/api/client', () => ({
     AppMyParticipationSummaryControllerParticipationSummary: async () => ({ data: {} }),
   } },
 }));
+const reloadIdentity = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('@/auth/session', () => ({
+  useSession: (selector: (s: { reloadIdentity: typeof reloadIdentity }) => unknown) =>
+    selector({ reloadIdentity }),
+
+  useCapabilities: () => ({ managed: { canViewManagedActivities: false } }),
   useMe: () => null,
   useSessionStatus: () => 'authenticated',
 }));
@@ -36,6 +41,7 @@ vi.mock('@/features/me/feed-api', () => ({
 afterEach(() => {
   cleanup();
   readUnreadCount.mockReset();
+  reloadIdentity.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -96,4 +102,24 @@ it.each(routes)('$path distinguishes read failures from confirmed counts', async
     expect(screen.queryByText('3 条未读')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('3 条未读通知')).not.toBeInTheDocument();
   });
+});
+
+it.each(['/me', '/activities/example'])('普通队员在 %s 切回应用时只发起一次权限刷新', async (path) => {
+  readUnreadCount.mockResolvedValue({ data: { unreadCount: 0 } });
+  renderRoute(path, MePage);
+  expect(screen.queryByRole('link', { name: '管理' })).toBeNull();
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(reloadIdentity).toHaveBeenCalledTimes(1);
+});
+
+it('首次被加为协办的队员不需要先看到管理栏就能刷新权限', async () => {
+  readUnreadCount.mockResolvedValue({ data: { unreadCount: 0 } });
+  renderRoute('/me', MePage);
+  expect(screen.queryByRole('link', { name: '管理' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /刚被添加为协办/ }));
+  expect(await screen.findByText('已更新，暂时没有需要你管理的活动。')).toBeVisible();
+  expect(reloadIdentity).toHaveBeenCalledTimes(1);
 });

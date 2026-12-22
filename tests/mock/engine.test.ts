@@ -119,9 +119,12 @@ describe('活动可见性', () => {
     activity.organizationId = member.primaryOrganizationId;
     expect(await ids(path)).toContain('act-01');
     expect(await detail()).toMatchObject({ visibilityCode: 'department', publicRegistrationOpen: false });
-    await expectCode(call('GET', path + '/act-01/positions'), 20001);
-    await expectCode(call('POST', path + '/act-01/registrations', {}), 20001);
+    expect((await call('GET', path + '/act-01/positions')).data).toEqual(
+      expect.arrayContaining([expect.objectContaining({ canRegister: false })]),
+    );
+    await expectCode(call('POST', path + '/act-01/registrations', {}), 40000);
     activity.organizationId = 'another-org';
+    await expectCode(call('GET', path + '/act-01/positions'), 20001);
     expect(await ids(path)).not.toContain('act-01');
     expect(await ids(path + '/available')).not.toContain('act-01');
     await expectCode(detail(), 20001);
@@ -134,8 +137,63 @@ describe('活动可见性', () => {
     expect(await readInvitation()).toMatchObject({ publicRegistrationOpen: false });
     invited.isPublicRegistration = true;
     invited.registrationModeCode = 'open_apply';
+    expect(await readInvitation()).toMatchObject({
+      publicRegistrationOpen: false,
+      qualification: {
+        resultCode: 'fail',
+        unmetRules: [expect.objectContaining({ message: '需正式队员 3 级及以上' })],
+      },
+    });
+    db.qualificationRules[invited.id] = [];
     expect(await readInvitation()).toMatchObject({ publicRegistrationOpen: true });
     await expectCode(call('GET', path + '/act-03/positions'), 20001);
+  });
+
+  it.each(['reserve', 'volunteer', null])('非正式在册成员 %s 按活动限制报名', async (grade) => {
+    await login('zhoumo');
+    const db = getDb();
+    const member = db.members.find((m) => m.gradeCode === 'volunteer')!;
+    member.gradeCode = grade;
+    const activity = db.activities.find((a) => a.id === 'act-14')!;
+    activity.visibilityCode = 'department';
+    activity.organizationId = member.primaryOrganizationId;
+    const path = '/api/app/v1/activities/act-14';
+    const register = (operationKey: string) =>
+      call('POST', path + '/registrations', {
+        operationKey,
+        formVersion: null,
+        answers: [],
+        preferences: [],
+      });
+    expect((await call('GET', path)).data).toMatchObject({ publicRegistrationOpen: true });
+    db.qualificationRules[activity.id] = [
+      {
+        version: 1,
+        scope: { sessionId: null, positionId: null },
+        rules: [
+          {
+            ruleTypeCode: 'grade',
+            enforcementCode: 'block',
+            operator: 'in',
+            codes: ['level-1'],
+            sortOrder: 0,
+            message: null,
+            warnScore: null,
+          },
+        ],
+      },
+    ];
+    expect((await call('GET', path)).data).toMatchObject({
+      publicRegistrationOpen: false,
+      qualification: { resultCode: 'fail' },
+    });
+    await expectCode(register('mismatch'), 21040);
+    db.qualificationRules[activity.id][0].rules[0].codes = [grade ?? 'volunteer'];
+    expect((await call('GET', path)).data).toMatchObject({
+      publicRegistrationOpen: true,
+      qualification: { resultCode: 'pass' },
+    });
+    expect((await register('allowed')).data).toMatchObject({ revision: 1 });
   });
 
   it('我的活动与详情按同一地点范围展示，待审不展示录取后可见地点', async () => {

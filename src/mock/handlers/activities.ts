@@ -121,7 +121,11 @@ export const activityRoutes: RouteDef[] = [
   route('GET', '/api/app/v1/activities/:activityId/positions', (ctx) => {
     const member = requireMember(ctx);
     const activity = findActivity(ctx.db, ctx.params.activityId);
-    if (!isFormalMember(member) || !activity.isPublicRegistration || !visibleTo(ctx.db, activity, member, ctx.now))
+    if (
+      (activity.visibilityCode === 'invitation' && !isFormalMember(member)) ||
+      !activity.isPublicRegistration ||
+      !visibleTo(ctx.db, activity, member, ctx.now)
+    )
       throw fail.notFound('活动不存在', 20001);
     return toPublicPositions(ctx.db, activity, member, ctx.now);
   }),

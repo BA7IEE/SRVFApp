@@ -1,3 +1,4 @@
+import { GradeLimit, gradeLabel } from './GradeLimit';
 import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useMemo, useState } from 'react';
@@ -14,7 +15,7 @@ import type {
 } from '@/api/generated/app/types';
 import { IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
-import { useMe } from '@/auth/session';
+import { useCapabilities, useMe } from '@/auth/session';
 import { markdownContent } from '@/features/activities/ActivityMarkdown';
 import { cn } from '@/lib/cn';
 import { bj, fmtDateTime, fmtRange, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
@@ -168,8 +169,10 @@ interface FormState {
   visibilityCode: VisibilityCode;
   requiresInsurance: boolean;
   genderRequirementCode: string;
+  gradeCodes: string[];
   templateVersionId: string;
   templateVisibilityCode: VisibilityCode;
+  templateGradeCodes: string[];
   placeVisibility: PlaceVisibility;
   callOrganizationIds: string[];
   metricChoice: string;
@@ -210,8 +213,10 @@ function initialForm(): FormState {
     visibilityCode: 'internal',
     requiresInsurance: false,
     genderRequirementCode: '',
+    gradeCodes: [],
     templateVersionId: '',
     templateVisibilityCode: 'internal',
+    templateGradeCodes: [],
     placeVisibility: 'public',
     callOrganizationIds: [],
     metricChoice: '',
@@ -400,6 +405,7 @@ function buildPayload(
         isOnline: form.isOnline,
         useActivityLocationForUnmappedSessions: true,
         templateVersionId: form.templateVersionId,
+        gradeCodes: form.gradeCodes,
         visibilityCode: form.visibilityCode,
         useActivityScheduleForSimpleTemplate: true,
         registrationDeadline,
@@ -466,6 +472,7 @@ function buildPayload(
         ...locationDefaults,
         capacity: capacity ?? undefined,
         genderRequirementCode: form.genderRequirementCode || undefined,
+        gradeCodes: form.gradeCodes,
         registrationDeadline,
         isPublicRegistration: form.registrationModeCode === 'open_apply',
         requiresInsurance: form.requiresInsurance,
@@ -496,6 +503,23 @@ function buildPayload(
       ...locationDefaults,
       capacity,
       genderRequirementCode: form.genderRequirementCode || undefined,
+      ...(form.gradeCodes.length
+        ? {
+            qualificationRuleSets: [
+              {
+                rules: [
+                  {
+                    ruleTypeCode: 'grade' as const,
+                    enforcementCode: 'block' as const,
+                    operator: 'in' as const,
+                    codes: form.gradeCodes,
+                    sortOrder: 0,
+                  },
+                ],
+              },
+            ],
+          }
+        : {}),
       registrationDeadline,
       isPublicRegistration: form.registrationModeCode === 'open_apply',
       requiresInsurance: form.requiresInsurance,
@@ -611,7 +635,7 @@ function SaveDraftMetrics({
       {denied && (
         <p role="alert" className="text-sm text-warn-ink">
           草稿已经建立。当前账号没有这场草稿的指标配置权限，完成配置前无法提交审核。
-          请联系管理人员核对权限，或从管理后台使用已配置指标的活动模板创建。
+          请让超级管理员在电脑端打开这份草稿，选好成果要求。完成后回到这份草稿提交审核。
         </p>
       )}
       <Button
@@ -636,10 +660,12 @@ function ModeSelector({
   onChange: (mode: Mode) => void;
 }) {
   return (
-    <div
+    <details className="mx-4 text-sm text-ink-2">
+      <summary className="min-h-11 cursor-pointer py-3">更多创建方式{mode === 'quick' ? '' : ' · ' + MODES.find((entry) => entry.value === mode)?.title}</summary>
+      <div
       role="radiogroup"
       aria-label="创建方式"
-      className="mx-4 flex gap-0.5 rounded-control bg-surface-2 p-1"
+      className="grid grid-cols-2 gap-1 rounded-control bg-surface-2 p-1"
     >
       {MODES.filter((entry) => canCall || entry.value !== 'emergency').map((entry) => (
         <button
@@ -657,6 +683,7 @@ function ModeSelector({
         </button>
       ))}
     </div>
+    </details>
   );
 }
 function Stepper({ step }: { step: number }) {
@@ -951,6 +978,16 @@ function SessionEditor({
 }
 
 export default function CreateActivityPage() {
+  const capabilities = useCapabilities();
+  if (!capabilities?.activities.canInitiateActivity) return (
+    <>
+      <TopBar title="新建活动" back="/activities" />
+      <p className="p-4 text-ink-2">只有正式队员可以发起活动。想参加活动，请回到「活动」报名。</p>
+    </>
+  );
+  return <ActivityCreationForm />;
+}
+function ActivityCreationForm() {
   const navigate = useNavigate();
   const me = useMe();
   const canCall = me?.role === 'SUPER_ADMIN';
@@ -996,6 +1033,7 @@ export default function CreateActivityPage() {
     ...draftForm,
     // 模板的范围只属于本次套用。切回快建时恢复之前明确选择的范围。
     visibilityCode: mode === 'template' ? draftForm.templateVisibilityCode : draftForm.visibilityCode,
+    gradeCodes: mode === 'template' ? draftForm.templateGradeCodes : draftForm.gradeCodes,
     organizationId: resolveOrganization(
       organizations.data ?? [],
       draftForm.organizationId,
@@ -1051,6 +1089,8 @@ export default function CreateActivityPage() {
         next.timePolicyVersionId = '';
         next.contributionPolicyVersionId = '';
         next.templateVersionId = '';
+        next.templateGradeCodes = [];
+        next.templateVisibilityCode = 'internal';
       }
       if (values.sessions || current.sessions.length === 0) return next;
       const follows = (sessionValue: string, activityValue: string) =>
@@ -1403,7 +1443,11 @@ export default function CreateActivityPage() {
             onChange={(event) => {
               const templateVersionId = event.target.value;
               const selected = templates.data?.find((template) => template.id === templateVersionId);
-              patch({ templateVersionId, templateVisibilityCode: selected?.visibilityCode ?? 'internal' });
+              patch({
+                templateVersionId,
+                templateVisibilityCode: selected?.visibilityCode ?? 'internal',
+                templateGradeCodes: [],
+              });
             }}
             disabled={!form.organizationId || templates.isPending}
             invalid={!!errors.templateVersionId}
@@ -1667,7 +1711,7 @@ export default function CreateActivityPage() {
           description="报名时会校验保险是否覆盖活动日期"
         />
       </Card>
-      <Field label="性别要求" htmlFor="genderRequirementCode">
+      <Field label="性别限制" htmlFor="genderRequirementCode">
         <Select
           id="genderRequirementCode"
           value={form.genderRequirementCode}
@@ -1683,6 +1727,7 @@ export default function CreateActivityPage() {
             ))}
         </Select>
       </Field>
+      <GradeLimit value={form.gradeCodes} onChange={(gradeCodes) => patch({ gradeCodes })} />
       <Field label="成果指标" htmlFor="metricChoice">
         <Select
           id="metricChoice"
@@ -1775,7 +1820,7 @@ export default function CreateActivityPage() {
             role="status"
             className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
           >
-            活动新建暂未开放：当前部署的新建控制面已关闭，现在提交会被拒绝。
+            暂时不能新建活动，请稍后再试或联系管理员。
           </div>
         )}
 
@@ -1868,6 +1913,7 @@ export default function CreateActivityPage() {
                       名额、报名方式和保险要求沿用模板。修改可见范围只影响这次活动。
                     </Card>
                     {visibilityField}
+                    <GradeLimit value={form.gradeCodes} onChange={(templateGradeCodes) => patch({templateGradeCodes})} />
                     <details className="text-sm text-ink-2">
                       <summary className="py-3">
                         地点设置（选填） · {PLACE_VISIBILITY[form.placeVisibility]}
@@ -1935,6 +1981,7 @@ export default function CreateActivityPage() {
                           { label: '创建方式', value: MODES.find((entry) => entry.value === mode)?.title },
                           { label: '标题', value: form.title },
                           { label: '组织', value: organizationName },
+                          ...(mode !== 'emergency' ? [{label: '队员等级限制', value: gradeLabel(form.gradeCodes)}] : []),
                           ...(mode === 'template'
                             ? [{ label: '模板', value: templateName }]
                             : [

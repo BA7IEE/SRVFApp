@@ -173,11 +173,14 @@ function toDetailPosition(
     name: position.name,
     attendanceRoleCode: position.attendanceRoleCode,
     capacity: toNullable(position.capacity),
-    ...(activity.isPublicRegistration && isFormalMember(member) ? {
-      remainingCapacity: position.capacity === null
-        ? null
-        : Math.max(0, position.capacity - positionOccupancy(db, position.id)),
-    } : {}),
+    ...(activity.isPublicRegistration && (activity.visibilityCode !== 'invitation' || isFormalMember(member))
+      ? {
+          remainingCapacity:
+            position.capacity === null
+              ? null
+              : Math.max(0, position.capacity - positionOccupancy(db, position.id)),
+        }
+      : {}),
     startAt: toNullable(position.startAt),
     endAt: toNullable(position.endAt),
     genderRequirementCode: toNullable(position.genderRequirementCode),
@@ -207,6 +210,7 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
       .filter((position): position is AppActivityDetailSessionPositionDto => position !== null),
     qualification: evaluateQualification(db, member, activity, { sessionId: session.id }),
   }));
+  const qualification = evaluateQualification(db, member, activity);
   return {
     id: activity.id,
     title: activity.title,
@@ -231,8 +235,7 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
     createdAt: activity.createdAt,
     registrationMode: toNullable(activity.registrationModeCode),
     visibilityCode: activity.visibilityCode ?? 'internal',
-    publicRegistrationOpen:
-      (isFormalMember(member) || activity.visibilityCode === 'invitation') && publicRegistrationOpen(activity, now),
+    publicRegistrationOpen: qualification.resultCode !== 'fail' && publicRegistrationOpen(activity, now),
     formVersion: form?.version ?? null,
     registrationForm: form ? toMemberForm(form) : undefined,
     myInvitations: db.invitations
@@ -245,7 +248,7 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
         status: invitation.status,
         expiresAt: invitation.expiresAt,
       })),
-    qualification: evaluateQualification(db, member, activity),
+    qualification,
     sessions,
   };
 }

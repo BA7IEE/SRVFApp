@@ -9,7 +9,6 @@ import { toNullable } from '@/lib/nullable';
 import {
   fail,
   findActivity,
-  isFormalMember,
   hash,
   pageOf,
   qStr,
@@ -165,6 +164,10 @@ function validateCommand(ctx: RouteContext, activity: MockActivity, input: Comma
 
 /** 资格：block 规则不满足即拒（21040）；warn 只作提示。 */
 function assertQualification(db: MockDb, member: MockMember, activity: MockActivity, preferences: NormalizedPreference[]): void {
+  const blockedByActivity = evaluateQualification(db, member, activity).unmetRules.find(
+    (rule) => rule.resultCode === 'fail',
+  );
+  if (blockedByActivity) throw fail.conflict(blockedByActivity.message ?? '报名者未满足活动资格条件', 21040);
   for (const preference of preferences) {
     const targets = [
       { sessionId: preference.sessionId, positionId: null },
@@ -448,8 +451,6 @@ export const registrationRoutes: RouteDef[] = [
     const activity = findActivity(ctx.db, ctx.params.activityId);
     // 幂等重放先于一切业务校验，但准入事实（可见性）必须仍然成立。
     if (!visibleTo(ctx.db, activity, member, ctx.now)) throw fail.notFound('活动不存在', 20001);
-    if (activity.visibilityCode !== 'invitation' && !isFormalMember(member))
-      throw fail.notFound('活动不存在', 20001);
     const input = readCommand(ctx.body);
     return withOperationKey(ctx, `reg:${activity.id}:${member.id}`, ctx.body.operationKey, input, () =>
       createRegistration(ctx, activity, member, input, 'self'),

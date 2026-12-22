@@ -26,16 +26,29 @@ export function insuranceEligibility(db: MockDb, member: MockMember, activity: M
 function ruleMet(db: MockDb, member: MockMember, activity: MockActivity, rule: MockQualificationRule): boolean {
   switch (rule.ruleTypeCode) {
     case 'grade':
-      return rule.operator === 'in' ? !!member.gradeCode && (rule.codes ?? []).includes(member.gradeCode) : true;
+      return rule.operator === 'in' ? (rule.codes ?? []).includes(member.gradeCode ?? 'volunteer') : true;
     case 'gender':
       return rule.operator === 'in' ? (rule.codes ?? []).includes(member.gender) : true;
     case 'organization':
-      return (rule.organizationIds ?? []).some((id) => member.organizationIds.includes(id));
+      return member.organizationIds.some((id) => {
+        const visited = new Set<string>();
+        let current: string | null = id;
+        while (current && !visited.has(current)) {
+          if (rule.organizationIds?.includes(current)) return true;
+          if (rule.operator !== 'in_subtree') break;
+          visited.add(current);
+          current = db.organizations.find((candidate) => candidate.id === current)?.parentId ?? null;
+        }
+        return false;
+      });
+    case 'training':
     case 'certificate':
       return db.certificates.some(
         (certificate) =>
           certificate.memberId === member.id &&
           certificate.certStatusCode === 'verified' &&
+          beijingDay(certificate.issuedAt) <= beijingDay(activity.startAt) &&
+          (!certificate.expiredAt || beijingDay(certificate.expiredAt) >= beijingDay(activity.endAt)) &&
           (rule.standardIds ?? []).includes(certificate.standardId),
       );
     case 'insurance':
@@ -63,21 +76,27 @@ export function evaluateQualification(
 ): AppActivityQualificationDto {
   const ruleSets = db.qualificationRules[activity.id] ?? [];
   const unmet: AppActivityQualificationDto['unmetRules'] = [];
-  let index = 0;
-  for (const set of ruleSets) {
+  for (const [setIndex, set] of ruleSets.entries()) {
     const matches =
       (set.scope.sessionId == null && set.scope.positionId == null) ||
-      (set.scope.sessionId != null && set.scope.sessionId === scope.sessionId && set.scope.positionId == null) ||
+      (set.scope.sessionId != null &&
+        set.scope.sessionId === scope.sessionId &&
+        set.scope.positionId == null) ||
       (set.scope.positionId != null && set.scope.positionId === scope.positionId);
     if (!matches) continue;
     for (const rule of set.rules) {
-      index += 1;
       if (ruleMet(db, member, activity, rule)) continue;
       unmet.push({
-        ruleId: `${activity.id}-r${index}`,
+        ruleId: `${activity.id}-r${setIndex}-${rule.sortOrder}`,
         enforcementCode: rule.enforcementCode,
         resultCode: rule.enforcementCode === 'block' ? 'fail' : 'warn',
-        message: rule.message,
+        message:
+          rule.message ??
+          (rule.ruleTypeCode === 'grade'
+            ? rule.enforcementCode === 'warn'
+              ? '队员等级与建议不符。这项提醒不影响报名。'
+              : '队员等级不符合要求，请查看报名条件。'
+            : null),
         warnScore: rule.warnScore,
       });
     }

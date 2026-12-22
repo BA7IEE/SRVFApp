@@ -246,11 +246,32 @@ function ReceiptLine({ receipt }: { receipt: AppActivityPunchReceiptDto }) {
   );
 }
 
-function SessionBrief({ session }: { session: AppManagedOnsiteSessionDto }) {
+function SessionBrief({
+  session,
+  activityStatus,
+}: {
+  session: AppManagedOnsiteSessionDto;
+  activityStatus?: string;
+}) {
+  // 签退码可能比场次截止更早失效，提前结束时只在对应凭证上显示有效期。
+  const endedEarly =
+    (session.activityStatusCode ?? activityStatus) === 'terminated' || !!session.terminationCheckOutDeadline;
   return (
-    <p className="mt-2 text-sm text-ink-2">
-      {session.locationRequired ? `需定位（${session.radiusMeters ?? '—'} 米内）` : '不要求定位'}
-    </p>
+    <div className="mt-2 space-y-1 text-sm text-ink-2">
+      {endedEarly ? (
+        <p>本场提前结束。请在「签到码」里查看签退码是否仍有效。</p>
+      ) : (
+        <>
+          {session.checkInOpenAt && session.checkInCloseAt && (
+            <p>签到时间：{fmtRange(session.checkInOpenAt, session.checkInCloseAt)}</p>
+          )}
+          {session.checkOutOpenAt && session.checkOutCloseAt && (
+            <p>签退时间：{fmtRange(session.checkOutOpenAt, session.checkOutCloseAt)}</p>
+          )}
+        </>
+      )}
+      <p>{session.locationRequired ? `需定位（${session.radiusMeters ?? '—'} 米内）` : '不要求定位'}</p>
+    </div>
   );
 }
 
@@ -1463,7 +1484,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       <Card>
         <CardHeader
           title="批量打卡"
-          subtitle={bulkMode === 'session-all' ? '对本场次符合条件的人员发起' : '仅可选择本场次已加载且服务端允许该动作的队员'}
+          subtitle={bulkMode === 'session-all' ? '对本场次符合条件的人员发起' : '只能选择名单中符合条件的队员'}
           action={bulkMode === 'selected' ? <span className="text-sm text-ink-2">已选 {selected.length} 人</span> : undefined}
         />
         {!demo.available && (
@@ -2708,7 +2729,7 @@ export default function OnsitePage() {
   return (
     <div className="space-y-4 pb-8">
       <TopBar
-        title="现场作业"
+        title="现场签到"
         subtitle={activity.data?.activity.title}
         back={`/manage/activities/${activityId}`}
       />
@@ -2727,7 +2748,7 @@ export default function OnsitePage() {
           ) : sessions.length === 0 ? (
             <EmptyState
               title="这个活动还没有场次"
-              description="先在活动设置里添加场次，再回来做现场作业。"
+              description="先在活动设置里添加场次，再回来处理签到。"
               action={
                 <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
                   去活动设置
@@ -2749,7 +2770,7 @@ export default function OnsitePage() {
                   ))}
                 </Select>
               </Field>
-              {session && <SessionBrief session={session} />}
+              {session && <SessionBrief session={session} activityStatus={activity.data?.activity.statusCode} />}
             </>
           )}
         </div>
@@ -2764,7 +2785,7 @@ export default function OnsitePage() {
                 setTab(next);
                 setVisited((current) => (current[next] ? current : { ...current, [next]: true }));
               }}
-              ariaLabel="现场作业分区"
+              ariaLabel="现场签到分区"
             />
             <div className="space-y-4 px-4">
               {visited.qr && (

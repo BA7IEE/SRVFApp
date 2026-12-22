@@ -34,7 +34,7 @@ const NEXT_STEPS: Record<
   21038: { section: 'page', next: '该活动需要从活动详情页进入报名流程。' },
   21040: {
     section: 'preferences',
-    next: '所选场次或岗位有必须满足的资格条件。可以换一个岗位，或联系活动负责人。',
+    next: '请核对活动、场次和岗位的报名条件。如有疑问，请联系活动负责人。',
   },
   26030: {
     section: 'insurance',

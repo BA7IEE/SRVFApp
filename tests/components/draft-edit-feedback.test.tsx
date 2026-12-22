@@ -41,7 +41,7 @@ it.each(['retry', 'discard'])('基本信息保存失败后，%s 清除本次错�
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
   const panel = within(await screen.findByRole('dialog', { name: '编辑基本信息' }));
   const input = panel.getByLabelText(/活动说明/);
   const note = '核对后修改说明';
@@ -75,7 +75,7 @@ it('保存设置后回到草稿，详情刷新完成前不能用旧版本打开�
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  const edit = await screen.findByRole('button', { name: '编辑' });
+  const edit = await screen.findByRole('button', { name: '编辑活动' });
   expect(edit).toBeEnabled();
   const read = api.app.AppManagedActivitiesControllerDetail.bind(api.app);
   const next = await read('act-07');

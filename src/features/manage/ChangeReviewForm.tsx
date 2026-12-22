@@ -58,7 +58,7 @@ const fieldLabels: Record<string, string> = {
   lateGraceMinutes: '迟到宽限（分钟）',
   earlyLeaveThresholdMinutes: '早退阈值（分钟）',
   attendanceRoleCode: '考勤角色',
-  genderRequirementCode: '性别要求',
+  genderRequirementCode: '性别限制',
   leaderMemberId: '岗位负责人',
   description: '说明',
   equipmentNotes: '装备要求',

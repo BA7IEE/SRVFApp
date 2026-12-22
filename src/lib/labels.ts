@@ -118,15 +118,15 @@ export const ACTIVITY_PHASE: Dict = {
 };
 
 export const ALLOCATION_MODE: Dict = {
-  first_come: d('先报先得'),
+  first_come: d('先到先得'),
   qualification_rank: d('资格排序'),
   lottery: d('抽签'),
 };
 
 export const REGISTRATION_MODE: Dict = {
   open_apply: d('公开报名'),
-  invitation_only: d('邀请制'),
-  admin_only: d('仅管理员录入'),
+  invitation_only: d('仅邀请'),
+  admin_only: d('仅管理员'),
   paused: d('暂停报名'),
 };
 
@@ -137,7 +137,7 @@ export const VISIBILITY: Dict = {
   department: d('本部门可见'),
   management: d('管理层可见'),
   internal: d('内部'),
-  invitation: d('邀请制'),
+  invitation: d('仅邀请'),
 };
 
 export const GENDER_REQUIREMENT: Dict = {

@@ -13,7 +13,8 @@ import {
   UserCog,
   UserPlus,
 } from 'lucide-react';
-import { useMe } from '@/auth/session';
+import { ManagementRefresh } from '@/features/manage/ManagementRefresh';
+import { useCapabilities, useMe } from '@/auth/session';
 import { useSettings } from '@/api/settings';
 import { useUnreadCount } from '@/app/AppLayout';
 import { asText } from '@/lib/nullable';
@@ -94,6 +95,7 @@ function IdentityCard() {
 }
 
 export default function MePage() {
+  const capabilities = useCapabilities();
   const unread = useUnreadCount();
   const source = useSettings((settings) => settings.source);
 
@@ -168,6 +170,7 @@ export default function MePage() {
           ))}
         </List>
       </Section>
+      {capabilities && !capabilities.managed.canViewManagedActivities && <ManagementRefresh />}
     </div>
   );
 }

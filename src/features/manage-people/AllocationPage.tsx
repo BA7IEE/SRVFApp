@@ -64,7 +64,7 @@ const QUALIFICATION_HINT: Record<string, string> = { warn: '资格有提醒项',
 const MODE_CAPTION: Record<string, string> = {
   first_come: '审批通过时就占用名额，不需要分配批次。',
   qualification_rank: '报名截止后冻结候选，按资格分从高到低落位，同分看报名时间。',
-  lottery: '报名截止后冻结候选，提交时公开抽签种子并按抽签顺序落位。',
+  lottery: '报名截止后冻结候选，公布抽签校验码，按抽签结果安排岗位。',
 };
 
 const EMPTY_DIRECTORY = new Map<string, DirectoryEntry>();
@@ -447,7 +447,7 @@ export default function AllocationPage() {
         ) : (
           <Card>
             <HeroFigure
-              label="本活动分配方式"
+              label="本活动录取方式"
               value={labelOf(ALLOCATION_MODE, mode)}
               caption={MODE_CAPTION[mode ?? ''] ?? '按活动设置执行。'}
             />
@@ -517,7 +517,7 @@ export default function AllocationPage() {
                     ))}
                   </Select>
                 </Field>
-                <Field label="分配方式" hint="由活动设置决定">
+                <Field label="录取方式" hint="由活动设置决定">
                   <p className="text-base text-ink">{labelOf(ALLOCATION_MODE, mode)}</p>
                 </Field>
                 {!hasRegistrationDeadline && (
@@ -578,7 +578,7 @@ export default function AllocationPage() {
                         ...(current.randomSeedReveal
                           ? [
                               {
-                                label: '抽签种子',
+                                label: '抽签校验码',
                                 value: (
                                   <span className="break-all text-xs tabular">
                                     {current.randomSeedReveal}

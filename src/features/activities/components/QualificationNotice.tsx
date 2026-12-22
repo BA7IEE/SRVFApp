@@ -15,27 +15,70 @@ const TONE = {
 export function QualificationNotice({
   qualification,
   compact = false,
+  inherited,
   className,
 }: {
   qualification: AppActivityQualificationDto;
   compact?: boolean;
+  inherited?: AppActivityQualificationDto;
   className?: string;
 }) {
-  const tone = TONE[qualification.resultCode];
   if (qualification.resultCode === 'pass' && compact) return null;
-  const rules = qualification.unmetRules.filter((rule) => rule.message);
+  // 岗位继承场次和活动规则。已经显示过的同一条规则只提示一次。
+  const remaining = qualification.unmetRules.filter(
+    (rule) =>
+      !inherited?.unmetRules.some(
+        (parent) =>
+          parent.ruleId === rule.ruleId &&
+          parent.resultCode === rule.resultCode &&
+          parent.message === rule.message,
+      ),
+  );
+  if (!remaining.length && qualification.unmetRules.length) return null;
+  if (qualification.resultCode === 'pass')
+    return <NoticeGroup kind="pass" messages={[]} className={className} />;
+  const blockers = remaining.filter((rule) => rule.resultCode === 'fail');
+  const warnings = remaining.filter((rule) => rule.resultCode === 'warn');
+  const messages = (rules: typeof remaining, fallback: string) => [
+    ...new Set(rules.length ? rules.map((rule) => rule.message?.trim() || fallback) : [fallback]),
+  ];
+  return (
+    <div className={cn('space-y-2', className)}>
+      {(blockers.length > 0 || (qualification.resultCode === 'fail' && !qualification.unmetRules.length)) && (
+        <NoticeGroup
+          kind="fail"
+          messages={messages(blockers, '你未满足一项必备条件，请核对报名要求或联系活动负责人。')}
+        />
+      )}
+      {(warnings.length > 0 || (qualification.resultCode === 'warn' && !qualification.unmetRules.length)) && (
+        <NoticeGroup kind="warn" messages={messages(warnings, '请留意报名要求，这项提醒不影响报名。')} />
+      )}
+    </div>
+  );
+}
+
+function NoticeGroup({
+  kind,
+  messages,
+  className,
+}: {
+  kind: keyof typeof TONE;
+  messages: string[];
+  className?: string;
+}) {
+  const tone = TONE[kind];
   return (
     <div
-      role={qualification.resultCode === 'fail' ? 'alert' : undefined}
+      role={kind === 'fail' ? 'alert' : undefined}
       className={cn('flex gap-2 rounded-control px-3 py-2.5 text-sm', tone.wrap, className)}
     >
       <tone.Icon aria-hidden size={16} className="mt-0.5 shrink-0" />
       <div className="min-w-0">
         <p className="font-medium">{tone.title}</p>
-        {rules.length > 0 && (
+        {messages.length > 0 && (
           <ul className="mt-1 space-y-0.5">
-            {rules.map((rule) => (
-              <li key={rule.ruleId}>{rule.message}</li>
+            {messages.map((message) => (
+              <li key={message}>{message}</li>
             ))}
           </ul>
         )}

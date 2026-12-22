@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
 import { api } from '@/api/client';
 import { qk } from '@/api/query';
-import { useMe, useSession, useSessionStatus } from '@/auth/session';
+import { useCapabilities, useMe, useSession, useSessionStatus } from '@/auth/session';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
 import { cn } from '@/lib/cn';
 import { Button, ButtonLink, Spinner, TabBar } from '@/ui';
@@ -106,8 +106,26 @@ export function RequireAuth() {
 
 /** 应用外壳：页面内容 + 一级页的底部导航。 */
 export function AppLayout() {
+  const capabilities = useCapabilities();
   const location = useLocation();
   const showTabs = TAB_ROOTS.includes(location.pathname);
+  const reloadIdentity = useSession((state) => state.reloadIdentity);
+  // 负责人可能在别处加了协办。返回应用时重读本人资料和权限，不改登录方式。
+  useEffect(() => {
+    let pending = false;
+    function recheck() {
+      if (document.visibilityState !== 'visible' || pending) return;
+      pending = true;
+      void reloadIdentity()
+        .catch(() => undefined)
+        .finally(() => {
+          pending = false;
+        });
+    }
+    document.addEventListener('visibilitychange', recheck);
+    return () => document.removeEventListener('visibilitychange', recheck);
+  }, [reloadIdentity]);
+
   const unread = useUnreadCount();
 
   useEffect(() => {
@@ -124,7 +142,9 @@ export function AppLayout() {
       )}
     >
       <Outlet />
-      {showTabs && <TabBar unread={unread} />}
+      {showTabs && (
+        <TabBar unread={unread} showManagement={!!capabilities?.managed.canViewManagedActivities} />
+      )}
     </div>
   );
 }

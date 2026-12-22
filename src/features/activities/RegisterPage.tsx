@@ -147,7 +147,11 @@ function RegisterForm({
           Object.fromEntries(Object.entries(previous).filter(([, value]) => !isFileAnswer(value))),
         );
       }
-      setFailure(info);
+      setFailure(
+        info.section === 'preferences' && activity.sessions.length === 0
+          ? { ...info, section: 'page' }
+          : info,
+      );
     };
     if (invitation) accept.mutate({ invitationId: invitation.invitationId, body }, { onSuccess, onError });
     else submit.mutate(body, { onSuccess, onError });
@@ -345,6 +349,8 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
       ? { title: '邀请已失效', description: '这次邀请已过期或已被处理，如需参加请联系活动负责人。' }
       : !invitationId && myStatus === 'pass'
         ? { title: '你已报名通过', description: '不需要重复报名。' }
+        : activity.qualification.resultCode === 'fail'
+          ? { title: '不符合报名资格', description: null }
         : !invitationId && !activity.publicRegistrationOpen
           ? { title: '当前不能报名', description: closedReason }
           : null;
@@ -354,8 +360,14 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
       <div>
         <TopBar title="报名" back={`/activities/${activityId}`} />
         <div className="px-4 pt-16 text-center">
-          <p className="text-md font-medium text-ink">{blocked.title}</p>
-          <p className="mt-1 text-sm text-ink-2">{blocked.description}</p>
+          {blocked.description === null ? (
+            <QualificationNotice qualification={activity.qualification} className="text-left" />
+          ) : (
+            <>
+              <p className="text-md font-medium text-ink">{blocked.title}</p>
+              <p className="mt-1 text-sm text-ink-2">{blocked.description}</p>
+            </>
+          )}
           <div className="mx-auto mt-5 flex max-w-[320px] flex-col gap-2">
             {mine.data && (
               <ButtonLink to={`/my/registrations/${mine.data.myRegistrationId}`} variant="primary">

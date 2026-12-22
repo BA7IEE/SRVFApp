@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
@@ -96,7 +96,14 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
     '仅受邀人可见',
   ]);
   field('活动可见范围', 'invitation');
-  field('性别要求', 'female');
+  field('性别限制', 'female');
+  const limit = screen.getByRole('group', { name: '队员等级限制' });
+  expect(within(limit).getByRole('button', { name: '不限' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(within(limit).getByRole('button', { name: '仅正式队员' }));
+  expect(within(limit).getByText('当前选择：仅正式队员')).toBeVisible();
+  fireEvent.click(within(limit).getByRole('button', { name: '自选等级' }));
+  fireEvent.click(within(limit).getByLabelText('后备队员'));
+  fireEvent.click(within(limit).getByLabelText('正式队员 1 级'));
   fireEvent.click(screen.getByRole('switch', { name: /要求有效保险/ }));
   fireEvent.click(screen.getByRole('button', { name: /更多设置/ }));
   create();
@@ -115,6 +122,7 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
     registrationModeCode: 'invitation_only',
     visibilityCode: 'invitation',
     genderRequirementCode: 'female',
+    gradeCodes: ['reserve', 'level-2', 'level-3', 'level-4', 'level-5', 'level-6', 'level-7'],
     isPublicRegistration: false,
     requiresInsurance: true,
     defaultLocationRequired: false,

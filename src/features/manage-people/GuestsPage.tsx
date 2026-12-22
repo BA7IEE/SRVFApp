@@ -659,7 +659,7 @@ export default function GuestsPage() {
             <EmptyState
               icon={<MailPlus size={22} />}
               title="还没有邀请"
-              description="邀请制活动或名额紧张时，可以定向邀请队员。"
+              description="报名方式为“仅邀请”或名额紧张时，可以单独邀请队员。"
               action={
                 <Button variant="primary" onClick={() => setInvitationSheet(true)}>
                   发出邀请

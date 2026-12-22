@@ -585,7 +585,7 @@ function findBatch(db: MockDb, activityId: string, batchId: string): MockAllocat
 }
 
 function assertDeferredMode(activity: MockActivity): void {
-  if (!isDeferredAllocation(activity)) throw fail.conflict('活动分配方式与既有分配批次不一致', 20152);
+  if (!isDeferredAllocation(activity)) throw fail.conflict('录取方式已变化，请核对上次的录取结果', 20152);
 }
 
 function assertHistoricalModes(db: MockDb, activity: MockActivity): void {
@@ -594,7 +594,7 @@ function assertHistoricalModes(db: MockDb, activity: MockActivity): void {
       (batch) => batch.activityId === activity.id && batch.modeCode !== activity.allocationModeCode,
     )
   ) {
-    throw fail.conflict('活动分配方式与既有分配批次不一致', 20152);
+    throw fail.conflict('录取方式已变化，请核对上次的录取结果', 20152);
   }
 }
 

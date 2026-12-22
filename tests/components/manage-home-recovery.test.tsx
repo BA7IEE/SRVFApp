@@ -5,6 +5,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import ManageHomePage from '@/features/manage/ManageHomePage';
 
+const rights = vi.hoisted(() => ({
+  managed: { canViewManagedActivities: true },
+  activities: { canInitiateActivity: true },
+}));
+const reloadIdentity = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/auth/session', () => ({
+  useSession: (selector: (s: { reloadIdentity: typeof reloadIdentity }) => unknown) =>
+    selector({ reloadIdentity }),
+  useCapabilities: () => rights,
+}));
 const requests = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), control: vi.fn() }));
 vi.mock('@/api/client', () => ({
   api: {
@@ -58,6 +68,8 @@ function selectTab(name: string) {
 }
 
 afterEach(() => {
+  rights.managed.canViewManagedActivities = true;
+  rights.activities.canInitiateActivity = true;
   cleanup();
   vi.resetAllMocks();
 });
@@ -163,4 +175,30 @@ it.each(['terminated', 'completed'])('已结束的 %s 不再把未闭环的结�
   const item = await screen.findByRole('link', { name: /合成活动甲/ });
   expect(await within(item).findByText('结算未闭环')).toBeVisible();
   expect(item).not.toHaveTextContent('已发布');
+});
+
+it('没有管理权限时给出找活动的入口，不请求管理数据', () => {
+  rights.managed.canViewManagedActivities = false;
+  rights.activities.canInitiateActivity = false;
+  renderPage([], []);
+  expect(screen.getByRole('link', { name: '去看活动' })).toHaveAttribute('href', '/activities');
+  expect(requests.list).not.toHaveBeenCalled();
+  expect(requests.control).not.toHaveBeenCalled();
+});
+it('只能协办时能管理已有的活动，但不显示发起入口', async () => {
+  rights.activities.canInitiateActivity = false;
+  renderPage([draft], []);
+  expect(await screen.findByRole('link', { name: /合成活动甲/ })).toBeVisible();
+  expect(screen.queryByText('新建活动')).toBeNull();
+  expect(requests.control).not.toHaveBeenCalled();
+});
+
+it('新加协办后可以在管理页主动更新权限，不提前请求无权查看的活动', async () => {
+  rights.managed.canViewManagedActivities = false;
+  rights.activities.canInitiateActivity = false;
+  renderPage([], []);
+  fireEvent.click(screen.getByRole('button', { name: /刷新看看/ }));
+  expect(reloadIdentity).toHaveBeenCalledTimes(1);
+  expect(requests.list).not.toHaveBeenCalled();
+  await screen.findByRole('button', { name: /刷新看看/ });
 });

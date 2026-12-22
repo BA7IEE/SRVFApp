@@ -1,3 +1,5 @@
+import { ManagementRefresh } from './ManagementRefresh';
+import { useCapabilities } from '@/auth/session';
 import { useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQueries } from '@tanstack/react-query';
@@ -144,11 +146,23 @@ function ManagedActivityCard({
 }
 
 export default function ManageHomePage() {
+  const capabilities = useCapabilities();
+  if (!capabilities?.managed.canViewManagedActivities) return (
+    <div className="space-y-5">
+      <PageHeader title="活动管理" />
+      <EmptyState title="暂时没有你负责的活动" description="要找活动或报名，请去「活动」。如果需要帮忙管报名或签到，请联系负责人把你加为协办。" />
+      <ManagementRefresh />
+      <div className="mx-4"><ButtonLink variant="secondary" block to="/activities">去看活动</ButtonLink></div>
+    </div>
+  );
+  return <ManagedList canCreate={capabilities.activities.canInitiateActivity} />;
+}
+function ManagedList({canCreate}:{canCreate:boolean}) {
   const [search, setSearch] = useSearchParams();
   const tab = readManagedActivityFilter(search);
   const listSearch = managedActivityFilterSearch(tab);
   const now = useNow(60_000);
-  const controlPlane = useControlPlane();
+  const controlPlane = useControlPlane(canCreate);
   const active = useManagedActivities();
   const archived = useArchivedManagedActivities(tab === 'archived');
   const source = tab === 'archived' ? archived : active;
@@ -178,7 +192,7 @@ export default function ManageHomePage() {
         title="活动管理"
         subtitle="我发起、负责或协办的活动"
         actions={
-          creationAvailability === 'unavailable' ? (
+          !canCreate ? null : creationAvailability === 'unavailable' ? (
             <Button size="sm" disabled icon={<Plus size={16} />}>
               新建活动
             </Button>
@@ -190,13 +204,13 @@ export default function ManageHomePage() {
         }
       />
 
-      {controlPlane.data && creationAvailability !== 'enabled' && (
+      {canCreate && controlPlane.data && creationAvailability !== 'enabled' && (
         <div
           role="status"
           className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
         >
           {creationAvailability === 'unavailable'
-            ? '活动新建暂未开放：当前部署的新建控制面已关闭，已有活动仍可正常管理。'
+            ? '暂时不能新建活动。你仍可以管理已有的活动。'
             : '活动新建处于试点状态：只有试点范围内的组织可以新建，遇到「暂未开放」提示请联系管理员。'}
         </div>
       )}
@@ -226,7 +240,7 @@ export default function ManageHomePage() {
       ) : source.isError && !source.data ? (
         <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
       ) : tab === 'all' && items.length === 0 && !source.hasNextPage ? (
-        <EmptyState title="还没有管理的活动" description="创建第一个活动，或等负责人把你加为协办。" />
+        <EmptyState title="还没有管理的活动" description={canCreate && creationAvailability !== "unavailable" ? "点右上角「新建活动」，或请负责人把你加为协办。想报名请去「活动」。" : "想报名请去「活动」。需要帮忙管理，请联系负责人把你加为协办。"} />
       ) : (
         <>
           {tab === 'all' && (

@@ -13,6 +13,7 @@ import { toNullable } from '@/lib/nullable';
 import {
   hash,
   isFormalMember,
+  isManager,
   memberLabel,
   rawRoute,
   requireUser,
@@ -158,6 +159,7 @@ export const meRoutes: RouteDef[] = [
     const user = requireUser(ctx);
     const usable = canUseApp(ctx, user);
     const formal = usable && isFormalMember(ctx.member);
+    const member = ctx.member;
     return {
       account: {
         canUseApp: usable,
@@ -176,7 +178,13 @@ export const meRoutes: RouteDef[] = [
       certificates: { canViewOwnCertificates: usable },
       tasks: { canViewTasks: usable },
       managed: {
-        canViewManagedActivities: usable,
+        canViewManagedActivities:
+          usable &&
+          (formal ||
+            (!!member &&
+              ctx.db.activities.some(
+                (activity) => !activity.deletedAt && isManager(ctx.db, activity, member.id),
+              ))),
         canManageManagedRegistrations: formal,
         canSubmitManagedAttendance: formal,
         canReviewActivityPublication: false,

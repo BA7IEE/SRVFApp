@@ -42,13 +42,14 @@ export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
   settlement_run_missing: '先封场，再生成草稿',
   evidence_seal_missing: '确认现场作业已全部结束后封场',
   evidence_seal_stale: '确认现场记录后重新封场',
-  manual_review_pending: '到「现场作业」处理完待复核的记录',
+  manual_review_pending: '到「现场签到」处理完待复核的记录',
   draft_missing: '生成草稿',
   draft_version_stale: '用当前封场凭证重新生成草稿；如封场凭证过期，请先重新封场',
   posting_preparation_failed: '核对现场记录后重新生成草稿',
   pending_result: '在下方逐人结果里把待认定项认定完',
-  open_segment: '到「现场作业」补签退或闭合服务段',
-  missing_contribution_rule: '请管理员在后台「队务设置 → 贡献值规则」补齐活动类型和考勤角色对应的规则。再回到这里重新生成结算草稿，核对人工调整后送审。',
+  open_segment: '到「现场签到」补签退或闭合服务段',
+  missing_contribution_rule:
+    '请管理员在后台「队务设置 → 贡献值规则」补齐活动类型和考勤角色对应的规则。再回到这里重新生成结算草稿，核对人工调整后送审。',
 };
 
 /** 关账八类闸门。 */
@@ -94,10 +95,10 @@ export const TIME_BLOCKER: Dict = {
 export const TIME_BLOCKER_NEXT: Record<string, string> = {
   contribution_pending: '先完成服务段认定，再点「准备分类时长」计算建议分。已人工核定的分值会保留',
   pending_result: '到「活动结算」把待认定的人员结果认定完',
-  open_segment: '到「现场作业」补签退或闭合服务段',
+  open_segment: '到「现场签到」补签退或闭合服务段',
   allocation_required: '在下方服务段列表里逐条认定，或一键自动认定',
   policy_mixed: '把同一队员的服务段重新认定为同一版本的时长政策',
-  overlap: '到「现场作业」处理重叠的签到签退',
+  overlap: '到「现场签到」处理重叠的签到签退',
   invalid: '重新认定这条服务段',
   source_not_ready: '先在「活动结算」生成草稿并保持封场凭证有效',
   stale: '回到「活动结算」重新封场并重新生成草稿',
@@ -126,7 +127,7 @@ export const RECOGNITION_MODE: Dict = {
   manual: d('手工调整', 'navy'),
 };
 
-// ───────────────────────── 影子核对 ─────────────────────────
+// ───────────────────────── 时长对照 ─────────────────────────
 
 export const SHADOW_STATUS: Dict = {
   matched: d('一致', 'ok'),
@@ -136,7 +137,7 @@ export const SHADOW_STATUS: Dict = {
 
 export const SHADOW_REASON: Dict = {
   missing_legacy_result: d('旧链没有该人员的结果', 'neutral'),
-  missing_bucket: d('分类桶不完整', 'danger'),
+  missing_bucket: d('分类记录不完整', 'danger'),
   legacy_unclassified: d('旧链结果未分类', 'neutral'),
   invalid_source: d('服务段来源无效', 'danger'),
   calculation_unknown: d('旧链没有计算值', 'neutral'),

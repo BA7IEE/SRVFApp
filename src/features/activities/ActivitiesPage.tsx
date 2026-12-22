@@ -366,7 +366,7 @@ export default function ActivitiesPage() {
         onClose={() => setFilterOpen(false)}
         title="筛选活动"
         description={
-          tab === 'all' ? '「全部」列表由服务端筛选。' : '「开放报名」「我的」列表在已加载的数据里筛选。'
+          tab === 'all' ? '搜索全部活动。' : '「开放报名」「我的」列表在已加载的数据里筛选。'
         }
         footer={
           <div className="flex gap-2">
@@ -382,7 +382,7 @@ export default function ActivitiesPage() {
         <div className="space-y-5">
           <Field
             label="日期"
-            hint={tab === 'all' ? '与该日有交集的活动（UTC 自然日）。' : '仅「全部」列表支持按日期筛选。'}
+            hint={tab === 'all' ? '按北京时间筛选当天早上 8 点到次日早上 8 点期间的活动。' : '仅「全部」列表支持按日期筛选。'}
           >
             <Input
               type="date"

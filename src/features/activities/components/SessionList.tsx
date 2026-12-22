@@ -1,5 +1,5 @@
 import { MapPin } from 'lucide-react';
-import type { AppActivityDetailSessionDto } from '@/api/generated/app/types';
+import type { AppActivityDetailSessionDto, AppActivityQualificationDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { asNumber, asText } from '@/lib/nullable';
 import { ATTENDANCE_ROLE, GENDER_REQUIREMENT, labelOf } from '@/lib/labels';
@@ -14,7 +14,13 @@ export function remainingLabel(capacity: number | null, remaining: number | null
 }
 
 /** 场次与岗位的只读清单：时间、地点、岗位余量、资格提示。 */
-export function SessionList({ sessions }: { sessions: AppActivityDetailSessionDto[] }) {
+export function SessionList({
+  sessions,
+  shown,
+}: {
+  sessions: AppActivityDetailSessionDto[];
+  shown?: AppActivityQualificationDto;
+}) {
   return (
     <div className="space-y-2.5">
       {sessions.map((session) => {
@@ -36,7 +42,12 @@ export function SessionList({ sessions }: { sessions: AppActivityDetailSessionDt
             {session.locationText && session.locationSupplement && (
               <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {session.locationSupplement}</p>
             )}
-            <QualificationNotice qualification={session.qualification} compact className="mt-2.5" />
+            <QualificationNotice
+              qualification={session.qualification}
+              inherited={shown}
+              compact
+              className="mt-2.5"
+            />
 
             {session.positions.length > 0 && (
               <ul className="mt-3 divide-y divide-hairline border-t border-hairline">
@@ -64,7 +75,12 @@ export function SessionList({ sessions }: { sessions: AppActivityDetailSessionDt
                       </div>
                       {description && <p className="mt-1.5 text-sm text-ink-2">{description}</p>}
                       {equipment && <p className="mt-1 text-sm text-ink-2">装备：{equipment}</p>}
-                      <QualificationNotice qualification={position.qualification} compact className="mt-2" />
+                      <QualificationNotice
+                        qualification={position.qualification}
+                        inherited={session.qualification}
+                        compact
+                        className="mt-2"
+                      />
                     </li>
                   );
                 })}

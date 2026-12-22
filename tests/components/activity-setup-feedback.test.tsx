@@ -11,7 +11,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(['retry', 'discard'])('修改资格规则失败后，%s 仅清除本次保存的旧提示', async (choice) => {
+it.each(['retry', 'discard'])('修改资格条件失败后，%s 仅清除本次保存的旧提示', async (choice) => {
   const failure = new ApiError({
     status: 0,
     code: -1,
@@ -47,19 +47,19 @@ it.each(['retry', 'discard'])('修改资格规则失败后，%s 仅清除本次�
       <RulesTab activityId="synthetic-activity" canEdit />
     </QueryClientProvider>,
   );
-  fireEvent.click(await screen.findByRole('button', { name: '编辑队员等级规则' }));
-  fireEvent.change(screen.getByLabelText('提示文案'), { target: { value: '修改后的等级要求' } });
+  fireEvent.click(await screen.findByRole('button', { name: '编辑队员等级限制' }));
+  fireEvent.change(screen.getByLabelText('给报名人的提示'), { target: { value: '修改后的等级要求' } });
   fireEvent.click(screen.getByRole('button', { name: '应用修改' }));
   expect(save).not.toHaveBeenCalled();
   const unrelated = '其他操作提醒' + choice;
   act(() => { toast.info(unrelated); });
-  const submit = screen.getByRole('button', { name: '保存资格规则' });
+  const submit = screen.getByRole('button', { name: '保存资格条件' });
   fireEvent.click(submit);
   expect(await screen.findByText(errorMessage(failure))).toBeTruthy();
   expect(screen.getByText('提示：修改后的等级要求')).toBeTruthy();
   if (choice === 'retry') {
     fireEvent.click(submit);
-    expect(await screen.findByText('资格规则已保存')).toBeTruthy();
+    expect(await screen.findByText('资格条件已保存')).toBeTruthy();
     expect(save).toHaveBeenCalledTimes(2);
     expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);
   } else {
@@ -69,5 +69,65 @@ it.each(['retry', 'discard'])('修改资格规则失败后，%s 仅清除本次�
   }
   await waitFor(() => expect(screen.queryByText(errorMessage(failure))).toBeNull(), { timeout: 800 });
   expect(screen.getByText(unrelated)).toBeTruthy();
+  client.clear();
+});
+
+it('编辑活动改过等级后，资格读取失败不能用缓存全量覆盖新限制', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+  const key = ['manage', 'setup', 'synthetic-activity', 'qualification-rules'];
+  client.setQueryData(key, { ruleSets: [] });
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerListSessions').mockResolvedValue({
+    code: 0,
+    data: { items: [], total: 0, page: 1, pageSize: 100 },
+  } as never);
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerOrganizationOptions').mockResolvedValue({
+    code: 0,
+    data: [],
+  } as never);
+  const rule = {
+    ruleTypeCode: 'grade',
+    operator: 'in',
+    enforcementCode: 'block',
+    codes: ['reserve'],
+    message: '仅后备',
+    sortOrder: 0,
+  };
+  const get = vi
+    .spyOn(api.app, 'AppManagedActivitiesControllerGetQualificationRules')
+    .mockRejectedValueOnce(new ApiError({ status: 503, code: 50000, message: '网络中断' }))
+    .mockResolvedValue({
+      code: 0,
+      data: { ruleSets: [{ scope: { sessionId: null, positionId: null }, version: 2, rules: [rule] }] },
+    } as never);
+  const put = vi.spyOn(api.app, 'AppManagedActivitiesControllerPutQualificationRules');
+  render(
+    <QueryClientProvider client={client}>
+      <RulesTab activityId="synthetic-activity" canEdit />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText('资格条件加载失败')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '保存资格条件' })).toBeNull();
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: key });
+  });
+  fireEvent.click(await screen.findByRole('button', { name: '编辑队员等级限制' }));
+  fireEvent.change(screen.getByLabelText('给报名人的提示'), { target: { value: '后备队员可报' } });
+  fireEvent.click(screen.getByRole('button', { name: '应用修改' }));
+  get.mockResolvedValue({
+    code: 0,
+    data: {
+      ruleSets: [
+        {
+          scope: { sessionId: null, positionId: null },
+          version: 3,
+          rules: [{ ...rule, codes: ['volunteer'] }],
+        },
+      ],
+    },
+  } as never);
+  fireEvent.click(screen.getByRole('button', { name: '保存资格条件' }));
+  expect(await screen.findByText(/这份资格条件刚被别人修改/)).toBeVisible();
+  expect(screen.getByText('提示：后备队员可报')).toBeVisible();
+  expect(put).not.toHaveBeenCalled();
   client.clear();
 });

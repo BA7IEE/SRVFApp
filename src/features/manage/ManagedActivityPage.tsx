@@ -1,3 +1,4 @@
+import { GradeLimit, gradeLabel } from './GradeLimit';
 import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { useEffect, useRef, useState } from 'react';
@@ -13,7 +14,7 @@ import type {
   PatchAppManagedActivityDto,
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
-import { fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
+import { fmtDateTime, fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import { useDebouncedValue, useNow } from '@/lib/hooks';
 import {
   ACTIVITY_STATUS,
@@ -84,18 +85,52 @@ import { managedActivityFilterSearch, readManagedActivityFilter } from './manage
 
 type Detail = AppManagedActivityDetailDto;
 
-/** 固定入口文案（AGENTS §7）；顺序即管理流程顺序。 */
-const SUB_PAGES = [
-  { label: '活动设置', path: 'setup' },
+const DAILY_PAGES = [
   { label: '报名与审核', path: 'registrations' },
+  { label: '现场签到', path: 'onsite' },
+  { label: '活动设置', path: 'setup' },
+] as const;
+const ADVANCED_PAGES = [
   { label: '访客与邀请', path: 'guests' },
   { label: '分配', path: 'allocation' },
-  { label: '现场作业', path: 'onsite' },
   { label: '活动结算', path: 'settlement' },
   { label: '分类时长结算', path: 'time-settlement' },
   { label: '时长更正', path: 'time-corrections' },
   { label: '成果', path: 'outcomes' },
 ] as const;
+
+function ManagementLinks({
+  base,
+  showRegistrations,
+  showWorkbench,
+  attendanceOnly,
+}: {
+  base: string;
+  showRegistrations: boolean;
+  showWorkbench: boolean;
+  attendanceOnly: boolean;
+}) {
+  return (
+    <section className="space-y-2" aria-label="活动管理">
+      <h2 className="px-1 text-lg font-semibold text-ink">日常常用</h2>
+      <List>
+        {DAILY_PAGES.filter((page) =>
+          attendanceOnly ? page.path === 'onsite' : page.path !== 'registrations' || showRegistrations,
+        ).map((page) => (
+          <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
+        ))}
+      </List>
+      <details>
+        <summary className="min-h-11 cursor-pointer px-1 py-3 font-medium text-ink">收尾与高级</summary>
+        <List>
+          {ADVANCED_PAGES.filter((page) => page.path !== 'outcomes' || showWorkbench).map((page) => (
+            <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
+          ))}
+        </List>
+      </details>
+    </section>
+  );
+}
 
 const REVIEW_STATUS: Record<string, string> = {
   pending: '待审核',
@@ -373,7 +408,7 @@ function LifecycleCard({
         )}
         {status === 'archived' && (isOwner || isInitiator) && (
           <Button variant="secondary" onClick={() => onOpen({ kind: 'unarchive' })} disabled={busy}>
-            反归档
+            取消归档
           </Button>
         )}
         {canClone && (
@@ -445,12 +480,6 @@ function BasicInfoCard({
       ? [{ label: '具体集合点', value: activity.locationSupplement }]
       : []),
     { label: '类型', value: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode) },
-    { label: '分配方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
-    { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
-    { label: '报名方式', value: labelOf(REGISTRATION_MODE, activity.registrationModeCode) },
-    { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
-    { label: '公开报名', value: activity.isPublicRegistration ? '是' : '否' },
-    { label: '保险', value: activity.requiresInsurance ? '要求有效保险' : '不要求' },
     ...(organizationName ? [{ label: '组织', value: organizationName }] : []),
     { label: '发起人', value: memberLine(detail.initiator) },
     { label: '负责人', value: memberLine(detail.owner) },
@@ -464,8 +493,14 @@ function BasicInfoCard({
         subtitle={canEdit && refreshingDraft ? '正在更新草稿，请稍后编辑' : editHint}
         action={
           canEdit ? (
-            <Button variant="secondary" size="sm" icon={<Pencil size={15} />} loading={refreshingDraft} onClick={onEdit}>
-              编辑
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Pencil size={15} />}
+              loading={refreshingDraft}
+              onClick={onEdit}
+            >
+              编辑活动
             </Button>
           ) : undefined
         }
@@ -521,6 +556,8 @@ function EditForm({
     activity.registrationDeadline ? toDateTimeLocal(activity.registrationDeadline) : '',
   );
   const [gender, setGender] = useState(activity.genderRequirementCode ?? 'any');
+  const [initialGrades] = useState(detail.gradeCodes);
+  const [grades, setGrades] = useState(initialGrades ?? []);
   const [content, setContent] = useState(markdownBody(activity.content));
   const [coordinates, setCoordinates] = useState<{ longitude: number; latitude: number } | null>(
     activity.locationLongitude != null && activity.locationLatitude != null
@@ -601,6 +638,11 @@ function EditForm({
         patch.registrationNotes = registrationNotes.trim();
       if (content !== markdownBody(activity.content)) patch.content = markdownContent(content);
       if (gender !== (activity.genderRequirementCode ?? 'any')) patch.genderRequirementCode = gender;
+      if (
+        initialGrades &&
+        (initialGrades.length !== grades.length || grades.some((code) => !initialGrades.includes(code)))
+      )
+        patch.gradeCodes = grades;
       if (defaultLocationRequired !== (activity.defaultLocationRequired ?? false))
         patch.defaultLocationRequired = defaultLocationRequired;
       if (defaultLocationRequired && numericRadius !== (activity.defaultCheckInRadiusMeters ?? null))
@@ -754,7 +796,7 @@ function EditForm({
                   invalid={!!errors.capacity}
                 />
               </Field>
-              <Field label="分配方式" htmlFor="edit-allocation">
+              <Field label="录取方式" htmlFor="edit-allocation">
                 <Select
                   id="edit-allocation"
                   value={allocationModeCode}
@@ -806,7 +848,7 @@ function EditForm({
                 ))}
               </Select>
             </Field>
-            <Field label="性别要求" htmlFor="edit-gender">
+            <Field label="性别限制" htmlFor="edit-gender">
               <Select id="edit-gender" value={gender} onChange={(event) => setGender(event.target.value)}>
                 {Object.keys(GENDER_REQUIREMENT).map((code) => (
                   <option key={code} value={code}>
@@ -815,6 +857,11 @@ function EditForm({
                 ))}
               </Select>
             </Field>
+            {initialGrades ? (
+              <GradeLimit value={grades} onChange={setGrades} />
+            ) : (
+              <p className="text-sm text-ink-2">队员等级限制请在「报名 → 编辑资格条件」查看和修改。</p>
+            )}
             {!isOnline && (
               <>
                 <Switch
@@ -1494,12 +1541,12 @@ function WorkbenchCard({
 
   return (
     <Card className="space-y-3">
-      <CardHeader title="收尾工作台" subtitle="结算、时长、成果与归档的进度" />
+      <CardHeader title="收尾" subtitle="结算、时长、成果与归档的进度" />
       {workbench.isPending ? (
         <SkeletonList rows={4} />
       ) : workbench.isError ? (
         <ErrorState
-          title="读不到收尾工作台"
+          title="暂时看不到收尾进度"
           error={workbench.error}
           onRetry={() => void workbench.refetch()}
           className="py-6"
@@ -1923,6 +1970,13 @@ export default function ManagedActivityPage() {
   )?.name;
   const showRegistrations = readRegistrations && !readDenied(registrations.error) && !readDenied(passed.error);
   const showWorkbench = readWorkbench && !readDenied(workbench.error);
+  const attendanceOnly =
+    !isInitiator &&
+    !isOwner &&
+    !showRegistrations &&
+    data.myResponsibility?.responsibilityType === 'collaborator' &&
+    data.myResponsibility.canManageAttendance &&
+    !data.myResponsibility.canManageRegistrations;
   const canArchive =
     activity.statusCode === 'draft'
       ? isInitiator && data.staleDraft === true
@@ -1995,18 +2049,41 @@ export default function ManagedActivityPage() {
             <ActivityMarkdown body={displayBody} />
           </Card>
         )}
+        <Card className="space-y-3">
+          <CardHeader title="报名" />
+          <KeyValue items={[
+    { label: '录取方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
+    { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
+    { label: '报名方式', value: activity.registrationModeCode ? labelOf(REGISTRATION_MODE, activity.registrationModeCode) : '未设置' },
+    { label: '自主报名', value: activity.isPublicRegistration ? '开放' : '关闭' },
+    { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
+    { label: '保险', value: activity.requiresInsurance ? '要求有效保险' : '不要求' },
+            {label:'性别限制',value:labelOf(GENDER_REQUIREMENT,activity.genderRequirementCode ?? 'any')},
+            ...(data.gradeCodes ? [{label:'队员等级限制',value:gradeLabel(data.gradeCodes)}] : []),
+            ...(activity.registrationDeadline ? [{label:'报名截止',value:fmtDateTime(activity.registrationDeadline)}] : []),
+          ]} />
+          {activity.registrationNotes && <div><p className="text-sm text-ink-2">报名说明</p>
+            <p className="mt-1 whitespace-pre-line text-ink">{activity.registrationNotes}</p></div>}
         {canEdit && activity.statusCode === 'draft' && (
-          <Card className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
             <ButtonLink to={`/manage/activities/${activity.id}/setup?tab=form`} variant="secondary">
               编辑报名题目
             </ButtonLink>
-            {activity.allocationModeCode === 'qualification_rank' && (
-              <ButtonLink to={`/manage/activities/${activity.id}/setup?tab=rules`} variant="secondary">
-                编辑资格条件
-              </ButtonLink>
-            )}
-          </Card>
+            <ButtonLink to={`/manage/activities/${activity.id}/setup?tab=rules`} variant="secondary">
+              编辑资格条件
+            </ButtonLink>
+          </div>
         )}
+        </Card>
+        <Card className="space-y-3">
+          <CardHeader title="签到与考勤" />
+          <KeyValue items={[
+            {label:'场次',value:data.counts.sessions == null ? (attendanceOnly ? '查看现场签到' : '查看活动设置') : `${data.counts.sessions} 个`},
+            {label:'默认定位签到',value:activity.defaultLocationRequired == null ? '按场次设置' : activity.defaultLocationRequired ? '需要' : '不需要'},
+            ...(activity.defaultLocationRequired && activity.defaultCheckInRadiusMeters ? [{label:'签到范围',value:`${activity.defaultCheckInRadiusMeters} 米`}] : []),
+          ]} />
+          <p className="text-sm text-ink-2">{attendanceOnly ? '请在「现场签到」选择场次，查看签到和签退时间。具体地点请向活动负责人确认。' : '各场次的签到时间和地点以「活动设置」里的安排为准。'}</p>
+        </Card>
 
         {showWorkbench && (
           <WorkbenchCard
@@ -2018,17 +2095,7 @@ export default function ManagedActivityPage() {
             onArchive={() => setDialog({ kind: 'archive' })}
           />
         )}
-
-        <section className="space-y-2">
-          <h2 className="px-1 text-lg font-semibold tracking-tight text-ink">活动管理</h2>
-          <List>
-            {SUB_PAGES.map((page) => {
-              if (page.path === 'registrations' && !showRegistrations) return null;
-              if (page.path === 'outcomes' && !showWorkbench) return null;
-              return <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />;
-            })}
-          </List>
-        </section>
+        <ManagementLinks base={base} showRegistrations={showRegistrations} showWorkbench={showWorkbench} attendanceOnly={attendanceOnly} />
       </div>
 
       <TimePolicyPublishDialog
@@ -2236,7 +2303,7 @@ export default function ManagedActivityPage() {
         open={dialog.kind === 'archive'}
         onClose={close}
         title="归档活动"
-        description="归档后活动从管理列表移到「已归档」，仍可反归档恢复。"
+        description="归档后请到「已归档」里查看。需要继续处理时，可以取消归档。"
       >
         {dialog.kind === 'archive' && (
           <ReasonForm
@@ -2253,7 +2320,7 @@ export default function ManagedActivityPage() {
       <Modal
         open={dialog.kind === 'unarchive'}
         onClose={close}
-        title="反归档"
+        title="取消归档"
         description="恢复后活动回到归档前的状态，可以继续管理。"
       >
         {dialog.kind === 'unarchive' && (

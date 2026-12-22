@@ -377,7 +377,7 @@ function AllocationSheet({
   );
 }
 
-/** 修订详情：桶、桶来源、时长账本、影子核对、更正账本。 */
+/** 修订详情：分类记录、时长来源、时长账本、时长对照、更正账本。 */
 function RevisionDetail({
   activityId,
   timeRevisionId,
@@ -414,10 +414,10 @@ function RevisionDetail({
         value={tab}
         onChange={setTab}
         options={[
-          { value: 'buckets', label: '桶' },
+          { value: 'buckets', label: '分类记录' },
           { value: 'sources', label: '来源' },
           { value: 'ledger', label: '账本' },
-          { value: 'shadow', label: '影子核对' },
+          { value: 'shadow', label: '时长对照' },
           { value: 'corrections', label: '更正账本' },
         ]}
       />
@@ -427,13 +427,13 @@ function RevisionDetail({
           <SkeletonList rows={4} />
         ) : buckets.isError ? (
           <Card>
-            <ErrorState title="桶加载失败" error={buckets.error} onRetry={() => void buckets.refetch()} />
+            <ErrorState title="暂时看不到分类记录" error={buckets.error} onRetry={() => void buckets.refetch()} />
           </Card>
         ) : bucketRows.length === 0 ? (
           <Card>
             <EmptyState
-              title="这一版没有桶"
-              description="准备分类时长后会按人按分类生成桶。"
+              title="这次还没有分类记录"
+              description="准备好时长后，每人每类各有一条记录。"
               className="py-8"
             />
           </Card>
@@ -465,7 +465,7 @@ function RevisionDetail({
               loading={buckets.isFetchingNextPage}
               hasMore={buckets.hasNextPage}
               onClick={() => void buckets.fetchNextPage()}
-              endLabel={`共 ${buckets.data?.pages[0]?.total ?? bucketRows.length} 个桶`}
+              endLabel={`共 ${buckets.data?.pages[0]?.total ?? bucketRows.length} 条分类记录`}
             />
           </>
         ))}
@@ -475,13 +475,13 @@ function RevisionDetail({
           <SkeletonList rows={4} />
         ) : sources.isError ? (
           <Card>
-            <ErrorState title="桶来源加载失败" error={sources.error} onRetry={() => void sources.refetch()} />
+            <ErrorState title="暂时看不到时长来源" error={sources.error} onRetry={() => void sources.refetch()} />
           </Card>
         ) : sourceRows.length === 0 ? (
           <Card>
             <EmptyState
               title="这一版没有来源"
-              description="认定服务段后，桶会记下每条来源的原始时长。"
+              description="确认每段服务后，可以查看它的原始时长。"
               className="py-8"
             />
           </Card>
@@ -571,13 +571,13 @@ function RevisionDetail({
           <SkeletonList rows={4} />
         ) : shadow.isError ? (
           <Card>
-            <ErrorState title="影子核对加载失败" error={shadow.error} onRetry={() => void shadow.refetch()} />
+            <ErrorState title="时长对照加载失败" error={shadow.error} onRetry={() => void shadow.refetch()} />
           </Card>
         ) : !shadowReport ? (
           <Card>
             <EmptyState
-              title="没有影子核对报告"
-              description="提交后才会生成新旧链的逐人对照。"
+              title="没有时长对照报告"
+              description="提交后可以逐人查看原认定时长与本次分类时长的差别。"
               className="py-8"
             />
           </Card>
@@ -589,8 +589,8 @@ function RevisionDetail({
                   { label: '一致', value: shadowReport.summary.matched },
                   { label: '有差异', value: shadowReport.summary.different },
                   { label: '不可比', value: shadowReport.summary.notComparable },
-                  { label: '旧链摘要', value: shortId(shadowReport.legacyContentHash, 8, 6) },
-                  { label: '新链摘要', value: shortId(shadowReport.draftContentHash, 8, 6) },
+                  { label: '原认定记录校验码', value: shortId(shadowReport.legacyContentHash, 8, 6) },
+                  { label: '本次记录校验码', value: shortId(shadowReport.draftContentHash, 8, 6) },
                 ]}
               />
             </Card>
@@ -602,7 +602,7 @@ function RevisionDetail({
                   subtitle={
                     item.reasons.length > 0
                       ? item.reasons.map((reason) => labelOf(SHADOW_REASON, reason)).join(' · ')
-                      : `旧链 ${fmtHoursFromSeconds(item.legacyRecognizedSeconds)} 小时 · 新链 ${fmtHoursFromSeconds(
+                      : `原认定 ${fmtHoursFromSeconds(item.legacyRecognizedSeconds)} 小时 · 本次分类 ${fmtHoursFromSeconds(
                           item.categories.reduce((sum, row) => sum + row.recognizedSeconds, 0),
                         )} 小时`
                   }
@@ -923,7 +923,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               label={canShowBucketTotal ? '已认定分类时长' : '已加载分类时长小计'}
               value={fmtHoursFromSeconds(recognizedTotal)}
               unit="小时"
-              caption={`${corrected ? "更正已入账" : `修订 r${latest.revision}`} · ${canShowBucketTotal ? `${bucketTotal} 个桶` : `已加载 ${buckets.length} / ${bucketTotal} 个桶`} · ${latest.sourceCount} 条来源`}
+              caption={`${corrected ? "更正已入账" : `修订 r${latest.revision}`} · ${canShowBucketTotal ? `${bucketTotal} 条分类记录` : `已加载 ${buckets.length} / ${bucketTotal} 条分类记录`} · ${latest.sourceCount} 条来源`}
             />
           )}
 
@@ -1153,7 +1153,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
           </Card>
         ) : buckets.length === 0 ? (
           <Card>
-            <EmptyState title="这一版没有桶" description="重新准备一次再试。" className="py-8" />
+            <EmptyState title="这次还没有分类记录" description="重新准备一次再试。" className="py-8" />
           </Card>
         ) : (
           <div className="space-y-3">
@@ -1186,7 +1186,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               ))}
             </List>
             <LoadMore loading={bucketsQuery.isFetchingNextPage} hasMore={bucketsQuery.hasNextPage}
-              onClick={() => void bucketsQuery.fetchNextPage()} endLabel={`共 ${bucketTotal} 个桶`} />
+              onClick={() => void bucketsQuery.fetchNextPage()} endLabel={`共 ${bucketTotal} 条分类记录`} />
           </div>
         )}
       </Section>

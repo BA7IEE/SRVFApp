@@ -125,6 +125,11 @@ function SelectionEditor({
       <Button type="submit" variant="secondary" loading={save.isPending} disabled={!canSave}>
         保存成果指标
       </Button>
+      {isApiError(save.error) && save.error.isForbidden && (
+        <p role="alert" className="text-sm text-warn-ink">
+          你没有设置成果要求的权限。请让超级管理员在电脑端打开这份草稿，选好后再回来提交审核。
+        </p>
+      )}
       {save.isError && (
         <Button
           type="button"
