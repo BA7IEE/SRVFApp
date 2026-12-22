@@ -589,7 +589,7 @@ describe('资格规则', () => {
 
   it('保存：不变的规则集保持版本，变更的规则集版本 +1', async () => {
     const before = (await call('GET', `${BASE}/act-07/qualification-rules`)).data as {
-      ruleSets: { scope: unknown; rules: Record<string, unknown>[] }[];
+      ruleSets: { scope: unknown; version: number; rules: Record<string, unknown>[] }[];
     };
     // 读回来的拦截规则带 warnScore: null；写回去时必须省略（后端对 block + warnScore 一律 40000）。
     const toInput = (ruleSets: { scope: unknown; rules: Record<string, unknown>[] }[]) =>
@@ -600,7 +600,10 @@ describe('资格规则', () => {
         ),
       }));
     const same = (
-      await call('PUT', `${BASE}/act-07/qualification-rules`, { ruleSets: toInput(before.ruleSets) })
+      await call('PUT', `${BASE}/act-07/qualification-rules`, {
+        expectedVersions: before.ruleSets.map(({scope, version}) => ({scope, version})),
+        ruleSets: toInput(before.ruleSets),
+      })
     ).data as { ruleSets: { version: number }[] };
     expect(same.ruleSets.map((set) => set.version)).toEqual([1, 1, 1]);
 

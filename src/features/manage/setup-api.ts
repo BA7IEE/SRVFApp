@@ -133,6 +133,9 @@ export function useRegistrationForm(activityId: string | undefined) {
 export function useQualificationRules(activityId: string | undefined) {
   return useQuery({
     queryKey: setupKeys.rules(activityId ?? ''),
+    // 同一组规则也能在编辑活动中改动，每次进入须取回最新版本。
+    refetchOnMount: 'always',
+    staleTime: 0,
     queryFn: async ({ signal }) =>
       withSignal(signal, () =>
         api.app.AppManagedActivitiesControllerGetQualificationRules(activityId ?? ''),

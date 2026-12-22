@@ -24,8 +24,8 @@ test('network reconnect preserves unsaved edits, and a changed server snapshot b
   const save = vi.spyOn(api.app, 'AppManagedActivitiesControllerPutQualificationRules');
   const page = render(React.createElement(QueryClientProvider, { client: queryClient },
     React.createElement(RulesTab, { activityId: 'synthetic-activity', canEdit: true })));
-  fireEvent.click(await page.findByRole('button', { name: '编辑队员等级规则' }));
-  fireEvent.change(page.getByLabelText('提示文案'), { target: { value: 'unsaved synthetic note' } });
+  fireEvent.click(await page.findByRole('button', { name: '编辑队员等级限制' }));
+  fireEvent.change(page.getByLabelText('给报名人的提示'), { target: { value: 'unsaved synthetic note' } });
   fireEvent.click(page.getByRole('button', { name: '应用修改' }));
   expect(page.getByText('提示：unsaved synthetic note')).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
@@ -37,7 +37,7 @@ test('network reconnect preserves unsaved edits, and a changed server snapshot b
   await act(async () => { onlineManager.setOnline(true); });
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   expect(page.getByText('提示：unsaved synthetic note')).toBeVisible();
-  expect(page.getByRole('button', { name: '保存资格规则' })).toBeEnabled();
+  expect(page.getByRole('button', { name: '保存资格条件' })).toBeEnabled();
   const changed = structuredClone(payload);
   changed.ruleSets[0].rules[0].message = 'changed on server';
   changed.ruleSets[0].version = 2;
@@ -45,7 +45,7 @@ test('network reconnect preserves unsaved edits, and a changed server snapshot b
   await act(async () => { await queryClient.invalidateQueries(); });
   expect(await page.findByRole('alert')).toHaveTextContent('你的修改已保留');
   expect(page.getByText('提示：unsaved synthetic note')).toBeVisible();
-  expect(page.getByRole('button', { name: '保存资格规则' })).toBeDisabled();
+  expect(page.getByRole('button', { name: '保存资格条件' })).toBeDisabled();
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(page.getByRole('button', { name: '放弃修改' }));
   expect(page.getByText('提示：changed on server')).toBeVisible();

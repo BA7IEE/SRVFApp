@@ -1144,6 +1144,8 @@ export interface MockDb {
   positions: MockPosition[];
   registrationForms: Record<string, MockRegistrationForm>;
   qualificationRules: Record<string, MockQualificationRuleSet[]>;
+  // 只保留已移除范围的末次版本，防止删除重建后与旧编辑页同号。
+  retiredQualificationVersions?: Record<string, number>;
   registrations: MockRegistration[];
   participations: MockParticipation[];
   punchEvents: MockPunchEvent[];

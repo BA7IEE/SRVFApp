@@ -1345,7 +1345,7 @@ function submit(ctx: RouteContext, activity: MockActivity): AppTimeSettlementRes
         throw fail.conflict('时长来源已变化，请重新准备后再送审', CODE.timeSettlementStale);
       }
       if (rebuilt.bucketContentHash !== prepared.bucketContentHash) {
-        throw fail.conflict('时长桶内容已变化，请重新准备后再送审', CODE.timeSettlementInvalid);
+        throw fail.conflict('各类时长已更新，请重新核对后再送审', CODE.timeSettlementInvalid);
       }
       const bucketContentHash = prepared.bucketContentHash;
       const preparedId = prepared.timeRevisionId;

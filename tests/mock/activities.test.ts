@@ -101,7 +101,7 @@ describe('活动详情与岗位', () => {
     };
     expect(detail).toMatchObject({
       phase: 'upcoming',
-      publicRegistrationOpen: true,
+      publicRegistrationOpen: false,
       formVersion: 3,
       capacity: 48,
     });

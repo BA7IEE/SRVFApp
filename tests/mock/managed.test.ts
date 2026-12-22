@@ -538,10 +538,22 @@ describe('创建', () => {
     getDb().catalog.templateVersions.find(
       (version) => version.id === body.templateVersionId,
     )!.sessionLocationText = '模板独立集合点';
+    const original = () => ({
+      activities: getDb().activities.map((a) => a.id),
+      sessions: getDb().sessions.map((s) => s.id),
+      positions: getDb().positions.map((p) => p.id),
+      rules: Object.keys(getDb().qualificationRules),
+    });
+    const before = original();
     await expectCode(
-      call('POST', `${BASE}/from-template`, { ...body, operationKey: 'op-template-distinct' }),
+      call('POST', `${BASE}/from-template`, {
+        ...body,
+        operationKey: 'op-template-distinct',
+        gradeCodes: ['reserve'],
+      }),
       20260,
     );
+    expect(original()).toEqual(before);
     const inherited = (
       await call('POST', `${BASE}/from-template`, {
         ...body,
@@ -1348,4 +1360,161 @@ describe('媒体与收尾工作台', () => {
     await login('linhai');
     await expectCode(call('GET', `${BASE}/act-06/ending-workbench`), 30100);
   });
+});
+
+it('专业创建资格范围错误不会留下空壳草稿，修正场次后同一次创建能成功', async () => {
+  await login('chenlan');
+  const before = () => {
+    const { activities, sessions, positions, qualificationRules, opKeys } = getDb();
+    return [
+      activities.length,
+      sessions.length,
+      positions.length,
+      Object.keys(qualificationRules).length,
+      Object.keys(opKeys).length,
+    ];
+  };
+  const body = professionalBody('op-professional-grade-invalid');
+  const build = (sessionCode: string) => ({
+    ...body,
+    metricSelection: { metricRequirementCode: 'not_required', metricSetPointer: null },
+    qualificationRuleSets: [
+      {
+        sessionCode,
+        rules: [
+          {
+            ruleTypeCode: 'grade',
+            enforcementCode: 'block',
+            operator: 'in',
+            codes: ['reserve', 'level-1'],
+            sortOrder: 0,
+          },
+        ],
+      },
+    ],
+  });
+  const baseline = before();
+  await expectCode(call('POST', `${BASE}/professional`, build('S2')), 40000);
+  expect(before()).toEqual(baseline);
+  const { activity } = (await call('POST', `${BASE}/professional`, build('S1'))).data as CreationResult;
+  expect(getDb().qualificationRules[activity.activityId][0].rules[0].codes).toEqual(['level-1', 'reserve']);
+  expect(getDb().outcomes[activity.activityId]).toMatchObject({
+    metricRequirementCode: 'not_required',
+    metricSetVersionId: null,
+  });
+});
+
+it('快捷创建和编辑资格采用相同的等级顺序，原样保存不升版', async () => {
+  await login('chenlan');
+  const {
+    organizationId,
+    title,
+    activityTypeCode,
+    startAt,
+    endAt,
+    location,
+    locationLongitude,
+    locationLatitude,
+  } = professionalBody('op-grade');
+  const data = (
+    await call('POST', BASE, {
+      organizationId,
+      title,
+      activityTypeCode,
+      startAt,
+      endAt,
+      location,
+      locationLongitude,
+      locationLatitude,
+      allocationModeCode: 'first_come',
+      gradeCodes: ['reserve', 'level-1'],
+    })
+  ).data as Detail;
+  const activityId = data.activity.id;
+  const current = () => getDb().qualificationRules[activityId][0];
+  expect(current().version).toBe(1);
+  expect(current().rules[0].codes).toEqual(['level-1', 'reserve']);
+  const dbActivity = () => getDb().activities.find((a) => a.id === activityId)!;
+  const originalVersion = dbActivity().updatedAt;
+  await call('PUT', `${BASE}/${activityId}/qualification-rules`, {
+    ruleSets: [
+      {
+        scope: { sessionId: null, positionId: null },
+        rules: [
+          {
+            ruleTypeCode: 'grade',
+            enforcementCode: 'block',
+            operator: 'in',
+            codes: ['level-1', 'reserve'],
+            sortOrder: 0,
+          },
+        ],
+      },
+    ],
+  });
+  expect(current().version).toBe(1);
+  expect(dbActivity().updatedAt).toBe(originalVersion);
+  await call('PUT', `${BASE}/${activityId}/qualification-rules`, {
+    ruleSets: [
+      {
+        scope: { sessionId: null, positionId: null },
+        rules: [
+          {
+            ruleTypeCode: 'grade',
+            enforcementCode: 'block',
+            operator: 'in',
+            codes: ['volunteer'],
+            sortOrder: 0,
+          },
+        ],
+      },
+    ],
+  });
+  expect(current().version).toBe(2);
+  const afterRules = dbActivity().updatedAt;
+  expect(Date.parse(afterRules)).toBeGreaterThan(Date.parse(originalVersion));
+  const patch = (changes: Record<string, unknown>) => call('PATCH', `${BASE}/${activityId}`, changes);
+  await expectCode(patch({ expectedUpdatedAt: originalVersion, gradeCodes: [] }), 20255);
+  expect(current().rules[0].codes).toEqual(['volunteer']);
+  const staleScope = current().scope;
+  const snapshot = [{ scope: staleScope, version: current().version }];
+  await patch({
+    expectedUpdatedAt: afterRules,
+    gradeCodes: ['reserve'],
+    registrationModeCode: 'open_apply',
+    isPublicRegistration: false,
+  });
+  expect(dbActivity().isPublicRegistration).toBe(true);
+  expect(current().rules[0].codes).toEqual(['reserve']);
+  const updated = dbActivity().updatedAt;
+  await expectCode(call('PUT', `${BASE}/${activityId}/qualification-rules`, {
+    expectedVersions: snapshot,
+    ruleSets: [{ scope: staleScope, rules: [{
+      ruleTypeCode: 'grade', enforcementCode: 'block', operator: 'in',
+      codes: ['volunteer'], sortOrder: 0, message: '修改限制提示',
+    }] }],
+  }), 20255);
+  expect(dbActivity().updatedAt).toBe(updated);
+  expect(current().rules[0].codes).toEqual(['reserve']);
+  await expectCode(patch({ expectedUpdatedAt: afterRules, gradeCodes: [] }), 20255);
+  expect(current().rules[0].codes).toEqual(['reserve']);
+  const rulesUrl = `${BASE}/${activityId}/qualification-rules`;
+  const last = current().version;
+  const beforeClear = [{ scope: staleScope, version: last }];
+  for (const invalid of [
+    null, [[]], [null], [{scope: {}, version: last}], [{scope: staleScope, version: 1.5}],
+    [{scope: {sessionId: null, positionId: 'position-x'}, version: last}],
+  ]) {
+    await expectCode(call('PUT', rulesUrl, { expectedVersions: invalid, ruleSets: [] }), 40000);
+  }
+  expect(current().version).toBe(last);
+  await call('PUT', rulesUrl, { expectedVersions: beforeClear, ruleSets: [] });
+  expect(current()).toBeUndefined();
+  await patch({ expectedUpdatedAt: dbActivity().updatedAt, gradeCodes: ['reserve'] });
+  expect(current().version).toBe(last + 1);
+  await expectCode(call('PUT', rulesUrl, { expectedVersions: beforeClear, ruleSets: [] }), 20255);
+  await expectCode(call('PUT', rulesUrl, { expectedVersions: [], ruleSets: [] }), 20255);
+  expect(current().rules[0].codes).toEqual(['reserve']);
+  await patch({ expectedUpdatedAt: dbActivity().updatedAt, isPublicRegistration: false });
+  expect(dbActivity().isPublicRegistration).toBe(false);
 });

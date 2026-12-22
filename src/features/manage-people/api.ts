@@ -72,7 +72,7 @@ function useInvalidation(activityId: string) {
 
 // ───────────────────────── 活动结构 ─────────────────────────
 
-/** 我管理的活动详情：分配方式、标题、状态。 */
+/** 我管理的活动详情：录取方式、标题、状态。 */
 export function useManagedActivity(activityId: string | undefined) {
   return useQuery({
     queryKey: managePeopleKeys.activity(activityId ?? ''),

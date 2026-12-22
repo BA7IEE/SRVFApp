@@ -86,7 +86,7 @@ const LIST_PAGE_SIZE = 50;
 const REPORT_PAGE_SIZE = 100;
 
 /**
- * 报告型接口（账本 / 影子核对 / 更正账本）把分页放在 `resultPage` 里，报告头和分录同一次返回。
+ * 报告型接口（账本 / 时长对照 / 更正账本）把分页放在 `resultPage` 里，报告头和分录同一次返回。
  * 读 hook 仍走 `useInfiniteList`（摊平用 flattenPages），这里只把 pages 的类型补回报告头。
  */
 type ReportInfinite<T, R> = Omit<ReturnType<typeof useInfiniteList<T>>, 'data'> & {
@@ -280,7 +280,7 @@ export function useTimeLedger(
   );
 }
 
-/** 影子核对：新链分类时长与旧链认定的逐人对照。 */
+/** 时长对照：分类时长与原认定时长的逐人对照。 */
 export function useTimeShadow(
   activityId: string | undefined,
   timeRevisionId: string | undefined,

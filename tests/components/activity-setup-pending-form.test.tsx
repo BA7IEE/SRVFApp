@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -7,7 +7,7 @@ import ActivitySetupPage from '@/features/manage/ActivitySetupPage';
 const review = vi.hoisted(() => ({ status: 'pending' }));
 vi.mock('@/features/manage/setup-api', () => ({
   useSetupActivity: () => ({ data: {
-    activity: { title: '送审中的活动', statusCode: 'draft', startAt: '2026-12-16T01:00:00Z', endAt: '2026-12-16T03:00:00Z' },
+    activity: { allocationModeCode:'first_come',title: '送审中的活动', statusCode: 'draft', startAt: '2026-12-16T01:00:00Z', endAt: '2026-12-16T03:00:00Z' },
     publishReview: { status: review.status },
   } }),
   useRegistrationForm: () => ({ data: { version: 1, fields: [
@@ -15,7 +15,7 @@ vi.mock('@/features/manage/setup-api', () => ({
       visibilityCode: 'self_only', exportable: false, options: null },
   ] } }),
   useInvalidateSetup: () => vi.fn(),
-  useQualificationRules: () => ({ data: { ruleSets: [] } }),
+  useQualificationRules: () => ({ isFetchedAfterMount: true, data: { ruleSets: [] } }),
   useSetupSessions: () => ({ data: [] }),
   useSetupSessionPositions: () => [],
   useOrganizationOptions: () => ({ data: [] }),
@@ -60,6 +60,27 @@ it('编辑期间进入待审须停用修改，撤回后仍可以编辑', () => {
 
 it('待审期间资格仍可改，提示需要重新提审', () => {
   render(show('rules', new QueryClient()));
-  expect(screen.getByRole('button', { name: '保存资格规则' })).toBeInTheDocument();
-  expect(screen.getByText(/资格规则.*重新提审/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '保存资格条件' })).toBeInTheDocument();
+  expect(screen.getByText(/资格条件.*重新提审/)).toBeInTheDocument();
+});
+
+it('普通草稿七种报名条件都可以选，换成性别条件时不误用等级码', async () => {
+  review.status = 'withdrawn';
+  render(show('rules', new QueryClient()));
+  fireEvent.click(screen.getByRole('button', { name: '添加一组条件' }));
+  fireEvent.click(screen.getByRole('button', { name: '确定范围' }));
+  const sheet = within(await screen.findByRole('dialog', { name: '添加条件' }));
+  const select = sheet.getByRole('combobox', { name: /条件类型/ });
+  expect(
+    within(select)
+      .getAllByRole('option')
+      .map((o) => o.textContent),
+  ).toEqual(['队员等级限制', '性别限制', '所属组织', '证书', '培训', '年龄', '保险']);
+  fireEvent.click(sheet.getByRole('button', { name: '仅正式队员' }));
+  expect(
+    within(sheet.getByRole('group', { name: '队员等级限制' })).getAllByRole('checkbox', { checked: true }),
+  ).toHaveLength(7);
+  fireEvent.change(select, { target: { value: 'gender' } });
+  fireEvent.click(sheet.getByRole('button', { name: '添加条件' }));
+  expect(await sheet.findByText('请至少选一项')).toBeVisible();
 });

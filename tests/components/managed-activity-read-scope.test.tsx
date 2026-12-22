@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QualificationNotice } from '@/features/activities/components/QualificationNotice';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -82,7 +83,7 @@ it.each([
   expect(reads.ending).toHaveBeenCalledTimes(workbench ? 1 : 0);
   expect(!!screen.queryByText('已通过报名')).toBe(registrations);
   expect(!!screen.queryByText('报名数')).toBe(registrations);
-  expect(!!screen.queryByText('收尾工作台')).toBe(workbench);
+  expect(!!screen.queryByText('收尾')).toBe(workbench);
   expect(screen.queryByText('重新加载')).toBeNull();
 });
 
@@ -129,7 +130,7 @@ it('刷新等待期间不沿用旧权限，详情到达后只读取仍允许的�
   await act(async () => {
     refreshed = client.invalidateQueries({ queryKey: manageKeys.all });
   });
-  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
   expect(reads.ending).not.toHaveBeenCalled();
   expect(reads.list).not.toHaveBeenCalled();
   await act(async () => {
@@ -138,7 +139,7 @@ it('刷新等待期间不沿用旧权限，详情到达后只读取仍允许的�
   });
   await waitFor(() => expect(reads.list).toHaveBeenCalledTimes(2));
   expect(reads.ending).not.toHaveBeenCalled();
-  expect(screen.queryByText('收尾工作台')).toBeNull();
+  expect(screen.queryByText('收尾')).toBeNull();
 });
 
 it('发起人没有收尾读取权时，满足闲置条件的草稿仍可进入归档确认', async () => {
@@ -180,7 +181,7 @@ it('同一标签内切换活动再回到缓存中的草稿，重新确认许可�
   await screen.findByText('活动发布并结束后再处理');
   fireEvent.click(screen.getByText('换活动'));
   await waitFor(() => expect(detail).toHaveBeenCalledWith('act-02'));
-  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
   fireEvent.click(screen.getByText('回到草稿'));
   await waitFor(() => expect(detail).toHaveBeenCalledTimes(3));
   await screen.findByText('活动发布并结束后再处理');
@@ -223,7 +224,7 @@ it('刷新活动时重新判权，不和新详情并发读取旧范围', async (
   await act(async () => {
     await client.invalidateQueries({ queryKey: manageKeys.all });
   });
-  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
   expect(detail).toHaveBeenCalledTimes(2);
   expect(reads.list).not.toHaveBeenCalled();
   expect(reads.ending).not.toHaveBeenCalled();
@@ -242,7 +243,7 @@ it.each([
   await screen.findByText('基本信息');
   await waitFor(() => expect(reads.ending).toHaveBeenCalledOnce());
   await waitFor(() => expect(client.isFetching()).toBe(0));
-  await waitFor(() => expect(screen.queryByText('收尾工作台')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
   expect(screen.queryByText('重新加载')).toBeNull();
   expect(screen.queryByText('已通过报名')).toBeNull();
 });
@@ -256,4 +257,105 @@ it('有权读取时，服务临时失败仍能手动重试', async () => {
   await screen.findByText('活动发布并结束后再处理');
   expect(reads.ending).toHaveBeenCalledTimes(2);
   expect(reads.list).not.toHaveBeenCalled();
+});
+
+it('先到先得可直接修改资格，日常和收尾的九个入口都指向当前活动，收尾默认不展开', async () => {
+  const { scope, detail } = await fixture();
+  const item = scope(true, true);
+  detail.mockResolvedValue({
+    ...item,
+    data: { ...item.data, activity: { ...item.data.activity, allocationModeCode: 'first_come' } },
+  } as never);
+  mount();
+  const base = '/manage/activities/' + draft;
+  const section = within(await screen.findByRole('region', { name: '活动管理' }));
+  expect(section.getByText('日常常用')).toBeVisible();
+  for (const [name, path] of [
+    ['报名与审核', 'registrations'],
+    ['现场签到', 'onsite'],
+    ['活动设置', 'setup'],
+  ]) {
+    expect(section.getByRole('link', { name })).toHaveAttribute('href', base + '/' + path);
+  }
+  const toggle = section.getByText('收尾与高级');
+  expect(toggle.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(toggle);
+  for (const [name, path] of [
+    ['访客与邀请', 'guests'],
+    ['分配', 'allocation'],
+    ['活动结算', 'settlement'],
+    ['分类时长结算', 'time-settlement'],
+    ['时长更正', 'time-corrections'],
+    ['成果', 'outcomes'],
+  ]) {
+    expect(section.getByRole('link', { name })).toHaveAttribute('href', base + '/' + path);
+  }
+  expect(screen.getByRole('link', { name: '编辑资格条件' })).toHaveAttribute(
+    'href',
+    base + '/setup?tab=rules',
+  );
+});
+
+it.each([
+  ['open_apply', false, '关闭'],
+  ['paused', true, '开放'],
+] as const)(
+  '只负责考勤的协办看现场签到提示，保留实际自主报名开关 %s / %s',
+  async (registrationModeCode, isPublicRegistration, expected) => {
+    const { scope, detail, reads } = await fixture();
+    const item = scope(false, false);
+    vi.spyOn(api.app, 'AppManagedActivityResponsibilitiesControllerList').mockResolvedValue({
+      code: 0,
+      data: { owner: null, collaborators: [] },
+      message: 'ok',
+    } as never);
+    detail.mockResolvedValue({
+      ...item,
+      data: {
+        ...item.data,
+        initiator: { id: 'another-member' },
+        owner: { id: 'another-owner' },
+        myResponsibility: {
+          responsibilityType: 'collaborator',
+          canManageAttendance: true,
+          canManageRegistrations: false,
+        },
+        activity: { ...item.data.activity, registrationModeCode, isPublicRegistration },
+      },
+    } as never);
+    mount();
+    expect(await screen.findByText(/请在「现场签到」选择场次/)).toBeVisible();
+    expect(screen.getByText('自主报名').parentElement).toHaveTextContent(expected);
+    expect(screen.getByText(/请在「现场签到」选择场次/)).toHaveTextContent('具体地点请向活动负责人确认');
+    expect(screen.queryByRole('link', { name: '活动设置' })).toBeNull();
+    expect(screen.getByRole('link', { name: '现场签到' })).toHaveAttribute(
+      'href',
+      '/manage/activities/' + draft + '/onsite',
+    );
+    expect(reads.list).not.toHaveBeenCalled();
+  },
+);
+
+it('有提醒也有未通过条件时，缺少文案的必备条件仍有独立原因', () => {
+  render(
+    <QualificationNotice
+      qualification={{
+        resultCode: 'fail',
+        unmetRules: [
+          { ruleId: '1', enforcementCode: 'block', resultCode: 'fail', message: null, warnScore: null },
+          {
+            ruleId: '2',
+            enforcementCode: 'warn',
+            resultCode: 'warn',
+            message: '队员等级与建议不符。',
+            warnScore: 1,
+          },
+        ],
+      }}
+    />,
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent('你未满足一项必备条件');
+  expect(screen.getByRole('alert')).not.toHaveTextContent('队员等级与建议不符');
+  expect(screen.getByText('报名资格提示')).toBeVisible();
+  expect(screen.getByText('队员等级与建议不符。')).toBeVisible();
 });

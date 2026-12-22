@@ -63,16 +63,16 @@ const TABS = [
   { to: '/me', label: '我的', icon: User, end: false },
 ] as const;
 
-/** 底部五个一级入口：首页 / 活动 / 账本 / 管理 / 我的。 */
-export function TabBar({ unread = 0 }: { unread?: number }) {
+export function TabBar({ unread = 0, showManagement }: { unread?: number; showManagement: boolean }) {
+  const tabs = TABS.filter(tab => tab.to !== '/manage' || showManagement);
   return (
     <nav
       aria-label="主导航"
       className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[560px] border-t border-hairline bg-surface/92 backdrop-blur-md"
       style={{ paddingBottom: 'var(--safe-bottom)' }}
     >
-      <ul className="grid h-[var(--tabbar-height)] grid-cols-5">
-        {TABS.map((tab) => {
+      <ul className="grid h-[var(--tabbar-height)] grid-flow-col auto-cols-fr">
+        {tabs.map((tab) => {
           const Icon = tab.icon;
           const showDot = tab.to === '/me' && unread > 0;
           return (

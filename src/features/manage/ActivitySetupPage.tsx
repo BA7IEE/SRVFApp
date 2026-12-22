@@ -1,3 +1,4 @@
+import { GradeLimit } from './GradeLimit';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { MapPlaceField } from './MapPlaceField';
@@ -6,7 +7,7 @@ import { MetricSelectionSection } from '@/features/outcomes/MetricSelectionSecti
 import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import { IdentityChangedError } from '@/api/auth-bridge';
-import { errorMessage } from '@/api/errors';
+import { errorMessage, isApiError } from '@/api/errors';
 import type {
   ActivityTemplateResolutionResponseDto,
   AppActivityContributionPolicyOptionDto,
@@ -92,7 +93,7 @@ import {
 } from './setup-api';
 
 /**
- * 管理端·活动设置：场次与岗位、报名表单、资格规则、时长/贡献策略与模板解析。
+ * 管理端·活动设置：场次与岗位、报名表单、资格条件、时长/贡献策略与模板解析。
  * 写操作只对草稿开放；已发布或已有待处理审核时页面只读，并说明原因。
  */
 
@@ -112,7 +113,7 @@ type PolicyKind = 'time' | 'contribution';
 const TAB_OPTIONS: { value: TabKey; label: string }[] = [
   { value: 'structure', label: '场次与岗位' },
   { value: 'form', label: '报名表单' },
-  { value: 'rules', label: '资格规则' },
+  { value: 'rules', label: '资格条件' },
   { value: 'policy', label: '策略' },
 ];
 
@@ -132,8 +133,8 @@ const PURPOSE_LABELS: Record<PurposeCode, string> = {
 };
 
 const RULE_TYPE_LABELS: Record<RuleType, string> = {
-  grade: '队员等级',
-  gender: '性别',
+  grade: '队员等级限制',
+  gender: '性别限制',
   organization: '所属组织',
   certificate: '证书',
   training: '培训',
@@ -150,7 +151,7 @@ const RULE_OPERATOR_LABELS: Record<Rule['operator'], string> = {
 };
 
 const ENFORCEMENT: Dict = {
-  block: { label: '拦截', tone: 'danger' },
+  block: { label: '必须符合', tone: 'danger' },
   warn: { label: '提醒', tone: 'warn' },
 };
 
@@ -924,7 +925,7 @@ export function PositionSheet({
             />
           </Field>
         </div>
-        <Field label="性别要求" htmlFor={`${id}-gender`}>
+        <Field label="性别限制" htmlFor={`${id}-gender`}>
           <Select
             id={`${id}-gender`}
             value={form.genderRequirementCode}
@@ -1585,7 +1586,7 @@ function validateFieldDraft(draft: FieldDraft, others: FieldDraft[]): string | n
       if (max > draft.options.length) return '最多可选数超过了选项数量';
     }
   }
-  if (draft.governed && draft.exportable) return '记录治理信息的字段不能设为可导出';
+  if (draft.governed && draft.exportable) return '已填写用途和保留期限的项目不能设为可导出';
   return null;
 }
 
@@ -1829,12 +1830,12 @@ function FieldSheet({
           onChange={(checked) => set('exportable', checked)}
           disabled={form.governed}
           label="允许导出"
-          description={form.governed ? '记录治理信息的字段不可导出' : '导出报名名单时包含这一列'}
+          description={form.governed ? '已填写用途和保留期限的项目不可导出' : '导出报名名单时包含这一列'}
         />
         <Switch
           checked={form.governed}
           onChange={(checked) => set('governed', checked)}
-          label="记录治理信息"
+          label="填写收集用途和保留期限"
           description="说明这个字段收集用途与保留期限。整张表要么都记录，要么都不记录。"
         />
         {form.governed && (
@@ -1857,23 +1858,41 @@ function FieldSheet({
   );
 }
 
-function useSetupDraft<T>(server: T[]) {
+function useSetupDraft<T>(
+  server: T[],
+  submitted: (drafts: T[]) => T[] = (drafts) => drafts,
+  keepEditingRows = false,
+) {
   const revision = JSON.stringify(server);
   const [local, setLocal] = useState<{ revision: string; drafts: T[] } | null>(null);
-  const drafts = local?.drafts ?? server;
+  // 比较本次实际会保存的内容。服务器版本改变后，若双方编辑结果相同，
+  // 后续编辑从新版本继续；否则保留输入并明确提示冲突。
+  const editBase = (previous: typeof local) => {
+    if (
+      previous &&
+      (previous.revision === revision || JSON.stringify(submitted(previous.drafts)) !== revision)
+    ) {
+      return previous;
+    }
+    // 正在编辑的行仍按原来的位置回填。重连后即使两端同时删空，
+    // 也要保留弹窗对应的空组，直到用户确认或取消。
+    return { revision, drafts: keepEditingRows && previous ? previous.drafts : server };
+  };
+  const base = editBase(local);
+  const drafts = base.drafts;
   const dirty = JSON.stringify(drafts) !== revision;
   return {
     drafts,
     dirty,
-    conflict: local !== null && local.revision !== revision && dirty,
-    preserve: () => setLocal((previous) => previous ?? { revision, drafts: server }),
+    conflict: base.revision !== revision && dirty,
+    preserve: () => setLocal(editBase),
     release: () => setLocal((previous) =>
       previous && JSON.stringify(previous.drafts) !== previous.revision ? previous : null),
     update: (change: (drafts: T[]) => T[]) =>
-      setLocal((previous) => ({
-        revision: previous?.revision ?? revision,
-        drafts: change(previous?.drafts ?? server),
-      })),
+      setLocal((previous) => {
+        const current = editBase(previous);
+        return { revision: current.revision, drafts: change(current.drafts) };
+      }),
     clear: () => setLocal(null),
   };
 }
@@ -1963,7 +1982,7 @@ function FormEditor({
       }
     }
     if (mixed) {
-      setError('治理信息需要整表统一：每个字段都要记录，或全部不记录');
+      setError('收集用途和保留期限要么每项都填，要么全部不填。');
       return;
     }
     setError(null);
@@ -1985,7 +2004,7 @@ function FormEditor({
             label="报名表版本"
             value={form?.version ?? 0}
             unit="版"
-            caption={`${drafts.length} 个字段 · 必填 ${requiredCount} 个${drafts.length > 0 && governedCount === drafts.length ? ' · 已记录治理信息' : ''}`}
+            caption={`${drafts.length} 个字段 · 必填 ${requiredCount} 个${drafts.length > 0 && governedCount === drafts.length ? ' · 已填写用途和保留期限' : ''}`}
           />
           <p className="mt-3 text-sm text-ink-2">保存后版本 +1，已提交的报名不受影响。</p>
         </Card>
@@ -1994,7 +2013,7 @@ function FormEditor({
       {mixed && (
         <div className="px-4">
           <Notice tone="warn">
-            治理信息需要整表统一：{drafts.length} 个字段中有 {governedCount} 个记录了治理信息。
+            请统一设置收集用途和保留期限。{drafts.length} 个字段中有 {governedCount} 个已填写。
             <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 variant="secondary"
@@ -2077,7 +2096,7 @@ function FormEditor({
                     <Tag>{labelOf(FORM_FIELD_TYPE, draft.typeCode)}</Tag>
                     {draft.required && <Tag>必填</Tag>}
                     {draft.exportable && <Tag>可导出</Tag>}
-                    {draft.governed && <Tag>治理：{PURPOSE_LABELS[draft.purposeCode]}</Tag>}
+                    {draft.governed && <Tag>用途：{PURPOSE_LABELS[draft.purposeCode]}</Tag>}
                   </div>
                   <p className="mt-0.5 text-sm text-ink-2">
                     {fieldConstraintText(draft)} · {VISIBILITY_LABELS[draft.visibilityCode]}
@@ -2188,7 +2207,7 @@ function FormTab({ activityId, canEdit }: { activityId: string; canEdit: boolean
   );
 }
 
-// ───────────────────────── 资格规则 ─────────────────────────
+// ───────────────────────── 资格条件 ─────────────────────────
 
 interface RuleDraft {
   id: string;
@@ -2220,7 +2239,6 @@ const RULE_OPERATORS: Record<RuleType, Rule['operator']> = {
   age: 'between',
   insurance: 'covers_activity',
 };
-const GRADE_CODES = Object.keys(MEMBER_GRADE);
 const GENDER_CODES = Object.keys(GENDER);
 
 let ruleSequence = 0;
@@ -2305,7 +2323,7 @@ function validateRuleDraft(draft: RuleDraft): string | null {
   switch (draft.ruleTypeCode) {
     case 'grade':
     case 'gender':
-      if (draft.codes.length === 0) return '请至少选择一个取值';
+      if (draft.codes.length === 0) return '请至少选一项';
       break;
     case 'organization':
       if (draft.organizationIds.length === 0) return '请至少选择一个组织';
@@ -2333,7 +2351,7 @@ function validateRuleDraft(draft: RuleDraft): string | null {
   if (draft.enforcementCode === 'warn') {
     const score = num(draft.warnScore);
     if (score === null || !Number.isInteger(score) || score < 0 || score > 100)
-      return '提醒规则的分值须为 0–100 的整数';
+      return '提醒分须为 0–100 的整数';
   }
   return null;
 }
@@ -2411,24 +2429,31 @@ function RuleSheet({
     <Sheet
       open
       onClose={onClose}
-      title={isNew ? '新增规则' : '编辑规则'}
-      description="拦截：不符合就不能报名。提醒：可以报名，但会提示并计入提醒分。"
+      title={isNew ? '添加条件' : '编辑条件'}
+      description="选“必须符合”时，不符合就不能报名。选“提醒”时可以报名，系统会提示并计入提醒分。"
       footer={
         <SheetFooter
           onClose={onClose}
           onSubmit={submit}
-          submitLabel={isNew ? '添加规则' : '应用修改'}
+          submitLabel={isNew ? '添加条件' : '应用修改'}
           loading={false}
         />
       }
     >
       <div className="space-y-4">
         {error && <Notice tone="warn">{error}</Notice>}
-        <Field label="规则类型" htmlFor={`${id}-type`} required>
+        <Field label="条件类型" htmlFor={`${id}-type`} required>
           <Select
             id={`${id}-type`}
             value={form.ruleTypeCode}
-            onChange={(event) => set('ruleTypeCode', event.target.value as RuleType)}
+            onChange={(event) => {
+              const ruleTypeCode = event.target.value as RuleType;
+              setError(null);
+              // 不把等级码带入性别条件，也不沿用另一类证书的编号。
+              setForm(current => ({
+                ...current, ruleTypeCode, codes: [], organizationIds: [], standardIds: '', minYears: '', maxYears: '',
+              }));
+            }}
           >
             {RULE_TYPES.map((type) => (
               <option key={type} value={type}>
@@ -2438,21 +2463,11 @@ function RuleSheet({
           </Select>
         </Field>
         <p className="text-sm text-ink-2">
-          判定方式：{RULE_OPERATOR_LABELS[RULE_OPERATORS[form.ruleTypeCode]]}
+          需要符合：{RULE_OPERATOR_LABELS[RULE_OPERATORS[form.ruleTypeCode]]}
         </p>
 
         {form.ruleTypeCode === 'grade' && (
-          <div className="space-y-2">
-            <p className="text-sm font-medium text-ink">符合的等级</p>
-            {GRADE_CODES.map((code) => (
-              <Checkbox
-                key={code}
-                checked={form.codes.includes(code)}
-                onChange={() => toggle('codes', code)}
-                label={labelOf(MEMBER_GRADE, code)}
-              />
-            ))}
-          </div>
+          <GradeLimit value={form.codes} required onChange={codes => set('codes', codes)} />
         )}
         {form.ruleTypeCode === 'gender' && (
           <div className="space-y-2">
@@ -2529,7 +2544,7 @@ function RuleSheet({
           </div>
         )}
         {form.ruleTypeCode === 'insurance' && (
-          <p className="text-sm text-ink-2">保险规则不需要参数：校验队员的保险是否覆盖活动日期。</p>
+          <p className="text-sm text-ink-2">将自动核对队员保险是否覆盖活动日期。</p>
         )}
 
         <div className="space-y-2">
@@ -2539,7 +2554,7 @@ function RuleSheet({
             value="block"
             checked={!isWarn}
             onChange={() => set('enforcementCode', 'block')}
-            label="拦截"
+            label="必须符合"
             description="不符合就不能提交报名"
           />
           <Radio
@@ -2561,7 +2576,7 @@ function RuleSheet({
             />
           </Field>
         )}
-        <Field label="提示文案" htmlFor={`${id}-message`} hint="选填，给队员看的原因说明">
+        <Field label="给报名人的提示" htmlFor={`${id}-message`} hint="选填，给队员看的原因说明">
           <Textarea
             id={`${id}-message`}
             rows={2}
@@ -2608,7 +2623,7 @@ function RuleSetSheet({
       positionId: level === 'position' ? positionId : null,
     };
     if (existing.some((set) => set.sessionId === scope.sessionId && set.positionId === scope.positionId)) {
-      setError('这个范围已经有规则集，请直接在规则集里新增规则');
+      setError('这里已经设置过条件，请直接点“添加条件”');
       return;
     }
     setError(null);
@@ -2619,9 +2634,9 @@ function RuleSetSheet({
     <Sheet
       open
       onClose={onClose}
-      title="新增规则集"
-      description="一个范围只能有一个规则集。规则集内的规则同时满足才算通过。"
-      footer={<SheetFooter onClose={onClose} onSubmit={submit} submitLabel="创建规则集" loading={false} />}
+      title="添加一组条件"
+      description="为整场活动、单个场次或岗位加条件。标为“必须符合”的条件需要全部满足。"
+      footer={<SheetFooter onClose={onClose} onSubmit={submit} submitLabel="确定范围" loading={false} />}
     >
       <div className="space-y-4">
         {error && <Notice tone="warn">{error}</Notice>}
@@ -2683,7 +2698,13 @@ function RuleSetSheet({
   );
 }
 
+function submittedRuleSets(drafts: RuleSetDraft[]) {
+  return drafts.filter((set) => set.rules.length > 0);
+}
+
 function RulesEditor({
+  readCurrent,
+  checking,
   activityId,
   ruleSets,
   sessions,
@@ -2693,14 +2714,14 @@ function RulesEditor({
 }: {
   activityId: string;
   ruleSets: RuleSet[];
+  readCurrent: () => Promise<RuleSet[]>;
+  checking: boolean;
   sessions: Session[];
   sessionPositions: Record<string, SessionPosition[]>;
   organizations: AppActivityInitiationOrganizationOptionDto[];
   canEdit: boolean;
 }) {
   const invalidate = useInvalidateSetup(activityId);
-  const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
-    useSetupDraft(ruleSets.map(toRuleSetDraft));
   const [editingRule, changeEditingRule] = useState<{
     setIndex: number;
     ruleIndex: number;
@@ -2708,18 +2729,24 @@ function RulesEditor({
   } | null>(null);
   const [deletingSet, changeDeletingSet] = useState<number | null>(null);
   const [addingSet, changeAddingSet] = useState(false);
+  const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
+    useSetupDraft(
+      ruleSets.map(toRuleSetDraft),
+      submittedRuleSets,
+      addingSet || editingRule !== null || deletingSet !== null,
+    );
   const setEditingRule = (next: typeof editingRule) => {
-    if (next) preserve();
+    if (next) startEdit();
     else release();
     changeEditingRule(next);
   };
   const setDeletingSet = (next: number | null) => {
-    if (next !== null) preserve();
+    if (next !== null) startEdit();
     else release();
     changeDeletingSet(next);
   };
   const setAddingSet = (next: boolean) => {
-    if (next) preserve();
+    if (next) startEdit();
     else release();
     changeAddingSet(next);
   };
@@ -2733,23 +2760,43 @@ function RulesEditor({
 
   const save = useAppMutation({
     mutationFn: async () => {
-      const sets = drafts
-        .filter((set) => set.rules.length > 0)
-        .map((set) => ({
-          scope: { sessionId: set.sessionId, positionId: set.positionId },
-          rules: set.rules.map((rule, index) => fromRuleDraft(rule, index)),
-        }));
+      // 全量替换前再次比较版本，避免另一端保存的等级限制被旧表单清空。
+      const current = await readCurrent();
+      if (JSON.stringify(current) !== JSON.stringify(ruleSets))
+        throw new Error('资格条件已经变化，请核对后重新保存。');
+      const sets = submittedRuleSets(drafts).map((set) => ({
+        scope: { sessionId: set.sessionId, positionId: set.positionId },
+        rules: set.rules.map((rule, index) => fromRuleDraft(rule, index)),
+      }));
       return (
-        await api.app.AppManagedActivitiesControllerPutQualificationRules(activityId, { ruleSets: sets })
+        await api.app.AppManagedActivitiesControllerPutQualificationRules(activityId, {
+          // 包括已从表单移除的范围，保存时也要核对另一端是否刚改过。
+          expectedVersions: ruleSets.map(({ scope, version }) => ({ scope, version })),
+          ruleSets: sets,
+        })
       ).data;
     },
     showErrorToast: false,
-    successMessage: '资格规则已保存',
+    successMessage: '资格条件已保存',
+    onError: async (cause) => {
+      if (isApiError(cause) && cause.code === 20255) {
+        // 只刷新比较基准。useSetupDraft 保留输入，要求用户核对后自行放弃修改。
+        await readCurrent().catch(() => undefined);
+      }
+    },
     onSuccess: async () => {
       await invalidate();
       clearDraft();
     },
   });
+
+  const checkingRules = checking || save.isPending;
+
+  function startEdit() {
+    // 如果两端的改动已经一致，下一次编辑不再展示上一次的保存错误。
+    if (!dirty && save.isError) save.reset();
+    preserve();
+  }
 
   const applyRule = (draft: RuleDraft) => {
     if (!editingRule) return;
@@ -2776,7 +2823,7 @@ function RulesEditor({
   };
 
   const submit = () => {
-    if (conflict) return;
+    if (conflict || checkingRules) return;
     for (const set of drafts) {
       if (set.rules.length === 0) continue;
       for (const rule of set.rules) {
@@ -2797,16 +2844,16 @@ function RulesEditor({
     <div className="space-y-6">
       {conflict && (
         <p role="alert" className="px-4 text-sm text-warn-ink">
-          服务器上的资格规则已更新，你的修改已保留。核对后可用「放弃修改」重新载入最新版本。
+          这份资格条件刚被别人修改，你的修改已保留。核对后可用「放弃修改」重新载入最新版本。
         </p>
       )}
       <div className="px-4">
         <Card>
           <HeroFigure
-            label="资格规则"
+            label="资格条件"
             value={ruleCount}
             unit="条"
-            caption={`${drafts.length} 个规则集 · 拦截 ${blockCount} 条 · 提醒 ${ruleCount - blockCount} 条`}
+            caption={`${drafts.length} 组 · 必须符合 ${blockCount} 条 · 提醒 ${ruleCount - blockCount} 条`}
           />
         </Card>
       </div>
@@ -2817,17 +2864,18 @@ function RulesEditor({
       )}
 
       <Section
-        title="规则集"
-        hint="活动级对所有报名生效；场次与岗位的规则在报名对应范围时一并校验"
+        title="适用范围"
+        hint="整场活动的条件适用于所有报名。选了场次或岗位，还要符合对应的条件。"
         action={
-          canEdit && (
+          canEdit && drafts.length>0 && (
             <Button
               variant="secondary"
               size="sm"
               icon={<Plus size={16} />}
+              disabled={checkingRules}
               onClick={() => setAddingSet(true)}
             >
-              新增规则集
+              添加一组条件
             </Button>
           )
         }
@@ -2835,8 +2883,8 @@ function RulesEditor({
         {drafts.length === 0 ? (
           <Card>
             <EmptyState
-              title="还没有资格规则"
-              description="没有规则时所有队员都能报名。需要限制等级、证书或保险时，新增一个规则集。"
+              title="还没有资格条件"
+              description="可按队员等级、证书、年龄等设置报名条件。活动原有的报名方式和其他限制照常生效。"
               className="py-8"
               action={
                 canEdit && (
@@ -2844,9 +2892,10 @@ function RulesEditor({
                     variant="primary"
                     size="sm"
                     icon={<Plus size={16} />}
+                    disabled={checkingRules}
                     onClick={() => setAddingSet(true)}
                   >
-                    新增规则集
+                    添加一组条件
                   </Button>
                 )
               }
@@ -2859,16 +2908,17 @@ function RulesEditor({
                 <div className="p-4">
                   <CardHeader
                     title={scopeLabel(set, sessions, sessionPositions)}
-                    subtitle={set.version > 0 ? `版本 ${set.version}` : '新规则集，保存后生成版本'}
+                    subtitle={set.version > 0 ? `版本 ${set.version}` : '本次新增，尚未保存'}
                     action={
                       canEdit && (
                         <Button
                           variant="ghost"
                           size="sm"
                           className="text-danger"
+                          disabled={checkingRules}
                           onClick={() => setDeletingSet(setIndex)}
                         >
-                          移除规则集
+                          移除这组条件
                         </Button>
                       )
                     }
@@ -2877,7 +2927,7 @@ function RulesEditor({
                 <div className="border-t border-hairline">
                   {set.rules.length === 0 ? (
                     <p className="px-4 py-3 text-sm text-ink-2">
-                      还没有规则。保存时没有规则的规则集不会保留。
+                      请加一条条件。留空并保存会去掉这组限制。
                     </p>
                   ) : (
                     <div className="divide-y divide-hairline">
@@ -2904,16 +2954,18 @@ function RulesEditor({
                           {canEdit && (
                             <div className="flex shrink-0">
                               <IconButton
-                                label={`编辑${RULE_TYPE_LABELS[rule.ruleTypeCode]}规则`}
+                                label={`编辑${RULE_TYPE_LABELS[rule.ruleTypeCode]}`}
                                 size="sm"
+                                disabled={checkingRules}
                                 onClick={() => setEditingRule({ setIndex, ruleIndex, draft: rule })}
                               >
                                 <Pencil size={16} />
                               </IconButton>
                               <IconButton
-                                label={`删除${RULE_TYPE_LABELS[rule.ruleTypeCode]}规则`}
+                                label={`删除${RULE_TYPE_LABELS[rule.ruleTypeCode]}`}
                                 size="sm"
                                 className="text-danger"
+                                disabled={checkingRules}
                                 onClick={() =>
                                   setDrafts((current) =>
                                     current.map((candidate, index) =>
@@ -2944,9 +2996,10 @@ function RulesEditor({
                         size="sm"
                         icon={<Plus size={16} />}
                         className="-ml-3"
+                        disabled={checkingRules}
                         onClick={() => setEditingRule({ setIndex, ruleIndex: -1, draft: newRuleDraft() })}
                       >
-                        新增规则
+                        添加条件
                       </Button>
                     </div>
                   )}
@@ -2957,13 +3010,16 @@ function RulesEditor({
         )}
       </Section>
 
-      {canEdit && <SaveFeedback error={save.error} />}
+      {/* 已同步一致时无需重试。仍有冲突时，保留上方核对提示和未保存的输入。 */}
+      {canEdit && dirty && !conflict && (
+        <SaveFeedback error={save.error} />
+      )}
       {canEdit && (
         <div className="flex gap-2 px-4">
           <Button
             variant="secondary"
             block
-            disabled={!dirty || save.isPending}
+            disabled={!dirty || checkingRules}
             onClick={() => {
               save.reset();
               clearDraft();
@@ -2975,8 +3031,8 @@ function RulesEditor({
           >
             放弃修改
           </Button>
-          <Button variant="primary" block loading={save.isPending} disabled={!dirty || conflict} onClick={submit}>
-            保存资格规则
+          <Button variant="primary" block loading={save.isPending} disabled={!dirty || conflict || checkingRules} onClick={submit}>
+            保存资格条件
           </Button>
         </div>
       )}
@@ -3001,9 +3057,9 @@ function RulesEditor({
       )}
       <ConfirmDialog
         open={deleting !== null}
-        title={deleting ? `移除规则集「${scopeLabel(deleting, sessions, sessionPositions)}」` : '移除规则集'}
-        description="移除后保存，这个范围的报名不再做资格校验。"
-        confirmLabel="移除规则集"
+        title={deleting ? `移除这组条件「${scopeLabel(deleting, sessions, sessionPositions)}」` : '移除这组条件'}
+        description="保存后只移除这组条件，其他报名限制仍生效。"
+        confirmLabel="移除这组条件"
         danger
         onConfirm={() => {
           setDrafts((current) => current.filter((_, index) => index !== deletingSet));
@@ -3025,10 +3081,17 @@ export function RulesTab({ activityId, canEdit }: { activityId: string; canEdit:
     sessionList.map((session) => session.sessionId),
   );
 
-  if (rules.isPending || sessions.isPending || positionResults.some((result) => result.isPending))
+  if (
+    !rules.isFetchedAfterMount ||
+    rules.isPending ||
+    sessions.isPending ||
+    positionResults.some((result) => result.isPending)
+  )
     return <SkeletonList rows={4} />;
-  if (rules.isError && rules.data === undefined)
-    return <ErrorState title="资格规则加载失败" error={rules.error} onRetry={() => void rules.refetch()} />;
+  const retry = rules.isError ? (
+    <ErrorState title="资格条件加载失败" error={rules.error} onRetry={() => void rules.refetch()} />
+  ) : null;
+  if (!rules.data) return retry;
 
   const sessionPositions: Record<string, SessionPosition[]> = {};
   sessionList.forEach((session, index) => {
@@ -3036,15 +3099,27 @@ export function RulesTab({ activityId, canEdit }: { activityId: string; canEdit:
   });
 
   return (
-    <RulesEditor
-      key={activityId}
-      activityId={activityId}
-      ruleSets={rules.data?.ruleSets ?? []}
-      sessions={sessionList}
-      sessionPositions={sessionPositions}
-      organizations={organizations.data ?? []}
-      canEdit={canEdit}
-    />
+    <>
+      {retry}
+      {/* 断网重读失败时保留编辑中的内容，但不展示或提交旧条件。 */}
+      <div hidden={rules.isError}>
+        <RulesEditor
+          key={activityId}
+          activityId={activityId}
+          checking={rules.isFetching || rules.isError}
+          readCurrent={async () => {
+            const latest = await rules.refetch({ throwOnError: true });
+            if (!latest.data) throw new Error('未能读取最新资格条件');
+            return latest.data.ruleSets;
+          }}
+          ruleSets={rules.data.ruleSets}
+          sessions={sessionList}
+          sessionPositions={sessionPositions}
+          organizations={organizations.data ?? []}
+          canEdit={canEdit}
+        />
+      </div>
+    </>
   );
 }
 
@@ -3839,7 +3914,7 @@ export default function ActivitySetupPage() {
             )}
             {canEdit && pendingReview && (
               <Notice tone="warn">
-                报名表、活动级岗位和政策在审核期间只读，修改前请先撤回审核。调整场次、场次岗位或资格规则后，需要重新提审。
+                报名表、活动级岗位和政策在审核期间只读，修改前请先撤回审核。调整场次、场次岗位或资格条件后，需要重新提审。
               </Notice>
             )}
           </div>

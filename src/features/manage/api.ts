@@ -85,10 +85,11 @@ export function useManagedActivity(activityId: string | undefined, refreshOnEntr
   });
 }
 
-/** 新建控制面状态：mode / creationAvailability。 */
-export function useControlPlane() {
+/** 新建活动是否可用：mode / creationAvailability。 */
+export function useControlPlane(enabled = true) {
   return useQuery({
     queryKey: manageKeys.controlPlane(),
+    enabled,
     queryFn: async () => (await api.app.AppManagedActivityControlPlaneControllerStatus()).data,
     retry: false,
   });

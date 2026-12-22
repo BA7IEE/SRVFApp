@@ -1,3 +1,6 @@
+import { createdRules, nextDraftTimestamp, nextRuleVersion, rememberRemovedScopes } from '../domain/qualification-rules';
+import type { MockQualificationRule } from '../types';
+import { MEMBER_GRADE } from '@/lib/labels';
 import type {
   ActivityPublishReviewResponseDto,
   AppActivityArchiveResultDto,
@@ -216,8 +219,8 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
     out.activityTypeCode = code;
   }
   if ('allocationModeCode' in body) {
-    const mode = required(body, 'allocationModeCode', '请选择分配方式');
-    if (!ALLOCATION_MODES.includes(mode as AllocationMode)) throw fail.badRequest('分配方式无效');
+    const mode = required(body, 'allocationModeCode', '请选择录取方式');
+    if (!ALLOCATION_MODES.includes(mode as AllocationMode)) throw fail.badRequest('录取方式无效');
     out.allocationModeCode = mode as AllocationMode;
   }
   if ('organizationId' in body) out.organizationId = required(body, 'organizationId', '请选择活动组织');
@@ -255,7 +258,7 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
   if ('capacity' in body) out.capacity = optionalInt(body.capacity, 1, null, '活动名额配置无效', 20014);
   if ('genderRequirementCode' in body) {
     const gender = text(body.genderRequirementCode);
-    if (gender && !GENDER_CODES.includes(gender)) throw fail.badRequest('性别要求不存在或已停用', 20013);
+    if (gender && !GENDER_CODES.includes(gender)) throw fail.badRequest('性别限制不存在或已停用', 20013);
     out.genderRequirementCode = gender;
   }
   if ('registrationDeadline' in body)
@@ -269,6 +272,7 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
     if (!REGISTRATION_MODES.includes(mode as RegistrationMode))
       throw fail.badRequest('活动草稿配置无效', 20130);
     out.registrationModeCode = mode as RegistrationMode;
+    out.isPublicRegistration = mode === 'open_apply';
   }
   if ('visibilityCode' in body) {
     const visibility = required(body, 'visibilityCode', '请选择可见范围');
@@ -333,7 +337,7 @@ function controlPlane(db: MockDb): AppActivityControlPlaneStatusDto {
 
 function assertCreationAvailable(db: MockDb): void {
   if (controlPlane(db).creationAvailability === 'unavailable') {
-    throw new MockError(503, 20163, '活动新建控制面暂未开放');
+    throw new MockError(503, 20163, '暂时不能新建活动，请稍后再试或联系管理员。');
   }
 }
 
@@ -419,8 +423,24 @@ function replayable<T>(
 
 // ───────────────────────── 状态与投影 ─────────────────────────
 
+// 模板和专业创建先在同一份临时副本组装，任何一步失败都不落下半份草稿。
+function stageDraft(ctx: RouteContext) {
+  const { db } = ctx;
+  const staging = {
+    activities: [...db.activities],
+    sessions: [...db.sessions],
+    positions: [...db.positions],
+    qualificationRules: { ...db.qualificationRules },
+    outcomes: { ...db.outcomes },
+    policySelections: { ...db.policySelections },
+  };
+  const candidate = { ...ctx, db: { ...db, ...staging } };
+  return { candidate, commit: () => Object.assign(db, staging) };
+}
+
 function touch(activity: MockActivity, now: Date): void {
-  activity.updatedAt = now.toISOString();
+  activity.updatedAt =
+    activity.statusCode === 'draft' ? nextDraftTimestamp(activity, now) : now.toISOString();
 }
 
 function isStaleDraft(activity: MockActivity, now: Date): boolean {
@@ -528,6 +548,64 @@ function canReadEndingWorkbench(activity: MockActivity, memberId: string) {
   return status === 'draft' ? isInitiator(activity, memberId) : isOwner(activity, memberId);
 }
 
+function detailGrades(db: MockDb, activity: MockActivity) {
+  const scope = db.qualificationRules[activity.id]?.find(
+    (set) => !set.scope.sessionId && !set.scope.positionId,
+  );
+  const rules = scope?.rules.filter((rule) => rule.ruleTypeCode === 'grade') ?? [];
+  if (!rules.length) return [];
+  if (
+    rules.length !== 1 ||
+    rules[0].enforcementCode !== 'block' ||
+    rules[0].operator !== 'in' ||
+    rules[0].message !== null
+  )
+    return undefined;
+  return rules[0].codes;
+}
+function parseGrades(input: unknown) {
+  if (input === undefined) return undefined;
+  if (
+    !Array.isArray(input) ||
+    input.some((code) => typeof code !== 'string' || !Object.hasOwn(MEMBER_GRADE, code)) ||
+    new Set(input).size !== input.length
+  )
+    throw fail.badRequest('请选择有效的队员等级');
+  return input as string[];
+}
+function saveGrades(db: MockDb, activity: MockActivity, grades?: string[]) {
+  if (grades === undefined) return;
+  const previous = detailGrades(db, activity);
+  if (!previous) throw fail.badRequest('请在资格条件中编辑队员等级限制');
+  if (previous.length === grades.length && grades.every((code) => previous.includes(code))) return;
+  const sets = db.qualificationRules[activity.id] ?? [];
+  const level = sets.find((set) => !set.scope.sessionId && !set.scope.positionId);
+  const rules: MockQualificationRule[] = level?.rules.filter((rule) => rule.ruleTypeCode !== 'grade') ?? [];
+  if (grades.length)
+    rules.push({
+      ruleTypeCode: 'grade',
+      enforcementCode: 'block',
+      operator: 'in',
+      codes: [...grades].sort((left, right) => left.localeCompare(right)),
+      message: null,
+      warnScore: null,
+      sortOrder:
+        level?.rules.find((rule) => rule.ruleTypeCode === 'grade')?.sortOrder ??
+        Math.max(-1, ...rules.map((rule) => rule.sortOrder)) + 1,
+    });
+  rules.sort((a, b) => a.sortOrder - b.sortOrder);
+  const next = sets.filter((set) => set !== level);
+  const scope = { sessionId: null, positionId: null };
+  if (rules.length)
+    next.unshift({
+      scope,
+      version: nextRuleVersion(db, activity.id, scope, level?.version),
+      rules,
+    });
+  rememberRemovedScopes(db, activity.id, next);
+  db.qualificationRules[activity.id] = next;
+}
+
 function toDetail(
   db: MockDb,
   activity: MockActivity,
@@ -541,6 +619,9 @@ function toDetail(
   const review = activity.publishReview;
   return {
     activity: toProjection(activity),
+    ...(activity.statusCode === 'draft' && activity.initiatorMemberId === member.id
+      ? { gradeCodes: detailGrades(db, activity) }
+      : {}),
     canReadRegistrations: canManageRegistrations(db, activity, member.id),
     canReadEndingWorkbench: canReadEndingWorkbench(activity, member.id),
     staleDraft: isStaleDraft(activity, now),
@@ -1046,13 +1127,15 @@ function applyMetricSelection(db: MockDb, activity: MockActivity, raw: unknown):
         (candidate) => candidate.id === pointer.id && candidate.definitionHash === pointer.definitionHash,
       )
     : undefined;
-  if (!set) throw fail.badRequest('指标集不存在', 20167);
+  if (requirement === 'required' && !set) throw fail.badRequest('指标集不存在', 20167);
+  if (requirement === 'not_required' && selection.metricSetPointer !== null)
+    throw fail.badRequest('无需填报时不能指定指标集', 20174);
   const existing = db.outcomes[activity.id];
   db.outcomes[activity.id] = {
     metricRequirementCode: requirement,
     metricSelectionRevision: (existing?.metricSelectionRevision ?? 0) + 1,
-    metricSetVersionId: set.id,
-    metricSetName: set.name,
+    metricSetVersionId: set?.id ?? null,
+    metricSetName: set?.name ?? null,
     selectable: true,
     revisions: existing?.revisions ?? [],
     confirmedRevisionId: existing?.confirmedRevisionId ?? null,
@@ -1362,7 +1445,7 @@ export const managedRoutes: RouteDef[] = [
     for (const [key, message] of [
       ['title', '活动标题必填'],
       ['activityTypeCode', '请选择活动类型'],
-      ['allocationModeCode', '请选择分配方式'],
+      ['allocationModeCode', '请选择录取方式'],
       ['startAt', '活动开始时间无效'],
       ['endAt', '活动结束时间无效'],
       ['location', '请填写活动地点'],
@@ -1371,7 +1454,10 @@ export const managedRoutes: RouteDef[] = [
     }
     assertCoreConsistent(core);
     const initiator = resolveInitiator(ctx.db, member, core.organizationId);
-    return toDetail(ctx.db, newActivity(ctx, core, initiator, 'legacy'), member, ctx.now);
+    const grades = parseGrades(body.gradeCodes);
+    const activity = newActivity(ctx, core, initiator, 'legacy');
+    saveGrades(ctx.db, activity, grades);
+    return toDetail(ctx.db, activity, member, ctx.now);
   }),
 
   route('POST', `${BASE}/from-template`, (ctx) => {
@@ -1438,12 +1524,15 @@ export const managedRoutes: RouteDef[] = [
           : {};
       assertCoreConsistent(core);
       const initiator = resolveInitiator(ctx.db, member, organizationId, body.initiatorMemberId);
-      const activity = newActivity(ctx, core, initiator, 'quick');
+      const grades = parseGrades(body.gradeCodes);
+      const { candidate, commit } = stageDraft(ctx);
+      const activity = newActivity(candidate, core, initiator, 'quick');
+      saveGrades(candidate.db, activity, grades);
       activity.templateVersionId = template.id;
       activity.placeVisibility = placeVisibility(primaryPlace);
       // 模板物化：一个与活动同期的场次，队员与前指两个岗位。
       const session = addSession(
-        ctx,
+        candidate,
         activity,
         {
           code: 'S1',
@@ -1467,7 +1556,7 @@ export const managedRoutes: RouteDef[] = [
       );
       session.placeVisibility = scopedPrimary ? placeVisibility(scopedPrimary) : activity.placeVisibility;
       addPosition(
-        ctx,
+        candidate,
         activity,
         session,
         {
@@ -1481,7 +1570,7 @@ export const managedRoutes: RouteDef[] = [
         0,
       );
       addPosition(
-        ctx,
+        candidate,
         activity,
         session,
         {
@@ -1494,6 +1583,7 @@ export const managedRoutes: RouteDef[] = [
         },
         1,
       );
+      commit();
       return creationResult(activity, 'quick', false, []);
     });
   }),
@@ -1509,7 +1599,7 @@ export const managedRoutes: RouteDef[] = [
       for (const [key, message] of [
         ['title', '活动标题必填'],
         ['activityTypeCode', '请选择活动类型'],
-        ['allocationModeCode', '请选择分配方式'],
+        ['allocationModeCode', '请选择录取方式'],
         ['startAt', '活动开始时间无效'],
         ['endAt', '活动结束时间无效'],
         ['location', '请填写活动地点'],
@@ -1518,10 +1608,15 @@ export const managedRoutes: RouteDef[] = [
       }
       assertCoreConsistent(core);
       const initiator = resolveInitiator(ctx.db, member, organizationId, body.initiatorMemberId);
-      const activity = newActivity(ctx, core, initiator, 'professional');
-      createSessions(ctx, activity, body.sessions);
-      applyMetricSelection(ctx.db, activity, body.metricSelection);
-      applyPolicySelections(ctx, activity, body);
+      // 先在副本里核对场次、岗位、资格与政策，全部成功后一次提交。
+      const { candidate, commit } = stageDraft(ctx);
+      const activity = newActivity(candidate, core, initiator, 'professional');
+      createSessions(candidate, activity, body.sessions);
+      const rules = createdRules(candidate.db, activity, body.qualificationRuleSets);
+      if (rules.length) candidate.db.qualificationRules[activity.id] = rules;
+      applyMetricSelection(candidate.db, activity, body.metricSelection);
+      applyPolicySelections(candidate, activity, body);
+      commit();
       return creationResult(activity, 'professional', false, []);
     });
   }),
@@ -1542,7 +1637,7 @@ export const managedRoutes: RouteDef[] = [
       for (const [key, message] of [
         ['title', '活动标题必填'],
         ['activityTypeCode', '请选择活动类型'],
-        ['allocationModeCode', '请选择分配方式'],
+        ['allocationModeCode', '请选择录取方式'],
         ['startAt', '活动开始时间无效'],
         ['endAt', '活动结束时间无效'],
         ['location', '请填写活动地点'],
@@ -1675,6 +1770,14 @@ export const managedRoutes: RouteDef[] = [
     }
     if (!displayOnly && activity.publishReview?.status === 'pending')
       throw fail.conflict('活动已有待处理的发布审核', 20032);
+    const expected = ctx.body.expectedUpdatedAt;
+    if (
+      activity.statusCode === 'draft' &&
+      expected !== undefined &&
+      (typeof expected !== 'string' || Date.parse(expected) !== Date.parse(activity.updatedAt))
+    ) {
+      throw fail.conflict('草稿已更新，请核对最新内容后再保存。', 20255);
+    }
     const next = readCore(ctx.body);
     checkLocationPatch(activity, next);
     if (next.isOnline !== undefined && next.isOnline !== (activity.isOnline ?? false)) {
@@ -1690,6 +1793,7 @@ export const managedRoutes: RouteDef[] = [
       if (!organization) throw fail.notFound('组织不存在', 11001);
       if (organization.parentId === null) throw fail.badRequest('活动不允许挂在组织根节点', 20011);
     }
+    saveGrades(ctx.db, activity, parseGrades(ctx.body.gradeCodes));
     if (next.title !== undefined) activity.title = next.title;
     if (next.activityTypeCode !== undefined) activity.activityTypeCode = next.activityTypeCode;
     if (next.allocationModeCode !== undefined) activity.allocationModeCode = next.allocationModeCode;

@@ -1,3 +1,6 @@
+import {
+  canonicalRuleSets, compareScopes, nextDraftTimestamp, nextRuleVersion, rememberRemovedScopes, scopeRevisionKey,
+} from '../domain/qualification-rules';
 import { assertPlace } from '../domain/activity-location';
 import type {
   ActivityTemplateResolutionResponseDto,
@@ -426,7 +429,7 @@ function positionCreateInput(body: PositionCreateBody): PositionInput {
     capacity: optionalInt(body.capacity, '岗位名额必须是整数'),
     startAt: optionalIso(body.startAt, 20140, POSITION_TIME_MESSAGE),
     endAt: optionalIso(body.endAt, 20140, POSITION_TIME_MESSAGE),
-    genderRequirementCode: optionalText(body.genderRequirementCode, '性别要求格式不正确'),
+    genderRequirementCode: optionalText(body.genderRequirementCode, '性别限制格式不正确'),
     locationRequired: null,
     radiusMeters: null,
     leaderMemberId: null,
@@ -462,7 +465,7 @@ function positionUpdateInput(current: MockPosition, body: PositionUpdateBody): P
     ),
     endAt: nullable(body.endAt, current.endAt, (value) => optionalIso(value, 20140, POSITION_TIME_MESSAGE)),
     genderRequirementCode: nullable(body.genderRequirementCode, current.genderRequirementCode, (value) =>
-      optionalText(value, '性别要求格式不正确'),
+      optionalText(value, '性别限制格式不正确'),
     ),
     locationRequired: current.locationRequired,
     radiusMeters: current.radiusMeters,
@@ -500,7 +503,7 @@ function assertPositionDictionaries(db: MockDb, input: PositionInput): void {
     input.genderRequirementCode !== null &&
     !GENDER_REQUIREMENT_CODES.includes(input.genderRequirementCode)
   ) {
-    throw fail.badRequest('活动性别要求字典 code 不存在或已停用', 20013);
+    throw fail.badRequest('选择的性别限制已不可用，请重新选择', 20013);
   }
   if (input.leaderMemberId !== null && findMember(db, input.leaderMemberId)?.status !== 'ACTIVE') {
     throw fail.badRequest('责任人或协办人不符合条件', 20035);
@@ -956,120 +959,6 @@ function toFormDto(form: MockRegistrationForm): AppManagedRegistrationFormDto {
 
 // ───────────────────────── 资格规则 ─────────────────────────
 
-const RULE_TYPES = [
-  'grade',
-  'gender',
-  'organization',
-  'certificate',
-  'training',
-  'age',
-  'insurance',
-] as const;
-type RuleType = (typeof RULE_TYPES)[number];
-
-function invalidRules(message = '资格规则定义不正确'): never {
-  return badRequest(message);
-}
-
-function ruleStringArray(value: unknown, label: string): string[] {
-  if (!Array.isArray(value) || value.length === 0) return invalidRules(`${label}至少需要选择一项`);
-  const values = new Set<string>();
-  for (const item of value) {
-    if (typeof item !== 'string' || item.trim().length === 0) return invalidRules(`${label}包含无效的选项`);
-    values.add(item.trim());
-  }
-  return [...values].sort((a, b) => a.localeCompare(b));
-}
-
-function ruleAge(value: unknown, label: string): number | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
-    return invalidRules(`${label}必须是非负整数`);
-  return value;
-}
-
-function canonicalRule(input: unknown): MockQualificationRule {
-  const record = asRecord(input);
-  if (!record) return invalidRules();
-  const ruleTypeCode = record.ruleTypeCode;
-  if (typeof ruleTypeCode !== 'string' || !(RULE_TYPES as readonly string[]).includes(ruleTypeCode))
-    return invalidRules('规则类型不正确');
-  const enforcementCode = record.enforcementCode;
-  if (enforcementCode !== 'block' && enforcementCode !== 'warn') return invalidRules('强制方式不正确');
-  const sortOrder = record.sortOrder;
-  if (typeof sortOrder !== 'number' || !Number.isSafeInteger(sortOrder) || sortOrder < 0)
-    return invalidRules('规则排序值不正确');
-  const message = record.message;
-  if (
-    message !== undefined &&
-    message !== null &&
-    (typeof message !== 'string' || message.trim().length === 0)
-  )
-    return invalidRules('提示文案不能为空字符串');
-
-  let warnScore: number | null = null;
-  if (enforcementCode === 'warn') {
-    const score = record.warnScore;
-    if (typeof score !== 'number' || !Number.isSafeInteger(score) || score < 0 || score > 100)
-      return invalidRules('提醒规则的分值必须是 0–100 的整数');
-    warnScore = score;
-  } else if (record.warnScore !== undefined) {
-    return invalidRules('拦截规则不能设置分值');
-  }
-
-  const type = ruleTypeCode as RuleType;
-  const operator = record.operator;
-  const hasOther = (allowed: readonly string[]) =>
-    ['codes', 'organizationIds', 'standardIds', 'minYears', 'maxYears'].some(
-      (key) => record[key] !== undefined && !allowed.includes(key),
-    );
-  const common: Pick<
-    MockQualificationRule,
-    'ruleTypeCode' | 'enforcementCode' | 'warnScore' | 'message' | 'sortOrder'
-  > = {
-    ruleTypeCode: type,
-    enforcementCode,
-    warnScore,
-    message: typeof message === 'string' ? message.trim() : null,
-    sortOrder,
-  };
-
-  switch (type) {
-    case 'grade':
-    case 'gender':
-      if (operator !== 'in' || hasOther(['codes']))
-        return invalidRules('等级与性别规则只能用「属于」并选择取值');
-      return { ...common, operator: 'in', codes: ruleStringArray(record.codes, '取值') };
-    case 'organization':
-      if (operator !== 'in_subtree' || hasOther(['organizationIds']))
-        return invalidRules('组织规则只能用「属于组织及下级」并选择组织');
-      return {
-        ...common,
-        operator: 'in_subtree',
-        organizationIds: ruleStringArray(record.organizationIds, '组织'),
-      };
-    case 'certificate':
-    case 'training':
-      if (operator !== 'has_any' || hasOther(['standardIds']))
-        return invalidRules('证书与培训规则只能用「持有任意一项」并选择标准');
-      return { ...common, operator: 'has_any', standardIds: ruleStringArray(record.standardIds, '标准') };
-    case 'age': {
-      if (operator !== 'between' || hasOther(['minYears', 'maxYears']))
-        return invalidRules('年龄规则只能用「介于」并填写周岁范围');
-      const minYears = ruleAge(record.minYears, '最小周岁');
-      const maxYears = ruleAge(record.maxYears, '最大周岁');
-      if (minYears === null && maxYears === null) return invalidRules('年龄规则至少填写最小或最大周岁');
-      if (minYears !== null && maxYears !== null && minYears > maxYears)
-        return invalidRules('最小周岁不能大于最大周岁');
-      return { ...common, operator: 'between', minYears, maxYears };
-    }
-    default:
-      if (operator !== 'covers_activity' || hasOther([]))
-        return invalidRules('保险规则只能用「覆盖活动日期」');
-      return { ...common, operator: 'covers_activity' };
-  }
-}
-
 function sameRules(left: MockQualificationRule[], right: MockQualificationRule[]): boolean {
   const fingerprint = (rules: MockQualificationRule[]) =>
     JSON.stringify(
@@ -1088,55 +977,6 @@ function sameRules(left: MockQualificationRule[], right: MockQualificationRule[]
       ]),
     );
   return fingerprint(left) === fingerprint(right);
-}
-
-function scopeLevel(scope: MockQualificationRuleSet['scope']): number {
-  return scope.positionId !== null ? 2 : scope.sessionId !== null ? 1 : 0;
-}
-
-function compareScopes(
-  left: MockQualificationRuleSet['scope'],
-  right: MockQualificationRuleSet['scope'],
-): number {
-  return (
-    scopeLevel(left) - scopeLevel(right) ||
-    (left.sessionId ?? '').localeCompare(right.sessionId ?? '') ||
-    (left.positionId ?? '').localeCompare(right.positionId ?? '')
-  );
-}
-
-function canonicalRuleSets(input: unknown): Omit<MockQualificationRuleSet, 'version'>[] {
-  const record = asRecord(input);
-  if (!record || !Array.isArray(record.ruleSets)) return invalidRules();
-  const seen = new Set<string>();
-  const ruleSets = record.ruleSets.map((raw) => {
-    const set = asRecord(raw);
-    const rawScope = set ? asRecord(set.scope) : null;
-    if (!set || !rawScope) return invalidRules('规则集不正确');
-    const sessionId = rawScope.sessionId;
-    const positionId = rawScope.positionId;
-    if (sessionId !== null && (typeof sessionId !== 'string' || sessionId.trim().length === 0))
-      return invalidRules('规则集范围不正确');
-    if (positionId !== null && (typeof positionId !== 'string' || positionId.trim().length === 0))
-      return invalidRules('规则集范围不正确');
-    if (positionId !== null && sessionId === null) return invalidRules('岗位级规则集必须同时指定场次');
-    if (!Array.isArray(set.rules) || set.rules.length === 0)
-      return invalidRules('每个规则集至少需要一条规则');
-    const sortOrders = new Set<number>();
-    const rules = set.rules.map((rawRule) => {
-      const rule = canonicalRule(rawRule);
-      if (sortOrders.has(rule.sortOrder)) return invalidRules('同一规则集内排序值不能重复');
-      sortOrders.add(rule.sortOrder);
-      return rule;
-    });
-    rules.sort((left, right) => left.sortOrder - right.sortOrder);
-    const scope = { sessionId, positionId };
-    const key = `${sessionId ?? ''}\u0000${positionId ?? ''}`;
-    if (seen.has(key)) return invalidRules('同一范围只能有一个规则集');
-    seen.add(key);
-    return { scope, rules };
-  });
-  return ruleSets.sort((left, right) => compareScopes(left.scope, right.scope));
 }
 
 function assertRuleScopeTargets(
@@ -2182,7 +2022,7 @@ export const managedSetupRoutes: RouteDef[] = [
       existing.fields.some((field) => field.governance !== undefined) &&
       fields.every((field) => field.governance === undefined)
     ) {
-      return invalidForm('当前报名表已记录治理信息，不能改回不带治理信息的表单');
+      return invalidForm('请保留报名表已有的填写和使用说明');
     }
     const next: MockRegistrationForm = { version: (existing?.version ?? 0) + 1, fields };
     ctx.db.registrationForms[activity.id] = next;
@@ -2201,8 +2041,29 @@ export const managedSetupRoutes: RouteDef[] = [
     assertDraft(activity);
     const body = ctx.body as unknown as PutAppManagedActivityQualificationRulesDto;
     const target = canonicalRuleSets(body);
-    assertRuleScopeTargets(ctx.db, activity.id, target);
     const existing = ctx.db.qualificationRules[activity.id] ?? [];
+    if (body.expectedVersions !== undefined) {
+      if (!Array.isArray(body.expectedVersions)) throw fail.badRequest('请重新读取资格条件');
+      const expected = new Map<string, number>();
+      for (const entry of body.expectedVersions) {
+        if (!entry?.scope || !Number.isInteger(entry.version) || entry.version < 1 || entry.version > 2147483647)
+          throw fail.badRequest('请重新读取资格条件');
+        const { sessionId, positionId } = entry.scope;
+        // 演示库的场次编号允许 s-07a 这样的短值，字段仍须明确传编号或 null。
+        if ([sessionId, positionId].some((id) => id !== null &&
+          (typeof id !== 'string' || !id.trim() || id.length > 64)) ||
+          (positionId !== null && sessionId === null))
+          throw fail.badRequest('请核对资格条件的范围');
+        const key = scopeRevisionKey(entry.scope);
+        if (expected.has(key)) throw fail.badRequest('资格条件的范围重复');
+        expected.set(key, entry.version);
+      }
+      if (existing.length !== expected.size ||
+          existing.some((set) => expected.get(scopeRevisionKey(set.scope)) !== set.version))
+        throw fail.conflict('草稿已更新，请核对最新内容后再保存。', 20255);
+    }
+    assertRuleScopeTargets(ctx.db, activity.id, target);
+    let changed = target.length !== existing.length;
     const next: MockQualificationRuleSet[] = target.map((set) => {
       const previous = existing.find(
         (candidate) =>
@@ -2210,12 +2071,17 @@ export const managedSetupRoutes: RouteDef[] = [
           candidate.scope.positionId === set.scope.positionId,
       );
       const unchanged = previous !== undefined && sameRules(previous.rules, set.rules);
+      if (!unchanged) changed = true;
       return {
         scope: set.scope,
-        version: previous ? (unchanged ? previous.version : previous.version + 1) : 1,
+        version: unchanged
+          ? previous.version
+          : nextRuleVersion(ctx.db, activity.id, set.scope, previous?.version),
         rules: set.rules,
       };
     });
+    if (changed) activity.updatedAt = nextDraftTimestamp(activity, ctx.now);
+    rememberRemovedScopes(ctx.db, activity.id, next);
     ctx.db.qualificationRules[activity.id] = next;
     return toRulesDto(next);
   }),

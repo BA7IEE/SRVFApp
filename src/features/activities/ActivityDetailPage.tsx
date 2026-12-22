@@ -80,7 +80,7 @@ function FeedbackEntry({
   const windowClosed = !canSubmit && Date.parse(windowClosesAt) < now.getTime();
   const action = canSubmit ? (rating !== null ? '修改评价' : '评价这次活动') : '查看评价';
   return (
-    <Section title="活动评价">
+    <Section title="收尾">
       <Card>
         <p className="text-sm text-ink-2">
           {windowClosed
@@ -247,7 +247,9 @@ export default function ActivityDetailPage() {
   const gender = activity.genderRequirementCode;
   const registrationMode = asText(activity.registrationMode);
   const canScan = myStatus === 'pass';
-  const canRegister = activity.publicRegistrationOpen && (!myStatus || REAPPLY_STATUSES.includes(myStatus));
+  const blockedByRule = activity.qualification.resultCode === 'fail';
+  const canRegister =
+    !blockedByRule && activity.publicRegistrationOpen && (!myStatus || REAPPLY_STATUSES.includes(myStatus));
   const registerLabel =
     myStatus === 'pending' || myStatus === 'waitlisted' ? '修改报名' : myStatus ? '重新报名' : '报名';
   const remaining = capacity === null ? null : Math.max(0, capacity - activity.passCount);
@@ -277,7 +279,39 @@ export default function ActivityDetailPage() {
           </h2>
         </Section>
 
-        <Section>
+        <Section title="基本信息">
+          <Card>
+            <KeyValue
+              items={[
+                {
+                  label: '时间',
+                  value: <span className="tabular">{fmtRange(activity.startAt, activity.endAt)}</span>,
+                },
+                {
+                  label: activity.isOnline ? '线上参与方式' : '地点',
+                  value: activity.location || '地点待定',
+                },
+                ...(activity.location && activity.locationSupplement
+                  ? [{ label: '具体集合点', value: activity.locationSupplement }]
+                  : []),
+                { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
+              ]}
+            />
+            {asText(activity.description) && (
+              <p className="mt-3 border-t border-hairline pt-3 text-base leading-relaxed whitespace-pre-line text-ink">
+                {asText(activity.description)}
+              </p>
+            )}
+            {activityBody && (
+              <details className="mt-2 border-t border-hairline">
+                <summary className="min-h-11 cursor-pointer py-3 font-medium">详情正文</summary>
+                <ActivityMarkdown body={activityBody} />
+              </details>
+            )}
+          </Card>
+        </Section>
+
+        <Section title="报名">
           <Card>
             <HeroFigure
               label={remaining === null ? '已通过报名' : '剩余名额'}
@@ -297,20 +331,8 @@ export default function ActivityDetailPage() {
                 className="mt-3"
               />
             )}
-            <KeyValue
-              className="mt-4 border-t border-hairline"
+            <KeyValue className="mt-4 border-t border-hairline"
               items={[
-                {
-                  label: '时间',
-                  value: <span className="tabular">{fmtRange(activity.startAt, activity.endAt)}</span>,
-                },
-                {
-                  label: activity.isOnline ? '线上参与方式' : '地点',
-                  value: activity.location || '地点待定',
-                },
-                ...(activity.location && activity.locationSupplement
-                  ? [{ label: '具体集合点', value: activity.locationSupplement }]
-                  : []),
                 {
                   label: '报名截止',
                   value: deadline ? (
@@ -322,22 +344,22 @@ export default function ActivityDetailPage() {
                     '活动结束前'
                   ),
                 },
-                { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
                 {
                   label: '报名方式',
                   value: registrationMode ? labelOf(REGISTRATION_MODE, registrationMode) : '—',
                 },
                 ...(gender && gender !== 'any'
-                  ? [{ label: '性别要求', value: labelOf(GENDER_REQUIREMENT, gender) }]
+                  ? [{ label: '性别限制', value: labelOf(GENDER_REQUIREMENT, gender) }]
                   : []),
               ]}
             />
-          </Card>
-        </Section>
-
-        {/* 我的报名与主操作：一屏只有这一个主按钮 */}
-        <Section>
-          <Card>
+            {asText(activity.registrationNotes) && (
+              <div className="mt-3 border-t border-hairline pt-3">
+                <p className="text-sm font-medium text-ink-2">报名说明</p>
+                <p className="mt-1 text-base leading-relaxed whitespace-pre-line text-ink">{asText(activity.registrationNotes)}</p>
+              </div>
+            )}
+            <div className="mt-3 border-t border-hairline pt-3">
             {myStatus ? (
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -361,38 +383,26 @@ export default function ActivityDetailPage() {
             ) : (
               <p className="text-sm text-ink-2">你还没有报名这个活动。</p>
             )}
-            {canScan && (
-              <ButtonLink
-                to={`/activities/${activityId}/scan`}
-                state={{ activityListReturnTo }}
-                variant="primary"
-                block
-                className="mt-3"
-                icon={<QrCode size={18} />}
-              >
-                扫码考勤
-              </ButtonLink>
-            )}
             {canRegister && (
               <ButtonLink
                 to={`/activities/${activityId}/register`}
-                variant={canScan ? 'secondary' : 'primary'}
+                variant="primary"
                 block
                 className="mt-3"
               >
                 {registerLabel}
               </ButtonLink>
             )}
-            {!canScan && !canRegister && !myStatus && (
+            {blockedByRule && (!canScan || pendingInvitations.length > 0) && <QualificationNotice qualification={activity.qualification} compact />}
+            {!blockedByRule && !canScan && !canRegister && !myStatus && (
               <p className="mt-2 text-sm text-ink-2">
                 {activity.publicRegistrationOpen ? '当前不能报名。' : '你暂时不能自助报名，请核对报名条件或查看邀请。'}
               </p>
             )}
+            </div>
           </Card>
-        </Section>
-
         {pendingInvitations.length > 0 && (
-          <Section title="我的邀请">
+          <div className="mt-3"><h3 className="mb-2 font-medium text-ink">我的邀请</h3>
             <div className="space-y-2.5">
               {pendingInvitations.map((invitation) => (
                 <Card key={invitation.invitationId}>
@@ -411,6 +421,7 @@ export default function ActivityDetailPage() {
                       variant="secondary"
                       block
                       loading={accept.isPending}
+                      disabled={blockedByRule}
                       onClick={() => handleAccept(invitation)}
                     >
                       接受邀请
@@ -422,13 +433,13 @@ export default function ActivityDetailPage() {
                 </Card>
               ))}
             </div>
-          </Section>
+          </div>
         )}
 
-        {(activity.qualification.resultCode !== 'pass' || activity.requiresInsurance) && (
-          <Section title="资格与保险">
+        {(activity.qualification.resultCode === 'warn' || activity.requiresInsurance) && (
+          <div className="mt-3"><h3 className="mb-2 font-medium text-ink">资格与保险</h3>
             <div className="space-y-2.5">
-              <QualificationNotice qualification={activity.qualification} compact />
+              {!blockedByRule && <QualificationNotice qualification={activity.qualification} compact />}
               {activity.requiresInsurance && insurance.data && (
                 <div
                   className={`flex gap-2 rounded-control px-3 py-2.5 text-sm ${
@@ -456,43 +467,36 @@ export default function ActivityDetailPage() {
                 </div>
               )}
             </div>
-          </Section>
-        )}
-
-        {activityBody && (
-          <Section title="活动详情">
-            <Card>
-              <ActivityMarkdown body={activityBody} />
-            </Card>
-          </Section>
-        )}
-        {(asText(activity.description) || asText(activity.registrationNotes)) && (
-          <Section title="活动说明">
-            <Card className="space-y-4">
-              {asText(activity.description) && (
-                <p className="text-base leading-relaxed whitespace-pre-line text-ink">
-                  {asText(activity.description)}
-                </p>
-              )}
-              {asText(activity.registrationNotes) && (
-                <div className="border-t border-hairline pt-3">
-                  <p className="text-sm font-medium text-ink-2">报名须知</p>
-                  <p className="mt-1 text-base leading-relaxed whitespace-pre-line text-ink">
-                    {asText(activity.registrationNotes)}
-                  </p>
-                </div>
-              )}
-            </Card>
-          </Section>
+          </div>
         )}
 
         {activity.sessions.length > 0 && (
-          <Section title="场次与岗位">
-            <SessionList sessions={activity.sessions} />
-          </Section>
+          <div className="mt-3"><h3 className="mb-2 font-medium text-ink">场次与岗位</h3>
+            <SessionList sessions={activity.sessions} shown={blockedByRule && canScan && !pendingInvitations.length ? undefined : activity.qualification} />
+          </div>
         )}
 
-        {feedback.data && (feedback.data.canSubmit || existingFeedback) && (
+        </Section>
+        <Section title="签到与考勤">
+          {canScan ? (
+            <Card>
+              <ButtonLink
+                to={`/activities/${activityId}/scan`}
+                state={{ activityListReturnTo }}
+                variant="primary"
+                block
+                className="mt-3"
+                icon={<QrCode size={18} />}
+              >
+                扫码考勤
+              </ButtonLink>
+            </Card>
+          ) : (
+            <Card><p className="text-sm text-ink-2">录取后，可在这里查看打卡安排。</p></Card>
+          )}
+        </Section>
+
+        {feedback.data && (feedback.data.canSubmit || existingFeedback) ? (
           <FeedbackEntry
             activityId={activityId}
             canSubmit={feedback.data.canSubmit}
@@ -501,6 +505,16 @@ export default function ActivityDetailPage() {
             eligibilityCorrected={existingFeedback?.eligibilityCorrected ?? false}
             now={now}
           />
+        ) : (
+          <Section title="收尾">
+            <Card>
+              {feedback.isError ? (
+                <ErrorState title="暂时无法查看评价" error={feedback.error} onRetry={() => void feedback.refetch()} />
+              ) : (
+                <p className="text-sm text-ink-2">{feedback.isFetching ? '正在查看评价…' : '有可以填写的活动评价时，会显示在这里。'}</p>
+              )}
+            </Card>
+          </Section>
         )}
       </div>
 
