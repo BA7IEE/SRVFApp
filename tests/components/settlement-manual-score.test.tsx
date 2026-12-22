@@ -68,11 +68,11 @@ it.each(['points', 'hours'] as const)('到场认定清空 %s 不能当成零保�
   });
 });
 
-it('展示建议分但沿用人工认定值，修改须填写依据，不能承诺向审核人展示原文', () => {
+it('展示建议分但沿用人工认定值，修改须填写依据，说明认定依据会给审核人查看', () => {
   const { points, sheet, save } = openRow();
   expect(points).toHaveValue(1.5);
   expect(sheet.getByText('系统建议贡献分')).toBeVisible();
-  expect(sheet.queryByText(/审核人会看到/)).toBeNull();
+  expect(sheet.getByText(/审核人会看到这段认定依据/)).toBeVisible();
   const reason = sheet.getByRole('textbox', { name: /认定依据/ });
   fireEvent.change(points, { target: { value: '1.25' } });
   fireEvent.change(reason, { target: { value: '  ' } });
@@ -123,4 +123,17 @@ it('待计算不预填人工零分，也不允许从普通送审入口绕过政�
   expect((sheet.getByRole('button', {name:'按现场计算值填入'}) as HTMLButtonElement).disabled).toBe(true);
   expect(document.querySelector('a[href="/manage/activities/test/time-settlement"]')?.textContent).toContain('核对贡献分');
   expect(screen.queryByText(/^提交送审$/)).toBeNull();
+});
+
+it('跨日长场次逐人认定与批量认定使用同一时长范围，不自动舍入多余的小数', () => {
+  const form = openRow();
+  for (const value of ['1000', '24.001']) {
+    fireEvent.change(form.hours, { target: { value } });
+    expect(form.save).toBeDisabled();
+  }
+  fireEvent.change(form.hours, { target: { value: '25.25' } });
+  expect(form.save).toBeEnabled();
+  fireEvent.click(form.save);
+  expect(update).toHaveBeenCalledOnce();
+  expect(update.mock.calls[0]?.[0].body.recognizedServiceHours).toBe(25.25);
 });

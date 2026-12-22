@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { ApiError } from '@/api/errors';
 import { useSealEvidence, useSettlementWorkbench } from '@/features/settlement/api';
+import { useCreateOnsiteParticipation } from '@/features/manage-people/api';
+import { usePostEndCheckouts } from '@/features/manage-people/onsite-api';
 
 it.each(['posted', 'drafting'])('终审入账中自动读回 %s，离开入账中后停止轮询', async (statusCode) => {
   vi.useFakeTimers();
@@ -59,6 +61,49 @@ it.each([
   } finally {
     view.unmount();
     read.mockRestore();
+    seal.mockRestore();
+    client.clear();
+  }
+});
+
+
+it.each(['onsite', 'checkout'] as const)('等待本活动的 %s 实际保存后才可封场，其他活动不受影响', async (op) => {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  let complete!: () => void;
+  const pause = new Promise<void>((resolve) => { complete = resolve; });
+  const endpoint = op === 'onsite'
+    ? 'AppManagedActivityOnsiteParticipationsControllerCreate'
+    : 'AppManagedActivityAttendancesControllerPostEndCheckouts';
+  const write = vi.spyOn(api.app, endpoint).mockImplementation(async () => {
+    await pause;
+    return { data: { items: [{}] } } as never;
+  });
+  const seal = vi.spyOn(api.app, 'AppManagedActivitiesControllerEvidenceSeal').mockResolvedValue({ data: {} } as never);
+  const view = renderHook(() => ({
+    current: useSealEvidence('same'),
+    other: useSealEvidence('different'),
+    onsite: useCreateOnsiteParticipation('same'),
+    checkout: usePostEndCheckouts('same', 'session'),
+  }), { wrapper });
+  try {
+    act(() => { view.result.current[op].mutate({} as never); });
+    await waitFor(() => expect(view.result.current.current.preparing).toBe(true));
+    expect(view.result.current.other.preparing).toBe(false);
+    await act(async () => {
+      await expect(view.result.current.current.mutateAsync()).rejects.toThrow(/考勤还在保存/);
+    });
+    expect(seal).not.toHaveBeenCalled();
+    complete();
+    await waitFor(() => expect(view.result.current.current.preparing).toBe(false));
+    await act(async () => { await view.result.current.current.mutateAsync(); });
+    expect(seal).toHaveBeenCalledTimes(1);
+  } finally {
+    complete();
+    view.unmount();
+    write.mockRestore();
     seal.mockRestore();
     client.clear();
   }

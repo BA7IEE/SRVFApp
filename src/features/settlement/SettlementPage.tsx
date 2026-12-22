@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Search } from 'lucide-react';
+import { AttendancePreparation } from './AttendancePreparation';
+import { BatchDecision } from './BatchDecision';
 import { IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
@@ -81,7 +83,7 @@ const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_r
 function statusSentence(status: string, hasDraft: boolean, returned: boolean): string {
   switch (status) {
     case 'not_started':
-      return '现场作业全部结束后先封场，再生成结算草稿。';
+      return '活动结束后先核对考勤。处理好未签退和漏登人员后，再封场生成结算草稿。';
     case 'drafting':
       if (returned) return '送审版本被退回。重新整理草稿后再提交，原退回原因见下方版本详情。';
       return hasDraft
@@ -184,7 +186,7 @@ function EditItemSheet({
     setResultCode(
       item.resultCode && item.resultCode !== 'early_departure_zero' ? item.resultCode : 'present',
     );
-    setHours(String(item.recognizedServiceHours ?? item.calculatedServiceHours ?? 0));
+    setHours(String(item.recognizedServiceHours ?? item.calculatedServiceHours ?? item.evidenceHoursLimit ?? 0));
     setPoints(String(item.recognizedContributionPoints ?? item.calculatedContributionPoints ?? ''));
     setReason(item.adjustmentReason ?? '');
   }
@@ -197,9 +199,13 @@ function EditItemSheet({
   const hoursError =
     present && hours.trim() === ''
       ? '请填写认定时长，零时长请填 0'
-      : !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 24
-        ? '认定时长需在 0 到 24 小时之间'
-        : undefined;
+      : !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 999.99
+        ? '认定时长需在 0 到 999.99 小时之间'
+        : Number(hoursValue.toFixed(2)) !== hoursValue
+          ? '认定时长最多保留两位小数'
+          : item.evidenceHoursLimit===null&&(hoursValue>0||pointsValue>0)
+            ?'没有到离时间，请先联系考勤负责人核对记录。'
+            :item.evidenceHoursLimit!=null&&hoursValue>item.evidenceHoursLimit ? `最多可认定 ${item.evidenceHoursLimit} 小时` : undefined;
   const pointsError =
     present && points.trim() === ''
       ? '请填写认定贡献分，零分请填 0'
@@ -212,7 +218,7 @@ function EditItemSheet({
 
   const fillCalculated = () => {
     setResultCode('present');
-    setHours(String(item.calculatedServiceHours ?? 0));
+    setHours(String(item.calculatedServiceHours ?? item.evidenceHoursLimit ?? 0));
     setPoints(String(item.calculatedContributionPoints ?? ''));
   };
   const submit = () => {
@@ -283,7 +289,7 @@ function EditItemSheet({
             inputMode="decimal"
             step="0.01"
             min="0"
-            max="24"
+            max="999.99"
             value={present ? hours : '0'}
             disabled={!present}
             invalid={!!hoursError}
@@ -315,10 +321,11 @@ function EditItemSheet({
           htmlFor="item-reason"
           required
           error={reasonError}
-          hint="请写明认定原因。审核页会显示认定结果，不展示这段说明。"
+          hint="审核人会看到这段认定依据，请写明实际情况。"
         >
           <Textarea
             id="item-reason"
+            maxLength={500}
             value={reason}
             invalid={!!reasonError}
             placeholder="例如：重复签到，按首次签到与末次签退认定"
@@ -381,7 +388,7 @@ export default function SettlementPage() {
   const [filter, setFilter] = useState<ItemFilter>('all');
   const [keyword, setKeyword] = useState('');
   const debounced = useDebouncedValue(keyword, 300);
-  const [editing, setEditing] = useState<AppSettlementItemDto | null>(null);
+  const [editing, setEditing] = useState<{ draftId: string; item: AppSettlementItemDto } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
   const [gate, setGate] = useState<AppSettlementCloseResponseDto | null>(null);
@@ -426,6 +433,7 @@ export default function SettlementPage() {
   const postingBatchId = posted?.postingBatchId;
 
   const sealEvidence = useSealEvidence(activityId);
+  const blockedByCheckouts = sealEvidence.isError && isApiError(sealEvidence.error) && sealEvidence.error.code === 20041;
   const generate = useGenerateSettlement(activityId);
   const submit = useSubmitSettlement(activityId);
   const close = useCloseSettlement(activityId);
@@ -445,6 +453,8 @@ export default function SettlementPage() {
   const canSubmit = editable && !!seal && blocking.length === 0 && !usesPolicy;
   const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
   const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
+  const canDecide = editable && data?.canEditDraftItems !== false && !sealStale && !draftStale && !generationInProgress;
+  const editingItem = canDecide && editing && editing.draftId === draft?.id ? editing.item : null;
   const canSeal = status === 'not_started' || status === 'drafting';
   const sealed = !!seal && !sealStale;
   const preparationFailed = gaps.some((gap) => gap.gapCode === 'posting_preparation_failed');
@@ -635,6 +645,16 @@ export default function SettlementPage() {
     <div className="space-y-6 pb-8">
       <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
 
+      {!seal && (data?.attendancePreparation || blockedByCheckouts) && (
+        <fieldset className="min-w-0" disabled={sealEvidence.isPending}>
+          <AttendancePreparation
+            key={activityId}
+            activityId={activityId}
+            access={data?.attendancePreparation}
+            onSaved={sealEvidence.reset}
+          />
+        </fieldset>
+      )}
       <Section title="当前状态">
         <Card className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -660,15 +680,33 @@ export default function SettlementPage() {
             />
           )}
 
+          {sealEvidence.isError && !blockedByCheckouts && !(sealEvidence.error instanceof IdentityChangedError) && (
+            <p role="alert" className="text-sm text-danger">{errorMessage(sealEvidence.error)}</p>
+          )}
+          {seal && blockedByCheckouts && (
+            <p role="alert" className="text-sm text-danger">
+              重新封场失败，仍有人未签退。原封场记录还在，请联系考勤负责人核对打卡记录。
+            </p>
+          )}
+          {!seal && blockedByCheckouts && (
+            <div className="space-y-2">
+              <p role="alert" className="text-sm text-danger">上次封场时还有人没签退，请核对后再试。</p>
+              <Button variant="secondary" block onClick={() => {
+                const panel = document.getElementById('attendance-preparation');
+                panel?.focus();
+                panel?.scrollIntoView?.({ block: 'start' });
+              }}>去考勤整理</Button>
+            </div>
+          )}
           {(!seal || (canSeal && sealStale)) && (
             <Button
               variant="primary"
               block
               onClick={() => sealEvidence.mutate()}
-              disabled={workbench.isFetching}
+              disabled={workbench.isFetching || sealEvidence.preparing}
               loading={sealEvidence.isPending}
             >
-              {seal ? '重新封场' : '封场'}
+              {sealEvidence.preparing ? '正在保存考勤…' : seal ? '重新封场' : '封场'}
             </Button>
           )}
           {seal && !sealStale && !draft && canSeal && (
@@ -848,6 +886,11 @@ export default function SettlementPage() {
             />
           </div>
 
+          {canDecide && draft && data?.canEditDraftItems && !itemsQuery.isError && (
+            <BatchDecision key={`${activityId}:${draft.id}`} activityId={activityId} version={draft.version}
+              rows={visible.filter(item => item.decisionCode === 'pending')} hasMore={!!itemsQuery.hasNextPage}
+              refreshing={itemsQuery.isFetching || workbench.isFetching || keyword !== debounced} />
+          )}
           {itemsQuery.isPending ? (
             <SkeletonList rows={5} />
           ) : itemsQuery.isError && !itemsQuery.isFetchNextPageError ? (
@@ -883,8 +926,8 @@ export default function SettlementPage() {
                   <ItemRow
                     key={item.identityId}
                     item={item}
-                    editable={editable}
-                    onEdit={() => setEditing(item)}
+                    editable={canDecide}
+                    onEdit={() => draft && setEditing({ draftId: draft.id, item })}
                   />
                 ))}
               </List>
@@ -909,9 +952,9 @@ export default function SettlementPage() {
       </Section>
 
       <EditItemSheet
-        item={editing}
+        item={editingItem}
         draftVersion={draft?.version ?? 0}
-        open={!!editing}
+        open={!!editingItem}
         onClose={() => setEditing(null)}
         activityId={activityId}
       />

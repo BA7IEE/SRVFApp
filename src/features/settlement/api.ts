@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
-import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { onsiteKeys } from '@/features/manage-people/onsite-api';
+import { useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { qk } from '@/api/query';
 import { errorMessage, isApiError } from '@/api/errors';
@@ -21,6 +22,8 @@ import type {
   AppRecognizeTimeSettlementDto,
   AppSettlementCloseResponseDto,
   AppSettlementGenerateResponseDto,
+  AppSettlementBatchUpdateDto,
+  AppSettlementBatchResponseDto,
   AppSettlementItemDto,
   AppSettlementSubmitResponseDto,
   AppSettlementUpdateDraftItemDto,
@@ -468,18 +471,30 @@ export function useIntentKeys() {
 export function useSealEvidence(activityId: string | undefined) {
   const client = useQueryClient();
   const invalidate = useInvalidateSettlement();
-  return useAppMutation<AppEvidenceSealResultDto, void>({
-    mutationFn: () =>
-      api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '').then((response) => response.data),
+  const preparation = { mutationKey: onsiteKeys.preparationWrite(activityId ?? '') };
+  const preparing = useIsMutating(preparation) > 0;
+  const command = useAppMutation<AppEvidenceSealResultDto, void>({
+    mutationFn: async () => {
+      // Check again at dispatch, before the next render can disable the button.
+      if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再封场。');
+      return (await api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '')).data;
+    },
+    showErrorToast: false,
     successMessage: '现场证据已封场',
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      void invalidate();
+      void client.invalidateQueries({ queryKey: ['manage', 'people', activityId] });
+      void client.invalidateQueries({ queryKey: ['manage', 'onsite', activityId] });
+    },
     onError: (error) => {
       // 另一窗口已封场或本次响应丢失。只重读工作台，不重放封场命令。
-      if (isApiError(error) && (error.code === 20046 || error.isNetwork)) {
+      if (isApiError(error) && (error.code === 20046 || error.code === 20041 || error.isNetwork)) {
+        void client.invalidateQueries({ queryKey: ['manage', 'onsite', activityId] });
         void client.invalidateQueries({ queryKey: settlementKeys.workbench(activityId ?? ''), exact: true });
       }
     },
   });
+  return { ...command, preparing };
 }
 
 interface GenerateVars {
@@ -515,6 +530,20 @@ export function useGenerateSettlement(activityId: string | undefined) {
 }
 
 /** 认定 / 调整某一个人的结算结果。 */
+export function useUpdateDraftItems(activityId: string) {
+  const client = useQueryClient();
+  const refresh = () => client.invalidateQueries({ queryKey: ['settlement', activityId] });
+  return useAppMutation<AppSettlementBatchResponseDto, AppSettlementBatchUpdateDto>({
+    mutationFn: (body) => api.app.AppManagedActivitiesControllerUpdateSettlementDraftItems(activityId, body).then(r => r.data),
+    showErrorToast: false,
+    onSuccess: (result) => {
+      toast.success(`已保存 ${result.items.length} 项认定`);
+      void refresh();
+    },
+    onError: () => { void refresh(); },
+  });
+}
+
 export function useUpdateDraftItem(activityId: string | undefined) {
   const invalidate = useInvalidateSettlement();
   return useAppMutation<

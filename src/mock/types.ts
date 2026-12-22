@@ -133,6 +133,7 @@ export interface MockActivity {
 }
 
 export interface MockSession {
+  terminationCheckOutDeadline?: string | null;
   placeVisibility?: MockPlaceVisibility;
   id: string;
   activityId: string;
@@ -290,6 +291,7 @@ export interface MockParticipation {
 }
 
 export interface MockPunchEvent {
+  manualAttendance?: 'paper'|'short';
   id: string;
   activityId: string;
   sessionId: string;

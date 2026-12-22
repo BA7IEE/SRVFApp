@@ -1,0 +1,369 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/errors';
+import SettlementPage from '@/features/settlement/SettlementPage';
+import { departureError } from '@/features/manage-people/PostEndCheckout';
+
+const state = vi.hoisted(() => ({
+  drafting: false,
+  sealed: false,
+  authorized: true,
+  frozen: false,
+  sealError: false,
+  stale: '',
+  resetSeal: vi.fn(),
+  checkout: vi.fn(),
+  paper: false,
+  manual: vi.fn(),
+  limits: false,
+  save: vi.fn(),
+  roster: vi.fn(),
+}));
+
+const session = {
+  sessionId: 'one',
+  name: '第一场',
+  startAt: '2026-12-22T01:00:00.000Z',
+  endAt: '2026-12-22T02:30:00.000Z',
+};
+const members = ['小林', '小叶', '小吴'];
+const workbench = () => ({
+  isSuccess: true,
+  data: {
+    run: { statusCode: state.drafting ? 'drafting' : 'not_started' },
+    ...(state.sealed || state.drafting
+      ? { seal: { id: 'seal', sealRevision: 1 } }
+      : {
+          attendancePreparation: {
+            canReadRoster: state.authorized,
+            canAddOnsiteParticipation: state.authorized,
+          },
+        }),
+    ...(state.drafting ? { draft: { id: 'draft', version: 3, statusCode: 'draft' } } : {}),
+    gaps: state.stale ? [{ gapCode: state.stale, count: 1 }] : [],
+    canEditDraftItems: state.drafting && state.authorized,
+  },
+});
+vi.mock('@/features/settlement/api', () => ({
+  useSettlementWorkbench: () => workbench(),
+  useSettlementItems: () => ({
+    isSuccess: true,
+    hasNextPage: true,
+    data: {
+      pages: [
+        {
+          items: state.drafting
+            ? members.map((label, i) => ({
+                identityId: 'id' + i,
+                decisionCode: i === 2 ? 'determined' : 'pending',
+                session,
+                member: { label },
+                calculatedContributionPoints: null,
+                ...(state.limits ? { evidenceHoursLimit: i === 0 ? 0.25 : null } : {}),
+              }))
+            : [],
+          total: 10,
+        },
+      ],
+    },
+  }),
+  useSettlementVersion: () => ({}),
+  useSealEvidence: () =>
+    state.sealError
+      ? {
+          isError: true,
+          reset: state.resetSeal,
+          error: new ApiError({ code: 20041, status: 409, message: '未签退' }),
+        }
+      : {},
+  useGenerateSettlement: () => ({}),
+  useSubmitSettlement: () => ({}),
+  useCloseSettlement: () => ({}),
+  useUpdateDraftItem: () => ({}),
+  useUpdateDraftItems: () => ({ mutate: state.save, reset: vi.fn() }),
+}));
+vi.mock('@/features/manage-people/onsite-api', () => ({
+  useIntentKey: () => ({ next: () => 'post-end-001', reset: vi.fn() }),
+  useOnsiteSessions: () => ({ data: [session, { ...session, sessionId: 'two', name: '第二场' }] }),
+  usePreparationRoster: (id: string, sid: string) => {
+    state.roster(id, sid);
+    return {
+      data: {
+        checkOutDeadline: session.endAt,
+        attendanceStartAt: session.startAt,
+        canPostEndCheckout: !state.frozen,
+        items: members.map((label, i) => ({
+          participationIdentityId: sid + '-' + i,
+          memberLabel: label,
+          openCheckInAt: i === 2 || state.paper ? null : session.startAt,
+          openCheckInEventId: 'start-' + i,
+          state: i === 2 ? 'checked_out' : state.paper ? 'not_checked_in' : 'present',
+        })),
+      },
+    };
+  },
+  useRecordManualAttendance: () => ({ mutate: state.manual, reset: vi.fn() }),
+  usePostEndCheckouts: () => ({ mutate: state.checkout, reset: vi.fn() }),
+}));
+vi.mock('@/features/manage-people/api', () => ({
+  useCreateOnsiteParticipation: () => ({ mutate: vi.fn() }),
+  useManagedSessions: () => ({ data: [session] }),
+  useMemberOptions: () => ({ data: [] }),
+  useManagedSessionPositions: () => ({ data: [] }),
+}));
+
+function open() {
+  render(
+    <MemoryRouter initialEntries={['/manage/activities/test/settlement']}>
+      <Routes>
+        <Route path="/manage/activities/:activityId/settlement" element={<SettlementPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+function change(el: HTMLElement, value: string) {
+  fireEvent.change(el, { target: { value } });
+}
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  Object.assign(state, {
+    limits: false,
+    paper: false,
+    stale: '',
+    drafting: false,
+    sealed: false,
+    authorized: true,
+    frozen: false,
+    sealError: false,
+  });
+});
+
+it('封场被 20041 拦下可直达整理，按场次勾选未签退人员、改实际时间、填原因，只发一批', () => {
+  state.sealError = true;
+  open();
+  fireEvent.click(screen.getByRole('button', { name: '去考勤整理' }));
+  expect(document.activeElement?.id).toBe('attendance-preparation');
+  fireEvent.click(screen.getByLabelText('全选未签退人员'));
+  expect(screen.queryByLabelText(/小吴的离开时间/)).toBeNull();
+  const time = screen.getByLabelText(/小林的离开时间/);
+  expect(time).toHaveValue('2026-12-22T10:30');
+  const submit = screen.getByRole('button', { name: '为 2 人补签退' });
+  expect(submit).toBeDisabled();
+  change(screen.getByLabelText(/补签退原因/), '  现场核实  ');
+  change(time, '2026-12-22T09:29');
+  expect(screen.getByText(/改用结算手工认定/)).toBeVisible();
+  expect(submit).toBeDisabled();
+  change(time, '2026-12-22T10:31');
+  expect(submit).toBeDisabled();
+  change(time, '2026-12-22T09:30');
+  fireEvent.click(submit);
+  expect(state.checkout).toHaveBeenCalledTimes(1);
+  expect(state.checkout.mock.calls[0][0]).toEqual({
+    operationKey: 'post-end-001',
+    reason: '现场核实',
+    items: [
+      { participationIdentityId: 'one-0', checkOutAt: '2026-12-22T01:30:00.000Z' },
+      { participationIdentityId: 'one-1' },
+    ],
+  });
+  act(() => state.checkout.mock.calls[0][1].onSuccess());
+  expect(state.resetSeal).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByLabelText('全选未签退人员'));
+  change(screen.getByLabelText(/补签退原因/), '第二组');
+  change(screen.getByLabelText('核对场次'), 'two');
+  expect(state.roster).toHaveBeenLastCalledWith('test', 'two');
+  expect(screen.getByLabelText(/补签退原因/)).toHaveValue('');
+  expect(screen.getByLabelText('全选未签退人员')).not.toBeChecked();
+});
+
+it('已结束的纸质名单可以补录，截止前不允许补签退', () => {
+  state.frozen = true;
+  open();
+  expect(screen.getByLabelText('全选未签退人员')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '补录到场队员' }));
+  expect(screen.getByText(/不会代人打卡/)).toBeVisible();
+  expect(departureError(session.startAt, session.endAt, session.startAt)).toMatch(/晚于签到/);
+});
+it('无考勤权限不读取名单，不展示补录操作', () => {
+  state.authorized = false;
+  open();
+  expect(state.roster).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: '补录到场队员' })).toBeNull();
+});
+it('封场后隐藏整理入口，保留生成草稿', () => {
+  state.sealed = true;
+  open();
+  expect(screen.queryByText('考勤整理')).toBeNull();
+  expect(screen.getByRole('button', { name: '生成结算草稿' })).toBeEnabled();
+});
+it('仅把已加载的待认定行列为选项，按计划预填时长，可逐行调整，空分值不自动记零', () => {
+  state.drafting = true;
+  open();
+  fireEvent.click(screen.getByRole('button', { name: '批量认定到场' }));
+  const form = within(screen.getByRole('dialog'));
+  expect(form.queryByText('小吴')).toBeNull();
+  fireEvent.click(form.getByLabelText('全选下列待认定人员'));
+  const hours = form.getAllByLabelText(/认定时长/);
+  expect(hours[0]).toHaveValue('1.5');
+  change(hours[0], '0.9');
+  const save = form.getByRole('button', { name: '保存 2 人次' });
+  change(form.getByLabelText(/认定依据/), '签字确认');
+  expect(save).toBeDisabled();
+  change(form.getByLabelText(/统一填写贡献分/), '1');
+  fireEvent.click(form.getByRole('button', { name: '填给选中人' }));
+  change(hours[0], '0x1');
+  expect(save).toBeDisabled();
+  change(hours[0], '0.9');
+  change(form.getAllByLabelText(/认定贡献分/)[1], '0.001');
+  expect(save).toBeDisabled();
+  change(form.getAllByLabelText(/认定贡献分/)[1], '0.5');
+  fireEvent.click(save);
+  expect(state.save.mock.calls[0][0]).toEqual({
+    expectedDraftVersion: 3,
+    reason: '签字确认',
+    items: [
+      {
+        identityId: 'id0',
+        resultCode: 'present',
+        recognizedServiceHours: 0.9,
+        recognizedContributionPoints: 1,
+      },
+      {
+        identityId: 'id1',
+        resultCode: 'present',
+        recognizedServiceHours: 1.5,
+        recognizedContributionPoints: 0.5,
+      },
+    ],
+  });
+});
+it('缺席强制零时长零分，不勾选不改动，空白依据不能保存', () => {
+  state.drafting = true;
+  open();
+  fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
+  const form = within(screen.getByRole('dialog'));
+  fireEvent.click(form.getByRole('checkbox', { name: /小叶/ }));
+  const save = form.getByRole('button', { name: '保存 1 人次' });
+  expect(save).toBeDisabled();
+  change(form.getByLabelText(/认定依据/), '  现场未到  ');
+  fireEvent.click(save);
+  expect(state.save.mock.calls[0][0]).toEqual({
+    expectedDraftVersion: 3,
+    reason: '现场未到',
+    items: [
+      { identityId: 'id1', resultCode: 'absent', recognizedServiceHours: 0, recognizedContributionPoints: 0 },
+    ],
+  });
+});
+it('无认定权限时保留名单但不可批改', () => {
+  state.drafting = true;
+  state.authorized = false;
+  open();
+  expect(screen.queryByText('批量认定到场')).toBeNull();
+  expect(screen.getByText('小林')).toBeVisible();
+});
+
+it.each(['draft_version_stale', 'evidence_seal_stale'])('出现 %s 后，旧草稿不允许批量或逐人编辑', (stale) => {
+  Object.assign(state, { drafting: true, stale });
+  open();
+  expect(screen.queryByText('批量认定到场')).toBeNull();
+  expect(screen.queryByRole('button', { name: /小林/ })).toBeNull();
+  expect(screen.getByText('小林')).toBeInTheDocument();
+});
+
+it('重新封场返回 20041 时说明错误，不诱导绕过原封场', () => {
+  Object.assign(state, { sealed: true, sealError: true, stale: 'evidence_seal_stale' });
+  open();
+  expect(screen.getByText(/重新封场失败，仍有人未签退/)).toBeInTheDocument();
+  expect(screen.queryByText('去考勤整理')).toBeNull();
+  expect(screen.queryByText('补录到场队员')).toBeNull();
+});
+
+it('不足半小时只允许单人明确确认转手工，取消不写，不能误用代签', () => {
+  open();
+  fireEvent.click(screen.getByLabelText('全选未签退人员'));
+  change(screen.getByLabelText(/小林的离开时间/), '2026-12-22T09:15');
+  fireEvent.click(screen.getByRole('button', { name: '转手工认定' }));
+  expect(screen.getByText(/不会自动记零/)).toBeVisible();
+  expect(screen.getByRole('button', { name: '确认转手工认定' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(state.manual).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '转手工认定' }));
+  change(screen.getByLabelText(/转手工认定原因/), '核实本人离开');
+  fireEvent.click(screen.getByLabelText(/我已核实离开时间/));
+  fireEvent.click(screen.getByRole('button', { name: '确认转手工认定' }));
+  expect(state.manual.mock.calls[0][0]).toEqual({
+    mode: 'short',
+    confirmed: true,
+    reason: '核实本人离开',
+    operationKey: 'post-end-001',
+    items: [
+      {
+        participationIdentityId: 'one-0',
+        checkInAt: session.startAt,
+        sourceCheckInEventId: 'start-0',
+        checkOutAt: '2026-12-22T01:15:00.000Z',
+      },
+    ],
+  });
+  expect(state.checkout).not.toHaveBeenCalled();
+});
+
+it('纸质表不假定实际时间，负责人可以统一填写后单人调整，改动后重新确认', () => {
+  state.paper = true;
+  open();
+  fireEvent.click(screen.getByRole('button', { name: '按纸质表录入到离时间' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByLabelText(/全选以下未打卡人员/));
+  expect(dialog.queryByLabelText(/小吴的到场时间/)).toBeNull();
+  expect(dialog.getByLabelText(/小林的到场时间/)).toHaveValue('');
+  const save = dialog.getByRole('button', { name: '确认录入 2 人' });
+  expect(save).toBeDisabled();
+  change(dialog.getByLabelText(/统一到场时间/), '2026-12-22T09:00');
+  change(dialog.getByLabelText(/统一离开时间/), '2026-12-22T10:30');
+  change(dialog.getByLabelText(/录入依据/), '  表第3页  ');
+  const confirm = dialog.getByLabelText(/我已按纸质表核对/);
+  fireEvent.click(confirm);
+  expect(save).toBeEnabled();
+  change(dialog.getByLabelText(/小叶的离开时间/), '2026-12-22T10:45');
+  expect(confirm).not.toBeChecked();
+  fireEvent.click(confirm);
+  expect(save).toBeDisabled();
+  change(dialog.getByLabelText(/小叶的离开时间/), '2026-12-22T10:15');
+  expect(save).toBeDisabled();
+  fireEvent.click(confirm);
+  fireEvent.click(save);
+  expect(state.manual.mock.calls[0][0]).toEqual({
+    mode: 'paper',
+    confirmed: true,
+    reason: '表第3页',
+    operationKey: 'post-end-001',
+    items: [
+      { participationIdentityId: 'one-0', checkInAt: session.startAt, checkOutAt: session.endAt },
+      {
+        participationIdentityId: 'one-1',
+        checkInAt: session.startAt,
+        checkOutAt: '2026-12-22T02:15:00.000Z',
+      },
+    ],
+  });
+});
+
+it('待认定时长不超过已确认的到离时间，缺时间的可以标记缺席', () => {
+  state.drafting = true;
+  state.limits = true;
+  open();
+  fireEvent.click(screen.getByRole('button', { name: '批量认定到场' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByLabelText(/全选下列待认定人员/));
+  expect(dialog.getByLabelText(/认定时长/)).toHaveValue('0.25');
+  change(dialog.getByLabelText(/认定时长/), '0.26');
+  expect(screen.getByText('最多可认定 0.25 小时')).toBeVisible();
+  expect(dialog.getByRole('button', { name: '保存 1 人次' })).toBeDisabled();
+  fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
+  fireEvent.click(screen.getByLabelText(/全选下列待认定人员/));
+  expect(screen.getByRole('button', { name: '保存 2 人次' })).toBeVisible();
+});

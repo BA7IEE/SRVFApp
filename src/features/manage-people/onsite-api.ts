@@ -19,6 +19,10 @@ import type {
   AppManagedOnsiteBatchJobReceiptDto,
   AppManagedOnsiteLocationDto,
   AppManagedSessionRosterItemDto,
+  AppManagedSessionRosterPageDto,
+  PostEndCheckoutsDto,
+  ManualAttendanceDto,
+  PostEndCheckoutsReceiptDto,
 } from '@/api/generated/app/types';
 import { getSettings } from '@/api/settings';
 import { withSignal } from '@/api/transport';
@@ -36,6 +40,7 @@ const QR_IMAGE_KEY = 'qr-svg';
 
 export const onsiteKeys = {
   all: ['manage', 'onsite'] as const,
+  preparationWrite: (activityId: string) => ['manage', 'attendance-preparation', activityId] as const,
   activity: (activityId: string) => ['manage', 'onsite', activityId] as const,
   sessions: (activityId: string) => ['manage', 'onsite', activityId, 'sessions'] as const,
   positions: (activityId: string, sessionId: string) =>
@@ -199,8 +204,91 @@ export function useSessionRoster(activityId: string, sessionId: string, enabled:
   );
 }
 
+// Only expand the selected session. A partial roster must never be shown as
+// “everyone has checked out”. Reject changed/duplicated pages and reload.
+export function usePreparationRoster(activityId: string, sessionId: string) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  return useQuery({
+    queryKey: [...onsiteKeys.activity(activityId), 'preparation', sessionId, accountId],
+    gcTime: 0,
+    staleTime: 0,
+    enabled: !!sessionId && !!accountId,
+    queryFn: async ({ signal }): Promise<AppManagedSessionRosterPageDto> => {
+      const scope = authBridge.getIdentityVersion();
+      let first: AppManagedSessionRosterPageDto | undefined;
+      const people = new Map<string, AppManagedSessionRosterItemDto>();
+      for (let page = 1; ; page++) {
+        signal.throwIfAborted();
+        const { data } = await withSignal(signal, () =>
+          api.app.AppManagedActivityAttendancesControllerListSessionRoster(activityId, sessionId, { page, pageSize: LOOKUP_PAGE_SIZE }),
+        );
+        signal.throwIfAborted();
+        if (scope !== authBridge.getIdentityVersion() || accountId !== useSession.getState().me?.userId) {
+          throw new DOMException('登录身份已变化', 'AbortError');
+        }
+        first ??= data;
+        const changed = '名单或签退时间变了，请重新加载后核对。';
+        if (data.total !== first.total || data.page !== page || data.canPostEndCheckout !== first.canPostEndCheckout ||
+          data.attendanceStartAt!==first.attendanceStartAt || data.checkOutDeadline !== first.checkOutDeadline) throw new Error(changed);
+        for (const row of data.items) {
+          if (people.has(row.participationIdentityId)) throw new Error(changed);
+          people.set(row.participationIdentityId, row);
+        }
+        if (people.size === first.total) return { ...first, items: Array.from(people.values()) };
+        if (!data.items.length || people.size > first.total || page * data.pageSize >= first.total) throw new Error(changed);
+      }
+    },
+  });
+}
+
+function useAfterAttendanceSave(activityId: string, sessionId: string) {
+  const client = useQueryClient();
+  const refreshOnsite = useOnsiteRefresh(activityId);
+  const reload = () => {
+    refreshOnsite();
+    void client.invalidateQueries({ queryKey: ['settlement', activityId] });
+    void client.invalidateQueries({ queryKey: ['manage', 'activity', activityId] });
+  };
+  return {
+    mutationKey: onsiteKeys.preparationWrite(activityId),
+    reload,
+    onError: (error: unknown) => {
+      if (!isResultUnknown(error)) return reload();
+      // Lost receipt: keep the form and its operation key mounted. Refresh only
+      // the affected rosters before letting the operator act on this selection.
+      void client.invalidateQueries({ queryKey: onsiteKeys.roster(activityId, sessionId) });
+      void client.invalidateQueries({ queryKey: [...onsiteKeys.activity(activityId), 'preparation', sessionId] });
+    },
+  };
+}
+
+export function usePostEndCheckouts(activityId: string,sessionId:string) {
+  const {reload, ...options}=useAfterAttendanceSave(activityId,sessionId);
+  return useAppMutation<PostEndCheckoutsReceiptDto, PostEndCheckoutsDto>({
+    ...options, showErrorToast:false,
+    mutationFn: (body) => api.app.AppManagedActivityAttendancesControllerPostEndCheckouts(activityId, sessionId, body).then(r => r.data),
+    onSuccess: (receipt) => {
+      toast.success(`已补签退 ${receipt.items.length} 人`);
+      reload();
+    },
+  });
+}
+
+export function useRecordManualAttendance(activityId:string,sessionId:string){
+  const {reload,...options}=useAfterAttendanceSave(activityId,sessionId);
+  return useAppMutation<PostEndCheckoutsReceiptDto,ManualAttendanceDto>({
+    ...options,showErrorToast:false,
+    mutationFn: (body)=>api.app.AppManagedActivityAttendancesControllerRecordManualAttendance(activityId,sessionId,body).then(r=>r.data),
+    onSuccess: (receipt)=>{
+      toast.success(`已记录 ${receipt.items.length} 人。封场后请认定时长和贡献分。`);
+      reload();
+    },
+  });
+}
+
 export function isRosterAccessDenied(error: unknown): boolean {
-  return isApiError(error) && (error.isForbidden || error.code === 30100 || error.code === 40300);
+  return isApiError(error) && (error.isUnauthorized || error.isForbidden || error.isNotFound ||
+    error.code === 30100 || error.code === 40300);
 }
 
 /** 打卡证据（含未签退的开放服务段），活动级分页。 */

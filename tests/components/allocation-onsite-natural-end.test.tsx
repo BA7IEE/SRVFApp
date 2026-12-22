@@ -6,6 +6,7 @@ import AllocationPage from '@/features/manage-people/AllocationPage';
 
 const { state, mutate } = vi.hoisted(() => ({
   state: {
+    canAddOnsiteParticipation: true,
     phase: 'upcoming' as AppActivityDetailDto['phase'],
     publishedEnd: '2026-12-12T10:00:00.000Z',
     managedEnd: '2026-12-12T10:00:00.000Z',
@@ -31,6 +32,7 @@ vi.mock('@/features/manage-people/api', () => ({
   useCreateOnsiteParticipation: () => ({ mutate }),
   useManagedActivity: () => ({
     data: {
+      canAddOnsiteParticipation: state.canAddOnsiteParticipation,
       activity: {
         statusCode: 'published',
         title: '合成活动',
@@ -70,6 +72,7 @@ afterEach(() => {
   mutate.mockReset();
   vi.useRealTimers();
   Object.assign(state, {
+    canAddOnsiteParticipation: true,
     phase: 'upcoming',
     publishedEnd: '2026-12-12T10:00:00.000Z',
     managedEnd: '2026-12-12T10:00:00.000Z',
@@ -79,12 +82,20 @@ afterEach(() => {
   });
 });
 
-it('只有当前结束时间的服务端结束状态挡住页面补录', () => {
+it('自然结束后、封场前仍能补录到场者，不需要访问队员端公开详情', () => {
   state.phase = 'ended';
   mount();
-  expect(screen.getByText('活动已结束，不能再补录参与。')).toBeVisible();
-  expect(screen.getByRole('combobox', { name: /队员/ })).toBeDisabled();
-  expect(screen.getByRole('button', { name: '补录参与' })).toBeDisabled();
+  fillForm();
+  fireEvent.click(screen.getByRole('button', { name: '补录参与' }));
+  expect(mutate).toHaveBeenCalledWith(expect.objectContaining({memberId:'member', sessionId:'session', positionId:'position',reason:'现场合成测试'}),expect.anything());
+  expect(screen.queryByText(/最多 100 人/)).toBeNull();
+});
+
+it('后台返回已封场或无报名管理权限时不加载补录表单', () => {
+  state.canAddOnsiteParticipation = false;
+  mount();
+  expect(screen.getByText(/当前不能补录/)).toBeVisible();
+  expect(screen.queryByRole('button',{name:'补录参与'})).toBeNull();
   expect(mutate).not.toHaveBeenCalled();
 });
 
@@ -103,7 +114,7 @@ it.each(['missing', 'different end'] as const)('活动详情不可见或改期�
   else state.managedEnd = '2026-12-12T11:00:00.000Z';
   mount();
   fillForm();
-  expect(screen.getByText('活动结束后不能补录。提交时会核对活动状态。')).toBeVisible();
+  expect(screen.getByText(/补录会占用名额/)).toBeVisible();
   expect(screen.getByRole('button', { name: '补录参与' })).toBeEnabled();
 });
 

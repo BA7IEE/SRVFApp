@@ -1,3 +1,4 @@
+import { acceptsWalkIns } from '../domain/attendance-preparation';
 import { createdRules, nextDraftTimestamp, nextRuleVersion, rememberRemovedScopes } from '../domain/qualification-rules';
 import type { MockQualificationRule } from '../types';
 import { MEMBER_GRADE } from '@/lib/labels';
@@ -623,6 +624,7 @@ function toDetail(
       ? { gradeCodes: detailGrades(db, activity) }
       : {}),
     canReadRegistrations: canManageRegistrations(db, activity, member.id),
+    canAddOnsiteParticipation: acceptsWalkIns(db, activity) && canManageRegistrations(db, activity, member.id),
     canReadEndingWorkbench: canReadEndingWorkbench(activity, member.id),
     staleDraft: isStaleDraft(activity, now),
     ...(mine?.responsibilityType === 'owner' &&
@@ -2104,6 +2106,9 @@ export const managedRoutes: RouteDef[] = [
           credential.statusCode = 'revoked';
           credential.revokedAt = occurredAt;
         }
+      }
+      for (const session of activeSessions(ctx.db, activity.id)) {
+        if (unfinished.has(session.id)) session.terminationCheckOutDeadline = session.checkOutCloseAt;
       }
       activity.statusCode = 'terminated';
       touch(activity, ctx.now);

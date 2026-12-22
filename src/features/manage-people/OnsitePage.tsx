@@ -5,10 +5,12 @@ import type {
   AppActivityPunchReceiptDto,
   AppManagedActivityCheckInDto,
   AppManagedOnsiteSessionDto,
+  AppManagedSessionRosterPageDto,
   AppManagedAttendanceQrCredentialDto,
   AppManagedOfflineReviewItemDto,
   AppManagedOnsiteBatchJobReceiptDto,
 } from '@/api/generated/app/types';
+import { PostEndList, PostEndRoster } from './PostEndCheckout';
 import { isApiError, isResultUnknown } from '@/api/errors';
 import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
@@ -989,8 +991,8 @@ type ProxyBulkProps = TabProps & {
 
 function ProxyBulkTab(props: ProxyBulkProps) {
   const { activityId, session, demo } = props;
-  const roster = useSessionRoster(activityId, session.sessionId, !demo.available);
-  if (!demo.available && (!roster.data || isRosterAccessDenied(roster.error))) {
+  const roster = useSessionRoster(activityId, session.sessionId, true);
+  if (isRosterAccessDenied(roster.error) || (!demo.available && !roster.data)) {
     return (
       <Card>
         <CardHeader title="本场次名单" />
@@ -1113,9 +1115,11 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   ]);
   const guardReady = guard.context === context && guard.state === 'ready';
   const busy = proxy.isPending || early.isPending || bulk.isPending || unknownOutcome || !guardReady;
-  const canEarly = ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
-  const canProxy = ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
-  const canBulk = !!bulkReason.trim() && !bulkLocation.missing && (
+  const firstPage: AppManagedSessionRosterPageDto | undefined = roster.data?.pages[0];
+  const afterWindow = firstPage?.canPostEndCheckout === true;
+  const canEarly = !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
+  const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
+  const canBulk = !afterWindow && !!bulkReason.trim() && !bulkLocation.missing && (
     bulkMode === 'session-all' ? !demo.available : ready && selected.length > 0 && selected.length <= 500
   );
   const terminalJob =
@@ -1336,6 +1340,19 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           无法安全核对操作状态。请先查看打卡记录或批任务，再检查浏览器存储。
         </div>
       )}
+      {afterWindow ? (
+        <Card className="space-y-3">
+          <CardHeader title="考勤整理" subtitle="打卡时间已过。核对实际离开时间后，可以为已签到的队员补签退。" />
+          {!busy && (firstPage.total === firstPage.items.length ? (
+            <PostEndList key={context} activityId={activityId} sessionId={session.sessionId} page={firstPage}
+              refreshing={roster.isFetching}
+              readFailure={roster.isError ? { error: roster.error, retry: () => void roster.refetch() } : undefined} />
+          ) : (
+            <PostEndRoster key={context} activityId={activityId} sessionId={session.sessionId} />
+          ))}
+        </Card>
+      ) : (
+      <>
       <Card>
         <CardHeader
           title="本场次名单"
@@ -1549,6 +1566,9 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           {bulkMode === 'session-all' ? '为整场次' : `为所选 ${selected.length} 人`}批量{ACTION_LABEL[bulkAction]}
         </Button>
       </Card>
+
+      </>
+      )}
 
       <ConfirmDialog
         open={confirm?.type === 'proxy' && confirm.fingerprint === proxyFingerprint && canProxy}
