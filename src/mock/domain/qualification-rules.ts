@@ -206,3 +206,24 @@ export function createdRules(db: MockDb, activity: MockActivity, sets: unknown):
   });
   return canonicalRuleSets({ ruleSets }).map((set) => ({ ...set, version: 1 }));
 }
+
+type RuleScope = MockQualificationRuleSet['scope'];
+
+export function scopeRevisionKey(scope: RuleScope) {
+  return JSON.stringify([scope.sessionId, scope.positionId]);
+}
+
+export function nextRuleVersion(db: MockDb, activityId: string, scope: RuleScope, previous?: number) {
+  const key = JSON.stringify([activityId, scopeRevisionKey(scope)]);
+  return (previous ?? db.retiredQualificationVersions?.[key] ?? 0) + 1;
+}
+
+export function rememberRemovedScopes(db: MockDb, activityId: string, next: MockQualificationRuleSet[]) {
+  const kept = new Set(next.map((set) => scopeRevisionKey(set.scope)));
+  for (const current of db.qualificationRules[activityId] ?? []) {
+    const scope = scopeRevisionKey(current.scope);
+    if (kept.has(scope)) continue;
+    const retired = db.retiredQualificationVersions ??= {};
+    retired[JSON.stringify([activityId, scope])] = current.version;
+  }
+}

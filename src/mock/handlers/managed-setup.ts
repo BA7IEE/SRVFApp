@@ -1,4 +1,6 @@
-import { canonicalRuleSets, compareScopes, nextDraftTimestamp } from '../domain/qualification-rules';
+import {
+  canonicalRuleSets, compareScopes, nextDraftTimestamp, nextRuleVersion, rememberRemovedScopes, scopeRevisionKey,
+} from '../domain/qualification-rules';
 import { assertPlace } from '../domain/activity-location';
 import type {
   ActivityTemplateResolutionResponseDto,
@@ -2039,8 +2041,22 @@ export const managedSetupRoutes: RouteDef[] = [
     assertDraft(activity);
     const body = ctx.body as unknown as PutAppManagedActivityQualificationRulesDto;
     const target = canonicalRuleSets(body);
-    assertRuleScopeTargets(ctx.db, activity.id, target);
     const existing = ctx.db.qualificationRules[activity.id] ?? [];
+    if (body.expectedVersions !== undefined) {
+      if (!Array.isArray(body.expectedVersions)) throw fail.badRequest('请重新读取资格条件');
+      const expected = new Map<string, number>();
+      for (const entry of body.expectedVersions) {
+        if (!entry?.scope || !Number.isInteger(entry.version) || entry.version < 1)
+          throw fail.badRequest('请重新读取资格条件');
+        const key = scopeRevisionKey(entry.scope);
+        if (expected.has(key)) throw fail.badRequest('资格条件的范围重复');
+        expected.set(key, entry.version);
+      }
+      if (existing.length !== expected.size ||
+          existing.some((set) => expected.get(scopeRevisionKey(set.scope)) !== set.version))
+        throw fail.conflict('草稿已更新，请核对最新内容后再保存。', 20255);
+    }
+    assertRuleScopeTargets(ctx.db, activity.id, target);
     let changed = target.length !== existing.length;
     const next: MockQualificationRuleSet[] = target.map((set) => {
       const previous = existing.find(
@@ -2052,11 +2068,14 @@ export const managedSetupRoutes: RouteDef[] = [
       if (!unchanged) changed = true;
       return {
         scope: set.scope,
-        version: previous ? (unchanged ? previous.version : previous.version + 1) : 1,
+        version: unchanged
+          ? previous.version
+          : nextRuleVersion(ctx.db, activity.id, set.scope, previous?.version),
         rules: set.rules,
       };
     });
     if (changed) activity.updatedAt = nextDraftTimestamp(activity, ctx.now);
+    rememberRemovedScopes(ctx.db, activity.id, next);
     ctx.db.qualificationRules[activity.id] = next;
     return toRulesDto(next);
   }),

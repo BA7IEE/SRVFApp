@@ -7,7 +7,7 @@ import { MetricSelectionSection } from '@/features/outcomes/MetricSelectionSecti
 import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import { IdentityChangedError } from '@/api/auth-bridge';
-import { errorMessage } from '@/api/errors';
+import { errorMessage, isApiError } from '@/api/errors';
 import type {
   ActivityTemplateResolutionResponseDto,
   AppActivityContributionPolicyOptionDto,
@@ -2745,11 +2745,21 @@ function RulesEditor({
           rules: set.rules.map((rule, index) => fromRuleDraft(rule, index)),
         }));
       return (
-        await api.app.AppManagedActivitiesControllerPutQualificationRules(activityId, { ruleSets: sets })
+        await api.app.AppManagedActivitiesControllerPutQualificationRules(activityId, {
+          // 包括已从表单移除的范围，保存时也要核对另一端是否刚改过。
+          expectedVersions: ruleSets.map(({ scope, version }) => ({ scope, version })),
+          ruleSets: sets,
+        })
       ).data;
     },
     showErrorToast: false,
     successMessage: '资格条件已保存',
+    onError: async (cause) => {
+      if (isApiError(cause) && cause.code === 20255) {
+        // 只刷新比较基准。useSetupDraft 保留输入，要求用户核对后自行放弃修改。
+        await readCurrent().catch(() => undefined);
+      }
+    },
     onSuccess: async () => {
       await invalidate();
       clearDraft();

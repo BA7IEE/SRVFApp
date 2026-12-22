@@ -1,4 +1,4 @@
-import { createdRules, nextDraftTimestamp } from '../domain/qualification-rules';
+import { createdRules, nextDraftTimestamp, nextRuleVersion, rememberRemovedScopes } from '../domain/qualification-rules';
 import type { MockQualificationRule } from '../types';
 import { MEMBER_GRADE } from '@/lib/labels';
 import type {
@@ -594,13 +594,16 @@ function saveGrades(db: MockDb, activity: MockActivity, grades?: string[]) {
         Math.max(-1, ...rules.map((rule) => rule.sortOrder)) + 1,
     });
   rules.sort((a, b) => a.sortOrder - b.sortOrder);
-  db.qualificationRules[activity.id] = sets.filter((set) => set !== level);
+  const next = sets.filter((set) => set !== level);
+  const scope = { sessionId: null, positionId: null };
   if (rules.length)
-    db.qualificationRules[activity.id].unshift({
-      scope: { sessionId: null, positionId: null },
-      version: (level?.version ?? 0) + 1,
+    next.unshift({
+      scope,
+      version: nextRuleVersion(db, activity.id, scope, level?.version),
       rules,
     });
+  rememberRemovedScopes(db, activity.id, next);
+  db.qualificationRules[activity.id] = next;
 }
 
 function toDetail(

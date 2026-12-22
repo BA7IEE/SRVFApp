@@ -1476,6 +1476,8 @@ it('快捷创建和编辑资格采用相同的等级顺序，原样保存不升�
   const patch = (changes: Record<string, unknown>) => call('PATCH', `${BASE}/${activityId}`, changes);
   await expectCode(patch({ expectedUpdatedAt: originalVersion, gradeCodes: [] }), 20255);
   expect(current().rules[0].codes).toEqual(['volunteer']);
+  const staleScope = current().scope;
+  const snapshot = [{ scope: staleScope, version: current().version }];
   await patch({
     expectedUpdatedAt: afterRules,
     gradeCodes: ['reserve'],
@@ -1484,7 +1486,27 @@ it('快捷创建和编辑资格采用相同的等级顺序，原样保存不升�
   });
   expect(dbActivity().isPublicRegistration).toBe(true);
   expect(current().rules[0].codes).toEqual(['reserve']);
+  const updated = dbActivity().updatedAt;
+  await expectCode(call('PUT', `${BASE}/${activityId}/qualification-rules`, {
+    expectedVersions: snapshot,
+    ruleSets: [{ scope: staleScope, rules: [{
+      ruleTypeCode: 'grade', enforcementCode: 'block', operator: 'in',
+      codes: ['volunteer'], sortOrder: 0, message: '修改限制提示',
+    }] }],
+  }), 20255);
+  expect(dbActivity().updatedAt).toBe(updated);
+  expect(current().rules[0].codes).toEqual(['reserve']);
   await expectCode(patch({ expectedUpdatedAt: afterRules, gradeCodes: [] }), 20255);
+  expect(current().rules[0].codes).toEqual(['reserve']);
+  const rulesUrl = `${BASE}/${activityId}/qualification-rules`;
+  const last = current().version;
+  const beforeClear = [{ scope: staleScope, version: last }];
+  await call('PUT', rulesUrl, { expectedVersions: beforeClear, ruleSets: [] });
+  expect(current()).toBeUndefined();
+  await patch({ expectedUpdatedAt: dbActivity().updatedAt, gradeCodes: ['reserve'] });
+  expect(current().version).toBe(last + 1);
+  await expectCode(call('PUT', rulesUrl, { expectedVersions: beforeClear, ruleSets: [] }), 20255);
+  await expectCode(call('PUT', rulesUrl, { expectedVersions: [], ruleSets: [] }), 20255);
   expect(current().rules[0].codes).toEqual(['reserve']);
   await patch({ expectedUpdatedAt: dbActivity().updatedAt, isPublicRegistration: false });
   expect(dbActivity().isPublicRegistration).toBe(false);

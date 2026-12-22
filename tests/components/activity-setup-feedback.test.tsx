@@ -72,7 +72,7 @@ it.each(['retry', 'discard'])('修改资格条件失败后，%s 仅清除本次�
   client.clear();
 });
 
-it('编辑活动改过等级后，资格读取失败不能用缓存全量覆盖新限制', async () => {
+it.each(['读回时', '提交时'])('编辑活动改过等级后，资格读取失败或%s发生冲突不能用旧规则覆盖新限制', async (phase) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
   const key = ['manage', 'setup', 'synthetic-activity', 'qualification-rules'];
   client.setQueryData(key, { ruleSets: [] });
@@ -113,6 +113,15 @@ it('编辑活动改过等级后，资格读取失败不能用缓存全量覆盖�
   fireEvent.click(await screen.findByRole('button', { name: '编辑队员等级限制' }));
   fireEvent.change(screen.getByLabelText('给报名人的提示'), { target: { value: '后备队员可报' } });
   fireEvent.click(screen.getByRole('button', { name: '应用修改' }));
+  if (phase === '提交时') {
+    get.mockResolvedValueOnce({
+      code: 0,
+      data: { ruleSets: [{ scope: { sessionId: null, positionId: null }, version: 2, rules: [rule] }] },
+    } as never);
+    put.mockRejectedValueOnce(new ApiError({
+      method: 'PUT', code: 20255, status: 409, message: '草稿已变化',
+    }));
+  }
   get.mockResolvedValue({
     code: 0,
     data: {
@@ -128,6 +137,14 @@ it('编辑活动改过等级后，资格读取失败不能用缓存全量覆盖�
   fireEvent.click(screen.getByRole('button', { name: '保存资格条件' }));
   expect(await screen.findByText(/这份资格条件刚被别人修改/)).toBeVisible();
   expect(screen.getByText('提示：后备队员可报')).toBeVisible();
-  expect(put).not.toHaveBeenCalled();
+  if (phase === '提交时') {
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0]?.[1]).toMatchObject({
+      expectedVersions: [{ scope: { sessionId: null, positionId: null }, version: 2 }],
+    });
+  } else {
+    expect(put).not.toHaveBeenCalled();
+  }
+  expect(screen.getByRole('button', { name: '保存资格条件' })).toBeDisabled();
   client.clear();
 });
