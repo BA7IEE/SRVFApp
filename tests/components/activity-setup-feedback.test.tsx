@@ -153,6 +153,7 @@ it.each([
   ['移除这组条件', '保存时'],
   ['删除队员等级限制', '保存时'],
   ['删除队员等级限制', '读回时'],
+  ['删除队员等级限制', '已打开编辑框时'],
 ])('两端通过「%s」清空同一组等级，%s发现已一致，可继续新增条件', async (action, phase) => {
   const scope = { sessionId: null, positionId: null };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -161,8 +162,13 @@ it.each([
     codes: ['reserve'], message: null, warnScore: null, sortOrder: 0,
   }] }] };
   let latest: { ruleSets: unknown[] } = before;
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerGetQualificationRules')
-    .mockImplementation(async () => ({ code: 0, data: latest, message: 'ok' }) as never);
+  let finishRead!: () => void;
+  const deferred = new Promise<void>((resolve) => { finishRead = resolve; });
+  const get = vi.spyOn(api.app, 'AppManagedActivitiesControllerGetQualificationRules')
+    .mockImplementation(async () => {
+      if (get.mock.calls.length > 1) await deferred;
+      return { code: 0, data: latest, message: 'ok' } as never;
+    });
   vi.spyOn(api.app, 'AppManagedActivitiesControllerListSessions')
     .mockResolvedValue({ code: 0, data: { items: [], total: 0, page: 1, pageSize: 100 } } as never);
   vi.spyOn(api.app, 'AppManagedActivitiesControllerOrganizationOptions')
@@ -184,20 +190,34 @@ it.each([
   if (action === '移除这组条件') {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
   }
-  if (phase === '读回时') latest = { ruleSets: [] };
-  fireEvent.click(button('保存资格条件'));
-  if (phase === '保存时') {
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-    expect(put.mock.calls[0]?.[1]).toEqual({ expectedVersions: [{ scope, version: 1 }], ruleSets: [] });
+  const attempts = phase === '保存时' ? 1 : 0;
+  const key = ['manage', 'setup', 'two-editors', 'qualification-rules'];
+  if (phase === '已打开编辑框时') {
+    fireEvent.click(button('添加条件'));
+    latest = { ruleSets: [] };
+    finishRead();
+    await act(async () => { await client.invalidateQueries({ queryKey: key }); });
+    expect(client.getQueryData(key)).toEqual({ ruleSets: [] });
+  } else {
+    if (phase === '读回时') latest = { ruleSets: [] };
+    fireEvent.click(button('保存资格条件'));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(button('添加一组条件')).toBeDisabled();
+    if (action === '删除队员等级限制') expect(button('添加条件')).toBeDisabled();
+    finishRead();
+    if (phase === '保存时') {
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+      expect(put.mock.calls[0]?.[1]).toEqual({ expectedVersions: [{ scope, version: 1 }], ruleSets: [] });
+    }
+    await waitFor(() => expect(client.getQueryData(key)).toEqual({ ruleSets: [] }));
+    expect(await screen.findByText('还没有资格条件')).toBeVisible();
+    expect(screen.queryByText(/这份资格条件刚被别人修改/)).toBeNull();
+    expect(put).toHaveBeenCalledTimes(attempts);
+    expect(screen.queryByText(/草稿已变化|资格条件已经变化/)).toBeNull();
+    await waitFor(() => expect(button('添加一组条件')).toBeEnabled());
+    fireEvent.click(button('添加一组条件'));
+    fireEvent.click(button('确定范围'));
   }
-  await waitFor(() => expect(client.getQueryData(['manage','setup','two-editors','qualification-rules'])).toEqual({ruleSets: []}));
-  expect(await screen.findByText('还没有资格条件')).toBeVisible();
-  expect(screen.queryByText(/这份资格条件刚被别人修改/)).toBeNull();
-  const attempts = phase === '读回时' ? 0 : 1;
-  expect(put).toHaveBeenCalledTimes(attempts);
-  expect(screen.queryByText(/草稿已变化|资格条件已经变化/)).toBeNull();
-  fireEvent.click(button('添加一组条件'));
-  fireEvent.click(button('确定范围'));
   const sheet = within(await screen.findByRole('dialog', { name: '添加条件' }));
   fireEvent.click(sheet.getByRole('button', { name: '仅正式队员' }));
   fireEvent.click(sheet.getByRole('button', { name: '添加条件' }));
@@ -208,7 +228,7 @@ it.each([
   await waitFor(() => expect(put).toHaveBeenCalledTimes(attempts + 1));
   expect(put.mock.calls[attempts]?.[1].expectedVersions).toEqual([]);
   expect(put.mock.calls[attempts]?.[1].ruleSets[0].rules[0].codes).toHaveLength(7);
-  await waitFor(() => expect(client.getQueryData(['manage', 'setup', 'two-editors', 'qualification-rules'])).toEqual(latest));
+  await waitFor(() => expect(client.getQueryData(key)).toEqual(latest));
   expect(button('保存资格条件')).toBeDisabled();
   client.clear();
 });

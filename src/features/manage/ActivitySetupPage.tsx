@@ -1858,7 +1858,11 @@ function FieldSheet({
   );
 }
 
-function useSetupDraft<T>(server: T[], submitted: (drafts: T[]) => T[] = (drafts) => drafts) {
+function useSetupDraft<T>(
+  server: T[],
+  submitted: (drafts: T[]) => T[] = (drafts) => drafts,
+  keepEditingRows = false,
+) {
   const revision = JSON.stringify(server);
   const [local, setLocal] = useState<{ revision: string; drafts: T[] } | null>(null);
   // 比较本次实际会保存的内容。服务器版本改变后，若双方编辑结果相同，
@@ -1870,7 +1874,9 @@ function useSetupDraft<T>(server: T[], submitted: (drafts: T[]) => T[] = (drafts
     ) {
       return previous;
     }
-    return { revision, drafts: server };
+    // 正在编辑的行仍按原来的位置回填。重连后即使两端同时删空，
+    // 也要保留弹窗对应的空组，直到用户确认或取消。
+    return { revision, drafts: keepEditingRows && previous ? previous.drafts : server };
   };
   const base = editBase(local);
   const drafts = base.drafts;
@@ -2716,8 +2722,6 @@ function RulesEditor({
   canEdit: boolean;
 }) {
   const invalidate = useInvalidateSetup(activityId);
-  const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
-    useSetupDraft(ruleSets.map(toRuleSetDraft), submittedRuleSets);
   const [editingRule, changeEditingRule] = useState<{
     setIndex: number;
     ruleIndex: number;
@@ -2725,6 +2729,12 @@ function RulesEditor({
   } | null>(null);
   const [deletingSet, changeDeletingSet] = useState<number | null>(null);
   const [addingSet, changeAddingSet] = useState(false);
+  const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
+    useSetupDraft(
+      ruleSets.map(toRuleSetDraft),
+      submittedRuleSets,
+      addingSet || editingRule !== null || deletingSet !== null,
+    );
   const setEditingRule = (next: typeof editingRule) => {
     if (next) startEdit();
     else release();
@@ -2780,6 +2790,8 @@ function RulesEditor({
     },
   });
 
+  const checkingRules = checking || save.isPending;
+
   function startEdit() {
     // 如果两端的改动已经一致，下一次编辑不再展示上一次的保存错误。
     if (!dirty && save.isError) save.reset();
@@ -2811,7 +2823,7 @@ function RulesEditor({
   };
 
   const submit = () => {
-    if (conflict || checking) return;
+    if (conflict || checkingRules) return;
     for (const set of drafts) {
       if (set.rules.length === 0) continue;
       for (const rule of set.rules) {
@@ -2860,6 +2872,7 @@ function RulesEditor({
               variant="secondary"
               size="sm"
               icon={<Plus size={16} />}
+              disabled={checkingRules}
               onClick={() => setAddingSet(true)}
             >
               添加一组条件
@@ -2879,6 +2892,7 @@ function RulesEditor({
                     variant="primary"
                     size="sm"
                     icon={<Plus size={16} />}
+                    disabled={checkingRules}
                     onClick={() => setAddingSet(true)}
                   >
                     添加一组条件
@@ -2901,6 +2915,7 @@ function RulesEditor({
                           variant="ghost"
                           size="sm"
                           className="text-danger"
+                          disabled={checkingRules}
                           onClick={() => setDeletingSet(setIndex)}
                         >
                           移除这组条件
@@ -2941,6 +2956,7 @@ function RulesEditor({
                               <IconButton
                                 label={`编辑${RULE_TYPE_LABELS[rule.ruleTypeCode]}`}
                                 size="sm"
+                                disabled={checkingRules}
                                 onClick={() => setEditingRule({ setIndex, ruleIndex, draft: rule })}
                               >
                                 <Pencil size={16} />
@@ -2949,6 +2965,7 @@ function RulesEditor({
                                 label={`删除${RULE_TYPE_LABELS[rule.ruleTypeCode]}`}
                                 size="sm"
                                 className="text-danger"
+                                disabled={checkingRules}
                                 onClick={() =>
                                   setDrafts((current) =>
                                     current.map((candidate, index) =>
@@ -2979,6 +2996,7 @@ function RulesEditor({
                         size="sm"
                         icon={<Plus size={16} />}
                         className="-ml-3"
+                        disabled={checkingRules}
                         onClick={() => setEditingRule({ setIndex, ruleIndex: -1, draft: newRuleDraft() })}
                       >
                         添加条件
@@ -3001,7 +3019,7 @@ function RulesEditor({
           <Button
             variant="secondary"
             block
-            disabled={!dirty || save.isPending}
+            disabled={!dirty || checkingRules}
             onClick={() => {
               save.reset();
               clearDraft();
@@ -3013,7 +3031,7 @@ function RulesEditor({
           >
             放弃修改
           </Button>
-          <Button variant="primary" block loading={save.isPending} disabled={!dirty || conflict || checking} onClick={submit}>
+          <Button variant="primary" block loading={save.isPending} disabled={!dirty || conflict || checkingRules} onClick={submit}>
             保存资格条件
           </Button>
         </div>
