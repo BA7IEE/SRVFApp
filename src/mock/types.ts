@@ -85,7 +85,10 @@ export interface MockPublishReview {
 
 export type ClosureStatus = AppManagedActivityClosureDto['status'];
 
+type MockPlaceVisibility = 'public' | 'accepted' | 'staff' | 'command';
+
 export interface MockActivity {
+  placeVisibility?: MockPlaceVisibility;
   id: string;
   code: string;
   title: string;
@@ -104,7 +107,7 @@ export interface MockActivity {
   registrationNotes: string | null;
   isPublicRegistration: boolean;
   registrationModeCode: RegistrationMode | null;
-  visibilityCode: 'internal' | 'invitation' | null;
+  visibilityCode: 'internal' | 'department' | 'invitation' | null;
   requiresInsurance: boolean;
   defaultLocationRequired: boolean | null;
   defaultCheckInRadiusMeters: number | null;
@@ -130,6 +133,7 @@ export interface MockActivity {
 }
 
 export interface MockSession {
+  placeVisibility?: MockPlaceVisibility;
   id: string;
   activityId: string;
   code: string;
@@ -1095,6 +1099,7 @@ export interface MockCatalog {
     name: string;
   }[];
   templateVersions: {
+    visibilityCode: NonNullable<MockActivity['visibilityCode']>;
     capacity?: number | null;
     sessionLocationText?: string;
     id: string;

@@ -9,6 +9,7 @@ import { toNullable } from '@/lib/nullable';
 import {
   fail,
   findActivity,
+  isFormalMember,
   hash,
   pageOf,
   qStr,
@@ -363,6 +364,8 @@ export const registrationRoutes: RouteDef[] = [
     // legacy 链：仅限没有场次、没有报名表、也没有场次/岗位级资格规则的活动；一律待审核。
     const member = requireMember(ctx);
     const activity = findActivity(ctx.db, String(ctx.body.activityId ?? ''));
+    if (activity.visibilityCode === 'department' && !visibleTo(ctx.db, activity, member, ctx.now))
+      throw fail.notFound('活动不存在', 20001);
     const scopedRules = (ctx.db.qualificationRules[activity.id] ?? []).some(
       (set) => set.scope.sessionId !== null || set.scope.positionId !== null,
     );
@@ -436,7 +439,7 @@ export const registrationRoutes: RouteDef[] = [
     const items = [...latestByActivity.values()]
       .filter((registration) => !statusCode || registration.statusCode === statusCode)
       .sort((a, b) => Date.parse(b.registeredAt) - Date.parse(a.registeredAt));
-    return pageOf(items.map((registration) => toMyActivityListItem(ctx.db, registration)), ctx.query);
+    return pageOf(items.map((registration) => toMyActivityListItem(ctx.db, registration, member)), ctx.query);
   }),
 
   // ── canonical 报名主链 ──
@@ -445,6 +448,8 @@ export const registrationRoutes: RouteDef[] = [
     const activity = findActivity(ctx.db, ctx.params.activityId);
     // 幂等重放先于一切业务校验，但准入事实（可见性）必须仍然成立。
     if (!visibleTo(ctx.db, activity, member, ctx.now)) throw fail.notFound('活动不存在', 20001);
+    if (activity.visibilityCode !== 'invitation' && !isFormalMember(member))
+      throw fail.notFound('活动不存在', 20001);
     const input = readCommand(ctx.body);
     return withOperationKey(ctx, `reg:${activity.id}:${member.id}`, ctx.body.operationKey, input, () =>
       createRegistration(ctx, activity, member, input, 'self'),
@@ -478,7 +483,7 @@ export const registrationRoutes: RouteDef[] = [
       throw fail.notFound('邀请不存在或已失效');
     }
     const activity = findActivity(ctx.db, invitation.activityId);
-    if (activity.statusCode !== 'published') throw fail.notFound('活动不存在', 20001);
+    if (!visibleTo(ctx.db, activity, member, ctx.now)) throw fail.notFound('活动不存在', 20001);
     const input = readCommand(ctx.body);
     return withOperationKey(ctx, `inv:${invitation.invitationId}`, ctx.body.operationKey, input, () => {
       if (input.preferences.length === 0) {
@@ -540,6 +545,8 @@ export const registrationRawRoutes: RawRouteDef[] = [
     if (!session || session.token !== token || session.consumed || Date.parse(session.expiresAt) < ctx.now.getTime()) {
       throw fail.notFound('附件不存在', 13001);
     }
+    const activity = ctx.db.activities.find((item) => item.id === session.activityId);
+    if (!activity || !visibleTo(ctx.db, activity, member, ctx.now)) throw fail.notFound('附件不存在', 13001);
     const file = ctx.formData?.get('file');
     if (!(file instanceof File)) throw fail.badRequest('请选择要上传的文件');
     if (!UPLOAD_MIME.includes(file.type)) throw fail.badRequest('仅支持 JPEG / PNG / WebP / PDF', 13016);

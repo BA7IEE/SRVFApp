@@ -15,7 +15,7 @@ import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toas
 const DEMO_ACCOUNTS = [
   { username: 'chenlan', name: '陈岚', role: '活动负责人 · 5 级队员', note: '管理活动、考勤与结算' },
   { username: 'linhai', name: '林海', role: '3 级队员 · 协办', note: '报名、签到、账本' },
-  { username: 'zhoumo', name: '周沫', role: '志愿者', note: '只看得到受邀活动' },
+  { username: 'zhoumo', name: '周沫', role: '志愿者', note: '可看全队及本部门活动，报名看资格' },
   { username: 'admin', name: 'admin', role: '系统管理员', note: '无队员身份，进不了队员端' },
 ] as const;
 

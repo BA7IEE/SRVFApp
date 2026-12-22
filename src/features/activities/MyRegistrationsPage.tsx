@@ -64,7 +64,7 @@ export default function MyRegistrationsPage() {
                 </ButtonLink>
               ) : (
                 <ButtonLink to="/activities?tab=available" variant="primary">
-                  看看可报名的活动
+                  看看开放报名的活动
                 </ButtonLink>
               )
             }

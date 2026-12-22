@@ -1,3 +1,4 @@
+import { activityVisibilityLabel, type ActivityVisibility } from '@/lib/activity-visibility';
 import { Link } from 'react-router-dom';
 import { Button, Modal } from '@/ui';
 
@@ -7,9 +8,11 @@ export function TimePolicySummary({ policyName }: { policyName?: string }) {
 }
 
 export function TimePolicyPublishDialog({
+  visibilityCode,
   open, busy, checking, error, revision, issueCodes, contributionReview, setupPath, awaitingReceipt = false, onClose, onConfirm,
 }: {
   open: boolean;
+  visibilityCode?: ActivityVisibility | null;
   busy: boolean;
   checking: boolean;
   error: boolean;
@@ -32,7 +35,9 @@ export function TimePolicyPublishDialog({
           <span role="status">暂时无法确认提交结果。请先核对审核状态。</span>
         ) : (
           <span className="space-y-2">
-            <span className="block">审核通过后活动才会公开。提交后如需修改，请先撤回审核，修改后重新提审。</span>
+            <span className="block">审核通过后，活动将按以下范围发布。</span>
+            <span className="block">活动可见范围 {activityVisibilityLabel(visibilityCode)}</span>
+            <span className="block">提交后如需修改，请先撤回审核，修改后重新提审。</span>
             {contributionReview === 'checking' && <span className="block" role="status">正在核对岗位贡献政策…</span>}
             {contributionReview === 'unknown' && <span className="block">暂时无法核对岗位贡献政策。</span>}
             {contributionReview === 'position-override' && (

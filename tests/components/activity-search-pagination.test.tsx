@@ -60,10 +60,14 @@ describe('活动搜索的分页', () => {
   });
 
   it.each([
-    ['可报名', '/activities?q=%E6%95%91%E6%8F%B4'],
+    ['开放报名', '/activities?q=%E6%95%91%E6%8F%B4'],
     ['我的', '/activities?tab=mine&q=%E6%95%91%E6%8F%B4'],
   ])('%s 首页无匹配时仍能加载并找到下一页', async (_tab, initialEntry) => {
-    render(<MemoryRouter initialEntries={[initialEntry]}><ActivitiesPage /></MemoryRouter>);
+    render(
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <ActivitiesPage />
+      </MemoryRouter>,
+    );
     expect(screen.getByText('已加载的活动中没有匹配项')).toBeInTheDocument();
     expect(screen.getByText('可以继续加载，查找更多活动。')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));

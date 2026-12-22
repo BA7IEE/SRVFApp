@@ -88,6 +88,13 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
   expect(screen.getAllByText('报名截止时间不能晚于活动开始时间').length).toBeGreaterThan(0);
   field('报名截止', '2030-01-02T20:00');
   field('报名方式', 'invitation_only');
+  const visibility = screen.getByLabelText(/活动可见范围/) as HTMLSelectElement;
+  expect(visibility.value).toBe('internal');
+  expect(Array.from(visibility.options, (option) => option.text)).toEqual([
+    '全队可见',
+    '仅本部门可见',
+    '仅受邀人可见',
+  ]);
   field('活动可见范围', 'invitation');
   field('性别要求', 'female');
   fireEvent.click(screen.getByRole('switch', { name: /要求有效保险/ }));
@@ -141,6 +148,23 @@ it('字典请求失败时停用活动类型选择，重试后才出现服务器�
   expect(list).toHaveBeenCalledTimes(2);
 });
 
+it('快速创建和模板各自保留活动范围，切换模式不会扩大范围', async () => {
+  await login();
+  mount();
+  const more = async () => fireEvent.click(await screen.findByRole('button', { name: /更多设置/ }));
+  const visibility = () => screen.getByLabelText(/活动可见范围/) as HTMLSelectElement;
+  await more();
+  fireEvent.change(visibility(), { target: { value: 'invitation' } });
+  fireEvent.click(screen.getByRole('radio', { name: /从模板创建/ }));
+  const template = (await screen.findByLabelText(/模板版本/)) as HTMLSelectElement;
+  await waitFor(() => expect(template.options.length).toBeGreaterThan(1));
+  fireEvent.change(template, { target: { value: 'tv-event-v5' } });
+  fireEvent.click(screen.getByRole('radio', { name: /快速创建/ }));
+  expect(screen.getByText(/仅受邀人可见/)).toBeVisible();
+  await more();
+  expect(visibility().value).toBe('invitation');
+});
+
 it('模板列表取到第二页，名称和版本相同的模板能区分，切换组织后清空所选模板', async () => {
   await login();
   const catalog = getDb().catalog.templateVersions;
@@ -191,17 +215,26 @@ it('套模板创建失败有表内说明，同意图重试成功只留成功反�
   field('活动组织', 'org-city');
   const types = screen.getByLabelText(/模板版本/) as HTMLSelectElement;
   await waitFor(() => expect(types.options.length).toBeGreaterThan(1));
-  field('模板版本', types.options[1].value);
+  field('模板版本', 'tv-rescue-v2');
   next();
   field('开始时间', '2030-01-02T20:00');
   field('结束时间', '2030-01-02T22:00');
   fireEvent.click(screen.getByRole('button', { name: '地图选点' }));
   expect(screen.queryByLabelText(/名额/)).not.toBeInTheDocument();
   next();
+  expect(screen.getByLabelText(/活动可见范围/)).toHaveValue('department');
+  expect(screen.getByLabelText(/地点可见范围/)).toHaveValue('public');
+  expect(screen.getByLabelText(/地点可见范围/).closest('details')).not.toHaveAttribute('open');
   next();
+  expect(screen.getByText('仅本部门可见')).toBeVisible();
   expect(screen.getByText('沿用模板')).toBeVisible();
   submit();
   await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0]).toMatchObject({
+    visibilityCode: 'department',
+    defaultPlaceVisibilityCode: 'public',
+    places: [{ visibilityCode: 'public' }],
+  });
   expect(save.mock.calls[0][0]).not.toHaveProperty('confirmedCapacity');
   expect(save.mock.calls[0][0]).toHaveProperty('useActivityScheduleForSimpleTemplate', true);
   expect(await screen.findByRole('alert')).toHaveTextContent('操作结果暂时无法确认');

@@ -39,7 +39,7 @@ export const activityKeys = {
 
 const PAGE_SIZE = 20;
 
-/** 可报名活动（后端已过滤：已发布 + 公开报名 + 未结束；非正式队员为空）。 */
+/** 报名开放的活动按本人可见范围返回，实际报名另行核对资格。 */
 export function useAvailableActivities(enabled = true) {
   return useInfiniteList(
     activityKeys.available(),

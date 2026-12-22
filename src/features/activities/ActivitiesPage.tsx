@@ -54,7 +54,7 @@ interface ActivityListItem {
 }
 
 const TABS = [
-  { value: 'available', label: '可报名' },
+  { value: 'available', label: '开放报名' },
   { value: 'mine', label: '我的' },
   { value: 'all', label: '全部' },
 ] as const;
@@ -148,7 +148,7 @@ export default function ActivitiesPage() {
         }));
     }
     if (tab === 'available') {
-      // 「可报名」「我的」两个接口没有筛选参数：类型与关键词只在已加载的数据里筛。
+      // 「开放报名」「我的」两个接口没有筛选参数：类型与关键词只在已加载的数据里筛。
       return flattenPages(available.data?.pages)
         .filter(matches)
         .map((item) => ({
@@ -180,12 +180,12 @@ export default function ActivitiesPage() {
 
   const filterCount = (type ? 1 : 0) + (date && tab === 'all' ? 1 : 0);
   const emptyTitle =
-    tab === 'available' ? '暂时没有可报名的活动' : tab === 'mine' ? '还没有报名记录' : '没有符合条件的活动';
+    tab === 'available' ? '暂时没有开放报名的活动' : tab === 'mine' ? '还没有报名记录' : '没有符合条件的活动';
   const emptyDescription =
     q || type
       ? '换个关键词或类型再试试。'
       : tab === 'mine'
-        ? '去「可报名」看看有什么活动。'
+        ? '去「开放报名」看看有什么活动。'
         : '有新活动发布后会出现在这里。';
 
   return (
@@ -366,7 +366,7 @@ export default function ActivitiesPage() {
         onClose={() => setFilterOpen(false)}
         title="筛选活动"
         description={
-          tab === 'all' ? '「全部」列表由服务端筛选。' : '「可报名」「我的」列表在已加载的数据里筛选。'
+          tab === 'all' ? '「全部」列表由服务端筛选。' : '「开放报名」「我的」列表在已加载的数据里筛选。'
         }
         footer={
           <div className="flex gap-2">

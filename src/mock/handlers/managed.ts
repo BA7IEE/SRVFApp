@@ -80,7 +80,7 @@ const REGISTRATION_MODES: readonly RegistrationMode[] = [
   'admin_only',
   'paused',
 ];
-const VISIBILITY_CODES = ['internal', 'invitation'] as const;
+const VISIBILITY_CODES = ['internal', 'department', 'invitation'] as const;
 const GENDER_CODES = ['any', 'male', 'female'];
 const PLACE_VISIBILITY_CODES = ['public', 'accepted', 'staff', 'command'] as const;
 const ARCHIVABLE_STATUSES = ['draft', 'published', 'completed', 'terminated'];
@@ -172,7 +172,7 @@ interface CoreInput {
   isPublicRegistration: boolean;
   requiresInsurance: boolean;
   registrationModeCode: RegistrationMode;
-  visibilityCode: 'internal' | 'invitation';
+  visibilityCode: (typeof VISIBILITY_CODES)[number];
   defaultLocationRequired: boolean;
   defaultCheckInRadiusMeters: number | null;
   archiveWaitingDays: number;
@@ -1387,11 +1387,21 @@ export const managedRoutes: RouteDef[] = [
       if (!template) throw fail.conflict('该活动模板版本当前不可用于创建活动', 20161);
       if (body.confirmedCapacity !== undefined && body.confirmedCapacity !== (template.capacity ?? null))
         throw fail.badRequest('名额与所选模板不一致');
-      const visibility = required(body, 'defaultPlaceVisibilityCode', '请选择地点可见范围');
+      const visibility =
+        body.defaultPlaceVisibilityCode === undefined
+          ? 'public'
+          : required(body, 'defaultPlaceVisibilityCode', '地点可见范围无效');
       if (!PLACE_VISIBILITY_CODES.includes(visibility as (typeof PLACE_VISIBILITY_CODES)[number]))
         throw fail.badRequest('地点可见范围无效');
       const places = Array.isArray(body.places) ? (body.places as AppActivityCreationPlaceDto[]) : [];
-      const primary = places.find((place) => place?.roleCode === 'primary' && !place.sessionCode)?.inline;
+      const primaryPlace = places.find((place) => place?.roleCode === 'primary' && !place.sessionCode);
+      const primary = primaryPlace?.inline;
+      const placeVisibility = (place?: AppActivityCreationPlaceDto) => {
+        const code = place ? (place.visibilityCode ?? 'public') : visibility;
+        const accepted = PLACE_VISIBILITY_CODES.find((candidate) => candidate === code);
+        if (!accepted) throw fail.badRequest('地点可见范围无效');
+        return accepted;
+      };
       const readPlacePoint = (
         coordinate: NonNullable<AppActivityCreationPlaceDto['inline']>['coordinate'],
       ) =>
@@ -1402,6 +1412,8 @@ export const managedRoutes: RouteDef[] = [
         ...coreDefaults(organizationId),
         title: required(body, 'title', '活动标题必填'),
         activityTypeCode: template.activityTypeCode,
+        visibilityCode: template.visibilityCode,
+        ...(body.visibilityCode === undefined ? {} : readCore({ visibilityCode: body.visibilityCode })),
         startAt: iso(body.startAt, '活动开始时间无效'),
         endAt: iso(body.endAt, '活动结束时间无效'),
         location: required(body, 'location', '请填写活动地点'),
@@ -1428,6 +1440,7 @@ export const managedRoutes: RouteDef[] = [
       const initiator = resolveInitiator(ctx.db, member, organizationId, body.initiatorMemberId);
       const activity = newActivity(ctx, core, initiator, 'quick');
       activity.templateVersionId = template.id;
+      activity.placeVisibility = placeVisibility(primaryPlace);
       // 模板物化：一个与活动同期的场次，队员与前指两个岗位。
       const session = addSession(
         ctx,
@@ -1452,6 +1465,7 @@ export const managedRoutes: RouteDef[] = [
         },
         0,
       );
+      session.placeVisibility = scopedPrimary ? placeVisibility(scopedPrimary) : activity.placeVisibility;
       addPosition(
         ctx,
         activity,

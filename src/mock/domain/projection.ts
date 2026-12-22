@@ -48,7 +48,37 @@ export function publicRegistrationOpen(activity: MockActivity, now: Date): boole
   return registerableByTime(activity, now);
 }
 
-export function toDirectoryItem(activity: MockActivity): AppActivityDirectoryListItemDto {
+function canSeePlace(db: MockDb, activity: MockActivity, member: MockMember, sessionId?: string) {
+  const session = sessionId ? db.sessions.find((s) => s.id === sessionId) : undefined;
+  const code = session?.placeVisibility ?? activity.placeVisibility ?? 'public';
+  switch (code) {
+    case 'public':
+      return true;
+    case 'staff':
+      return db.collaborators.some(
+        (c) => c.activityId === activity.id && c.memberId === member.id && c.status === 'active',
+      );
+    case 'accepted':
+      return activeRegistrations(db, activity.id).some(
+        (r) =>
+          r.memberId === member.id &&
+          r.statusCode === 'pass' &&
+          (!sessionId ||
+            r.sessionId === sessionId ||
+            db.participations.some(
+              (p) => p.registrationId === r.id && p.sessionId === sessionId && p.statusCode === 'active',
+            )),
+      );
+    default:
+      return false;
+  }
+}
+
+export function toDirectoryItem(
+  activity: MockActivity,
+  db: MockDb,
+  member: MockMember,
+): AppActivityDirectoryListItemDto {
   return {
     id: activity.id,
     title: activity.title,
@@ -56,14 +86,18 @@ export function toDirectoryItem(activity: MockActivity): AppActivityDirectoryLis
     statusCode: 'published',
     startAt: activity.startAt,
     endAt: activity.endAt,
-    location: activity.location,
+    location: canSeePlace(db, activity, member) ? activity.location : '',
     registrationMode: toNullable(activity.registrationModeCode),
     coverImageUrl: activity.coverImageUrl,
     createdAt: activity.createdAt,
   };
 }
 
-export function toAvailableItem(activity: MockActivity): AppAvailableActivityListItemDto {
+export function toAvailableItem(
+  activity: MockActivity,
+  db: MockDb,
+  member: MockMember,
+): AppAvailableActivityListItemDto {
   return {
     id: activity.id,
     title: activity.title,
@@ -71,7 +105,7 @@ export function toAvailableItem(activity: MockActivity): AppAvailableActivityLis
     statusCode: activity.statusCode,
     startAt: activity.startAt,
     endAt: activity.endAt,
-    location: activity.location,
+    location: canSeePlace(db, activity, member) ? activity.location : '',
     capacity: toNullable(activity.capacity),
     registrationDeadline: toNullable(activity.registrationDeadline),
     coverImageUrl: toNullable(activity.coverImageUrl),
@@ -162,8 +196,10 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
     name: session.name,
     startAt: session.startAt,
     endAt: session.endAt,
-    locationText: session.locationText,
-    locationSupplement: session.locationSupplement ?? null,
+    locationText: canSeePlace(db, activity, member, session.id) ? session.locationText : '',
+    locationSupplement: canSeePlace(db, activity, member, session.id)
+      ? (session.locationSupplement ?? null)
+      : null,
     locationRequired: session.locationRequired,
     capacity: toNullable(session.capacity),
     positions: activePositions(db, activity.id, session.id)
@@ -182,8 +218,8 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
     startAt: activity.startAt,
     endAt: activity.endAt,
     isOnline: activity.isOnline ?? false,
-    locationSupplement: activity.locationSupplement ?? null,
-    location: activity.location,
+    locationSupplement: canSeePlace(db, activity, member) ? (activity.locationSupplement ?? null) : null,
+    location: canSeePlace(db, activity, member) ? activity.location : '',
     capacity: toNullable(activity.capacity),
     registrationDeadline: toNullable(activity.registrationDeadline),
     registrationNotes: toNullable(activity.registrationNotes),
@@ -194,7 +230,9 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
     ...(activity.content ? { content: activity.content } : {}),
     createdAt: activity.createdAt,
     registrationMode: toNullable(activity.registrationModeCode),
-    publicRegistrationOpen: publicRegistrationOpen(activity, now),
+    visibilityCode: activity.visibilityCode ?? 'internal',
+    publicRegistrationOpen:
+      (isFormalMember(member) || activity.visibilityCode === 'invitation') && publicRegistrationOpen(activity, now),
     formVersion: form?.version ?? null,
     registrationForm: form ? toMemberForm(form) : undefined,
     myInvitations: db.invitations
@@ -278,7 +316,11 @@ export function toMyRegistrationListItem(db: MockDb, registration: MockRegistrat
   };
 }
 
-export function toMyActivityListItem(db: MockDb, registration: MockRegistration): AppMyActivityListItemDto {
+export function toMyActivityListItem(
+  db: MockDb,
+  registration: MockRegistration,
+  member: MockMember,
+): AppMyActivityListItemDto {
   const activity = db.activities.find((candidate) => candidate.id === registration.activityId);
   return {
     activityId: registration.activityId,
@@ -287,7 +329,7 @@ export function toMyActivityListItem(db: MockDb, registration: MockRegistration)
     statusCode: activity?.statusCode ?? 'cancelled',
     startAt: activity?.startAt ?? registration.registeredAt,
     endAt: activity?.endAt ?? registration.registeredAt,
-    location: activity?.location ?? '—',
+    location: activity && canSeePlace(db, activity, member) ? activity.location : '',
     coverImageUrl: toNullable(activity?.coverImageUrl),
     myRegistrationId: registration.id,
     myRegistrationStatusCode: registration.statusCode,

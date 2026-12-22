@@ -335,7 +335,9 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
     !!invitationId &&
     (!invitation || invitation.status !== 'pending' || Date.parse(invitation.expiresAt) <= now.getTime());
   const closedReason =
-    deadline && Date.parse(deadline) <= now.getTime() ? '报名已截止。' : '这个活动现在不接受自助报名。';
+    deadline && Date.parse(deadline) <= now.getTime()
+      ? '报名已截止。'
+      : '你暂时不能自助报名，请核对报名条件或查看邀请。';
 
   const blocked = invitation?.status === 'accepted'
     ? { title: '邀请已接受', description: '可查看你在这场活动的报名状态。' }
