@@ -1858,26 +1858,34 @@ function FieldSheet({
   );
 }
 
-function useSetupDraft<T>(server: T[]) {
+function useSetupDraft<T>(server: T[], submitted: (drafts: T[]) => T[] = (drafts) => drafts) {
   const revision = JSON.stringify(server);
   const [local, setLocal] = useState<{ revision: string; drafts: T[] } | null>(null);
-  const drafts = local?.drafts ?? server;
+  // 比较本次实际会保存的内容。服务器版本改变后，若双方编辑结果相同，
+  // 后续编辑从新版本继续；否则保留输入并明确提示冲突。
+  const editBase = (previous: typeof local) => {
+    if (
+      previous &&
+      (previous.revision === revision || JSON.stringify(submitted(previous.drafts)) !== revision)
+    ) {
+      return previous;
+    }
+    return { revision, drafts: server };
+  };
+  const base = editBase(local);
+  const drafts = base.drafts;
   const dirty = JSON.stringify(drafts) !== revision;
-  // 两端同时移除了同一组条件时，重读结果和本地内容都已为空。
-  // 下一次编辑从这个已核实的版本开始，不能再用删除前的版本制造冲突。
-  const editBase = (previous: typeof local) =>
-    previous && JSON.stringify(previous.drafts) !== revision ? previous : { revision, drafts: server };
   return {
     drafts,
     dirty,
-    conflict: local !== null && local.revision !== revision && dirty,
+    conflict: base.revision !== revision && dirty,
     preserve: () => setLocal(editBase),
     release: () => setLocal((previous) =>
       previous && JSON.stringify(previous.drafts) !== previous.revision ? previous : null),
     update: (change: (drafts: T[]) => T[]) =>
       setLocal((previous) => {
-        const base = editBase(previous);
-        return { revision: base.revision, drafts: change(base.drafts) };
+        const current = editBase(previous);
+        return { revision: current.revision, drafts: change(current.drafts) };
       }),
     clear: () => setLocal(null),
   };
@@ -2684,6 +2692,10 @@ function RuleSetSheet({
   );
 }
 
+function submittedRuleSets(drafts: RuleSetDraft[]) {
+  return drafts.filter((set) => set.rules.length > 0);
+}
+
 function RulesEditor({
   readCurrent,
   checking,
@@ -2705,7 +2717,7 @@ function RulesEditor({
 }) {
   const invalidate = useInvalidateSetup(activityId);
   const { drafts, dirty, conflict, preserve, release, update: setDrafts, clear: clearDraft } =
-    useSetupDraft(ruleSets.map(toRuleSetDraft));
+    useSetupDraft(ruleSets.map(toRuleSetDraft), submittedRuleSets);
   const [editingRule, changeEditingRule] = useState<{
     setIndex: number;
     ruleIndex: number;
@@ -2742,12 +2754,10 @@ function RulesEditor({
       const current = await readCurrent();
       if (JSON.stringify(current) !== JSON.stringify(ruleSets))
         throw new Error('资格条件已经变化，请核对后重新保存。');
-      const sets = drafts
-        .filter((set) => set.rules.length > 0)
-        .map((set) => ({
-          scope: { sessionId: set.sessionId, positionId: set.positionId },
-          rules: set.rules.map((rule, index) => fromRuleDraft(rule, index)),
-        }));
+      const sets = submittedRuleSets(drafts).map((set) => ({
+        scope: { sessionId: set.sessionId, positionId: set.positionId },
+        rules: set.rules.map((rule, index) => fromRuleDraft(rule, index)),
+      }));
       return (
         await api.app.AppManagedActivitiesControllerPutQualificationRules(activityId, {
           // 包括已从表单移除的范围，保存时也要核对另一端是否刚改过。
@@ -2982,7 +2992,8 @@ function RulesEditor({
         )}
       </Section>
 
-      {canEdit && !(isApiError(save.error) && save.error.code === 20255 && (conflict || !dirty)) && (
+      {/* 已同步一致时无需重试。仍有冲突时，保留上方核对提示和未保存的输入。 */}
+      {canEdit && dirty && !conflict && (
         <SaveFeedback error={save.error} />
       )}
       {canEdit && (

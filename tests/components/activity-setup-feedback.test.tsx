@@ -149,7 +149,11 @@ it.each(['读回时', '提交时'])('编辑活动改过等级后，资格读取�
   client.clear();
 });
 
-it('两端先后清空同一组等级，读回已一致，不妨碍继续新增条件', async () => {
+it.each([
+  ['移除这组条件', '保存时'],
+  ['删除队员等级限制', '保存时'],
+  ['删除队员等级限制', '读回时'],
+])('两端通过「%s」清空同一组等级，%s发现已一致，可继续新增条件', async (action, phase) => {
   const scope = { sessionId: null, positionId: null };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const before = { ruleSets: [{ scope, version: 1, rules: [{
@@ -163,23 +167,35 @@ it('两端先后清空同一组等级，读回已一致，不妨碍继续新增�
     .mockResolvedValue({ code: 0, data: { items: [], total: 0, page: 1, pageSize: 100 } } as never);
   vi.spyOn(api.app, 'AppManagedActivitiesControllerOrganizationOptions')
     .mockResolvedValue({ code: 0, data: [] } as never);
-  const put = vi.spyOn(api.app, 'AppManagedActivitiesControllerPutQualificationRules')
-    .mockImplementationOnce(async () => {
+  const put = vi.spyOn(api.app, 'AppManagedActivitiesControllerPutQualificationRules');
+  if (phase === '保存时') {
+    put.mockImplementationOnce(async () => {
       latest = { ruleSets: [] };
       throw new ApiError({ status: 409, code: 20255, method: 'PUT', message: '草稿已变化' });
-    })
-    .mockImplementationOnce(async (_, body) => {
-      latest = { ruleSets: body.ruleSets.map(set => ({ ...set, version: 1 })) };
-      return { code: 0, message: 'ok', data: latest } as never;
     });
+  }
+  put.mockImplementationOnce(async (_, body) => {
+    latest = { ruleSets: body.ruleSets.map(set => ({ ...set, version: 2 })) };
+    return { code: 0, message: 'ok', data: latest } as never;
+  });
   render(<QueryClientProvider client={client}><RulesTab activityId="two-editors" canEdit /></QueryClientProvider>);
   const button = (name: string) => screen.getByRole('button', { name });
-  fireEvent.click(await screen.findByRole('button', { name: '移除这组条件' }));
-  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '移除这组条件' }));
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+  if (action === '移除这组条件') {
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
+  }
+  if (phase === '读回时') latest = { ruleSets: [] };
   fireEvent.click(button('保存资格条件'));
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-  expect(put.mock.calls[0]?.[1]).toEqual({ expectedVersions: [{scope, version: 1}], ruleSets: [] });
+  if (phase === '保存时') {
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(put.mock.calls[0]?.[1]).toEqual({ expectedVersions: [{ scope, version: 1 }], ruleSets: [] });
+  }
   await waitFor(() => expect(client.getQueryData(['manage','setup','two-editors','qualification-rules'])).toEqual({ruleSets: []}));
+  expect(await screen.findByText('还没有资格条件')).toBeVisible();
+  expect(screen.queryByText(/这份资格条件刚被别人修改/)).toBeNull();
+  const attempts = phase === '读回时' ? 0 : 1;
+  expect(put).toHaveBeenCalledTimes(attempts);
+  expect(screen.queryByText(/草稿已变化|资格条件已经变化/)).toBeNull();
   fireEvent.click(button('添加一组条件'));
   fireEvent.click(button('确定范围'));
   const sheet = within(await screen.findByRole('dialog', { name: '添加条件' }));
@@ -189,9 +205,10 @@ it('两端先后清空同一组等级，读回已一致，不妨碍继续新增�
   expect(screen.queryByText(/草稿已变化|资格条件已经变化/)).toBeNull();
   expect(button('保存资格条件')).toBeEnabled();
   fireEvent.click(button('保存资格条件'));
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
-  expect(put.mock.calls[1]?.[1].expectedVersions).toEqual([]);
-  expect(put.mock.calls[1]?.[1].ruleSets[0].rules[0].codes).toHaveLength(7);
-  await waitFor(() => expect(button('保存资格条件')).toBeDisabled());
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(attempts + 1));
+  expect(put.mock.calls[attempts]?.[1].expectedVersions).toEqual([]);
+  expect(put.mock.calls[attempts]?.[1].ruleSets[0].rules[0].codes).toHaveLength(7);
+  await waitFor(() => expect(client.getQueryData(['manage', 'setup', 'two-editors', 'qualification-rules'])).toEqual(latest));
+  expect(button('保存资格条件')).toBeDisabled();
   client.clear();
 });
