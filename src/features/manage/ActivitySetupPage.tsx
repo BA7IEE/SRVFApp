@@ -1863,18 +1863,22 @@ function useSetupDraft<T>(server: T[]) {
   const [local, setLocal] = useState<{ revision: string; drafts: T[] } | null>(null);
   const drafts = local?.drafts ?? server;
   const dirty = JSON.stringify(drafts) !== revision;
+  // 两端同时移除了同一组条件时，重读结果和本地内容都已为空。
+  // 下一次编辑从这个已核实的版本开始，不能再用删除前的版本制造冲突。
+  const editBase = (previous: typeof local) =>
+    previous && JSON.stringify(previous.drafts) !== revision ? previous : { revision, drafts: server };
   return {
     drafts,
     dirty,
     conflict: local !== null && local.revision !== revision && dirty,
-    preserve: () => setLocal((previous) => previous ?? { revision, drafts: server }),
+    preserve: () => setLocal(editBase),
     release: () => setLocal((previous) =>
       previous && JSON.stringify(previous.drafts) !== previous.revision ? previous : null),
     update: (change: (drafts: T[]) => T[]) =>
-      setLocal((previous) => ({
-        revision: previous?.revision ?? revision,
-        drafts: change(previous?.drafts ?? server),
-      })),
+      setLocal((previous) => {
+        const base = editBase(previous);
+        return { revision: base.revision, drafts: change(base.drafts) };
+      }),
     clear: () => setLocal(null),
   };
 }
@@ -2710,17 +2714,17 @@ function RulesEditor({
   const [deletingSet, changeDeletingSet] = useState<number | null>(null);
   const [addingSet, changeAddingSet] = useState(false);
   const setEditingRule = (next: typeof editingRule) => {
-    if (next) preserve();
+    if (next) startEdit();
     else release();
     changeEditingRule(next);
   };
   const setDeletingSet = (next: number | null) => {
-    if (next !== null) preserve();
+    if (next !== null) startEdit();
     else release();
     changeDeletingSet(next);
   };
   const setAddingSet = (next: boolean) => {
-    if (next) preserve();
+    if (next) startEdit();
     else release();
     changeAddingSet(next);
   };
@@ -2765,6 +2769,12 @@ function RulesEditor({
       clearDraft();
     },
   });
+
+  function startEdit() {
+    // 如果两端的改动已经一致，下一次编辑不再展示上一次的保存错误。
+    if (!dirty && save.isError) save.reset();
+    preserve();
+  }
 
   const applyRule = (draft: RuleDraft) => {
     if (!editingRule) return;
@@ -2972,7 +2982,9 @@ function RulesEditor({
         )}
       </Section>
 
-      {canEdit && <SaveFeedback error={save.error} />}
+      {canEdit && !(isApiError(save.error) && save.error.code === 20255 && (conflict || !dirty)) && (
+        <SaveFeedback error={save.error} />
+      )}
       {canEdit && (
         <div className="flex gap-2 px-4">
           <Button

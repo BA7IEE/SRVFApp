@@ -1501,6 +1501,13 @@ it('快捷创建和编辑资格采用相同的等级顺序，原样保存不升�
   const rulesUrl = `${BASE}/${activityId}/qualification-rules`;
   const last = current().version;
   const beforeClear = [{ scope: staleScope, version: last }];
+  for (const invalid of [
+    null, [[]], [null], [{scope: {}, version: last}], [{scope: staleScope, version: 1.5}],
+    [{scope: {sessionId: null, positionId: 'position-x'}, version: last}],
+  ]) {
+    await expectCode(call('PUT', rulesUrl, { expectedVersions: invalid, ruleSets: [] }), 40000);
+  }
+  expect(current().version).toBe(last);
   await call('PUT', rulesUrl, { expectedVersions: beforeClear, ruleSets: [] });
   expect(current()).toBeUndefined();
   await patch({ expectedUpdatedAt: dbActivity().updatedAt, gradeCodes: ['reserve'] });

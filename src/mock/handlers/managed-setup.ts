@@ -2046,8 +2046,14 @@ export const managedSetupRoutes: RouteDef[] = [
       if (!Array.isArray(body.expectedVersions)) throw fail.badRequest('请重新读取资格条件');
       const expected = new Map<string, number>();
       for (const entry of body.expectedVersions) {
-        if (!entry?.scope || !Number.isInteger(entry.version) || entry.version < 1)
+        if (!entry?.scope || !Number.isInteger(entry.version) || entry.version < 1 || entry.version > 2147483647)
           throw fail.badRequest('请重新读取资格条件');
+        const { sessionId, positionId } = entry.scope;
+        // 演示库的场次编号允许 s-07a 这样的短值，字段仍须明确传编号或 null。
+        if ([sessionId, positionId].some((id) => id !== null &&
+          (typeof id !== 'string' || !id.trim() || id.length > 64)) ||
+          (positionId !== null && sessionId === null))
+          throw fail.badRequest('请核对资格条件的范围');
         const key = scopeRevisionKey(entry.scope);
         if (expected.has(key)) throw fail.badRequest('资格条件的范围重复');
         expected.set(key, entry.version);
