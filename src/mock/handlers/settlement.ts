@@ -334,6 +334,9 @@ export function segmentsOf(db: MockDb, activityId: string): ServiceSegment[] {
 }
 
 function missingWalkInTimes(db: MockDb, activity: MockActivity) {
+  const onsite = new Set(db.registrations
+    .filter((row) => row.activityId === activity.id && row.sourceCode === 'onsite')
+    .map((row) => row.id));
   const recorded = new Set(segmentsOf(db, activity.id).map((s) => s.participationIdentityId));
   const scheduled = new Set(
     db.sessions
@@ -343,7 +346,8 @@ function missingWalkInTimes(db: MockDb, activity: MockActivity) {
   return populationOf(db, activity.id).filter(
     (p) =>
       scheduled.has(p.sessionId) &&
-      p.requiresAttendanceTimes &&
+      (p.requiresAttendanceTimes ??
+        (onsite.has(p.registrationId) && Date.parse(p.createdAt) > Date.parse(activity.endAt))) &&
       !recorded.has(p.id),
   ).length;
 }

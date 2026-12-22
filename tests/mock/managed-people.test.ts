@@ -1024,6 +1024,12 @@ describe('现场补录', () => {
     const read = async () =>
       ((await call('GET', `${path}/settlement`)).data as { gaps: { gapCode: string }[] }).gaps;
     expect(await read()).toContainEqual({ gapCode: 'onsite_times_missing', count: 1 });
+    const walkIn = db.participations.find((row) => row.id === receipt.participationIdentityId)!;
+    delete walkIn.requiresAttendanceTimes;
+    expect(await read()).toContainEqual({ gapCode: 'onsite_times_missing', count: 1 });
+    walkIn.requiresAttendanceTimes = false;
+    expect(await read()).not.toContainEqual(expect.objectContaining({ gapCode: 'onsite_times_missing' }));
+    walkIn.requiresAttendanceTimes = true;
     app.endAt = new Date(Date.now() + 5_000).toISOString();
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

@@ -1148,8 +1148,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       document.removeEventListener('visibilitychange', resume);
     };
   }, [deadline, firstPage?.canPostEndCheckout, reread]);
-  const afterWindow = firstPage?.canPostEndCheckout === true || (!!firstPage && expiredAt === deadline);
-  const canEarly = !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
+  // A fast device clock can trigger an early refresh. If the current
+  // roster still offers live punches, keep them available. Never use the
+  // separate zero-hour action after the local cutoff as a fallback.
+  const localCutoff = !!firstPage && expiredAt === deadline;
+  const afterWindow = firstPage?.canPostEndCheckout === true ||
+    (localCutoff && proxyTargets.length === 0);
+  const canEarly = !localCutoff && !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
   const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
   const canBulk = !afterWindow && !!bulkReason.trim() && !bulkLocation.missing && (
     bulkMode === 'session-all' ? !demo.available : ready && selected.length > 0 && selected.length <= 500
@@ -1383,10 +1388,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       {afterWindow && firstPage ? (
         <Card className="space-y-3">
           <CardHeader title="考勤整理" subtitle={firstPage.canPostEndCheckout ? "打卡时间已过。核对实际离开时间后，可以为已签到的队员补签退。" : "打卡已截止，请核对本场名单。"} />
-          {!busy && (
-            <PostEndRoster key={context} activityId={activityId} sessionId={session.sessionId}
-              source={{ firstPage, readAt: firstPage.readStartedAt ?? 0, error: roster.error, fetching: roster.isFetching, refetch: () => void roster.refetch() }} />
-          )}
+          <PostEndRoster
+            key={context}
+            activityId={activityId}
+            sessionId={session.sessionId}
+            readOnly={busy || !firstPage.canPostEndCheckout}
+            source={{ firstPage, readAt: firstPage.readStartedAt ?? 0, error: roster.error, fetching: roster.isFetching, refetch: () => void roster.refetch() }}
+          />
         </Card>
       ) : (
       <>

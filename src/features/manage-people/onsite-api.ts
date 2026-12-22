@@ -295,9 +295,12 @@ export function usePostEndCheckouts(activityId: string,sessionId:string) {
   const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
   const checkout = useAppMutation<PostEndCheckoutsReceiptDto, PostEndCheckoutsDto>({
     ...options, showErrorToast:false,
-    mutationFn: (body) => guarded(() => receipts.track(sessionId, body.operationKey, () =>
-      api.app.AppManagedActivityAttendancesControllerPostEndCheckouts(activityId, sessionId, body).then(r => r.data),
-    )),
+    mutationFn: (body) => receipts.track(
+      sessionId,
+      body.operationKey,
+      () => api.app.AppManagedActivityAttendancesControllerPostEndCheckouts(activityId, sessionId, body).then(r => r.data),
+      guarded,
+    ),
     onSuccess: (receipt) => {
       toast.success(`已补签退 ${receipt.items.length} 人`);
       reload();
@@ -310,9 +313,12 @@ export function useRecordManualAttendance(activityId:string,sessionId:string){
   const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
   return useAppMutation<PostEndCheckoutsReceiptDto,ManualAttendanceDto>({
     ...options,showErrorToast:false,
-    mutationFn: (body) => guarded(() => receipts.track(sessionId, body.operationKey, () =>
-      api.app.AppManagedActivityAttendancesControllerRecordManualAttendance(activityId, sessionId, body).then(r => r.data),
-    )),
+    mutationFn: (body) => receipts.track(
+      sessionId,
+      body.operationKey,
+      () => api.app.AppManagedActivityAttendancesControllerRecordManualAttendance(activityId, sessionId, body).then(r => r.data),
+      guarded,
+    ),
     onSuccess: (receipt) => {
       toast.success(`已记录 ${receipt.items.length} 人。封场后请认定时长和贡献分。`);
       reload();

@@ -1993,16 +1993,20 @@ function correctEvent(ctx: RouteContext, action: 'void' | 'replace'): AppActivit
       const posted =
         settlement?.versions.some((version) => version.statusCode === 'posted') || !!settlement?.closure;
       if (posted) throw biz.activityStatusInvalid();
-      if (target.eventKey.startsWith('attendance-import:') && attendanceFrozen(ctx.db, activity.id)) {
+      const facts = ctx.db.punchEvents.filter(e => e.participationIdentityId === participation.id);
+      const retrospective = new Set(facts
+        .filter(e => e.sourceCode === 'proxy' && e.eventKey.startsWith('post-end:'))
+        .map(e => e.id));
+      const imported = new Set(facts.filter(e => e.eventKey.startsWith('attendance-import:')).map(e => e.id));
+      const pair = buildSegments(ctx.db, activity.id, target.sessionId).find(
+        s => s.status !== 'voided' && (s.checkInEventId === target.id || s.checkOutEventId === target.id),
+      );
+      if (attendanceFrozen(ctx.db, activity.id) && (imported.has(target.id) ||
+          (pair && (imported.has(pair.checkInEventId) || (pair.checkOutEventId && imported.has(pair.checkOutEventId)))))) {
         throw biz.activityStatusInvalid();
       }
-      const retrospective = new Set(ctx.db.punchEvents
-        .filter(e => e.participationIdentityId === participation.id && e.sourceCode === 'proxy' && e.eventKey.startsWith('post-end:'))
-        .map(e => e.id));
-      const linked = buildSegments(ctx.db, activity.id, target.sessionId).some(
-        s => s.status !== 'voided' && s.checkInEventId === target.id && s.checkOutEventId &&
-          (retrospective.has(s.checkOutEventId) || retrospective.has(target.id)),
-      );
+      const linked = pair?.checkInEventId === target.id && pair.checkOutEventId &&
+        (retrospective.has(pair.checkOutEventId) || retrospective.has(target.id));
       if (retrospective.has(target.id) || linked) {
         if (attendanceFrozen(ctx.db, activity.id)) throw biz.activityStatusInvalid();
         if (linked || action === 'replace') {

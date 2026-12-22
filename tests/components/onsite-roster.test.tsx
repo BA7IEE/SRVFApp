@@ -12,6 +12,7 @@ import { useSession } from '@/auth/session';
 import * as hooks from '@/lib/hooks';
 import { toNullable } from '@/lib/nullable';
 import { useOnsiteSessions, usePostEndCheckouts, useRecordManualAttendance } from '@/features/manage-people/onsite-api';
+import { useSealEvidence } from '@/features/settlement/api';
 import OnsitePage from '@/features/manage-people/OnsitePage';
 import { onsiteWriteScope, reserveOnsiteWrite } from '@/features/manage-people/onsite-write-guard';
 
@@ -96,6 +97,89 @@ it('活动结算里补签退和纸质表也要等待同场尚未核实的打卡�
   expect(checkout).not.toHaveBeenCalled();
   expect(manual).not.toHaveBeenCalled();
   expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).toContain('to-verify');
+});
+
+it('等待本场写入时，另一标签不能先封场；换账号没有发请求，解除原占用', async () => {
+  useSettings.setState({ source: 'real' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'operator-one' } as never });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const lock = vi.fn(async (_name: string, _options: unknown, callback: () => unknown) => {
+    await gate;
+    return callback();
+  });
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: lock } });
+  const save = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerRecordManualAttendance');
+  const seal = vi.spyOn(api.app, 'AppManagedActivitiesControllerEvidenceSeal')
+    .mockResolvedValue(response({}) as never);
+  const a = new QueryClient();
+  const b = new QueryClient();
+  const writer = renderHook(() => useRecordManualAttendance('activity-one', 'session-one'), {
+    wrapper: ({ children }) => <QueryClientProvider client={a}>{children}</QueryClientProvider>,
+  });
+  const peer = renderHook(() => useSealEvidence('activity-one'), {
+    wrapper: ({ children }) => <QueryClientProvider client={b}>{children}</QueryClientProvider>,
+  });
+  act(() => writer.result.current.mutate({
+    operationKey: 'wait-for-lock', reason: '核对到场表', mode: 'paper', confirmed: true,
+    items: [{ participationIdentityId: 'one', checkInAt: '2026-12-06T07:00:00Z', checkOutAt: at }],
+  }));
+  try {
+    await waitFor(() => expect(lock).toHaveBeenCalledTimes(1));
+    await act(async () => { await expect(peer.result.current.mutateAsync()).rejects.toThrow(/还不确定/); });
+    expect(seal).not.toHaveBeenCalled();
+    act(() => useSession.setState({ me: { userId: 'other-user' } as never }));
+    release();
+    await waitFor(() => expect(writer.result.current.isError).toBe(true));
+    expect(save).not.toHaveBeenCalled();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('srvf.preparation.'))).toHaveLength(0);
+  } finally {
+    release();
+    writer.unmount();
+    peer.unmount();
+    a.clear();
+    b.clear();
+  }
+});
+
+it('手机时钟偏快时，名单重新读回仍可代签退，以实际可操作名单为准', async () => {
+  const now = Date.now();
+  const person = { ...ineligible, allowedAction: 'check_out' as const, openCheckInAt: new Date(now - 3600_000).toISOString() };
+  const read = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValue(response({
+      items:[person],page:1,pageSize:50,total:1,
+      checkOutDeadline: new Date(now - 60_000).toISOString(),canPostEndCheckout:false,
+    }));
+  await mount();
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  const member = await screen.findByRole('combobox', { name: /^队员/ });
+  await waitFor(() => expect(member).toBeEnabled());
+  expect(within(member).getByText(/测试成员乙/)).toBeInTheDocument();
+  fireEvent.change(member, {target:{value:'ineligible'}});
+  fireEvent.change(screen.getByLabelText(/^代签原因/), {target:{value:'现场核对'}});
+  expect(screen.getByRole('button',{name:'提交代签'})).toBeEnabled();
+});
+
+it('现场操作没收到回执，截止后依然能查看已封场的名单，不开放修改', async () => {
+  useSettings.setState({ source: 'real' });
+  useSession.setState({ status: 'authenticated', me: { userId: 'operator-one' } as never });
+  const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+  await reserveOnsiteWrite(scope, 'proxy', 'still-unknown', {participationIdentityId: 'one'});
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValue(response({
+      items: [{...ineligible,state:'checked_out' as const}], page:1,total:1,pageSize:50,
+      checkOutDeadline: new Date(Date.now() - 60_000).toISOString(), canPostEndCheckout:false,
+    }));
+  await mount();
+  expect(await screen.findByRole('button', { name: '核查操作结果' })).toBeVisible();
+  expect(await screen.findByText(/目前只能核对名单/)).toBeVisible();
+  const summary = screen.getByText(/查看本场全部名单/);
+  expect(screen.getByText('测试成员乙')).toBeVisible();
+  fireEvent.click(summary);
+  expect(screen.getByText('测试成员乙')).not.toBeVisible();
+  fireEvent.click(summary);
+  expect(screen.getByText('测试成员乙')).toBeVisible();
+  expect(screen.queryByText(/按纸质表录入到离时间/)).toBeNull();
 });
 
 it('考勤整理保存期间锁定当前场次，失败后留在原表单', async () => {

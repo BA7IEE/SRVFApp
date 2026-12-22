@@ -94,7 +94,12 @@ export function usePreparationReceipts(activityId: string) {
         throw new Error('无法读取本机的考勤回执。请检查浏览器存储设置再核对名单。');
       }
     },
-    async track<T>(sessionId: string, operationKey: string, write: () => Promise<T>) {
+    async track<T>(
+      sessionId: string,
+      operationKey: string,
+      write: () => Promise<T>,
+      guard?: (dispatch: () => Promise<T>) => Promise<T>,
+    ) {
       requireConnection();
       const prefix = await getScope();
       const k = key(prefix, { sessionId, operationKey });
@@ -118,11 +123,17 @@ export function usePreparationReceipts(activityId: string) {
           change(k, reserved);
         }
       }, leaseMs / 3);
+      // Reserve before joining the session queue so a second tab cannot
+      // seal while we wait. Only a dispatched request can lose its receipt.
       let dispatched = false;
-      try {
+      const dispatch = () => {
         requireConnection();
+        if (!owns()) throw new Error('等待期间考勤状态已变化，未提交。请刷新名单。');
         dispatched = true;
-        const result = await write();
+        return write();
+      };
+      try {
+        const result = await (guard ? guard(dispatch) : dispatch());
         if (owns()) change(k, null);
         return result;
       } catch (error) {
