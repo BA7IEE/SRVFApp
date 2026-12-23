@@ -38,11 +38,11 @@ export const SETTLEMENT_GAP: Dict = {
 };
 
 /** 缺口对应的下一步。 */
-export const SEALED_OPEN_GUIDE = '已有封场记录。未送审或审核退回后，请由活动负责人在结算页解锁考勤，核对后重新封场。';
+export const SEALED_OPEN_GUIDE = '已有封场记录。未送审或审核退回后，请由活动负责人在收尾页解锁考勤，核对后重新封场。';
 
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
   onsite_times_missing: '签退截止后，在「考勤整理」选择场次，按纸质表录入实际到离时间',
-  contribution_pending: '到「分类时长结算」准备分类时长，再核对贡献分',
+  contribution_pending: '核对人员结果后，系统会计算时长和贡献分',
   settlement_run_missing: '先封场，再生成草稿',
   evidence_seal_missing: '确认现场作业已全部结束后封场',
   evidence_seal_stale: '确认现场记录后重新封场',
@@ -97,15 +97,15 @@ export const TIME_BLOCKER: Dict = {
 };
 
 export const TIME_BLOCKER_NEXT: Record<string, string> = {
-  contribution_pending: '先完成服务段认定，再点「准备分类时长」计算建议分。已人工核定的分值会保留',
-  pending_result: '到「活动结算」把待认定的人员结果认定完',
+  contribution_pending: '系统会在时段核对完后计算建议分，保留人工核定的分值',
+  pending_result: '到「活动收尾」把待认定的人员结果认定完',
   open_segment: '到「考勤整理」核对未签退人员，按实际离开时间补签退',
-  allocation_required: '在下方服务段列表里逐条认定，或一键自动认定',
+  allocation_required: '到活动收尾页核对需要手工处理的时段',
   policy_mixed: '把同一队员的服务段重新认定为同一版本的时长政策',
   overlap: '到「现场签到」处理重叠的签到签退',
   invalid: '重新认定这条服务段',
-  source_not_ready: '先在「活动结算」生成草稿并保持封场凭证有效',
-  stale: '回到「活动结算」重新封场并重新生成草稿',
+  source_not_ready: '先在「活动收尾」生成草稿并保持封场凭证有效',
+  stale: '回到「活动收尾」重新封场并重新生成草稿',
   scale_limit: '分批认定，或联系管理员调整上限',
 };
 

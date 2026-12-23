@@ -1,15 +1,14 @@
 import { GradeLimit, gradeLabel } from './GradeLimit';
 import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { api } from '@/api/client';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type {
-  AppActivityEndingNoticeDto,
   AppManagedActivityDetailDto,
   PatchAppManagedActivityDto,
 } from '@/api/generated/app/types';
@@ -60,8 +59,6 @@ import {
 } from '@/ui';
 import { PhaseBadge } from '@/features/activities/components/ActivityCard';
 import { ActivityMarkdown, markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
-import { useTimeSettlementWorkbench } from '@/features/settlement/api';
-import { SETTLEMENT_RUN_STATUS } from '@/features/settlement/dict';
 import { MapPlaceField } from './MapPlaceField';
 import { locationError } from '@/lib/activity-defaults';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
@@ -85,29 +82,34 @@ import { managedActivityFilterSearch, readManagedActivityFilter } from './manage
 
 type Detail = AppManagedActivityDetailDto;
 
+const CloseoutFlow = lazy(() => import('@/features/settlement/SettlementPage').then((module) => ({
+  default: module.CloseoutFlow,
+})));
+
 const DAILY_PAGES = [
   { label: '报名与审核', path: 'registrations' },
   { label: '现场签到', path: 'onsite' },
   { label: '活动设置', path: 'setup' },
 ] as const;
-const ADVANCED_PAGES = [
+const OTHER_TOOLS = [
+  { label: '活动成果', path: 'outcomes' },
+  { label: '时长更正', path: 'time-corrections' },
+  { label: '分类时长明细', path: 'time-settlement' },
   { label: '访客与邀请', path: 'guests' },
   { label: '分配', path: 'allocation' },
-  { label: '活动结算', path: 'settlement' },
-  { label: '分类时长结算', path: 'time-settlement' },
-  { label: '时长更正', path: 'time-corrections' },
-  { label: '成果', path: 'outcomes' },
 ] as const;
 
 function ManagementLinks({
   base,
   showRegistrations,
   showWorkbench,
+  workbench,
   attendanceOnly,
 }: {
   base: string;
   showRegistrations: boolean;
   showWorkbench: boolean;
+  workbench: ReturnType<typeof useEndingWorkbench>;
   attendanceOnly: boolean;
 }) {
   return (
@@ -121,12 +123,15 @@ function ManagementLinks({
         ))}
       </List>
       <details>
-        <summary className="min-h-11 cursor-pointer px-1 py-3 font-medium text-ink">收尾与高级</summary>
+        <summary className="min-h-11 cursor-pointer px-1 py-3 font-medium text-ink">其他工具（非必填）</summary>
         <List>
-          {ADVANCED_PAGES.filter((page) => page.path !== 'outcomes' || showWorkbench).map((page) => (
+          {OTHER_TOOLS.filter((page) => page.path !== 'outcomes' || showWorkbench).map((page) => (
             <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
           ))}
         </List>
+        {showWorkbench && workbench.isError && (
+          <ErrorState title="活动成果读取失败" error={workbench.error} onRetry={() => void workbench.refetch()} />
+        )}
       </details>
     </section>
   );
@@ -138,13 +143,6 @@ const REVIEW_STATUS: Record<string, string> = {
   returned: '已退回',
   withdrawn: '已撤回',
   cancelled: '已取消',
-};
-
-const NOTICE: Record<AppActivityEndingNoticeDto['code'], { text: string; path: string }> = {
-  metric_selection_unconfigured: { text: '还没有配置成果指标', path: 'outcomes' },
-  formal_outcome_missing: { text: '必须填报的成果还没有正式确认', path: 'outcomes' },
-  initial_draft_pending: { text: '成果草稿还没有确认', path: 'outcomes' },
-  correction_pending: { text: '成果更正草稿还没有确认', path: 'outcomes' },
 };
 
 type DialogState =
@@ -247,7 +245,6 @@ function OverviewCard({
           label="已通过报名"
           value={<CountValue query={passed} />}
           unit="人"
-          caption={closure.nextAction ?? '暂无待办'}
         />
       )}
       <div className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-hairline pt-3">
@@ -303,8 +300,7 @@ function LifecycleCard({
   const started = Date.parse(activity.startAt) <= now.getTime();
   const settlementDue = needsSettlement(detail, now);
   const reviewDue = canReadRegistrations && status === 'published' && detail.counts.pendingRegistrations > 0;
-  // 「下一步」说的是哪件事，主按钮就是哪件事：先结算，再审核报名，其余才是提交变更审核。
-  const primaryStep = settlementDue ? 'settlement' : reviewDue ? 'registrations' : 'review';
+  const primaryStep = settlementDue ? null : reviewDue ? 'registrations' : 'review';
   const canClone = status === 'draft' ? isInitiator : isOwner;
   const reviewText =
     publishReview.status && publishReview.requestType
@@ -313,7 +309,7 @@ function LifecycleCard({
 
   return (
     <Card className="space-y-3">
-      <CardHeader title="下一步" subtitle={closure.nextAction ?? '这个活动现在没有需要你处理的事'} />
+      {!settlementDue && <CardHeader title="下一步" subtitle={closure.nextAction ?? '当前没有待办'} />}
       {reviewText && (
         <div className="rounded-control bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
           <p className="text-ink">{reviewText}</p>
@@ -370,14 +366,6 @@ function LifecycleCard({
           </Button>
         )}
 
-        {settlementDue && (
-          <ButtonLink
-            to={`/manage/activities/${activity.id}/settlement`}
-            variant={isOwner && primaryStep === 'settlement' ? 'primary' : 'secondary'}
-          >
-            处理活动结算
-          </ButtonLink>
-        )}
         {reviewDue && (
           <ButtonLink
             to={`/manage/activities/${activity.id}/registrations`}
@@ -1402,194 +1390,9 @@ function MediaCard({
 
 // ───────────────────────── 收尾工作台 ─────────────────────────
 
-function needsSettlement(detail: Detail, now: Date) {
-  const { activity, closure } = detail;
-  return closure.status !== 'closed' && (
-    (activity.statusCode === 'published' && Date.parse(activity.endAt) < now.getTime()) ||
-    activity.statusCode === 'terminated' || activity.statusCode === 'completed'
-  );
-}
-
-type StepState = 'done' | 'doing' | 'todo' | 'loading' | 'unknown' | 'inactive';
-type Step = { state: StepState; note: string };
-const STEP_TONE: Record<StepState, 'ok' | 'warn' | 'neutral'> = {
-  done: 'ok', doing: 'warn', todo: 'neutral', loading: 'neutral', unknown: 'warn', inactive: 'neutral',
-};
-const STEP_LABEL: Record<StepState, string> = {
-  done: '已完成', doing: '进行中', todo: '未开始', loading: '读取中', unknown: '待核对', inactive: '无需办理',
-};
-
-function settlementSteps(
-  detail: Detail,
-  due: boolean,
-  progress: ReturnType<typeof useTimeSettlementWorkbench>,
-): { settlement: Step; timeSettlement: Step } {
-  const { activity, closure } = detail;
-  function both(state: StepState, note: string, timeNote = note) {
-    return { settlement: { state, note }, timeSettlement: { state, note: timeNote } };
-  }
-
-  if (activity.statusCode === 'cancelled') return both('inactive', '活动已取消');
-  if (activity.statusCode === 'archived') return both('inactive', '活动已归档');
-  if (activity.statusCode === 'draft') {
-    return detail.publishReview.emergencyDraft
-      ? both('inactive', '应急草稿不进入结算')
-      : both('todo', '活动发布并结束后再处理', '随结算草稿一起处理');
-  }
-  if (closure.status === 'closed') return both('done', '结算已闭环', '分类时长已随活动关账');
-  if (!due) return both('todo', '活动结束后封场并生成草稿', '活动结束后，随结算草稿一起处理');
-  if (progress.isPending) return both('loading', '正在读取进度');
-  const data = progress.data;
-  if (progress.isError || !data || data.activityId !== activity.id) {
-    return both('unknown', '暂时读不到结算进度，点此重试', '暂时读不到时长进度，点此重试');
-  }
-  const { run, draft, latestRevision: latest } = data;
-  const status = run?.statusCode ?? 'not_started';
-  switch (status) {
-    case 'not_started':
-      return both('todo', '核对考勤，封场后生成草稿', '封场并生成草稿后认定，随结算送审');
-    case 'drafting': {
-      if (!draft) return both('doing', '请查看草稿生成进度', '草稿生成后认定时长，随结算送审');
-      if (!draft.sealCurrent) return both('doing', '请核对封场状态', '请先更新封场凭证和结算草稿');
-      const prepared = data.ready && draft.evidenceSealId != null && latest?.kindCode === 'draft' &&
-        latest.activityId === data.activityId &&
-        latest.settlementRunId === run?.settlementRunId &&
-        latest.settlementVersionId === draft.settlementVersionId &&
-        latest.evidenceSealId === draft.evidenceSealId &&
-        latest.evidenceRevision === draft.evidenceRevision &&
-        latest.populationRevision === draft.populationRevision &&
-        latest.workflowRevision === draft.workflowRevision;
-      return both('doing', '核对草稿并提交审核', prepared
-        ? '分类时长已准备，随结算送审'
-        : '认定各段时长并准备，随结算送审');
-    }
-    case 'pending_first_review':
-    case 'pending_final_review':
-      return both('doing', '结算' + labelOf(SETTLEMENT_RUN_STATUS, status),
-        latest?.kindCode === 'submitted' && latest.settlementRunId === run?.settlementRunId
-          ? '已随结算送审' : '请查看本次送审的时长明细');
-    case 'posting':
-      return both('doing', '结算正在入账', '入账完成后可核对明细');
-    case 'posted':
-      return { settlement: { state: 'doing', note: '已入账，待关账' }, timeSettlement: { state: 'done', note: '已入账，可核对时长明细' } };
-    case 'closed':
-      return both('done', '结算已关账', '分类时长已随活动关账');
-    case 'correction_open':
-      return both('doing', '正在办理更正', '请核对本次更正涉及的时长');
-    default:
-      return both('unknown', '进度待核对，点此重试');
-  }
-}
-
-
-function WorkbenchCard({
-  activityId,
-  detail,
-  workbench,
-  now,
-  canArchive,
-  onArchive,
-}: {
-  activityId: string;
-  detail: Detail;
-  workbench: ReturnType<typeof useEndingWorkbench>;
-  now: Date;
-  canArchive: boolean;
-  onArchive: () => void;
-}) {
-  const { activity, closure } = detail;
-  const status = activity.statusCode;
-  const base = `/manage/activities/${activityId}`;
-  const closed = closure.status === 'closed';
-  const data = workbench.data;
-
-  const due = needsSettlement(detail, now);
-  const progress = useTimeSettlementWorkbench(activityId, due);
-  const { settlement, timeSettlement } = settlementSteps(detail, due, progress);
-
-  const outcome: { state: StepState; note: string } = !data
-    ? { state: 'todo', note: '—' }
-    : data.metricRequirementCode === 'not_required'
-      ? { state: 'done', note: '无需填报成果' }
-      : data.metricRequirementCode === 'unconfigured'
-        ? { state: 'doing', note: '还没有配置成果指标' }
-        : data.pendingDraft
-          ? { state: 'doing', note: `${data.pendingDraft.kind === 'correction' ? '更正' : '成果'}草稿待确认` }
-          : data.currentConfirmed
-            ? {
-                state: 'done',
-                note: `已确认第 ${data.currentConfirmed.revision} 版，共 ${data.currentConfirmed.valueCount} 项`,
-              }
-            : { state: 'doing', note: '必须填报的成果还没有确认' };
-
-  const archive: { state: StepState; note: string } =
-    status === 'archived'
-      ? { state: 'done', note: '已归档' }
-      : status === 'cancelled'
-        ? { state: 'todo', note: '已取消的活动不能归档' }
-        : status === 'draft'
-          ? { state: 'todo', note: canArchive ? '长期未处理，可以归档' : '长期未处理的草稿才可归档' }
-          : closed
-            ? { state: 'todo', note: canArchive ? '已闭环，可以归档' : closedArchiveHint(detail.settledArchiveReadiness) }
-            : { state: 'todo', note: '结算闭环并过归档等待期后可归档' };
-
-  const steps = [
-    { label: '活动结算', to: `${base}/settlement`, ...settlement },
-    { label: '分类时长结算', to: `${base}/time-settlement`, ...timeSettlement },
-    { label: '成果', to: `${base}/outcomes`, ...outcome },
-  ];
-
-  return (
-    <Card className="space-y-3">
-      <CardHeader title="收尾" subtitle="结算、时长、成果与归档的进度" />
-      {workbench.isPending ? (
-        <SkeletonList rows={4} />
-      ) : workbench.isError ? (
-        <ErrorState
-          title="暂时看不到收尾进度"
-          error={workbench.error}
-          onRetry={() => void workbench.refetch()}
-          className="py-6"
-        />
-      ) : (
-        <>
-          <List>
-            {steps.map((step) => (
-              <ListRow
-                key={step.label}
-                title={step.label}
-                subtitle={<span className="block whitespace-normal">{step.note}</span>}
-                to={step.state === 'unknown' ? undefined : step.to}
-                onClick={step.state === 'unknown' ? () => void progress.refetch() : undefined}
-                meta={<StatusBadge tone={STEP_TONE[step.state]}>{STEP_LABEL[step.state]}</StatusBadge>}
-              />
-            ))}
-            <ListRow
-              title="归档"
-              subtitle={<span className="block whitespace-normal">{archive.note}</span>}
-              onClick={canArchive ? onArchive : undefined}
-              disabled={!canArchive}
-              meta={<StatusBadge tone={STEP_TONE[archive.state]}>{STEP_LABEL[archive.state]}</StatusBadge>}
-            />
-          </List>
-          {data && data.notices.length > 0 && (
-            <ul className="space-y-1.5">
-              {data.notices.map((notice) => (
-                <li key={notice.code}>
-                  <Link
-                    to={`${base}/${NOTICE[notice.code].path}`}
-                    className="text-sm text-warn-ink underline underline-offset-2"
-                  >
-                    {NOTICE[notice.code].text}，去处理
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      )}
-    </Card>
-  );
+function needsSettlement({ activity, closure }: Detail, now: Date) {
+  return activity.statusCode === 'terminated' || activity.statusCode === 'completed' ||
+    (activity.statusCode === 'published' && (closure.status === 'closed' || Date.parse(activity.endAt) < now.getTime()));
 }
 
 interface FirstReviewAttempt {
@@ -1602,6 +1405,7 @@ interface FirstReviewAttempt {
 // ───────────────────────── 页面 ─────────────────────────
 
 export default function ManagedActivityPage() {
+  const { hash } = useLocation();
   const { activityId } = useParams<{ activityId: string }>();
   const navigate = useNavigate();
   const me = useMe();
@@ -1620,6 +1424,13 @@ export default function ManagedActivityPage() {
     unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
 
   const detail = useManagedActivity(activityId, true);
+  useEffect(() => {
+    if (hash === '#activity-actions' && detail.isSuccess) {
+      const panel = document.getElementById('activity-actions');
+      panel?.focus();
+      panel?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [hash, detail.isSuccess]);
   // 详情缓存通知晚于写回执。等本页实际显示对应状态后再提示，避免新提示与旧操作同屏。
   const endingNotice = useRef<{ id: string; status: 'cancelled' | 'terminated'; version: number } | null>(null);
   useEffect(() => {
@@ -1985,31 +1796,67 @@ export default function ManagedActivityPage() {
         ['published', 'completed', 'terminated'].includes(activity.statusCode) &&
         data.settledArchiveReadiness === 'ready';
   const base = `/manage/activities/${activityId}`;
+  const ended = needsSettlement(data, now);
+  const attendanceAssistant = data.myResponsibility?.responsibilityType === 'collaborator' &&
+    data.myResponsibility.canManageAttendance;
+  const outcomeDue = showWorkbench && workbench.isSuccess && workbench.data.activityId === activityId &&
+    workbench.data.metricRequirementCode === 'required' &&
+    (!workbench.data.currentConfirmed || !!workbench.data.pendingDraft);
+  const links = (
+    <ManagementLinks
+      base={base}
+      showRegistrations={showRegistrations}
+      showWorkbench={showWorkbench}
+      workbench={workbench}
+      attendanceOnly={attendanceOnly}
+    />
+  );
+  const actions = (
+    <LifecycleCard
+      detail={data}
+      meId={meId}
+      ownerMemberId={ownerMemberId}
+      canReadRegistrations={showRegistrations}
+      canArchive={canArchive}
+      now={now}
+      busy={busy}
+      onOpen={setDialog}
+      onClone={() => void clone()}
+      onDirectPublish={() => void perform({ kind: 'direct-publish' })}
+      onRefreshReview={() => void invalidate()}
+      refreshingReview={detail.isFetching}
+    />
+  );
 
   return (
     <div className="pb-8">
       <TopBar title={activity.title} back={listBack} />
       <div className="space-y-4 px-4 pt-4">
+        {ended && (isOwner || attendanceAssistant) && detail.isFetchedAfterMount && data.activity.id === activityId && (
+          <Suspense fallback={<Card><SkeletonList rows={3} /></Card>}>
+            <CloseoutFlow
+              key={activityId}
+              activityId={activityId}
+              overview
+              assisting={attendanceAssistant}
+              outcomeDue={outcomeDue}
+            />
+          </Suspense>
+        )}
+        {ended && links}
         <OverviewCard
           detail={data}
           registrations={showRegistrations ? registrations : undefined}
           passed={showRegistrations ? passed : undefined}
         />
 
-        <LifecycleCard
-          detail={data}
-          meId={meId}
-          ownerMemberId={ownerMemberId}
-          canReadRegistrations={showRegistrations}
-          canArchive={canArchive && (activity.statusCode !== 'draft' || !showWorkbench || !workbench.isSuccess)}
-          now={now}
-          busy={busy}
-          onOpen={setDialog}
-          onClone={() => void clone()}
-          onDirectPublish={() => void perform({ kind: 'direct-publish' })}
-          onRefreshReview={() => void invalidate()}
-          refreshingReview={detail.isFetching}
-        />
+        {ended ? (
+          <details id="activity-actions" className="scroll-mt-16 [@media(min-height:640px)]:scroll-mt-[23rem]"
+            open={hash === '#activity-actions' || undefined} tabIndex={-1}>
+            <summary className="min-h-11 cursor-pointer px-1 py-3 font-medium text-ink">更多操作</summary>
+            {actions}
+          </details>
+        ) : actions}
 
         <BasicInfoCard
           detail={data}
@@ -2085,17 +1932,7 @@ export default function ManagedActivityPage() {
           <p className="text-sm text-ink-2">{attendanceOnly ? '请在「现场签到」选择场次，查看签到和签退时间。具体地点请向活动负责人确认。' : '各场次的签到时间和地点以「活动设置」里的安排为准。'}</p>
         </Card>
 
-        {showWorkbench && (
-          <WorkbenchCard
-            activityId={activityId}
-            detail={data}
-            workbench={workbench}
-            now={now}
-            canArchive={canArchive}
-            onArchive={() => setDialog({ kind: 'archive' })}
-          />
-        )}
-        <ManagementLinks base={base} showRegistrations={showRegistrations} showWorkbench={showWorkbench} attendanceOnly={attendanceOnly} />
+        {!ended && links}
       </div>
 
       <TimePolicyPublishDialog

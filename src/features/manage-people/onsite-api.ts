@@ -270,7 +270,7 @@ export function usePreparationRoster(activityId: string, sessionId: string) {
   });
 }
 
-// 只在封场确认时逐场读全名单，弹窗只保留分场人数。
+// 逐场读全名单，只保留核对所需的分场人数。
 export function useSealAttendanceSummary(activityId: string, canReadRoster: boolean) {
   const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
@@ -282,12 +282,16 @@ export function useSealAttendanceSummary(activityId: string, canReadRoster: bool
     queryFn: async ({ signal }) => {
       const sessions = await readOnsiteSessions(activityId, accountId, signal);
       const missing: { sessionId: string; name: string; count: number }[] = [];
+      let total = 0;
+      let open = 0;
       for (const { sessionId, name } of sessions) {
         const { items } = await readRoster(activityId, sessionId, accountId, signal, 1, true);
+        total += items.length;
+        open += items.filter(row => row.state === 'present').length;
         const count = items.filter((row) => row.state === 'not_checked_in' && !row.manualAttendance).length;
         if (count) missing.push({ sessionId, name, count });
       }
-      return missing;
+      return { missing, open, total, sessions: sessions.length };
     },
   });
 }

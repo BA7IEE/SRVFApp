@@ -35,6 +35,7 @@ import {
   populationOf,
   segmentsOf,
   settlementOf,
+  mockDraftContribution,
   submitSettlementInPlace,
   versionAt,
   withCommandKey,
@@ -876,8 +877,11 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppTimeSettlement
     blockers.push({ code: 'source_not_ready', count: 1 });
   }
   const seal = activeSealOf(settlement);
+  const contributionProof = mockDraftContribution(db, activity.id);
+  if (contributionProof?.pending) blockers.push({code:'contribution_pending',count:1});
   return {
     activityId: activity.id,
+    contributionProof,
     run: state.run,
     draft: draft
       ? {

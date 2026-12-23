@@ -13,7 +13,36 @@ import { useSealEvidence, useSettlementActivity, useSettlementWorkbench, useUpda
 import { useCreateOnsiteParticipation } from '@/features/manage-people/api';
 import { useRecordManualAttendance, usePostEndCheckouts, usePreparationRoster } from '@/features/manage-people/onsite-api';
 
-it('等待初审和终审时不轮询，切回立即读取状态且不影响其他查询', async () => {
+it('草稿排队、处理中及成功未读回时继续轮询，读到指定版本自动停止', async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const response = (statusCode:string, draftId?:string) => ({data:{
+    activityId:'queued',run:{statusCode:'drafting'},draft:{id:draftId ?? 'old'},
+    draftGenerationJob:{jobId:'job',statusCode,settlementVersionId:'next'},
+  }}) as never;
+  const read=vi.spyOn(api.app,'AppManagedActivitiesControllerSettlementWorkbench')
+    .mockResolvedValueOnce(response('pending'))
+    .mockResolvedValueOnce(response('processing'))
+    .mockResolvedValueOnce(response('succeeded'))
+    .mockResolvedValue(response('succeeded','next'));
+  const view=renderHook(()=>useSettlementWorkbench('queued'),{
+    wrapper:({children})=><QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  try {
+    await act(()=>vi.advanceTimersByTimeAsync(4600));
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(view.result.current.data?.draft?.id).toBe('next');
+    await act(()=>vi.advanceTimersByTimeAsync(30_000));
+    expect(read).toHaveBeenCalledTimes(4);
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('等待初审和终审时自动轮询，切回立即读取，已入账后停止且不影响其他查询', async () => {
   vi.useFakeTimers();
   const defaults = { retry: false, staleTime: 30_000, refetchOnWindowFocus: false };
   const client = new QueryClient({ defaultOptions: { queries: defaults } });
@@ -29,23 +58,28 @@ it('等待初审和终审时不轮询，切回立即读取状态且不影响其�
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
   });
   try {
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    await act(() => vi.advanceTimersByTimeAsync(9_900));
     expect(read).toHaveBeenCalledTimes(1);
     expect(view.result.current.workbench.data?.run?.statusCode).toBe('pending_first_review');
     expect(view.result.current.workbench.isStale).toBe(true);
     expect(view.result.current.activity.isStale).toBe(false);
-    // 让对照查询也过期，确认只有结算状态响应切回。
-    await act(() => vi.advanceTimersByTimeAsync(25_000));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(view.result.current.workbench.data?.run?.statusCode).toBe('pending_final_review');
+    await act(() => vi.advanceTimersByTimeAsync(21_000));
+    expect(read).toHaveBeenCalledTimes(4);
     expect(view.result.current.activity.isStale).toBe(true);
-    expect(read).toHaveBeenCalledTimes(1);
+    read.mockResolvedValue({ data: { run: { statusCode: 'posted' } } } as never);
     await act(async () => {
       focusManager.setFocused(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(read).toHaveBeenCalledTimes(4);
       focusManager.setFocused(true);
       await vi.advanceTimersByTimeAsync(10);
     });
-    expect(view.result.current.workbench.data?.run?.statusCode).toBe('pending_final_review');
+    expect(view.result.current.workbench.data?.run?.statusCode).toBe('posted');
     await act(() => vi.advanceTimersByTimeAsync(60_000));
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(5);
     expect(detail).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();

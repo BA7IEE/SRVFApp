@@ -24,7 +24,7 @@ export function AttendancePreparation({
   const keepCached = sessions.isError && sessions.data && !isRosterAccessDenied(sessions.error);
   const sessionId = options.some((s) => s.sessionId === picked) ? picked : options[0]?.sessionId;
   return (
-    <div id="attendance-preparation" className="scroll-mt-20 space-y-3" tabIndex={-1}>
+    <div id="attendance-preparation" className="scroll-mt-20 space-y-3 [@media(min-height:640px)]:scroll-mt-[22rem]" tabIndex={-1}>
       <Card className="space-y-3">
         <h2 className="text-base font-semibold">考勤整理</h2>
         {verifyOnly && <p className="text-sm text-ink-2">已封场，只能核对上次保存的结果。若记录不符，请联系结算负责人。</p>}

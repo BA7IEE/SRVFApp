@@ -5,7 +5,18 @@ import SettlementPage from '@/features/settlement/SettlementPage';
 import type { AppSettlementCloseResponseDto } from '@/api/generated/app/types';
 
 const { close } = vi.hoisted(() => ({ close: vi.fn() }));
+vi.mock('@/features/manage/api', () => ({
+  useManagedActivity: (activityId?: string) => {
+    if (activityId) throw new Error('关账前不应额外读取完结身份');
+    return {};
+  },
+}));
 vi.mock('@/features/settlement/api', () => ({
+  useCompleteActivity: () => ({}),
+  useTimeBuckets: () => ({}),
+  useTimeSettlementWorkbench: () => ({}),
+  useAllocateAllTime: () => ({}),
+  usePrepareTimeSettlement: () => ({}),
   useSettlementWorkbench: () => ({
     isSuccess: true,
     data: { run: { statusCode: 'posted' }, posted: { id: 'v3', version: 3, statusCode: 'posted', postingBatchId: 'b3' } },
@@ -44,10 +55,13 @@ it.each([
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByRole('button', { name: '关账' }));
-  fireEvent.click(await screen.findByRole('button', { name: '确认关账' }));
+  expect(screen.queryByRole('button', {name: '确认关账'})).toBeNull();
   const report = within(await screen.findByRole('dialog', { name: '关账检查' }));
+  expect(report.getByRole('button', {name: gapCode === 'ledger_incomplete' ? '去查看时长明细' :
+    gapCode === 'settlement_incomplete' ? '去逐人核对' : '去查看活动'})).toBeVisible();
   expect(report.getByText('1 项')).toBeVisible();
   expect(report.getByText(message)).toBeVisible();
+  expect(report.getByText(message).closest('.line-clamp-3')).toBeNull();
   if (hint) expect(report.getByText(hint)).toBeVisible();
   expect(report.queryAllByText(/^请(核对终审结果|逐日核对)/)).toHaveLength(hint ? 1 : 0);
   expect(close).toHaveBeenCalledOnce();

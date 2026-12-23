@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/errors';
 import type * as settlementApi from '@/features/settlement/api';
+import { TimeSegments } from '@/features/settlement/TimeSegments';
 import TimeSettlementPage from '@/features/settlement/TimeSettlementPage';
 
 const { readAllocation, state } = vi.hoisted(() => ({
@@ -58,16 +59,22 @@ vi.mock('@/features/settlement/api', async (original) => ({
   useAllocateTime: () => ({}),
   useAllocateAllTime: () => ({}),
   usePrepareTimeSettlement: () => ({}),
-  useSubmitTimeSettlement: () => ({}),
 }));
 
-function mount() {
+function EditableSegments() {
+  const {activityId = ''} = useParams();
+  return <TimeSegments key={activityId} activityId={activityId} onSaved={() => {}} identityInfo={new Map()}
+    draft={{ version: 1, sealCurrent: true, settlementVersionId: 'draft', evidenceSealId: 'seal',
+      evidenceRevision: 1, populationRevision: 1, workflowRevision: 1 }} />;
+}
+
+function mount(readOnly = false) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={['/manage/activities/one/time-settlement']}>
         <Link to="/manage/activities/two/time-settlement">切换活动</Link>
         <Routes>
-          <Route path="/manage/activities/:activityId/time-settlement" element={<TimeSettlementPage />} />
+          <Route path="/manage/activities/:activityId/time-settlement" element={readOnly ? <TimeSettlementPage /> : <EditableSegments />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -200,4 +207,13 @@ it('不渲染与选择不一致的返回版本', async () => {
   expect(await sheet.findByText('返回记录与所选认定版本不一致。')).toBeInTheDocument();
   expect(sheet.queryByRole('button', { name: '调整认定' })).not.toBeInTheDocument();
   expect(sheet.queryByText('按现场记录补计培训')).not.toBeInTheDocument();
+});
+
+it('明细页保留已认定的时段详情，不提供调整、认定、准备或提交按钮', async () => {
+  readAllocation.mockResolvedValue(response('one', 'a', true));
+  mount(true);
+  expect(screen.queryByRole('button', {name: /身份 c|提交审核|准备分类|自动认定/})).toBeNull();
+  const sheet = open(1);
+  expect(await sheet.findByText('手工认定')).toBeInTheDocument();
+  expect(sheet.queryByRole('button', {name: '调整认定'})).toBeNull();
 });

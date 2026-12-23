@@ -88,6 +88,9 @@ function ManagedActivityCard({
   const closureStatus = detail?.closure.status;
   const badge = closureStatus ? closureBadge(item.statusCode, closureStatus) : null;
   const waitlisted = detail?.counts.waitlistedRegistrations ?? 0;
+  const nextAction = closureStatus === 'closed' && item.statusCode === 'published'
+    ? '待完结，开放队员评价'
+    : item.nextAction === '处理活动结算' ? '活动收尾' : item.nextAction;
   return (
     <Link
       to={{ pathname: `/manage/activities/${item.activityId}`, search: listSearch }}
@@ -128,7 +131,7 @@ function ManagedActivityCard({
       </div>
       <p className="mt-2 text-sm text-ink-2 tabular">{fmtRange(item.startAt, item.endAt)}</p>
       <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline pt-2.5">
-        <span className="min-w-0 truncate text-sm text-ink-2">{item.nextAction ?? '暂无待办'}</span>
+        <span className="min-w-0 truncate text-sm text-ink-2">{nextAction ?? '暂无待办'}</span>
         <span className="shrink-0 text-sm text-ink-2">
           待审报名 <strong className="font-semibold text-ink tabular">{item.pendingRegistrations}</strong>
           {waitlisted > 0 && (

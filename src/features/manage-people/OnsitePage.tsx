@@ -2205,7 +2205,7 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
         )}
       </Card>
 
-      <Card>
+      <Card id="offline-review" tabIndex={-1} className="scroll-mt-16">
         <CardHeader title="离线复核" subtitle="批准后按上传时的设备时间与定位补记打卡" />
         <HeroFigure
           className="mt-3"
@@ -2829,7 +2829,10 @@ export default function OnsitePage() {
   const activity = useOnsiteActivity(activityId);
   const [params] = useSearchParams();
   const now = useNow(30_000).getTime();
-  const [tab, setTab] = useState<TabKey>(() => params.get('tab') === 'records' ? 'records' : 'qr');
+  const [tab, setTab] = useState<TabKey>(() => {
+    const target = params.get('tab');
+    return target === 'review' ? 'offline' : target === 'records' ? 'records' : 'qr';
+  });
   const sessionsQuery = useOnsiteSessions(activityId, tab === 'qr');
   // 临时断网时保留其他分区的未提交表单，停止展示无法确认的现场状态。
   const retryable = isApiError(sessionsQuery.error) && sessionsQuery.error.isRetryable;
@@ -2842,6 +2845,15 @@ export default function OnsitePage() {
   const session = sessions.find((item) => item.sessionId === pickedSessionId) ?? sessions[0];
   const sessionId = session?.sessionId ?? '';
   const demo = useDemoSnapshot(activityId, sessionId);
+  const reviewEntry = useRef(params.get('tab') === 'review');
+  useEffect(() => {
+    if (!reviewEntry.current || !sessionId || tab !== 'offline') return;
+    const panel = document.getElementById('offline-review');
+    if (!panel) return;
+    reviewEntry.current = false;
+    panel.focus();
+    panel.scrollIntoView?.({ block:'start' });
+  }, [sessionId, tab]);
 
   return (
     <div className="space-y-4 pb-8">

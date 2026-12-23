@@ -1,5 +1,6 @@
 import { immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from '@/features/manage-people/preparation-receipts';
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { onsiteKeys } from '@/features/manage-people/onsite-api';
 import { useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { api } from '@/api/client';
@@ -7,6 +8,7 @@ import { qk } from '@/api/query';
 import { errorMessage, isApiError } from '@/api/errors';
 import { batchJobKeys } from '@/features/outcomes/api';
 import type {
+  AppActivityCompleteResultDto,
   AppActivityTimeCorrectionCommitResultDto,
   AppActivityTimeCorrectionDetailDto,
   AppActivityTimeCorrectionJobDto,
@@ -53,7 +55,7 @@ import { useAppMutation, useInfiniteList } from '@/lib/query';
 import { toast } from '@/ui/Toast';
 
 /**
- * 结算域（活动结算 / 分类时长结算 / 时长更正）的查询键、读 hook 与写命令。
+ * 结算域（活动收尾 / 分类时长明细 / 时长更正）的查询键、读 hook 与写命令。
  * 键统一以 ['settlement', activityId, ...] 开头；活动详情复用管理端总览域的键，缓存互通。
  * 写命令成功后刷新本域；影响账本与活动闭环的命令再刷新对应域。
  */
@@ -140,7 +142,10 @@ export function useSettlementWorkbench(activityId: string | undefined) {
     refetchInterval: ({ state: { data } }) => {
       // Preparing a draft and committing its posting batch finish independently.
       // Stay on the current activity until the worker posts or returns it for review.
-      if (data?.run?.statusCode === 'posting') return 3000;
+      const status = data?.run?.statusCode;
+      if (status === 'pending_first_review' || status === 'pending_final_review') return 10_000;
+      if (status === 'posting') return 3000;
+      if (status && !['not_started', 'drafting'].includes(status)) return false;
       const job = data?.draftGenerationJob;
       if (job?.statusCode === 'pending' || job?.statusCode === 'processing') return 1500;
       if (job?.statusCode === 'succeeded' && job.settlementVersionId &&
@@ -197,6 +202,8 @@ export function useTimeSettlementWorkbench(activityId: string | undefined, enabl
       ).then((response) => response.data as TimeSettlementWorkbench),
     enabled: !!activityId && enabled,
     refetchOnMount: 'always',
+    staleTime: 0,
+    refetchOnWindowFocus: 'always',
     refetchInterval: ({ state: { data } }) => data?.run?.statusCode === 'posting' ? 3000 : false,
   });
 }
@@ -515,7 +522,6 @@ export function useSealEvidence(activityId: string | undefined) {
       return (await api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '')).data;
     },
     showErrorToast: false,
-    successMessage: '现场证据已封场',
     onSuccess: () => {
       void invalidate();
       void client.invalidateQueries({ queryKey: ['manage', 'people', activityId] });
@@ -569,13 +575,15 @@ export function useGenerateSettlement(activityId: string | undefined) {
     void refreshGeneration();
   };
   const mutation = useMutation<AppSettlementGenerateResponseDto, unknown, GenerateVars>({
-    mutationFn: (vars) =>
-      api.app
-        .AppManagedActivitiesControllerGenerateSettlement(activityId ?? '', { operationKey: next(intentOf(vars)) })
-        .then((response) => response.data),
+    ...immediateWrite,
+    mutationFn: async (vars) => {
+      requireConnection();
+      return (await api.app.AppManagedActivitiesControllerGenerateSettlement(activityId ?? '', {
+        operationKey: next(intentOf(vars)),
+      })).data;
+    },
     onSuccess: (result, vars) => {
       if (result.outcome === 'job') return refreshGeneration();
-      toast.success('结算草稿已生成');
       confirmDraft(vars);
     },
   });
@@ -618,7 +626,13 @@ export function useUpdateDraftItem(activityId: string | undefined) {
   });
 }
 
+export interface TimeSubmission {
+  timeRevisionId: string;
+  expectedBucketContentHash: string;
+}
+
 interface SubmitVars {
+  time?: TimeSubmission;
   expectedDraftVersion: number;
   evidenceSealId: string;
   returnedVersionId?: string;
@@ -627,17 +641,33 @@ interface SubmitVars {
 /** 初次送审和退回后重提共用请求键和工作台读回。 */
 export function useSubmitSettlement(activityId: string | undefined) {
   const { next, reset } = useIntentKeys();
-  const invalidate = useInvalidateSettlement();
+  const client = useQueryClient();
   const invalidateFacts = useInvalidateFacts(activityId);
   const intentOf = (vars: SubmitVars) =>
-    `submit:${activityId ?? ''}:${vars.returnedVersionId ?? 'first'}:${vars.expectedDraftVersion}:${vars.evidenceSealId}`;
+    JSON.stringify(['submit',activityId,vars.returnedVersionId,vars.expectedDraftVersion,vars.evidenceSealId,vars.time]);
   const confirmSubmission = (vars: SubmitVars) => {
     reset(intentOf(vars));
-    void invalidate();
+    // 送审后草稿来源立即失效，不重读已无权访问的接口。
+    const sources = settlementKeys.timeSources(activityId ?? '');
+    void client.invalidateQueries({ queryKey: sources, refetchType: 'none' });
+    void client.invalidateQueries({
+      queryKey: ['settlement', activityId],
+      predicate: ({ queryKey }) => !sources.every((part, i) => queryKey[i] === part),
+    });
     invalidateFacts();
   };
-  const mutation = useMutation<AppSettlementSubmitResponseDto, unknown, SubmitVars>({
+  const mutation = useMutation<AppSettlementSubmitResponseDto | AppTimeSettlementResultDto, unknown, SubmitVars>({
+    ...immediateWrite,
     mutationFn: async (vars) => {
+      requireConnection();
+      if (vars.time) {
+        return (await api.app.AppManagedActivityTimeSettlementControllerSubmit(activityId ?? '', {
+          operationKey: next(intentOf(vars)),
+          expectedDraftVersion: vars.expectedDraftVersion,
+          expectedEvidenceSealId: vars.evidenceSealId,
+          ...vars.time,
+        })).data;
+      }
       const command = {
         operationKey: next(intentOf(vars)),
         expectedDraftVersion: vars.expectedDraftVersion,
@@ -650,7 +680,6 @@ export function useSubmitSettlement(activityId: string | undefined) {
       return response.data;
     },
     onSuccess: (_data, vars) => {
-      toast.success(vars.returnedVersionId ? '已重新提交送审' : '已提交送审');
       confirmSubmission(vars);
     },
   });
@@ -668,19 +697,48 @@ export function useCloseSettlement(activityId: string | undefined) {
     AppSettlementCloseResponseDto,
     { expectedSettlementVersionId: string; expectedPostingBatchId: string }
   >({
-    mutationFn: (vars) =>
-      api.app
-        .AppManagedActivitiesControllerCloseSettlement(activityId ?? '', {
-          operationKey: next(intentOf(vars)),
-          expectedSettlementVersionId: vars.expectedSettlementVersionId,
-          expectedPostingBatchId: vars.expectedPostingBatchId,
-        })
-        .then((response) => response.data),
+    ...immediateWrite,
+    mutationFn: async (vars) => {
+      requireConnection();
+      return (await api.app.AppManagedActivitiesControllerCloseSettlement(activityId ?? '', {
+        operationKey: next(intentOf(vars)),
+        ...vars,
+      })).data;
+    },
+    onError: () => void invalidate(),
     onSuccess: (_data, vars) => {
       reset(intentOf(vars));
       invalidate();
       invalidateFacts();
     },
+  });
+}
+
+/** 手动完结。回执异常只重读，不重放不可逆命令。 */
+export function useCompleteActivity(activityId: string) {
+  const client = useQueryClient();
+  const invalidateFacts = useInvalidateFacts(activityId);
+  const refresh = () => {
+    void client.invalidateQueries({ queryKey: ['settlement', activityId] });
+    void client.invalidateQueries({ queryKey: ['activities'] });
+    invalidateFacts();
+  };
+  return useAppMutation<AppActivityCompleteResultDto, void>({
+    ...immediateWrite,
+    mutationFn: async () => {
+      requireConnection();
+      const { data } = await api.app.AppManagedActivitiesControllerComplete(activityId);
+      if (data?.activityId !== activityId || data.statusCode !== 'completed')
+        throw new Error('完结结果还不确定，请重新核对活动状态。');
+      return data;
+    },
+    onSuccess: () => {
+      client.setQueryData<AppSettlementWorkbenchResponseDto>(settlementKeys.workbench(activityId), current =>
+        current?.activityId === activityId ? { ...current, activityStatusCode: 'completed' } : current,
+      );
+      refresh();
+    },
+    onError: refresh,
   });
 }
 
@@ -697,13 +755,14 @@ export function useAllocateTime(activityId: string | undefined) {
   const invalidate = useInvalidateSettlement();
   return useAppMutation<AppTimeSettlementAllocationResultDto, AllocateVars>({
     showErrorToast: false, // 认定页就地呈现错误，补正成功后不残留上一次失败提示。
-    mutationFn: (vars) =>
-      api.app
-        .AppManagedActivityTimeSettlementControllerAllocate(activityId ?? '', {
-          ...vars,
-          operationKey: next(allocateIntent(vars)),
-        })
-        .then((response) => response.data),
+    ...immediateWrite,
+    mutationFn: async (vars) => {
+      requireConnection();
+      return (await api.app.AppManagedActivityTimeSettlementControllerAllocate(activityId ?? '', {
+        ...vars,
+        operationKey: next(allocateIntent(vars)),
+      })).data;
+    },
     successMessage: '时长认定已保存',
     onSuccess: (_data, vars) => {
       reset(allocateIntent(vars));
@@ -724,23 +783,39 @@ type AllocateAllVars = Pick<
 /** 读齐服务段后逐条认定。首次写入前核对目标数量，每条沿用自己的幂等键。 */
 export function useAllocateAllTime(
   activityId: string | undefined,
-  onProgress?: (done: number, total: number) => void,
+  onProgress?: (done: number, total: number, current?: AppTimeSettlementSourceDto) => void,
 ) {
   const { next, reset } = useIntentKeys();
   const invalidate = useInvalidateSettlement();
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [activityId]);
   return useAppMutation<number, AllocateAllVars>({
+    ...immediateWrite,
     showErrorToast: false, // 认定页就地呈现错误，补正成功后不残留上一次失败提示。
     mutationFn: async ({ expectedPendingCount, ...proof }) => {
       const id = activityId ?? '';
+      const identity = authBridge.getIdentityVersion();
+      const check = () => {
+        if (!active.current || authBridge.getIdentityVersion() !== identity) throw new IdentityChangedError();
+        requireConnection();
+      };
+      check();
       const first = await readTimeSourcesPage(id, 1);
       const changedMessage = '服务段已有变化，请核对最新列表后再试。';
-      if (first.page !== 1 || first.pageSize <= 0) throw new Error(changedMessage);
+      if (first.page !== 1 || !Number.isSafeInteger(first.pageSize) || first.pageSize <= 0 ||
+          !Number.isSafeInteger(first.total) || first.total < expectedPendingCount ||
+          first.items.length !== Math.min(first.pageSize, first.total)) throw new Error(changedMessage);
 
       const rows = [...first.items];
       const pageCount = Math.ceil(first.total / first.pageSize);
       for (let page = 2; page <= pageCount; page += 1) {
+        check();
         const result = await readTimeSourcesPage(id, page);
-        if (result.page !== page || result.pageSize !== first.pageSize || result.total !== first.total) {
+        if (result.page !== page || result.pageSize !== first.pageSize || result.total !== first.total ||
+            result.items.length !== Math.min(first.pageSize, first.total - (page - 1) * first.pageSize)) {
           throw new Error(changedMessage);
         }
         rows.push(...result.items);
@@ -748,13 +823,15 @@ export function useAllocateAllTime(
       const targets = rows.filter((row) => row.blockerCode === 'allocation_required');
       if (rows.length !== first.total ||
           new Set(rows.map((row) => row.sourceSegmentId)).size !== first.total ||
-          targets.length !== expectedPendingCount) {
+          targets.length !== expectedPendingCount ||
+          targets.some(row => row.resultCode !== 'valid' || !row.checkOutAt || !row.sourceSegmentId)) {
         throw new Error(changedMessage);
       }
 
       let done = 0;
-      onProgress?.(done, targets.length);
       for (const source of targets) {
+        check();
+        onProgress?.(done, targets.length, source);
         const vars: AllocateVars = {
           ...proof,
           sourceSegmentId: source.sourceSegmentId,
@@ -773,7 +850,7 @@ export function useAllocateAllTime(
       }
       return done;
     },
-    successMessage: '全部服务段已自动认定',
+
     onSettled: () => invalidate(),
   });
 }
@@ -792,65 +869,18 @@ export function usePrepareTimeSettlement(activityId: string | undefined) {
     AppTimeSettlementResultDto,
     { expectedDraftVersion: number; expectedEvidenceSealId: string; expectedTimeRevision: number }
   >({
-    mutationFn: (vars) =>
-      api.app
-        .AppManagedActivityTimeSettlementControllerPrepare(activityId ?? '', {
-          operationKey: next(intentOf(vars)),
-          expectedDraftVersion: vars.expectedDraftVersion,
-          expectedEvidenceSealId: vars.expectedEvidenceSealId,
-          expectedTimeRevision: vars.expectedTimeRevision,
-        })
-        .then((response) => response.data),
-    successMessage: '分类时长已准备',
+    ...immediateWrite,
+    showErrorToast: false,
+    mutationFn: async (vars) => {
+      requireConnection();
+      return (await api.app.AppManagedActivityTimeSettlementControllerPrepare(activityId ?? '', {
+        operationKey: next(intentOf(vars)),
+        ...vars,
+      })).data;
+    },
     onSuccess: (_data, vars) => {
       reset(intentOf(vars));
       invalidate();
-    },
-  });
-}
-
-/** 随结算送审：连带把结算草稿提交为一版送审版本。 */
-export function useSubmitTimeSettlement(activityId: string | undefined) {
-  const { next, reset } = useIntentKeys();
-  const client = useQueryClient();
-  const invalidateFacts = useInvalidateFacts(activityId);
-  const intentOf = (vars: {
-    expectedDraftVersion: number;
-    expectedEvidenceSealId: string;
-    timeRevisionId: string;
-    expectedBucketContentHash: string;
-  }) =>
-    `time-submit:${vars.expectedDraftVersion}:${vars.expectedEvidenceSealId}:${vars.timeRevisionId}:${vars.expectedBucketContentHash}`;
-  return useAppMutation<
-    AppTimeSettlementResultDto,
-    {
-      expectedDraftVersion: number;
-      expectedEvidenceSealId: string;
-      timeRevisionId: string;
-      expectedBucketContentHash: string;
-    }
-  >({
-    mutationFn: (vars) =>
-      api.app
-        .AppManagedActivityTimeSettlementControllerSubmit(activityId ?? '', {
-          operationKey: next(intentOf(vars)),
-          expectedDraftVersion: vars.expectedDraftVersion,
-          expectedEvidenceSealId: vars.expectedEvidenceSealId,
-          timeRevisionId: vars.timeRevisionId,
-          expectedBucketContentHash: vars.expectedBucketContentHash,
-        })
-        .then((response) => response.data),
-    successMessage: '分类时长已随结算送审',
-    onSuccess: (_data, vars) => {
-      reset(intentOf(vars));
-      // 送审后来源只在退回草稿时可读。标记过期，但不再请求刚失效的草稿接口。
-      const sources = settlementKeys.timeSources(activityId ?? '');
-      void client.invalidateQueries({ queryKey: sources, refetchType: 'none' });
-      void client.invalidateQueries({
-        queryKey: settlementKeys.all,
-        predicate: ({ queryKey }) => !sources.every((part, i) => queryKey[i] === part),
-      });
-      invalidateFacts();
     },
   });
 }

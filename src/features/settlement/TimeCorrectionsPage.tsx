@@ -1017,7 +1017,7 @@ export default function TimeCorrectionsPage() {
                   )}
                   {selectedStatus === 'applied' ? (
                     <Card>
-                      <p className="text-sm text-ink-2">这是已生效的历史申请。可在「活动结算」查看当前入账版本。</p>
+                      <p className="text-sm text-ink-2">这是已生效的历史申请。可在「活动收尾」查看当前入账版本。</p>
                     </Card>
                   ) : rootsLoading || (resultChange && checkingResults) || (segmentRequest && segmentLoading) ? (
                     <SkeletonList rows={2} />
@@ -1279,7 +1279,7 @@ export default function TimeCorrectionsPage() {
               selectedStatus === 'voided') && (
               <p className="text-sm text-ink-2">
                 {selectedStatus === 'applied'
-                  ? '更正已生效，旧关账失效，需要回到「活动结算」重新关账。'
+                  ? '更正已生效，旧关账失效，需要回到「活动收尾」重新关账。'
                   : selectedStatus === 'rejected'
                     ? '这张申请已被拒绝。'
                     : '这张申请已作废。'}
