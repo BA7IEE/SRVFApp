@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { errorMessage } from '@/api/errors';
 import type { AppManagedSessionRosterPageDto } from '@/api/generated/app/types';
 import { useIntentKey, usePreparationRoster, usePostEndCheckouts, isRosterAccessDenied } from './onsite-api';
-import { fmtDateTime, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
+import { bj, fmtDateTime, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import { Button, Checkbox, ErrorState, Field, Input, Skeleton, Textarea } from '@/ui';
 
 const maximum = 200;
@@ -119,6 +119,7 @@ function PostEndList({
     items.length === page.total &&
     uncertain.every((row) => readAt > row.since);
   const open = items.filter((row) => row.state === 'present');
+  const hasMissingArrivals = items.some((row) => row.state === 'not_checked_in');
   // 网络中断后名单可能重新排序。按原勾选顺序重试，保证请求内容和操作键都不变。
   const openById = new Map(open.map((row) => [row.participationIdentityId, row]));
   const picked = Array.from(selected.keys(), (id) => openById.get(id)).filter((row) => row !== undefined);
@@ -346,7 +347,12 @@ function PostEndList({
           </fieldset>
         </>
       )}
-      {canPostEndCheckout && items.some((row) => row.state === 'not_checked_in') && (
+      {!readOnly && hasMissingArrivals && !canPostEndCheckout && checkOutDeadline && (
+        <p role="status" className="text-sm text-warn">
+          本场暂不能录入纸质表。签退截止时间为 {bj(checkOutDeadline).format('YYYY-MM-DD HH:mm:ss')}，截止后请点「刷新名单」。
+        </p>
+      )}
+      {canPostEndCheckout && hasMissingArrivals && (
         <Button
           variant="secondary"
           block

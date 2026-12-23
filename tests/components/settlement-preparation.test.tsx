@@ -619,3 +619,16 @@ it('提前打开的结算页在离线点击或查询中途断网后都不能自�
     onlineManager.setOnline(true);
   }
 });
+
+it('补录的队员未打卡且签退尚未截止，显示截止时间，刷新后按名单回执开放纸质表', () => {
+  state.paper = true;
+  state.frozen = true;
+  state.paperDeadline = '2026-12-22T02:00:00.000Z';
+  const page = open();
+  expect(screen.getByText(/签退截止.*10:30.*刷新名单/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '按纸质表录入到离时间' })).toBeNull();
+  state.frozen = false;
+  page.rerender(ui());
+  expect(screen.queryByText(/签退截止.*刷新名单/)).toBeNull();
+  expect(screen.getByRole('button', { name: '按纸质表录入到离时间' })).toBeEnabled();
+});

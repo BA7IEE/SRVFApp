@@ -41,7 +41,7 @@ export const SETTLEMENT_GAP: Dict = {
 export const SEALED_OPEN_GUIDE = '已有封场记录。未送审或审核退回后，请由活动负责人在结算页解锁考勤，核对后重新封场。';
 
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
-  onsite_times_missing: '请在「考勤整理」选择场次，核对纸质表并录入真实到离时间',
+  onsite_times_missing: '签退截止后，在「考勤整理」选择场次，按纸质表录入实际到离时间',
   contribution_pending: '到「分类时长结算」准备分类时长，再核对贡献分',
   settlement_run_missing: '先封场，再生成草稿',
   evidence_seal_missing: '确认现场作业已全部结束后封场',

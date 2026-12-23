@@ -860,7 +860,7 @@ export default function SettlementPage() {
           )}
           {!seal && data?.attendancePreparation && (
             <p className="text-sm text-ink-2">
-              请在「考勤整理」补签退或录入纸质表，核对各场次名单和实际到离时间。
+              请先核对各场次名单。签退截止后，可在「考勤整理」补签退或录入纸质表。
             </p>
           )}
           {!seal && data?.attendancePreparation?.canReadRoster && (
@@ -870,7 +870,7 @@ export default function SettlementPage() {
           )}
           {!seal && missingTimes > 0 && (
             <p role="alert" className="text-sm text-danger">
-              还有 {missingTimes} 人次缺到离时间。请先{data?.attendancePreparation?.canReadRoster ? '在「考勤整理」录入纸质表' : '联系考勤负责人补齐'}，再封场。
+              还有 {missingTimes} 人次缺到离时间。请先{data?.attendancePreparation?.canReadRoster ? '在签退截止后到「考勤整理」录入纸质表' : '联系考勤负责人补齐'}，再封场。
             </p>
           )}
           {!seal && canSeal && (
