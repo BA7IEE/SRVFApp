@@ -1,7 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { IdentityChangedError } from '@/api/auth-bridge';
 import { usePreparationReceipts } from '@/features/manage-people/preparation-receipts';
-import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, focusManager, onlineManager } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
@@ -12,6 +12,39 @@ import { ApiError } from '@/api/errors';
 import { useSealEvidence, useSettlementWorkbench, useUpdateDraftItems } from '@/features/settlement/api';
 import { useCreateOnsiteParticipation } from '@/features/manage-people/api';
 import { useRecordManualAttendance, usePostEndCheckouts, usePreparationRoster } from '@/features/manage-people/onsite-api';
+
+it('等待初审和终审时不轮询，切回立即读取状态且不影响其他查询', async () => {
+  vi.useFakeTimers();
+  const defaults = { retry: false, staleTime: 30_000, refetchOnWindowFocus: false };
+  const client = new QueryClient({ defaultOptions: { queries: defaults } });
+  const read = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
+    .mockResolvedValueOnce({ data: { run: { statusCode: 'pending_first_review' } } } as never)
+    .mockResolvedValue({ data: { run: { statusCode: 'pending_final_review' } } } as never);
+  const view = renderHook(() => useSettlementWorkbench('review'), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  try {
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(view.result.current.data?.run?.statusCode).toBe('pending_first_review');
+    expect(view.result.current.isStale).toBe(true);
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(view.result.current.data?.run?.statusCode).toBe('pending_final_review');
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(client.getDefaultOptions().queries).toEqual(defaults);
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+    focusManager.setFocused(undefined);
+    vi.useRealTimers();
+  }
+});
 
 it.each(['posted', 'drafting'])('终审入账中自动读回 %s，离开入账中后停止轮询', async (statusCode) => {
   vi.useFakeTimers();

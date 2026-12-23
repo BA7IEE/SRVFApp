@@ -134,6 +134,8 @@ export function useSettlementWorkbench(activityId: string | undefined) {
         api.app.AppManagedActivitiesControllerSettlementWorkbench(activityId ?? ''),
       ).then((response) => response.data as AppSettlementWorkbenchResponseDto),
     enabled: !!activityId,
+    refetchOnWindowFocus: 'always',
+    staleTime: 0,
     refetchInterval: ({ state: { data } }) => {
       // Preparing a draft and committing its posting batch finish independently.
       // Stay on the current activity until the worker posts or returns it for review.
