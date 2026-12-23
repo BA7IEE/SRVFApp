@@ -1,6 +1,6 @@
 # API 层说明
 
-> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/srv1/stage1-local-validation/docs/stage1/PROGRESS.md)列出实际验证的客户端和 API。相机扫码、企业微信回跳和当前账号都应留在同一套环境。演示数据与原手测结果分别记录。
+> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)列出实际验证的客户端和 API。相机扫码、企业微信回跳和当前账号都应留在同一套环境。演示数据与原手测结果分别记录。
 
 场次考勤从[场次扫码页](../src/features/activities/ScanPunchPage.tsx)或[直接扫码入口](../src/features/activities/DirectScanPage.tsx)进入。本人资料和能力由[会话模块](../src/auth/session.ts)读取，现场管理权限由服务端按活动和场次判定。企微回跳与绑定分支见[回调页面](../src/features/auth/WecomCallbackPage.tsx)。
 
