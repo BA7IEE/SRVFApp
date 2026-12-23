@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useIsMutating } from '@tanstack/react-query';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { Copy, MapPin, ScanLine } from 'lucide-react';
 import type {
   AppActivityPunchReceiptDto,
@@ -2827,7 +2827,9 @@ export default function OnsitePage() {
   const accountId = useSession((state) => state.me?.userId ?? '');
   const source = useSettings((state) => state.source);
   const activity = useOnsiteActivity(activityId);
-  const [tab, setTab] = useState<TabKey>('qr');
+  const [params] = useSearchParams();
+  const now = useNow(30_000).getTime();
+  const [tab, setTab] = useState<TabKey>(() => params.get('tab') === 'records' ? 'records' : 'qr');
   const sessionsQuery = useOnsiteSessions(activityId, tab === 'qr');
   // 临时断网时保留其他分区的未提交表单，停止展示无法确认的现场状态。
   const retryable = isApiError(sessionsQuery.error) && sessionsQuery.error.isRetryable;
@@ -2835,7 +2837,7 @@ export default function OnsitePage() {
   const [pickedSessionId, setPickedSessionId] = useState('');
   const [unknownSessions, setUnknownSessions] = useState<Record<string, boolean>>({});
   // 分区第一次打开后保持挂载：切走再回来，表单与预览、任务进度都还在。
-  const [visited, setVisited] = useState<Partial<Record<TabKey, boolean>>>({ qr: true });
+  const [visited, setVisited] = useState<Partial<Record<TabKey, boolean>>>(() => ({ [tab]: true }));
   // 没选或选中的场次已不存在时，落在第一个场次上。
   const session = sessions.find((item) => item.sessionId === pickedSessionId) ?? sessions[0];
   const sessionId = session?.sessionId ?? '';
@@ -2914,7 +2916,9 @@ export default function OnsitePage() {
               {visited.records && (
                 <div key={JSON.stringify(['records', source, accountId, authBridge.getIdentityVersion(), activityId, sessionId])} className="space-y-4" hidden={tab !== 'records'}>
                   {source === 'real' && accountId && (
-                    <PunchCorrectionPanel activityId={activityId} sessionId={sessionId} accountId={accountId} />
+                    <PunchCorrectionPanel activityId={activityId} sessionId={sessionId} accountId={accountId}
+                      ended={(session.activityStatusCode ?? activity.data?.activity.statusCode) === 'terminated' ||
+                        (!!activity.data?.activity.endAt && now > Date.parse(activity.data.activity.endAt))} />
                   )}
                   <RecordsTab activityId={activityId} sessions={sessions} demo={demo} />
                 </div>

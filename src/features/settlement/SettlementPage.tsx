@@ -45,6 +45,7 @@ import {
   useCloseSettlement,
   useGenerateSettlement,
   useSealEvidence,
+  useUnlockAttendance,
   useSettlementItems,
   useSettlementVersion,
   useSettlementWorkbench,
@@ -90,7 +91,7 @@ function statusSentence(status: string, hasDraft: boolean, returned: boolean): s
     case 'not_started':
       return '活动结束后先核对考勤。处理好未签退和漏登人员后，再封场生成结算草稿。';
     case 'drafting':
-      if (returned) return '送审版本被退回。重新整理草稿后再提交，原退回原因见下方版本详情。';
+      if (returned) return '审核已退回。请查看退回原因，核对草稿后重新送审。';
       return hasDraft
         ? '把待认定的人员结果认定完，就可以提交送审。'
         : '已封场，生成草稿后会按现场服务段逐人给出结果。';
@@ -447,7 +448,7 @@ function SealConfirmation({
             ))}
           </div>
         ) : null}
-        <p className="text-balance">封场不可撤销，未录时间的队员后续只能记缺席或 0 时长，实际到场的请先按纸质表录入。</p>
+        <p className="text-balance">封场后考勤会锁定，实际到场的队员请先按纸质表录入时间。送审后，只有审核退回才能解锁。</p>
       </div>
     </Modal>
   );
@@ -456,6 +457,11 @@ function SealConfirmation({
 export default function SettlementPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
   const workbench = useSettlementWorkbench(activityId);
+  const [unlockReview, setUnlockReview] = useState<{
+    activityId: string;
+    sealId: string;
+    identity: number;
+  } | null>(null);
   const sealIntent = useRef<symbol | null>(null);
   const [sealReview, setSealReview] = useState<{
     activityId: string;
@@ -470,6 +476,7 @@ export default function SettlementPage() {
     const cancel = () => {
       sealIntent.current = null;
       setSealReview(null);
+      setUnlockReview(null);
     };
     const stop = onlineManager.subscribe(online => { if (!online) cancel(); });
     window.addEventListener('offline', cancel);
@@ -527,6 +534,7 @@ export default function SettlementPage() {
   const postingBatchId = posted?.postingBatchId;
 
   const sealEvidence = useSealEvidence(activityId);
+  const unlock = useUnlockAttendance(activityId);
   const blockedByCheckouts = sealEvidence.isError && isApiError(sealEvidence.error) && sealEvidence.error.code === 20041;
   const generate = useGenerateSettlement(activityId);
   const submit = useSubmitSettlement(activityId);
@@ -545,14 +553,18 @@ export default function SettlementPage() {
     return { pending, determined, hours, points };
   }, [items]);
   const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
-  const canSubmit = workbench.isSuccess && editable && !!seal && blocking.length === 0 && !usesPolicy;
+  const unlocking = !!unlock.isPending || (unlock.isSuccess && unlock.data?.supersededSealId === seal?.id && !!seal);
+  const canSubmit = !unlocking && workbench.isSuccess && editable && !!seal && blocking.length === 0 && !usesPolicy;
   const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
   const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
-  const canDecide = editable && data?.canEditDraftItems !== false && !sealStale && !draftStale && !generationInProgress;
+  const canDecide = !unlocking && editable && !!seal && data?.canEditDraftItems !== false && !sealStale && !draftStale && !generationInProgress;
   const editingItem = canDecide && editing && editing.draftId === draft?.id ? editing.item : null;
   const canSeal = status === 'not_started' || status === 'drafting';
   const sealed = !!seal && !sealStale;
-  const sealDisabled = missingTimes > 0 || workbench.isFetching || workbench.isError ||
+  const canUnlock = !!seal && canSeal && data?.canUnlockAttendance === true && !generationInProgress;
+  const currentUnlock = canUnlock && unlockReview?.activityId === activityId &&
+    unlockReview.sealId === seal.id && unlockReview.identity === authBridge.getIdentityVersion();
+  const sealDisabled = unlocking || missingTimes > 0 || workbench.isFetching || workbench.isError ||
     sealEvidence.preparing || sealEvidence.awaitingCheck || sealEvidence.isPending;
   const showPreparation = seal
     ? sealEvidence.awaitingCheck
@@ -582,7 +594,7 @@ export default function SettlementPage() {
     setSealReview({ activityId, identity, updatedAt });
   };
   const preparationFailed = gaps.some((gap) => gap.gapCode === 'posting_preparation_failed');
-  const canRegenerate = editable && !!seal && !sealStale &&
+  const canRegenerate = !unlocking && editable && !!seal && !sealStale &&
     (draftStale || preparationFailed || blocking.some((gap) => gap.gapCode === 'missing_contribution_rule'));
   const regenerationReason = draftStale
     ? '重新生成将使用最新封场凭证。'
@@ -759,6 +771,14 @@ export default function SettlementPage() {
     );
   }
 
+  const reopened = !seal && canSeal && (!!draft || returned || unlock.data?.activityId === activityId);
+  const currentStatus = () => {
+    if (unlocking) return '正在核对解锁结果，请稍候。';
+    if (reopened) return '考勤已解锁。请先核对到离时间，重新封场后再生成草稿送审。';
+    if (status === 'not_started' && sealed) return '现场已封场，请生成结算草稿。';
+    if (editable && sealed && draftStale) return '封场凭证已更新，请重新生成草稿并核对人工认定。';
+    return statusSentence(status, !!draft, returned);
+  };
   const pointers = [
     { key: 'draft', label: '草稿', pointer: draft },
     { key: 'submitted', label: '送审', pointer: submitted },
@@ -796,11 +816,23 @@ export default function SettlementPage() {
             {seal && <Tag>封场第 {seal.sealRevision} 版</Tag>}
             {closure && <Tag>关账第 {closure.revision} 版</Tag>}
           </div>
-          <p className="text-sm text-ink-2">
-            {status === 'not_started' && sealed
-              ? '现场已封场，请生成结算草稿。'
-              : statusSentence(status, !!draft, returned)}
-          </p>
+          <p className="text-sm text-ink-2">{currentStatus()}</p>
+          {status === 'closed' && data?.activityStatusCode === 'published' && (
+            <p className="text-sm font-medium text-navy">已完成关账。如需开放队员评价，请由管理员在电脑后台点击「完结」。</p>
+          )}
+          {canUnlock && (
+            <div className="space-y-2">
+              <p className="text-sm text-ink-2">漏了纸质表或打卡有误？解锁后可以补录或修改考勤，完成后请重新封场并生成草稿。</p>
+              <Button variant="secondary" block disabled={workbench.isFetching || workbench.isError || unlocking || generate.isPending || submit.isPending}
+                loading={unlock.isPending}
+                onClick={() => setUnlockReview({ activityId, sealId: seal.id, identity: authBridge.getIdentityVersion() })}>
+                {returned ? '审核退回后补充或修改考勤' : '解锁考勤'}
+              </Button>
+              {unlocking && !unlock.isPending && !workbench.isFetching && (
+                <Button variant="secondary" block onClick={() => void workbench.refetch()}>刷新结算状态</Button>
+              )}
+            </div>
+          )}
           {generationFailed && <p className="text-sm text-ink-2">上次生成任务未完成，请核对后重新生成。</p>}
 
           {selected && items.length > 0 && (
@@ -817,7 +849,7 @@ export default function SettlementPage() {
           )}
           {seal && blockedByCheckouts && (
             <p role="alert" className="text-sm text-danger">
-              重新封场失败，仍有人未签退。原封场记录还在，请联系考勤负责人核对打卡记录。
+              重新封场失败，仍有人未签退。{SEALED_OPEN_GUIDE}
             </p>
           )}
           {!seal && blockedByCheckouts && (
@@ -828,8 +860,13 @@ export default function SettlementPage() {
           )}
           {!seal && data?.attendancePreparation && (
             <p className="text-sm text-ink-2">
-              封场后不能再补签退或录入纸质表。请先核对各场次名单和实际到离时间。
+              请在「考勤整理」补签退或录入纸质表，核对各场次名单和实际到离时间。
             </p>
+          )}
+          {!seal && data?.attendancePreparation?.canReadRoster && (
+            <ButtonLink variant="secondary" block to={`/manage/activities/${activityId}/onsite?tab=records`}>
+              去现场考勤核对或更正打卡
+            </ButtonLink>
           )}
           {!seal && missingTimes > 0 && (
             <p role="alert" className="text-sm text-danger">
@@ -852,10 +889,10 @@ export default function SettlementPage() {
               disabled={sealDisabled}
               loading={sealEvidence.isPending}
             >
-              {sealEvidence.preparing ? '正在保存考勤…' : seal ? '重新封场' : '封场'}
+              {sealEvidence.preparing ? '正在保存考勤…' : seal || reopened ? '重新封场' : '封场'}
             </Button>
           )}
-          {seal && !sealStale && !draft && canSeal && (
+          {!unlocking && seal && !sealStale && !draft && canSeal && (
             <Button variant="primary" block onClick={generateDraft} loading={generate.isPending}>
               生成结算草稿
             </Button>
@@ -865,7 +902,7 @@ export default function SettlementPage() {
               重新生成结算草稿
             </Button>
           )}
-          {editable && usesPolicy && (
+          {!unlocking && editable && sealed && !draftStale && usesPolicy && (
             <Link to={`/manage/activities/${activityId}/time-settlement`} className="block text-center font-medium text-navy">
               前往分类时长结算，核对贡献分后{returned ? '重新送审' : '送审'}
             </Link>
@@ -880,7 +917,7 @@ export default function SettlementPage() {
               {returned ? '重新提交送审' : '提交送审'}
             </Button>
           )}
-          {editable && !usesPolicy && !canSubmit && <p className="text-sm text-ink-2">还有缺口没处理完，处理完才能提交。</p>}
+          {editable && !usesPolicy && !canSubmit && !unlocking && !reopened && !draftStale && <p className="text-sm text-ink-2">还有缺口没处理完，处理完才能提交。</p>}
           {status === 'posted' && (
             <>
               <Button
@@ -949,7 +986,9 @@ export default function SettlementPage() {
                       ? '生成草稿后将建立结算记录'
                       : gap.gapCode === 'open_segment' && seal
                         ? SEALED_OPEN_GUIDE
-                        : SETTLEMENT_GAP_NEXT[gap.gapCode]}
+                        : gap.gapCode === 'pending_result' && (!sealed || draftStale)
+                          ? (sealed ? '请重新生成草稿，再逐人认定。' : '请先核对考勤，重新封场并生成草稿，再逐人认定。')
+                          : SETTLEMENT_GAP_NEXT[gap.gapCode]}
                   </p>
                 </div>
                 <span className="shrink-0">
@@ -997,7 +1036,7 @@ export default function SettlementPage() {
           ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} v${selected.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
           : '生成草稿后在这里逐人认定'}
         action={
-          editable ? (
+          !unlocking && editable && sealed && !draftStale ? (
             <Link to={`/manage/activities/${activityId}/time-settlement`} className="font-medium text-navy">
               分类时长结算
             </Link>
@@ -1135,6 +1174,22 @@ export default function SettlementPage() {
       )}
 
       <ConfirmDialog
+        open={currentUnlock && !workbench.isError}
+        title="确认解锁考勤"
+        description="当前封场凭证会失效，操作会留记录。补录或更正后，请重新封场，再生成草稿。原草稿中的人工调整需要重新核对。"
+        confirmLabel="确认解锁"
+        danger
+        loading={unlock.isPending || workbench.isFetching}
+        onConfirm={() => {
+          if (!currentUnlock || !unlockReview || workbench.isFetching || unlocking || workbench.isError) return;
+          setUnlockReview(null);
+          setEditing(null);
+          unlock.mutate(unlockReview.sealId);
+        }}
+        onCancel={() => setUnlockReview(null)}
+      />
+
+      <ConfirmDialog
         open={confirm === 'regenerate' && canRegenerate}
         title="重新生成结算草稿"
         description={regenerationReason +
@@ -1229,8 +1284,8 @@ export default function SettlementPage() {
                     title={`第 ${sealRevision.sealRevision} 版`}
                     subtitle={`${fmtDateTime(sealRevision.sealedAt)} · 证据修订 ${sealRevision.evidenceRevision}`}
                     meta={
-                      <StatusBadge tone={sealRevision.statusCode === 'current' ? 'ok' : 'neutral'}>
-                        {sealRevision.statusCode === 'current' ? '当前' : '已替代'}
+                      <StatusBadge tone={['active', 'current'].includes(sealRevision.statusCode) ? 'ok' : 'neutral'}>
+                        {['active', 'current'].includes(sealRevision.statusCode) ? '当前' : '已替代'}
                       </StatusBadge>
                     }
                     className="cursor-default"

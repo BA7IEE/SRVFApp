@@ -19,6 +19,7 @@ import type {
   AppActivityTimeCorrectionSubmitResultDto,
   AppCommitActivityTimeCorrectionDto,
   AppEvidenceSealResultDto,
+  AppUnlockAttendanceResultDto,
   AppManagedActivityDetailDto,
   AppRecognizeTimeSettlementDto,
   AppSettlementCloseResponseDto,
@@ -471,6 +472,31 @@ export function useIntentKeys() {
 // ───────────────────────── 活动结算 ─────────────────────────
 
 /** 封场：冻结现场证据版本。 */
+export function useUnlockAttendance(activityId: string) {
+  const client = useQueryClient();
+  const invalidate = useInvalidateSettlement();
+  const refresh = () => {
+    void invalidate();
+    for (const key of ['people', 'onsite', 'activity']) {
+      void client.invalidateQueries({ queryKey: ['manage', key, activityId] });
+    }
+  };
+  return useAppMutation<AppUnlockAttendanceResultDto, string>({
+    ...immediateWrite,
+    mutationFn: async (expectedSealId) => {
+      requireConnection();
+      const { data } = await api.app.AppManagedActivitiesControllerUnlockAttendance(activityId, { expectedSealId });
+      if (data?.activityId !== activityId || data.supersededSealId !== expectedSealId) {
+        throw new Error('解锁结果还不确定，请刷新结算状态核对。');
+      }
+      return data;
+    },
+    successMessage: '已解锁考勤，核对后请重新封场',
+    onSuccess: refresh,
+    onError: refresh,
+  });
+}
+
 export function useSealEvidence(activityId: string | undefined) {
   const client = useQueryClient();
   const invalidate = useInvalidateSettlement();

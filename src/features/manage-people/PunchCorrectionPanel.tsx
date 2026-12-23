@@ -81,7 +81,9 @@ export function PunchCorrectionPanel({
   activityId,
   sessionId,
   accountId,
+  ended = false,
 }: {
+  ended?: boolean;
   activityId: string;
   sessionId: string;
   accountId: string;
@@ -203,6 +205,7 @@ export function PunchCorrectionPanel({
   };
 
   const submit = () => {
+    if (ended && confirm === 'replace') return;
     const trimmed = reason.trim();
     if (
       !guard ||
@@ -359,17 +362,17 @@ export function PunchCorrectionPanel({
             if (!busy) setSelected('');
           }}
           title={`更正 · ${event.memberLabel}`}
-          description={`${EVENT[event.eventType]} · ${fmtDateTime(event.occurredAt)}。替代使用服务器当前时间，不能指定时间。`}
+          description={`${EVENT[event.eventType]} · ${fmtDateTime(event.occurredAt)}。${ended ? '活动已结束，错误记录可作废后补录。' : '替代使用服务器当前时间，不能指定时间。'}`}
           footer={
             <div className="flex gap-2">
-              <Button
+              {!ended && <Button
                 block
                 variant="secondary"
                 disabled={!editable || !reason.trim() || !!guard?.pending || guardError || busy}
                 onClick={() => setConfirm('replace')}
               >
                 替代
-              </Button>
+              </Button>}
               <Button
                 block
                 variant="danger"

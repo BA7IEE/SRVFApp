@@ -93,6 +93,7 @@ vi.mock('@/features/settlement/api', () => ({
     },
   }),
   useSettlementVersion: () => ({}),
+  useUnlockAttendance: () => ({}),
   useSealEvidence: () =>
     state.sealError
       ? {
@@ -389,7 +390,7 @@ it('批量认定没有收到回执且读回失败时保留表单，让操作人�
 it('封场后有未签退记录时提示核对原记录，不指向已不可用的考勤整理', () => {
   Object.assign(state, { sealed: true, stale: 'open_segment' });
   open();
-  expect(screen.getByText(/已有封场记录，请联系考勤负责人/)).toBeVisible();
+  expect(screen.getByText(/已有封场记录。未送审或审核退回后/)).toBeVisible();
   expect(screen.queryByText(/到「考勤整理」核对/)).toBeNull();
 });
 

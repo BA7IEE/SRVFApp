@@ -91,7 +91,7 @@ it('封场前核对所有场次和名单分页，返回整理不写入，补录�
   expect(dialog.getByText(/上午场 1 人/)).toBeVisible();
   expect(dialog.getByText(/下午场 2 人/)).toBeVisible();
   expect(
-    dialog.getByText(/封场不可撤销，未录时间的队员后续只能记缺席或 0 时长，实际到场的请先按纸质表录入/),
+    dialog.getByText(/封场后考勤会锁定，实际到场的队员请先按纸质表录入时间/),
   ).toBeVisible();
   expect(seal).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
@@ -104,7 +104,7 @@ it('封场前核对所有场次和名单分页，返回整理不写入，补录�
   const confirm = second.getByRole('button', { name: '已核对，确认封场' });
   await waitFor(() => expect(confirm).toBeEnabled());
   expect(second.queryByText(/人次已报名/)).toBeNull();
-  expect(second.getByText(/封场不可撤销/)).toBeVisible();
+  expect(second.getByText(/送审后，只有审核退回才能解锁/)).toBeVisible();
   expect(seal).not.toHaveBeenCalled();
   fireEvent.click(confirm);
   expect(await screen.findByRole('button', { name: '生成结算草稿' })).toBeEnabled();
@@ -236,4 +236,85 @@ it('确认期间切回页面看到其他设备已封场，旧确认失效', asyn
   expect(await screen.findByRole('button', { name: '生成结算草稿' })).toBeEnabled();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(seal).not.toHaveBeenCalled();
+});
+
+const returned = {
+  activityId: 'event', activityStatusCode: 'published', gaps: [], canUnlockAttendance: true,
+  seal: { id: 'sealed-2', sealRevision: 2 }, run: { statusCode: 'drafting' },
+  draft: { id: 'draft', version: 1 }, submitted: { id: 'returned', version: 2, statusCode: 'returned' },
+};
+
+it('退回后确认解锁指定凭证，补录期间不能送审，重封后提示刷新草稿', async () => {
+  const { workbench } = mount();
+  const unlock = vi.spyOn(api.app, 'AppManagedActivitiesControllerUnlockAttendance').mockImplementation(async () => {
+    workbench.mockResolvedValue(envelope({ ...returned, seal: null, canUnlockAttendance: false,
+      attendancePreparation: { canReadRoster: true }, gaps: [{ gapCode: 'pending_result', count: 1 }] }));
+    return envelope({ activityId: 'event', supersededSealId: 'sealed-2' });
+  });
+  await screen.findByRole('button', {name:'封场'});
+  const show = async (data: unknown) => {
+    workbench.mockResolvedValue(envelope(data));
+    await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
+  };
+  await show(returned);
+  const button = await screen.findByRole('button', {name:'审核退回后补充或修改考勤'});
+  fireEvent.click(button);
+  const dialog = within(await screen.findByRole('dialog',{name:'确认解锁考勤'}));
+  expect(dialog.getByText(/当前封场凭证会失效/)).toBeVisible();
+  fireEvent.click(dialog.getByRole('button',{name:'取消'}));
+  expect(unlock).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole('button',{name:'确认解锁'}));
+  expect(await screen.findByRole('button',{name:'重新封场'})).toBeEnabled();
+  expect(unlock).toHaveBeenCalledWith('event', {expectedSealId:'sealed-2'});
+  expect(unlock).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('link',{name:'去现场考勤核对或更正打卡'})).toHaveAttribute('href','/manage/activities/event/onsite?tab=records');
+  expect(screen.getByRole('button',{name:'重新提交送审'})).toBeDisabled();
+  expect(screen.getByText(/重新封场并生成草稿，再逐人认定/)).toBeVisible();
+  await show({...returned, seal:{id:'sealed-3',sealRevision:3},gaps:[{gapCode:'draft_version_stale',count:1}]});
+  expect(await screen.findByRole('button',{name:'重新生成结算草稿'})).toBeEnabled();
+  expect(screen.getByRole('button',{name:'重新提交送审'})).toBeDisabled();
+});
+
+it('旧确认不能解锁其他设备的新凭证，审核中不显示解锁', async () => {
+  const { workbench } = mount();
+  const unlock = vi.spyOn(api.app, 'AppManagedActivitiesControllerUnlockAttendance');
+  await screen.findByRole('button',{name:'封场'});
+  const show = async (data: unknown) => {
+    workbench.mockResolvedValue(envelope(data));
+    await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
+  };
+  await show({ ...returned, submitted: null });
+  fireEvent.click(await screen.findByRole('button',{name:'解锁考勤'}));
+  await screen.findByRole('dialog',{name:'确认解锁考勤'});
+  await show({ ...returned, seal:{id:'new',sealRevision:3} });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await show({ ...returned, run:{statusCode:'pending_final_review'},canUnlockAttendance:false });
+  await screen.findByText(/已通过初审，等待终审/);
+  expect(screen.queryByRole('button',{name:/解锁考勤|补充或修改考勤/})).toBeNull();
+  expect(unlock).not.toHaveBeenCalled();
+});
+
+it.each(['published','terminated','completed'])('关账后按 %s 判断是否提醒管理员完结', async activityStatusCode => {
+  const { workbench } = mount();
+  await screen.findByRole('button',{name:'封场'});
+  workbench.mockResolvedValue(envelope({ gaps:[], activityStatusCode, run:{statusCode:'closed'} }));
+  await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
+  await screen.findByRole('link',{name:'发起时长更正'});
+  const hint = screen.queryByText('已完成关账。如需开放队员评价，请由管理员在电脑后台点击「完结」。');
+  if (activityStatusCode === 'published') expect(hint).toBeVisible();
+  else expect(hint).toBeNull();
+});
+
+it('确认解锁至读到新状态前，旧版本不能抢先送审或编辑', async () => {
+  const {workbench} = mount();
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerUnlockAttendance').mockImplementation(() => new Promise(() => {}));
+  await screen.findByRole('button',{ name:'封场' });
+  workbench.mockResolvedValue(envelope(returned));
+  await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
+  expect(await screen.findByRole('button',{name:'重新提交送审'})).toBeEnabled();
+  fireEvent.click(screen.getByRole('button',{name:'审核退回后补充或修改考勤'}));
+  fireEvent.click(await screen.findByRole('button',{name:'确认解锁'}));
+  await waitFor(() => expect(screen.getByRole('button',{name:'重新提交送审'})).toBeDisabled());
+  expect(screen.queryByRole('link',{name:'分类时长结算'})).toBeNull();
 });

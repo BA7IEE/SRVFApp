@@ -1351,7 +1351,7 @@ export const managedPeopleRoutes: RouteDef[] = [
       { memberId, sessionId, positionId, reason },
       () => {
         const db = ctx.db;
-        if (activity.statusCode !== 'published')
+        if (!['published', 'terminated'].includes(activity.statusCode))
           throw fail.conflict('活动未发布，不可报名、审批或提交考勤', 20126);
         if (attendanceFrozen(db, activity.id)) {
           throw fail.conflict('活动已封场或结算已送审，不能再补录', 21030);
@@ -1448,7 +1448,7 @@ export const managedPeopleRoutes: RouteDef[] = [
           registration.updatedAt = now;
         }
         const participation = createParticipation(db, registration, session, position, now);
-        participation.requiresAttendanceTimes = ctx.now.getTime() > Date.parse(activity.endAt);
+        participation.requiresAttendanceTimes = activity.statusCode === 'terminated' || ctx.now.getTime() > Date.parse(activity.endAt);
         const receipt: AppManagedActivityOnsiteParticipationReceiptDto = {
           registrationId: registration.id,
           registrationRevisionId: registration.revisionId,

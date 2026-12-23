@@ -1000,6 +1000,27 @@ describe('现场补录', () => {
   const onsite = (body: Record<string, unknown>) =>
     call('POST', `${PREFIX}/act-01/onsite-participations`, body);
 
+  it('活动提前终止后仍可把到场队员补入名单，必须补齐到离时间', async () => {
+    await login('chenlan');
+    ensureInsurance('m-15', '2020-01-01', '2030-12-31');
+    const event = activity('act-01');
+    event.startAt = new Date(Date.now() - 3600_000).toISOString();
+    event.endAt = new Date(Date.now() + 3600_000).toISOString();
+    event.statusCode = 'terminated';
+    event.terminatedAt = new Date(Date.now() - 600_000).toISOString();
+    const read = async () => (await call('GET', PREFIX + '/act-01/settlement')).data;
+    expect(await read()).toMatchObject({
+      activityStatusCode: 'terminated', attendancePreparation: { canAddOnsiteParticipation: true },
+    });
+    await onsite({
+      operationKey: 'terminated-before-end', memberId: 'm-15', sessionId: 's-01a',
+      positionId: 'pos-01a-member', reason: '已在纸质表登记',
+    });
+    expect(await read()).toMatchObject({
+      gaps: expect.arrayContaining([{ gapCode: 'onsite_times_missing', count: 1 }]),
+    });
+  });
+
   it('活动后补录的人在核实到离时间前阻止封场，预先报名但没有打卡的人不受影响', async () => {
     await login('chenlan');
     ensureInsurance('m-15', '2020-01-01', '2030-12-31');
@@ -1054,7 +1075,14 @@ describe('现场补录', () => {
       ],
     });
     expect(await read()).not.toContainEqual(expect.objectContaining({ gapCode: 'onsite_times_missing' }));
-    await call('POST', `${path}/evidence-seals`);
+    const first = (await call('POST', `${path}/evidence-seals`)).data as {sealId: string};
+    const unlock = () => call('POST', `${path}/evidence-seals/unlock`, { expectedSealId: first.sealId });
+    expect((await call('GET', `${path}/settlement`)).data).toMatchObject({canUnlockAttendance: true});
+    expect((await unlock()).data).toEqual({activityId: 'act-01', supersededSealId: first.sealId});
+    const second = (await call('POST', `${path}/evidence-seals`)).data as {sealId: string};
+    expect(second.sealId).not.toBe(first.sealId);
+    await expectCode(unlock(), 20045);
+    expect((await call('GET', `${path}/settlement`)).data).toMatchObject({seal: {id: second.sealId}});
   });
 
   it('复用已取消的报名头，直接落位并占用名额', async () => {

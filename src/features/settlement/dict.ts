@@ -38,7 +38,7 @@ export const SETTLEMENT_GAP: Dict = {
 };
 
 /** 缺口对应的下一步。 */
-export const SEALED_OPEN_GUIDE = '已有封场记录，请联系考勤负责人核对打卡记录，处理后重新封场。';
+export const SEALED_OPEN_GUIDE = '已有封场记录。未送审或审核退回后，请由活动负责人在结算页解锁考勤，核对后重新封场。';
 
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
   onsite_times_missing: '请在「考勤整理」选择场次，核对纸质表并录入真实到离时间',

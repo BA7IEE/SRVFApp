@@ -1,14 +1,18 @@
 import type { MockActivity, MockDb, MockSession } from '../types';
 
 export function attendanceFrozen(db: MockDb, id: string) {
+  return !!db.settlement[id]?.seals.some((s) => s.statusCode === 'current') || attendanceFinal(db, id);
+}
+
+export function attendanceFinal(db: MockDb, id: string) {
   const state = db.settlement[id];
   if (!state) return false;
   const { run } = state;
+  const submitted = state.versions.find(v => v.version === run.currentSubmittedVersion);
   return (
-    state.seals.some((s) => s.statusCode === 'current') ||
     state.closure?.statusCode === 'active' ||
     !['not_started', 'drafting'].includes(run.statusCode) ||
-    run.currentSubmittedVersion !== null ||
+    (run.currentSubmittedVersion !== null && !(run.statusCode === 'drafting' && submitted?.statusCode === 'returned' && submitted.returnFromStage)) ||
     run.currentPostedVersion !== null ||
     run.currentClosureRevision !== null
   );
@@ -28,7 +32,7 @@ export function paperCheckInDeadline(activity: MockActivity, session: MockSessio
 
 export function acceptsWalkIns(db: MockDb, activity: MockActivity) {
   return (
-    activity.statusCode === 'published' &&
+    ['published', 'terminated'].includes(activity.statusCode) &&
     !attendanceFrozen(db, activity.id) &&
     !db.registrationForms[activity.id]?.fields.length &&
     db.sessions.some((s) => s.activityId === activity.id && !s.deletedAt && s.statusCode === 'scheduled')
