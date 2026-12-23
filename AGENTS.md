@@ -1,7 +1,19 @@
 # SRVFApp · Agent 约定
 
-SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到真实后端 `srvf-nest-api`。
+SRVF 队员端 H5/PWA（React + Vite）。本地开发可在 Mock 和真实后端 `srvf-nest-api` 之间切换。以 `VITE_DATA_SOURCE=real` 构建时锁定真实数据源。
 本文件适用于本仓的改动。首发范围及版本见[首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)。按任务范围查阅对应源码和文档。
+
+## 分层快测梯子
+
+1. 核对契约时运行 `pnpm contract:check`，检查仓内生成客户端与契约锁是否一致。
+2. 调试单个功能时运行 `pnpm test <单文件>`，例如 `pnpm test tests/components/team-join-disabled.test.tsx`。
+3. 提交前运行 `pnpm check`，依次完成契约校验、Lint、全量测试和构建（含类型检查）。
+
+## 已拍板现状
+
+- 三仓首发已上线。活动报名不设贡献分门槛。E4、短信、企微保持关闭。
+- 旧考勤与 `SRVFMobileWeb` 已退役。协作规则以 `AGENTS.md` 为准，不使用 `.cursorignore`。
+- 后端契约变更合入 `main` 后，手机端再同步契约摘要和生成客户端，运行 `pnpm contract:check`。
 
 ## 0. 上位规则（不可覆盖）
 
@@ -89,5 +101,7 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 - 页面按实际流程处理加载、空、错误和成功四种状态。凭证和权限按本文件的 API 规则处理。不得将令牌、凭证码或密码写入日志、URL 或 `localStorage`。刷新令牌仅由 `src/auth/session.ts` 管理。
 
 ## 验证
+
+Vitest 5.1.2 暂用默认进程池。单跑 `pnpm test tests/components/onsite-credential-feedback.test.tsx --pool=vmThreads` 可复现 `Vite module runner has been closed`，全量测试有时不报错。
 
 用锁定依赖运行 `pnpm check` 作为完整本地检查，入口与 [GitHub Actions](.github/workflows/check.yml) 一致。按改动范围补对应的功能、浏览器或视觉复验，并注明实际验证的环境。禁止跳过仓库启用的提交钩子或绕过 CI 门禁。检查失败时修复或如实报告。
