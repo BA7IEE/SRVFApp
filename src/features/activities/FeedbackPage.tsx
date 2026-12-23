@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { MessageSquareText } from 'lucide-react';
 import { isApiError } from '@/api/errors';
@@ -38,26 +38,27 @@ export default function FeedbackPage() {
   const feedback = useActivityFeedback(activityId);
   const upsert = useUpsertFeedback(activityId);
   const existing = feedback.data?.feedback ?? null;
-  const [rating, setRating] = useState<number | null>(null);
-  const [comment, setComment] = useState('');
+  const [draft, setDraft] = useState<{ activityId: string; rating: number | null; comment: string } | null>(null);
   const [ratingError, setRatingError] = useState<string | null>(null);
-  const initialized = useRef(false);
-
-  // 已有评价时把表单初始化成当前内容；只在首次读到数据时做一次。
-  useEffect(() => {
-    if (!existing || initialized.current) return;
-    initialized.current = true;
-    setRating(existing.rating);
-    setComment(existing.comment ?? '');
-  }, [existing]);
+  const saving = useRef(false);
+  const { rating, comment } = draft?.activityId === activityId
+    ? draft
+    : { rating: existing?.rating ?? null, comment: existing?.comment ?? '' };
+  const normalizedComment = comment.trim() || null;
+  const unchanged = !!existing && rating === existing.rating && normalizedComment === (existing.comment?.trim() || null);
 
   const submit = () => {
+    if (saving.current || upsert.isPending || unchanged) return;
     if (rating === null) {
       setRatingError('请先选择评分');
       return;
     }
     setRatingError(null);
-    upsert.mutate({ rating, comment: comment.trim() || null });
+    // 连点可能先于 loading 渲染。仅在请求结束后允许下一次保存。
+    saving.current = true;
+    upsert.mutate({ rating, comment: normalizedComment }, {
+      onSettled: () => { saving.current = false; },
+    });
   };
 
   const header = (
@@ -147,7 +148,7 @@ export default function FeedbackPage() {
                         aria-checked={active}
                         aria-label={`${item.value} 分，${item.label}`}
                         onClick={() => {
-                          setRating(item.value);
+                          setDraft({ activityId, rating: item.value, comment });
                           setRatingError(null);
                         }}
                         className={cn(
@@ -170,7 +171,7 @@ export default function FeedbackPage() {
               <Field label="评语" hint="选填。说说哪里做得好、哪里可以改进。">
                 <Textarea
                   value={comment}
-                  onChange={(event) => setComment(event.target.value)}
+                  onChange={(event) => setDraft({ activityId, rating, comment: event.target.value })}
                   maxLength={COMMENT_MAX}
                   rows={5}
                   placeholder="例如：集合地点指引清晰，建议提前一天提醒装备。"
@@ -180,8 +181,8 @@ export default function FeedbackPage() {
                 </p>
               </Field>
 
-              <Button variant="primary" block loading={upsert.isPending} onClick={submit}>
-                {existing ? '保存修改' : '提交评价'}
+              <Button variant="primary" block disabled={unchanged} loading={upsert.isPending} onClick={submit}>
+                {upsert.isPending ? '保存中…' : unchanged ? '已保存' : existing ? '保存修改' : '提交评价'}
               </Button>
               {existing && (
                 <p className="text-center text-xs text-ink-3">上次保存于 {fmtDateTime(existing.updatedAt)}</p>

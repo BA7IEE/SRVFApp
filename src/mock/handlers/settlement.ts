@@ -1,4 +1,4 @@
-import { acceptsWalkIns, attendanceFrozen } from '../domain/attendance-preparation';
+import { acceptsWalkIns, attendanceFinal, attendanceFrozen } from '../domain/attendance-preparation';
 import type {
   AppEvidenceSealResultDto,
   AppSettlementCloseCheckDto,
@@ -695,6 +695,9 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
     (activity.statusCode === 'published' && ctx.now.getTime() > Date.parse(activity.endAt)));
   return {
     activityId: activity.id,
+    activityStatusCode: activity.statusCode,
+    canUnlockAttendance: !!seal && ['published', 'terminated'].includes(activity.statusCode) &&
+      isOwner(activity, member.id) && !attendanceFinal(db, activity.id),
     attendancePreparation: prepare ? {
       canReadRoster: canManageAttendance(db, activity, member.id),
       canAddOnsiteParticipation: acceptsWalkIns(db, activity) && canManageRegistrations(db, activity, member.id),
@@ -2033,6 +2036,18 @@ export const settlementRoutes: RouteDef[] = [
     withActivity((ctx, activity) => {
       assertSettlementOwner(ctx, activity);
       return sealEvidence(ctx, activity);
+    }),
+  ),
+  route(
+    'POST',
+    `${base}/evidence-seals/unlock`,
+    withActivity((ctx, activity) => {
+      assertSettlementOwner(ctx, activity);
+      const seal = activeSealOf(settlementOf(ctx.db, activity.id));
+      if (!seal || seal.id !== ctx.body.expectedSealId || !['published', 'terminated'].includes(activity.statusCode) ||
+          attendanceFinal(ctx.db, activity.id)) throw fail.conflict('考勤状态有变化，请刷新后核对', CODE.sealRevisionChanged);
+      seal.statusCode = 'superseded';
+      return { activityId: activity.id, supersededSealId: seal.id };
     }),
   ),
   route(

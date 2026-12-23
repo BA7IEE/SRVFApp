@@ -93,6 +93,7 @@ vi.mock('@/features/settlement/api', () => ({
     },
   }),
   useSettlementVersion: () => ({}),
+  useUnlockAttendance: () => ({}),
   useSealEvidence: () =>
     state.sealError
       ? {
@@ -389,7 +390,7 @@ it('批量认定没有收到回执且读回失败时保留表单，让操作人�
 it('封场后有未签退记录时提示核对原记录，不指向已不可用的考勤整理', () => {
   Object.assign(state, { sealed: true, stale: 'open_segment' });
   open();
-  expect(screen.getByText(/已有封场记录，请联系考勤负责人/)).toBeVisible();
+  expect(screen.getByText(/已有封场记录。未送审或审核退回后/)).toBeVisible();
   expect(screen.queryByText(/到「考勤整理」核对/)).toBeNull();
 });
 
@@ -617,4 +618,17 @@ it('提前打开的结算页在离线点击或查询中途断网后都不能自�
     finish();
     onlineManager.setOnline(true);
   }
+});
+
+it('补录的队员未打卡且签退尚未截止，显示截止时间，刷新后按名单回执开放纸质表', () => {
+  state.paper = true;
+  state.frozen = true;
+  state.paperDeadline = '2026-12-22T02:00:00.000Z';
+  const page = open();
+  expect(screen.getByText(/签退截止.*10:30.*刷新名单/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '按纸质表录入到离时间' })).toBeNull();
+  state.frozen = false;
+  page.rerender(ui());
+  expect(screen.queryByText(/签退截止.*刷新名单/)).toBeNull();
+  expect(screen.getByRole('button', { name: '按纸质表录入到离时间' })).toBeEnabled();
 });

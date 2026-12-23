@@ -12,6 +12,7 @@ vi.mock('@/features/settlement/api', () => ({
   }),
   useSettlementItems: () => ({ isSuccess: true, data: { pages: [{ items: [], total: 0 }] } }),
   useSettlementVersion: () => ({}),
+  useUnlockAttendance: () => ({}),
   useSealEvidence: () => ({}),
   useGenerateSettlement: () => ({}),
   useSubmitSettlement: () => ({}),

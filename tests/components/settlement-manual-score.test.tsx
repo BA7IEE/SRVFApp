@@ -7,7 +7,7 @@ const { update, policy } = vi.hoisted(() => ({ update: vi.fn(), policy: { pendin
 vi.mock('@/features/settlement/api', () => ({
   useSettlementWorkbench: () => ({
     isSuccess: true,
-    data: { run: { statusCode: 'drafting' }, ...(policy.pending ? { contributionProof: { regimeCode: 'policy_v1', pending: true } } : {}), draft: { id: 'v3', version: 3, statusCode: 'draft' } },
+    data: { run: { statusCode: 'drafting' }, seal: { id: 'seal-1', sealRevision: 1 }, ...(policy.pending ? { contributionProof: { regimeCode: 'policy_v1', pending: true } } : {}), draft: { id: 'v3', version: 3, statusCode: 'draft' } },
   }),
   useSettlementItems: () => ({
     isSuccess: true,
@@ -20,6 +20,7 @@ vi.mock('@/features/settlement/api', () => ({
     }], total: 1 }] },
   }),
   useSettlementVersion: () => ({}),
+  useUnlockAttendance: () => ({}),
   useSealEvidence: () => ({}),
   useGenerateSettlement: () => ({}),
   useSubmitSettlement: () => ({}),

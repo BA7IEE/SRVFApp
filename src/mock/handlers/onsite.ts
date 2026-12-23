@@ -1992,23 +1992,20 @@ function correctEvent(ctx: RouteContext, action: 'void' | 'replace'): AppActivit
       const settlement = ctx.db.settlement[activity.id];
       const posted =
         settlement?.versions.some((version) => version.statusCode === 'posted') || !!settlement?.closure;
-      if (posted) throw biz.activityStatusInvalid();
+      if (posted || (activity.statusCode !== 'published' && !(activity.statusCode === 'terminated' && action === 'void'))) {
+        throw biz.activityStatusInvalid();
+      }
       const facts = ctx.db.punchEvents.filter(e => e.participationIdentityId === participation.id);
       const retrospective = new Set(facts
         .filter(e => e.sourceCode === 'proxy' && e.eventKey.startsWith('post-end:'))
         .map(e => e.id));
-      const imported = new Set(facts.filter(e => e.eventKey.startsWith('attendance-import:')).map(e => e.id));
+      if (attendanceFrozen(ctx.db, activity.id)) throw biz.activityStatusInvalid();
       const pair = buildSegments(ctx.db, activity.id, target.sessionId).find(
         s => s.status !== 'voided' && (s.checkInEventId === target.id || s.checkOutEventId === target.id),
       );
-      if (attendanceFrozen(ctx.db, activity.id) && (imported.has(target.id) ||
-          (pair && (imported.has(pair.checkInEventId) || (pair.checkOutEventId && imported.has(pair.checkOutEventId)))))) {
-        throw biz.activityStatusInvalid();
-      }
       const linked = pair?.checkInEventId === target.id && pair.checkOutEventId &&
         (retrospective.has(pair.checkOutEventId) || retrospective.has(target.id));
       if (retrospective.has(target.id) || linked) {
-        if (attendanceFrozen(ctx.db, activity.id)) throw biz.activityStatusInvalid();
         if (linked || action === 'replace') {
           throw biz.badRequest('不能直接替换事后核实的时间。封场前如需重录，请先作废相应签退，再核对签到。');
         }
@@ -2016,6 +2013,9 @@ function correctEvent(ctx: RouteContext, action: 'void' | 'replace'): AppActivit
       if (action === 'replace' && target.eventTypeCode === 'check_in' &&
         ctx.now.getTime() > Date.parse(paperCheckInDeadline(activity, session))) {
         throw biz.badRequest('已过签到时间，不能用当前时间替换原签到。');
+      }
+      if (action === 'replace' && ctx.now.getTime() > Date.parse(activity.endAt)) {
+        throw biz.badRequest('不能直接替换事后核实的时间。封场前如需重录，请先作废相应签退，再核对签到。');
       }
       // recordPunch 的入参类型只收签到 / 签退 / 提前离场；更正事实复用同一写入入口，写入后改回真实类型。
       const event = recordPunch(ctx.db, {
