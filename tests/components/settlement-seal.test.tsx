@@ -136,6 +136,31 @@ it('其他设备已补录时，返回整理同步当前场次名单并保留仍�
   expect(seal).not.toHaveBeenCalled();
 });
 
+it('整理区首次读取比封场核对还慢，迟到的旧名单不能覆盖已补录的记录', async () => {
+  const { roster, seal } = mount();
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  roster
+    .mockImplementationOnce(async () => {
+      await first;
+      return page([member('1')]);
+    })
+    .mockResolvedValue(page([member('1', 'checked_out', 'paper')]));
+  await waitFor(() => expect(roster).toHaveBeenCalledTimes(1));
+  const dialog = await openConfirmation();
+  await waitFor(() => expect(dialog.getByRole('button', { name: '已核对，确认封场' })).toBeEnabled());
+  fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
+  await act(async () => {
+    release();
+    await first;
+  });
+  expect(await screen.findByText(/未签到 0 人/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '按纸质表录入到离时间' })).toBeNull();
+  expect(seal).not.toHaveBeenCalled();
+});
+
 it('没有名单权限仍要明确确认，不查询场次和名单，也不虚报人数', async () => {
   const { seal, sessions, roster } = mount(false);
   const dialog = await openConfirmation();

@@ -514,12 +514,12 @@ export function useSealEvidence(activityId: string | undefined) {
     ...command, preparing, awaitingCheck: receipts.pending.length > 0,
     pendingSessions: Array.from(new Set(receipts.pending.map(row => row.sessionId))),
     refreshPreparation: () => {
-      // 弹窗可能已读到其他设备的补录。保留当前表单，刷新场次和正在核对的名单。
-      void client.refetchQueries({ queryKey: onsiteKeys.sessions(activityId ?? ''), type: 'active' });
-      void client.refetchQueries({
-        queryKey: [...onsiteKeys.activity(activityId ?? ''), 'preparation'],
-        type: 'active',
-      });
+      // 首次读取尚未返回时，直接 refetch 会复用旧请求，可能漏掉其他设备的补录。
+      const id = activityId ?? '';
+      for (const queryKey of [onsiteKeys.sessions(id), [...onsiteKeys.activity(id), 'preparation']]) {
+        const active = { queryKey, type: 'active' as const };
+        void client.cancelQueries(active).then(() => client.refetchQueries(active));
+      }
     },
   };
 }
