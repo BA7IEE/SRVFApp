@@ -1,8 +1,10 @@
+import { immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from './preparation-receipts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { useSession } from '@/auth/session';
-import { authBridge } from '@/api/auth-bridge';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
+import { hasOnsitePendingWrite, onsiteWriteScope, withOnsiteWriteLock } from './onsite-write-guard';
 import { isApiError, isResultUnknown } from '@/api/errors';
 import type {
   AppActivityPunchReceiptDto,
@@ -19,6 +21,10 @@ import type {
   AppManagedOnsiteBatchJobReceiptDto,
   AppManagedOnsiteLocationDto,
   AppManagedSessionRosterItemDto,
+  AppManagedSessionRosterPageDto,
+  PostEndCheckoutsDto,
+  ManualAttendanceDto,
+  PostEndCheckoutsReceiptDto,
 } from '@/api/generated/app/types';
 import { getSettings } from '@/api/settings';
 import { withSignal } from '@/api/transport';
@@ -36,6 +42,7 @@ const QR_IMAGE_KEY = 'qr-svg';
 
 export const onsiteKeys = {
   all: ['manage', 'onsite'] as const,
+  preparationWrite: (activityId: string) => ['manage', 'attendance-preparation', activityId] as const,
   activity: (activityId: string) => ['manage', 'onsite', activityId] as const,
   sessions: (activityId: string) => ['manage', 'onsite', activityId, 'sessions'] as const,
   positions: (activityId: string, sessionId: string) =>
@@ -169,6 +176,52 @@ export function useQrSvg(activityId: string | undefined, credentialId: string | 
   });
 }
 
+// One roster governs both the live buttons and the switch to post-event
+// work. At/beyond the device cutoff the last eligible person may be on
+// another page. Never infer that everyone finished from a partial list.
+async function readRoster(
+  activityId: string,
+  sessionId: string,
+  accountId: string,
+  signal: AbortSignal | undefined,
+  requestedPage = 1,
+  preparation = false,
+) {
+  const readStartedAt = Date.now();
+  const scope = authBridge.getIdentityVersion();
+  const pageSize = preparation ? LOOKUP_PAGE_SIZE : LIST_PAGE_SIZE;
+  let first: AppManagedSessionRosterPageDto | undefined;
+  const people = new Map<string, AppManagedSessionRosterItemDto>();
+  for (let page = requestedPage; ; page++) {
+    signal?.throwIfAborted();
+    const { data } = await withSignal(signal, () =>
+      api.app.AppManagedActivityAttendancesControllerListSessionRoster(activityId, sessionId, { page, pageSize }),
+    );
+    signal?.throwIfAborted();
+    if (scope !== authBridge.getIdentityVersion() || accountId !== useSession.getState().me?.userId) {
+      throw new DOMException('登录身份已变化', 'AbortError');
+    }
+    if (!first && !preparation && (requestedPage !== 1 ||
+        (!data.canPostEndCheckout && !(readStartedAt > Date.parse(data.checkOutDeadline ?? ''))))) {
+      return { ...data, readStartedAt };
+    }
+    first ??= data;
+    const changed = '名单或签退时间变了，请重新加载后核对。';
+    if (data.total !== first.total || data.page !== page || data.pageSize !== first.pageSize ||
+        data.canPostEndCheckout !== first.canPostEndCheckout || data.paperCheckInDeadline !== first.paperCheckInDeadline ||
+        data.attendanceStartAt !== first.attendanceStartAt || data.checkOutDeadline !== first.checkOutDeadline) throw new Error(changed);
+    for (const row of data.items) {
+      if (people.has(row.participationIdentityId)) throw new Error(changed);
+      people.set(row.participationIdentityId, row);
+    }
+    if (people.size === first.total) {
+      // A complete snapshot is one logical page for the list's next-page check.
+      return { ...first, pageSize: Math.max(first.pageSize, first.total), readStartedAt, items: Array.from(people.values()) };
+    }
+    if (!data.items.length || people.size > first.total || page * data.pageSize >= first.total) throw new Error(changed);
+  }
+}
+
 /** 考勤责任人查看本场次可操作名单；返回按服务端权限裁剪。 */
 export function useSessionRoster(activityId: string, sessionId: string, enabled: boolean) {
   const accountId = useSession((state) => state.me?.userId ?? '');
@@ -178,10 +231,7 @@ export function useSessionRoster(activityId: string, sessionId: string, enabled:
     queryKey,
     async (page, signal) => {
       try {
-        const { data } = await api.app.AppManagedActivityAttendancesControllerListSessionRoster(
-          activityId, sessionId, { page, pageSize: LIST_PAGE_SIZE },
-        );
-        return data;
+        return await readRoster(activityId, sessionId, accountId, signal, page);
       } catch (error) {
         if (!signal?.aborted && accountId === useSession.getState().me?.userId && isRosterAccessDenied(error)) {
           const cache = client.getQueryCache();
@@ -199,8 +249,103 @@ export function useSessionRoster(activityId: string, sessionId: string, enabled:
   );
 }
 
+// Only expand the selected session. A partial roster must never be shown as
+// “everyone has checked out”. Reject changed/duplicated pages and reload.
+export function usePreparationRoster(activityId: string, sessionId: string) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  return useQuery({
+    queryKey: [...onsiteKeys.activity(activityId), 'preparation', sessionId, accountId],
+    gcTime: 0,
+    staleTime: 0,
+    enabled: !!sessionId && !!accountId,
+    queryFn: ({ signal }) => readRoster(activityId, sessionId, accountId, signal, 1, true),
+  });
+}
+
+function useAfterAttendanceSave(activityId: string, sessionId: string) {
+  const receipts = usePreparationReceipts(activityId);
+  const source = getSettings().source;
+  const account = useSession((state) => state.me?.userId ?? '');
+  const version = authBridge.getIdentityVersion();
+  // Both entry points share the field staff's per-session guard. Keep the
+  // lock through dispatch, so a correction cannot reserve between check/save.
+  const guarded = async (write: () => Promise<PostEndCheckoutsReceiptDto>) => {
+    requireConnection();
+    const current = () => getSettings().source === source && authBridge.getIdentityVersion() === version &&
+      useSession.getState().me?.userId === account;
+    if (!current()) throw new IdentityChangedError();
+    if (source === 'mock') return write();
+    const scope = await onsiteWriteScope(source, account, activityId, sessionId);
+    return withOnsiteWriteLock(scope, () => {
+      if (!current()) throw new IdentityChangedError();
+      requireConnection();
+      if (hasOnsitePendingWrite(scope)) {
+        throw new Error('本场有一笔操作还没核实。请先到「现场签到」核对操作结果，再整理考勤。');
+      }
+      return write();
+    });
+  };
+  const client = useQueryClient();
+  const refreshOnsite = useOnsiteRefresh(activityId);
+  const reload = () => {
+    refreshOnsite();
+    void client.invalidateQueries({ queryKey: ['settlement', activityId] });
+    void client.invalidateQueries({ queryKey: ['manage', 'activity', activityId] });
+  };
+  return {
+    ...immediateWrite,
+    mutationKey: onsiteKeys.preparationWrite(activityId),
+    guarded,
+    receipts,
+    reload,
+    onError: (error: unknown) => {
+      if (!isUncertainSave(error)) return reload();
+      // Lost receipt: keep the form and its operation key mounted. Refresh only
+      // the affected rosters before letting the operator act on this selection.
+      void client.invalidateQueries({ queryKey: onsiteKeys.roster(activityId, sessionId) });
+      void client.invalidateQueries({ queryKey: [...onsiteKeys.activity(activityId), 'preparation', sessionId] });
+    },
+  };
+}
+
+export function usePostEndCheckouts(activityId: string,sessionId:string) {
+  const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
+  const checkout = useAppMutation<PostEndCheckoutsReceiptDto, PostEndCheckoutsDto>({
+    ...options, showErrorToast:false,
+    mutationFn: (body) => receipts.track(
+      sessionId,
+      body.operationKey,
+      () => api.app.AppManagedActivityAttendancesControllerPostEndCheckouts(activityId, sessionId, body).then(r => r.data),
+      guarded,
+    ),
+    onSuccess: (receipt) => {
+      toast.success(`已补签退 ${receipt.items.length} 人`);
+      reload();
+    },
+  });
+  return { ...checkout, receipts, refreshAfterCheck: reload };
+}
+
+export function useRecordManualAttendance(activityId:string,sessionId:string){
+  const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
+  return useAppMutation<PostEndCheckoutsReceiptDto,ManualAttendanceDto>({
+    ...options,showErrorToast:false,
+    mutationFn: (body) => receipts.track(
+      sessionId,
+      body.operationKey,
+      () => api.app.AppManagedActivityAttendancesControllerRecordManualAttendance(activityId, sessionId, body).then(r => r.data),
+      guarded,
+    ),
+    onSuccess: (receipt) => {
+      toast.success(`已记录 ${receipt.items.length} 人。封场后请认定时长和贡献分。`);
+      reload();
+    },
+  });
+}
+
 export function isRosterAccessDenied(error: unknown): boolean {
-  return isApiError(error) && (error.isForbidden || error.code === 30100 || error.code === 40300);
+  return isApiError(error) && (error.isUnauthorized || error.isForbidden || error.isNotFound ||
+    error.code === 30100 || error.code === 40300);
 }
 
 /** 打卡证据（含未签退的开放服务段），活动级分页。 */
@@ -360,7 +505,12 @@ export function useOnsiteRefresh(activityId: string, changesQr = false) {
   }, [activityId, changesQr, queryClient]);
 }
 
+// This specific rejection happens before dispatch. Only this type may
+// release a live punch reservation without a server receipt.
+export class LivePunchNotSent extends Error {}
+
 interface CommandOptions<TData> {
+  livePunch?: boolean;
   changesQr?: boolean;
   successMessage?: string;
   onSuccess?: (data: TData) => void;
@@ -374,7 +524,14 @@ function useOnsiteCommand<TData, TVars>(
 ) {
   const refresh = useOnsiteRefresh(activityId, options.changesQr);
   return useAppMutation({
-    mutationFn: run,
+    ...(options.livePunch ? immediateWrite : {}),
+    mutationFn: (vars: TVars) => {
+      if (options.livePunch) {
+        try { requireConnection(); }
+        catch { throw new LivePunchNotSent('网络已断开，尚未提交。请联网后重新核对名单。'); }
+      }
+      return run(vars);
+    },
     successMessage: options.successMessage,
     onSuccess: (data) => {
       refresh();
@@ -456,7 +613,7 @@ export function useProxyPunch(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityOnsiteOperationsControllerProxyPunch(activityId, sessionId, input)
         .then((r) => r.data),
-    { successMessage: '代签已记录' },
+    { livePunch: true, successMessage: '代签已记录' },
   );
 }
 
@@ -473,7 +630,7 @@ export function useEarlyDepartureClose(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityOnsitePunchesControllerEarlyClose(activityId, sessionId, input)
         .then((r) => r.data),
-    { successMessage: '已按提前离场闭合' },
+    { livePunch: true, successMessage: '已按提前离场闭合' },
   );
 }
 
@@ -493,7 +650,7 @@ export function useBulkPunchJob(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityOnsiteOperationsControllerCreateBulkPunchJob(activityId, sessionId, input)
         .then((r) => r.data),
-    { successMessage: '批量任务已创建' },
+    { livePunch: true, successMessage: '批量任务已创建' },
   );
 }
 
@@ -664,7 +821,6 @@ export interface DemoParticipant {
   organization: string;
   positionName: string | null;
   state: 'not_checked_in' | 'present' | 'checked_out';
-  nextAction: 'check_in' | 'check_out';
 }
 
 export interface DemoSegmentEvents {
@@ -769,7 +925,6 @@ async function loadDemoSnapshot(activityId: string, sessionId: string): Promise<
         organization: organizationName(member?.primaryOrganizationId ?? null),
         positionName: position?.name ?? null,
         state: open ? 'present' : mine.length > 0 ? 'checked_out' : 'not_checked_in',
-        nextAction: open ? 'check_out' : 'check_in',
       };
     });
 

@@ -1,3 +1,4 @@
+import { attendanceFrozen } from '../domain/attendance-preparation';
 import type {
   AppActivityAllocationBatchDto,
   AppActivityAllocationCandidateDto,
@@ -1352,10 +1353,8 @@ export const managedPeopleRoutes: RouteDef[] = [
         const db = ctx.db;
         if (activity.statusCode !== 'published')
           throw fail.conflict('活动未发布，不可报名、审批或提交考勤', 20126);
-        if (ctx.now.getTime() > Date.parse(activity.endAt)) throw STATUS_INVALID();
-        const settlement = db.settlement[activity.id];
-        if (settlement && (settlement.run.currentPostedVersion !== null || settlement.closure)) {
-          throw fail.conflict('活动结算已入账或已关账，不可补录', 21030);
+        if (attendanceFrozen(db, activity.id)) {
+          throw fail.conflict('活动已封场或结算已送审，不能再补录', 21030);
         }
         const session = db.sessions.find(
           (candidate) =>
@@ -1449,6 +1448,7 @@ export const managedPeopleRoutes: RouteDef[] = [
           registration.updatedAt = now;
         }
         const participation = createParticipation(db, registration, session, position, now);
+        participation.requiresAttendanceTimes = ctx.now.getTime() > Date.parse(activity.endAt);
         const receipt: AppManagedActivityOnsiteParticipationReceiptDto = {
           registrationId: registration.id,
           registrationRevisionId: registration.revisionId,

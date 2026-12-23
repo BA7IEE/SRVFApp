@@ -4,9 +4,8 @@ import { Dices, ListChecks } from 'lucide-react';
 import type {
   AppActivityAllocationBatchDto,
   AppActivityAllocationCandidateDto,
-  AppActivityDetailDto,
 } from '@/api/generated/app/types';
-import { useActivityDetail } from '@/features/activities/api';
+import { OnsiteForm } from './OnsiteForm';
 import { fmtDateTimeShort, fmtDecimal, shortId } from '@/lib/format';
 import { ALLOCATION_MODE, labelOf, type Tone } from '@/lib/labels';
 import { useOperationKey } from '@/lib/operation-key';
@@ -36,11 +35,9 @@ import {
   rememberBatch,
   useAllocationBatch,
   useCommitAllocationBatch,
-  useCreateOnsiteParticipation,
   useManagedActivity,
   useManagedSessions,
   useManagedSessionPositions,
-  useMemberOptions,
   usePrepareAllocationBatch,
   useRegistrationDirectory,
   useVoidAllocationBatch,
@@ -183,187 +180,10 @@ function HistoryRow({
   );
 }
 
-/** 现场补录：给到场但没有报名记录的队员直接落位。 */
-function OnsiteForm({
-  activityId,
-  sessions,
-  sessionsError,
-  members,
-  phase,
-}: {
-  activityId: string;
-  sessions: { sessionId: string; name: string }[];
-  sessionsError: boolean;
-  members: { id: string; label: string }[];
-  phase: AppActivityDetailDto['phase'] | undefined;
-}) {
-  const onsite = useCreateOnsiteParticipation(activityId);
-  const ended = phase === 'ended';
-  const operationKey = useOperationKey();
-  const [memberId, setMemberId] = useState('');
-  const [sessionId, setSessionId] = useState('');
-  const [positionId, setPositionId] = useState('');
-  const [reason, setReason] = useState('');
-  const positions = useManagedSessionPositions(activityId, sessionId || undefined);
-  const receipt = onsite.data;
-
-  const reset = () => {
-    setMemberId('');
-    setPositionId('');
-    setReason('');
-    operationKey.rotate();
-  };
-
-  return (
-    <Card>
-      <CardHeader title="现场补录" subtitle="给到场但没有报名记录的队员补录参与，直接占用名额。" />
-      {ended && (
-        <p role="status" className="mt-3 text-sm text-ink-2">活动已结束，不能再补录参与。</p>
-      )}
-      {phase === undefined && (
-        <p className="mt-3 text-sm text-ink-2">活动结束后不能补录。提交时会核对活动状态。</p>
-      )}
-      <fieldset className="mt-3 min-w-0 space-y-3" disabled={ended}>
-        <Field label="队员" htmlFor="onsite-member" required hint="只列出到场者或活动组织成员（最多 100 人）">
-          <Select
-            id="onsite-member"
-            value={memberId}
-            onChange={(event) => {
-              setMemberId(event.target.value);
-              operationKey.rotate();
-            }}
-          >
-            <option value="">选择队员</option>
-            {members.map((member) => (
-              <option key={member.id} value={member.id}>
-                {member.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          label="场次"
-          htmlFor="onsite-session"
-          required
-          error={sessionsError ? '暂时读不到场次' : undefined}
-        >
-          <Select
-            id="onsite-session"
-            value={sessionId}
-            disabled={sessions.length === 0}
-            onChange={(event) => {
-              setSessionId(event.target.value);
-              setPositionId('');
-              operationKey.rotate();
-            }}
-          >
-            <option value="">选择场次</option>
-            {sessions.map((session) => (
-              <option key={session.sessionId} value={session.sessionId}>
-                {session.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          label="岗位"
-          htmlFor="onsite-position"
-          hint={sessionId ? '该场次有岗位时必须选择' : '先选场次'}
-        >
-          <Select
-            id="onsite-position"
-            value={positionId}
-            disabled={!sessionId || positions.isPending || positions.isError}
-            onChange={(event) => {
-              setPositionId(event.target.value);
-              operationKey.rotate();
-            }}
-          >
-            <option value="">选择岗位</option>
-            {(positions.data ?? []).map((position) => (
-              <option key={position.positionId} value={position.positionId}>
-                {position.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          label="补录原因"
-          htmlFor="onsite-reason"
-          required
-          hint="写清楚为什么现场加人，会记在审核备注里"
-        >
-          <Textarea
-            id="onsite-reason"
-            value={reason}
-            maxLength={500}
-            rows={3}
-            placeholder="如：队员现场增援，经前指确认"
-            onChange={(event) => {
-              setReason(event.target.value);
-              operationKey.rotate();
-            }}
-          />
-        </Field>
-        <Button
-          variant="secondary"
-          block
-          loading={onsite.isPending}
-          disabled={!memberId || !sessionId || reason.trim().length === 0}
-          onClick={() =>
-            onsite.mutate(
-              {
-                operationKey: operationKey.key,
-                memberId,
-                sessionId,
-                positionId: positionId || undefined,
-                reason: reason.trim(),
-              },
-              { onSuccess: reset },
-            )
-          }
-        >
-          补录参与
-        </Button>
-      </fieldset>
-      {onsite.isSuccess && receipt && (
-        <div className="mt-3 rounded-control bg-ok-tint px-3">
-          <KeyValue
-            items={[
-              {
-                label: '报名记录',
-                value: <span className="tabular">{shortId(receipt.registrationId)}</span>,
-              },
-              {
-                label: '参与身份',
-                value: <span className="tabular">{shortId(receipt.participationIdentityId)}</span>,
-              },
-              { label: '岗位', value: receipt.positionId ? shortId(receipt.positionId) : '无岗位' },
-              {
-                label: '批准时间',
-                value: <span className="tabular">{fmtDateTimeShort(receipt.approvedAt)}</span>,
-              },
-            ]}
-          />
-        </div>
-      )}
-    </Card>
-  );
-}
-
 export default function AllocationPage() {
   const { activityId = '' } = useParams();
   const activity = useManagedActivity(activityId);
-  const published = activity.data?.activity.statusCode === 'published';
-  const memberActivity = useActivityDetail(published ? activityId : undefined);
-  // Both reads must agree on the current end time. A hidden activity can still use the server write guard.
-  const onsitePhase = memberActivity.isSuccess && published &&
-    memberActivity.data.statusCode === 'published' &&
-    memberActivity.data.endAt === activity.data?.activity.endAt
-    ? memberActivity.data.phase
-    : undefined;
   const sessions = useManagedSessions(activityId);
-  const members = useMemberOptions(activityId);
   const mode = activity.data?.activity.allocationModeCode;
   const deferred = mode === 'qualification_rank' || mode === 'lottery';
   const hasRegistrationDeadline = Boolean(activity.data?.activity.registrationDeadline);
@@ -655,15 +475,15 @@ export default function AllocationPage() {
         </>
       )}
 
-      <Section title="现场补录">
-        <OnsiteForm
-          activityId={activityId}
-          sessions={sessionList}
-          sessionsError={sessions.isError}
-          members={(members.data ?? []).map((member) => ({ id: member.id, label: member.label }))}
-          phase={onsitePhase}
-        />
-      </Section>
+      {activity.data?.canAddOnsiteParticipation === true ? (
+        <Section title="现场补录">
+          <OnsiteForm activityId={activityId} />
+        </Section>
+      ) : activity.data && (
+        <Section title="现场补录">
+          <p className="text-sm text-ink-2">当前不能补录。只有能管理报名的人，才可在活动发布后、封场前补录到场队员。</p>
+        </Section>
+      )}
 
       <ConfirmDialog
         open={dialog === 'commit'}

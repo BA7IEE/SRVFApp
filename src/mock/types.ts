@@ -97,6 +97,7 @@ export interface MockActivity {
   allocationModeCode: AllocationMode;
   organizationId: string;
   statusCode: ActivityStatus;
+  terminatedAt?: string;
   archivedFromStatusCode: ActivityStatus | null;
   startAt: string;
   endAt: string;
@@ -133,6 +134,7 @@ export interface MockActivity {
 }
 
 export interface MockSession {
+  terminationCheckOutDeadline?: string | null;
   placeVisibility?: MockPlaceVisibility;
   id: string;
   activityId: string;
@@ -277,6 +279,7 @@ export interface MockRegistration {
 
 /** 参与身份：一次「某人参加某场次」的事实，结算与时长账本都挂在它上面。 */
 export interface MockParticipation {
+  requiresAttendanceTimes?: boolean;
   id: string;
   activityId: string;
   sessionId: string;
@@ -290,6 +293,7 @@ export interface MockParticipation {
 }
 
 export interface MockPunchEvent {
+  manualAttendance?: 'paper'|'short';
   id: string;
   activityId: string;
   sessionId: string;

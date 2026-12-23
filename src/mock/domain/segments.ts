@@ -42,11 +42,23 @@ export function buildSegments(db: MockDb, activityId: string, sessionId?: string
   const events = activityEvents(db, activityId);
   const voided = new Set<string>();
   const replaced = new Map<string, MockPunchEvent>();
+  const transferred = new Set<string>();
   for (const event of events) {
     if (!event.targetEventId) continue;
-    if (event.eventTypeCode === 'void') voided.add(event.targetEventId);
+    if (event.eventTypeCode === 'void') {
+      voided.add(event.targetEventId);
+      if (event.manualAttendance === 'short') transferred.add(event.targetEventId);
+    }
     if (event.eventTypeCode === 'replace') replaced.set(event.targetEventId, event);
   }
+
+  // Keep the original event log immutable. An amended arrival is the
+  // effective fact and determines which checkout follows it.
+  const effective = events.map((event) => {
+    if (event.eventTypeCode !== 'check_in') return event;
+    const replacement = replaced.get(event.id);
+    return replacement ? { ...event, id: replacement.id, occurredAt: replacement.occurredAt } : event;
+  }).sort(byTime);
 
   const participations = db.participations.filter(
     (participation) =>
@@ -57,7 +69,7 @@ export function buildSegments(db: MockDb, activityId: string, sessionId?: string
 
   const segments: ServiceSegment[] = [];
   for (const participation of participations) {
-    const mine = events.filter(
+    const mine = effective.filter(
       (event) =>
         event.participationIdentityId === participation.id && event.sessionId === participation.sessionId,
     );
@@ -65,14 +77,10 @@ export function buildSegments(db: MockDb, activityId: string, sessionId?: string
 
     for (const event of mine) {
       if (event.eventTypeCode === 'check_in') {
-        if (open) {
-          if (open.status === 'open') {
-            open.anomalies.push('duplicate_check_in');
-            continue;
-          }
-          segments.push(open);
-        }
-        open = {
+        // A confirmed short transfer has its own complete pair. Its voided
+        // predecessor is history, never another open time-allocation source.
+        if (transferred.has(event.id)) continue;
+        const arrival: ServiceSegment = {
           id: `${participation.id}:${participation.sessionId}:${event.id}`,
           activityId,
           sessionId: participation.sessionId,
@@ -88,6 +96,9 @@ export function buildSegments(db: MockDb, activityId: string, sessionId?: string
           anomalies: voided.has(event.id) ? ['voided_check_in'] : [],
           revision: 1,
         };
+        if (arrival.status === 'voided') segments.push(arrival);
+        else if (open) open.anomalies.push('duplicate_check_in');
+        else open = arrival;
         continue;
       }
 

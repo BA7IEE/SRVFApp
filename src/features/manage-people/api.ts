@@ -1,3 +1,5 @@
+import { immediateWrite, isUncertainSave, usePreparationReceipts } from './preparation-receipts';
+import { onsiteKeys } from './onsite-api';
 import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
@@ -504,15 +506,27 @@ export function useVoidAllocationBatch(
 
 /** 现场补录参与（直接落位并占用名额）。 */
 export function useCreateOnsiteParticipation(activityId: string) {
+  const receipts = usePreparationReceipts(activityId);
+  const queryClient = useQueryClient();
   const invalidate = useInvalidation(activityId);
   return useAppMutation({
+    ...immediateWrite,
+    mutationKey: onsiteKeys.preparationWrite(activityId),
     mutationFn: (body: CreateAppManagedActivityOnsiteParticipationDto) =>
-      api.app.AppManagedActivityOnsiteParticipationsControllerCreate(activityId, body).then((r) => r.data),
+      receipts.track(body.sessionId, body.operationKey, () =>
+        api.app.AppManagedActivityOnsiteParticipationsControllerCreate(activityId, body).then((r) => r.data),
+      ),
     successMessage: '已补录并占用名额',
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      invalidate();
+      void queryClient.invalidateQueries({ queryKey: ['manage', 'onsite', activityId] });
+      void queryClient.invalidateQueries({ queryKey: ['settlement', activityId] });
+    },
     onError: (error) => {
-      const hint = errorHint(error);
-      if (hint) toast.error('补录结果未知', hint);
+      if (isUncertainSave(error)) {
+        void queryClient.invalidateQueries({ queryKey: ['manage', 'onsite', activityId] });
+        toast.error('补录结果未知', RESULT_UNKNOWN_HINT);
+      }
     },
   });
 }

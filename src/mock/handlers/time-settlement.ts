@@ -33,6 +33,7 @@ import {
   assertSettlementRead,
   evidenceRevisions,
   populationOf,
+  segmentsOf,
   settlementOf,
   submitSettlementInPlace,
   versionAt,
@@ -378,7 +379,7 @@ export function readSourceSet(db: MockDb, activity: MockActivity, proof: TimeDra
       pending: !decided.has(participation.id),
     }))
     .sort((left, right) => left.participationIdentityId.localeCompare(right.participationIdentityId));
-  const segments = buildSegments(db, activity.id);
+  const segments = segmentsOf(db, activity.id);
   const allocations = new Map(
     state.allocations.map((allocation) => [allocation.sourceSegmentId, allocation]),
   );

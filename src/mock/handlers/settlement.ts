@@ -1,3 +1,4 @@
+import { acceptsWalkIns, attendanceFrozen } from '../domain/attendance-preparation';
 import type {
   AppEvidenceSealResultDto,
   AppSettlementCloseCheckDto,
@@ -13,6 +14,8 @@ import type {
   AppTimeSettlementPolicyDto,
 } from '@/api/generated/app/types';
 import {
+  canManageAttendance,
+  canManageRegistrations,
   fail,
   findActivity,
   findMember,
@@ -327,7 +330,26 @@ export function populationOf(db: MockDb, activityId: string): MockParticipation[
 }
 
 export function segmentsOf(db: MockDb, activityId: string): ServiceSegment[] {
-  return buildSegments(db, activityId);
+  return buildSegments(db, activityId).filter((segment) => segment.status !== 'voided');
+}
+
+function missingWalkInTimes(db: MockDb, activity: MockActivity) {
+  const onsite = new Set(db.registrations
+    .filter((row) => row.activityId === activity.id && row.sourceCode === 'onsite')
+    .map((row) => row.id));
+  const recorded = new Set(segmentsOf(db, activity.id).map((s) => s.participationIdentityId));
+  const scheduled = new Set(
+    db.sessions
+      .filter((s) => s.activityId === activity.id && !s.deletedAt && s.statusCode === 'scheduled')
+      .map((s) => s.id),
+  );
+  return populationOf(db, activity.id).filter(
+    (p) =>
+      scheduled.has(p.sessionId) &&
+      (p.requiresAttendanceTimes ??
+        (onsite.has(p.registrationId) && Date.parse(p.createdAt) > Date.parse(activity.endAt))) &&
+      !recorded.has(p.id),
+  ).length;
 }
 
 /** 人口名下当前未闭合的服务段。 */
@@ -355,8 +377,9 @@ export interface ProjectedSettlementItem {
  *   有有效时长 ⇒ present；只有早退闭合 ⇒ early_departure_zero（0 时长 0 分）。
  * 迟到 / 早退标签取自服务段，PATCH 不改标签。
  */
-export function projectSettlementItems(db: MockDb, activity: MockActivity): ProjectedSettlementItem[] {
-  const segments = segmentsOf(db, activity.id);
+export function projectSettlementItems(
+  db: MockDb, activity: MockActivity, segments = segmentsOf(db, activity.id),
+): ProjectedSettlementItem[] {
   const sessions = new Map(
     db.sessions
       .filter((session) => session.activityId === activity.id)
@@ -373,6 +396,7 @@ export function projectSettlementItems(db: MockDb, activity: MockActivity): Proj
     return memberNo !== 0 ? memberNo : left.id.localeCompare(right.id);
   });
 
+  const manual=new Set(db.punchEvents.filter(p=>p.manualAttendance).map(e=>e.id));
   return population.map((participation) => {
     const session = sessions.get(participation.sessionId);
     const mine = segments.filter((segment) => segment.participationIdentityId === participation.id);
@@ -402,6 +426,9 @@ export function projectSettlementItems(db: MockDb, activity: MockActivity): Proj
     }
     if (mine.some((segment) => segment.checkOutAt === null)) pendingReasons.push('open_segment');
     if (mine.length === 0) pendingReasons.push('no_punch_event');
+    if (mine.some(s => manual.has(s.checkInEventId) || (s.checkOutEventId && manual.has(s.checkOutEventId)))) {
+      pendingReasons.push('manual_attendance');
+    }
     if (pendingReasons.length > 0) return { item: base, pendingReasons };
 
     const valid = mine.filter((segment) => segment.status === 'closed_valid');
@@ -556,7 +583,7 @@ function toSettlementItem(db: MockDb, item: MockSettlementItem): AppSettlementIt
   return {
     identityId: item.identityId,
     decisionCode: item.decisionCode,
-    session: { id: item.sessionId, code: session?.code ?? '', name: session?.name ?? '' },
+    session: { id: item.sessionId, code: session?.code ?? '', name: session?.name ?? '', startAt: session?.startAt, endAt: session?.endAt },
     member: {
       id: item.memberId,
       memberNo: member?.memberNo ?? '',
@@ -593,10 +620,15 @@ export function settlementGaps(
   db: MockDb,
   activity: MockActivity,
   state: MockSettlementState | undefined,
+  now = new Date(),
 ): { gapCode: string; count: number }[] {
   const gaps: { gapCode: string; count: number }[] = [];
   const run = state?.run;
   const seal = activeSealOf(state);
+  if (!seal && !attendanceFrozen(db, activity.id)) {
+    const count = missingWalkInTimes(db, activity);
+    if (count) gaps.push({ gapCode: 'onsite_times_missing', count });
+  }
   if (!run) gaps.push({ gapCode: 'settlement_run_missing', count: 1 });
   if (!seal) gaps.push({ gapCode: 'evidence_seal_missing', count: 1 });
   else if (seal.manualReviewPendingCount > 0)
@@ -605,6 +637,11 @@ export function settlementGaps(
   const draft = state ? versionAt(state, run?.currentDraftVersion) : undefined;
   if (!draft) {
     gaps.push({ gapCode: 'draft_missing', count: 1 });
+    if (!seal && !attendanceFrozen(db, activity.id) &&
+        (activity.statusCode === 'terminated' || now.getTime() > Date.parse(activity.endAt))) {
+      const count = openSegmentsOf(db, activity.id).length;
+      if (count) gaps.push({ gapCode: 'open_segment', count });
+    }
     return gaps;
   }
   const live = evidenceRevisions(db, activity);
@@ -652,8 +689,18 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
   const closure = state?.closure && state.closure.statusCode === 'active' ? state.closure : undefined;
   const posted = state && run ? versionAt(state, run.currentPostedVersion) : undefined;
   const postingBatchId = run?.statusCode === 'posted' || run?.statusCode === 'closed' ? posted?.postingBatchId ?? null : null;
+  const member = requireMember(ctx);
+  const gaps = settlementGaps(db, activity, state, ctx.now);
+  const prepare = !attendanceFrozen(db, activity.id) && (activity.statusCode === 'terminated' ||
+    (activity.statusCode === 'published' && ctx.now.getTime() > Date.parse(activity.endAt)));
   return {
     activityId: activity.id,
+    attendancePreparation: prepare ? {
+      canReadRoster: canManageAttendance(db, activity, member.id),
+      canAddOnsiteParticipation: acceptsWalkIns(db, activity) && canManageRegistrations(db, activity, member.id),
+    } : undefined,
+    canEditDraftItems: run?.statusCode === 'drafting' && !!seal && isOwner(activity, member.id) &&
+      !gaps.some(gap => gap.gapCode === 'draft_version_stale' || gap.gapCode === 'draft_missing'),
     run: run
       ? {
           id: run.id,
@@ -678,7 +725,7 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
           closedAt: closure.closedAt,
         }
       : undefined,
-    gaps: settlementGaps(db, activity, state),
+    gaps,
   };
 }
 
@@ -698,14 +745,14 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
     (session) =>
       session.activityId === activity.id && !session.deletedAt && session.statusCode !== 'cancelled',
   );
-  // 演练库没有独立终止截止，已终止场次沿用其签退截止。普通场次随活动改期。
-  const deadlines = sessions.map((session) =>
-    Date.parse(
-      activity.statusCode === 'terminated' || session.statusCode === 'terminated'
-        ? session.checkOutCloseAt
-        : activity.endAt,
-    ),
-  );
+  // 封场沿用证据截止规则，与打卡接口的可操作时间分别校验。
+  const deadlines = sessions.map(session => {
+    if (session.terminationCheckOutDeadline) return Date.parse(session.terminationCheckOutDeadline);
+    const endAt = Date.parse(activity.endAt);
+    return activity.statusCode === 'terminated' || session.statusCode === 'terminated'
+      ? Math.max(endAt, Date.parse(session.checkOutCloseAt)) : endAt;
+  });
+
   if (deadlines.some((deadline) => deadline >= now.getTime())) {
     throw fail.conflict(
       '尚未到封场时间。请等活动结束，提前终止的场次请等到签退截止后再试。',
@@ -713,10 +760,10 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
     );
   }
 
-  const openSegmentCount = buildSegments(db, activity.id).filter(
-    (segment) => segment.checkOutAt === null,
-  ).length;
+  const openSegmentCount = openSegmentsOf(db, activity.id).length;
   if (openSegmentCount > 0) throw fail.conflict('仍有未闭合的服务段，不可封场', CODE.sealOpenSegmentExists);
+  if (missingWalkInTimes(db, activity) > 0)
+    throw fail.conflict('请先在「考勤整理」按纸质表录入补录人员的到离时间', CODE.sealManualReviewPending);
 
   const manualReviewPendingCount = pendingManualReviewCount(db, activity.id);
   if (manualReviewPendingCount > 0)
@@ -950,8 +997,15 @@ function draftItems(
     return true;
   });
   const page = pageOf(rows, ctx.query);
+  const limits=new Map<string,number>();
+  for(const segment of segmentsOf(db,activity.id)){
+    if(segment.status==='closed_valid'){
+       const id=segment.participationIdentityId;
+       limits.set(id,round2((limits.get(id)??0)+roundServiceHours(segment.durationSeconds)));
+    }
+  }
   return {
-    items: page.items.map((item) => toSettlementItem(db, item)),
+    items: page.items.map((item) => ({...toSettlementItem(db, item),evidenceHoursLimit:limits.get(item.identityId)??null})),
     total: page.total,
     page: page.page,
     pageSize: page.pageSize,
@@ -960,26 +1014,20 @@ function draftItems(
 
 /** 后端 `assertManualHoursWithinEvidence`：手工认定时长不得超过现场证据跨度。 */
 function assertManualHoursWithinEvidence(
-  db: MockDb,
-  activityId: string,
+  evidence: ServiceSegment[],
   identityId: string,
   recognizedHours: number,
 ): void {
-  const segments = segmentsOf(db, activityId).filter(
+  const segments = evidence.filter(
     (segment) => segment.participationIdentityId === identityId,
   );
   const open = segments.some((segment) => segment.checkOutAt === null);
   const unresolved = segments.some((segment) =>
     segment.anomalies.some((anomaly) => CHAIN_CONFLICT_ANOMALIES.has(anomaly)),
   );
-  if (open || unresolved) {
-    if (recognizedHours === 0) {
-      throw fail.conflict(
-        open ? '仍有未闭合的服务段，请先处理签退后再提交' : '仍有队员的结算结果未认定，请先逐一认定后再提交',
-        open ? CODE.submitOpenSegment : CODE.submitPendingResult,
-      );
-    }
-    return;
+  if (open) throw fail.conflict('仍有未闭合的服务段，请先整理考勤。', CODE.submitOpenSegment);
+  if (unresolved && recognizedHours === 0) {
+    throw fail.conflict('仍有队员的结算结果未认定，请先逐一认定后再提交', CODE.submitPendingResult);
   }
   if (segments.length === 0) return;
   const limit = segments
@@ -989,11 +1037,21 @@ function assertManualHoursWithinEvidence(
     throw fail.badRequest('服务时长不可超过签到签退跨度', CODE.serviceHoursExceedsSpan);
 }
 
+function decisionEvidence(db: MockDb, activity: MockActivity) {
+  const segments = segmentsOf(db, activity.id);
+  return {
+    segments,
+    projected: new Map(projectSettlementItems(db, activity, segments).map(row => [row.item.identityId, row])),
+    people: new Map(populationOf(db, activity.id).map(row => [row.id, row])),
+  };
+}
+
 function updateDraftItem(
   ctx: RouteContext,
   activity: MockActivity,
   identityId: string,
   body: Record<string, unknown>,
+  batch?: { evidence: ReturnType<typeof decisionEvidence>; first: boolean; last: boolean },
 ): AppSettlementUpdatedDraftItemResponseDto {
   const db = ctx.db;
   const state = settlementOf(db, activity.id);
@@ -1009,12 +1067,20 @@ function updateDraftItem(
   );
   if (!draft) throw fail.conflict('尚无结算草稿可提交，请先生成草稿', CODE.submitDraftMissing);
 
+  if (!batch || batch.first) {
+    const seal = requireLiveSeal(db, activity, state, CODE.draftSealMissing, CODE.draftSealSuperseded, CODE.draftSealStale);
+    if (draft.evidenceSealId !== seal.id || draft.evidenceRevision !== seal.evidenceRevision ||
+        draft.populationRevision !== seal.populationRevision || draft.workflowRevision !== seal.workflowRevision) {
+      throw fail.conflict('封场记录已更新，请重新生成结算草稿', CODE.draftSealStale);
+    }
+  }
   const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
   const resultCode = body.resultCode as SettlementResultCode;
   if (reason.length === 0 || !EDITABLE_RESULT_CODES.includes(resultCode))
     throw fail.badRequest('请求参数错误');
 
-  const participation = populationOf(db, activity.id).find((candidate) => candidate.id === identityId);
+  const evidence = batch?.evidence ?? decisionEvidence(db, activity);
+  const participation = evidence.people.get(identityId);
   if (!participation) throw fail.notFound('活动不存在', CODE.activityNotFound);
 
   const recognizedServiceHours = requireNumber(body, 'recognizedServiceHours', 'recognizedServiceHours 必填');
@@ -1025,16 +1091,20 @@ function updateDraftItem(
   );
   if (
     recognizedServiceHours < 0 ||
-    recognizedServiceHours > 24 ||
+    recognizedServiceHours > 999.99 ||
+    recognizedServiceHours !== round2(recognizedServiceHours) ||
     recognizedContributionPoints < 0 ||
-    recognizedContributionPoints > 999
+    recognizedContributionPoints > 999.99 ||
+    recognizedContributionPoints !== round2(recognizedContributionPoints) ||
+    (resultCode !== 'present' && (recognizedServiceHours !== 0 || recognizedContributionPoints !== 0))
   ) {
     throw fail.badRequest('请求参数错误');
   }
-  assertManualHoursWithinEvidence(db, activity.id, identityId, recognizedServiceHours);
+  if((recognizedServiceHours>0||recognizedContributionPoints>0)&&!evidence.segments.some(s=>s.participationIdentityId===identityId&&s.status==='closed_valid'))throw fail.badRequest('没有可核对的到离时间，请核对原始记录');
+  assertManualHoursWithinEvidence(evidence.segments, identityId, recognizedServiceHours);
 
   const items = state.items[draft.id] ?? [];
-  const projected = projectSettlementItems(db, activity).find((row) => row.item.identityId === identityId);
+  const projected = evidence.projected.get(identityId);
   const existing = items.find((item) => item.identityId === identityId);
   const row: MockSettlementItem = existing
     ? {
@@ -1063,15 +1133,17 @@ function updateDraftItem(
   if (existing) items[items.indexOf(existing)] = row;
   else items.push(row);
   state.items[draft.id] = items;
-  draft.resultRowCount = items.filter((item) => item.decisionCode === 'determined').length;
-  draft.contentHash = settlementContentHash(
-    activity,
-    state.run.id,
-    state.seals.find((seal) => seal.id === draft.evidenceSealId)!,
-    draft,
-    items,
-  );
-  state.gaps = settlementGaps(db, activity, state);
+  if (!batch || batch.last) {
+    draft.resultRowCount = items.filter((item) => item.decisionCode === 'determined').length;
+    draft.contentHash = settlementContentHash(
+      activity,
+      state.run.id,
+      state.seals.find((seal) => seal.id === draft.evidenceSealId)!,
+      draft,
+      items,
+    );
+    state.gaps = settlementGaps(db, activity, state);
+  }
   return {
     settlementVersionId: draft.id,
     settlementVersion: draft.version,
@@ -1977,6 +2049,29 @@ export const settlementRoutes: RouteDef[] = [
     withActivity((ctx, activity) => {
       assertSettlementRead(ctx, activity);
       return draftItems(ctx, activity);
+    }),
+  ),
+  route(
+    'PATCH',
+    `${base}/settlement/items`,
+    withActivity((ctx, activity) => {
+      assertSettlementOwner(ctx, activity);
+      const { items, reason, expectedDraftVersion } = ctx.body;
+      if (!Array.isArray(items) || !items.length || items.length > 200 || typeof reason !== 'string' || reason.length > 500) {
+        throw fail.badRequest('请选择 1 到 200 人次并填写认定依据');
+      }
+      const ids = new Set<string>();
+      const staged = { ...ctx, db: { ...ctx.db, settlement: structuredClone(ctx.db.settlement) } };
+      const evidence = decisionEvidence(staged.db, activity);
+      const decisions = items.map((item, index) => {
+        if (!item || typeof item.identityId !== 'string' || ids.has(item.identityId)) throw fail.badRequest('名单无效或有重复');
+        ids.add(item.identityId);
+        return updateDraftItem(staged, activity, item.identityId, { ...item, reason, expectedDraftVersion }, {
+          evidence, first: index === 0, last: index === items.length - 1,
+        });
+      });
+      ctx.db.settlement[activity.id] = staged.db.settlement[activity.id];
+      return { items: decisions };
     }),
   ),
   route(

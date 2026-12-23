@@ -1,7 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { onlineManager } from '@tanstack/react-query';
+import { requireConnection } from '@/features/manage-people/preparation-receipts';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Search } from 'lucide-react';
-import { IdentityChangedError } from '@/api/auth-bridge';
+import { AttendancePreparation } from './AttendancePreparation';
+import { BatchDecision } from './BatchDecision';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
 import { fmtDateTime, fmtDecimal, shortId } from '@/lib/format';
@@ -50,6 +54,7 @@ import {
   EDITABLE_RESULT_CODES,
   SETTLEMENT_GAP,
   SETTLEMENT_GAP_NEXT,
+  SEALED_OPEN_GUIDE,
   SETTLEMENT_RUN_STATUS,
 } from './dict';
 
@@ -76,12 +81,12 @@ type SettlementReadback = {
   state: 'checking' | 'unknown' | 'retry';
 };
 
-const BLOCKING_GAPS = ['pending_result', 'open_segment', 'missing_contribution_rule', 'evidence_seal_stale', 'draft_version_stale'];
+const BLOCKING_GAPS = ['onsite_times_missing', 'pending_result', 'open_segment', 'missing_contribution_rule', 'evidence_seal_stale', 'draft_version_stale'];
 
 function statusSentence(status: string, hasDraft: boolean, returned: boolean): string {
   switch (status) {
     case 'not_started':
-      return '现场作业全部结束后先封场，再生成结算草稿。';
+      return '活动结束后先核对考勤。处理好未签退和漏登人员后，再封场生成结算草稿。';
     case 'drafting':
       if (returned) return '送审版本被退回。重新整理草稿后再提交，原退回原因见下方版本详情。';
       return hasDraft
@@ -134,25 +139,33 @@ function ItemRow({
     ? `${item.session.name} · 现场计算 ${fmtDecimal(item.calculatedServiceHours)} 小时，需要人工认定`
     : `${item.session.name} · 认定 ${hours == null ? '—' : displayHours(hours)} 小时 · 贡献分 ${fmtDecimal(points)}`;
   return (
-    <ListRow
-      title={item.member.label}
-      subtitle={subtitle}
-      meta={
-        <div className="flex flex-col items-end gap-1">
-          <StatusBadge tone={pending ? 'warn' : toneOf(SETTLEMENT_RESULT, item.resultCode)}>
-            {pending ? '待认定' : labelOf(SETTLEMENT_RESULT, item.resultCode)}
-          </StatusBadge>
-          {(item.lateFlag || item.earlyLeaveFlag) && (
-            <div className="flex gap-1">
-              {item.lateFlag && <Tag>迟到</Tag>}
-              {item.earlyLeaveFlag && <Tag>早退</Tag>}
-            </div>
-          )}
-        </div>
-      }
-      onClick={editable ? onEdit : undefined}
-      className={editable ? '' : 'cursor-default'}
-    />
+    <div>
+      <ListRow
+        title={item.member.label}
+        subtitle={subtitle}
+        meta={
+          <div className="flex flex-col items-end gap-1">
+            <StatusBadge tone={pending ? 'warn' : toneOf(SETTLEMENT_RESULT, item.resultCode)}>
+              {pending ? '待认定' : labelOf(SETTLEMENT_RESULT, item.resultCode)}
+            </StatusBadge>
+            {(item.lateFlag || item.earlyLeaveFlag) && (
+              <div className="flex gap-1">
+                {item.lateFlag && <Tag>迟到</Tag>}
+                {item.earlyLeaveFlag && <Tag>早退</Tag>}
+              </div>
+            )}
+          </div>
+        }
+        onClick={editable ? onEdit : undefined}
+        className={editable ? '' : 'cursor-default'}
+      />
+      {!editable && item.adjustmentReason?.trim() && (
+        <p className="whitespace-pre-wrap break-words px-4 pb-3 text-sm text-ink-2">
+          <span className="mr-2 font-medium">认定依据</span>
+          {item.adjustmentReason}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -184,7 +197,7 @@ function EditItemSheet({
     setResultCode(
       item.resultCode && item.resultCode !== 'early_departure_zero' ? item.resultCode : 'present',
     );
-    setHours(String(item.recognizedServiceHours ?? item.calculatedServiceHours ?? 0));
+    setHours(String(item.recognizedServiceHours ?? item.calculatedServiceHours ?? item.evidenceHoursLimit ?? 0));
     setPoints(String(item.recognizedContributionPoints ?? item.calculatedContributionPoints ?? ''));
     setReason(item.adjustmentReason ?? '');
   }
@@ -197,9 +210,13 @@ function EditItemSheet({
   const hoursError =
     present && hours.trim() === ''
       ? '请填写认定时长，零时长请填 0'
-      : !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 24
-        ? '认定时长需在 0 到 24 小时之间'
-        : undefined;
+      : !Number.isFinite(hoursValue) || hoursValue < 0 || hoursValue > 999.99
+        ? '认定时长需在 0 到 999.99 小时之间'
+        : Number(hoursValue.toFixed(2)) !== hoursValue
+          ? '认定时长最多保留两位小数'
+          : item.evidenceHoursLimit===null&&(hoursValue>0||pointsValue>0)
+            ?'没有到离时间，请先联系考勤负责人核对记录。'
+            :item.evidenceHoursLimit!=null&&hoursValue>item.evidenceHoursLimit ? `最多可认定 ${item.evidenceHoursLimit} 小时` : undefined;
   const pointsError =
     present && points.trim() === ''
       ? '请填写认定贡献分，零分请填 0'
@@ -212,7 +229,7 @@ function EditItemSheet({
 
   const fillCalculated = () => {
     setResultCode('present');
-    setHours(String(item.calculatedServiceHours ?? 0));
+    setHours(String(item.calculatedServiceHours ?? item.evidenceHoursLimit ?? 0));
     setPoints(String(item.calculatedContributionPoints ?? ''));
   };
   const submit = () => {
@@ -283,7 +300,7 @@ function EditItemSheet({
             inputMode="decimal"
             step="0.01"
             min="0"
-            max="24"
+            max="999.99"
             value={present ? hours : '0'}
             disabled={!present}
             invalid={!!hoursError}
@@ -315,10 +332,11 @@ function EditItemSheet({
           htmlFor="item-reason"
           required
           error={reasonError}
-          hint="请写明认定原因。审核页会显示认定结果，不展示这段说明。"
+          hint="审核人会看到这段认定依据，请写明实际情况。"
         >
           <Textarea
             id="item-reason"
+            maxLength={500}
             value={reason}
             invalid={!!reasonError}
             placeholder="例如：重复签到，按首次签到与末次签退认定"
@@ -378,10 +396,21 @@ function CloseGateSheet({
 export default function SettlementPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
   const workbench = useSettlementWorkbench(activityId);
+  const sealIntent = useRef<symbol | null>(null);
+  useEffect(() => {
+    const cancel = () => { sealIntent.current = null; };
+    const stop = onlineManager.subscribe(online => { if (!online) cancel(); });
+    window.addEventListener('offline', cancel);
+    return () => {
+      cancel();
+      stop();
+      window.removeEventListener('offline', cancel);
+    };
+  }, [activityId]);
   const [filter, setFilter] = useState<ItemFilter>('all');
   const [keyword, setKeyword] = useState('');
   const debounced = useDebouncedValue(keyword, 300);
-  const [editing, setEditing] = useState<AppSettlementItemDto | null>(null);
+  const [editing, setEditing] = useState<{ draftId: string; item: AppSettlementItemDto } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
   const [gate, setGate] = useState<AppSettlementCloseResponseDto | null>(null);
@@ -426,11 +455,13 @@ export default function SettlementPage() {
   const postingBatchId = posted?.postingBatchId;
 
   const sealEvidence = useSealEvidence(activityId);
+  const blockedByCheckouts = sealEvidence.isError && isApiError(sealEvidence.error) && sealEvidence.error.code === 20041;
   const generate = useGenerateSettlement(activityId);
   const submit = useSubmitSettlement(activityId);
   const close = useCloseSettlement(activityId);
 
   const gaps = data?.gaps ?? [];
+  const missingTimes = gaps.find(gap => gap.gapCode === 'onsite_times_missing')?.count ?? 0;
   const blocking = gaps.filter((gap) => BLOCKING_GAPS.includes(gap.gapCode));
   const counts = useMemo(() => {
     const pending = items.filter((item) => item.decisionCode === 'pending').length;
@@ -442,9 +473,11 @@ export default function SettlementPage() {
     return { pending, determined, hours, points };
   }, [items]);
   const visible = useMemo(() => items.filter((item) => matchesFilter(item, filter)), [items, filter]);
-  const canSubmit = editable && !!seal && blocking.length === 0 && !usesPolicy;
+  const canSubmit = workbench.isSuccess && editable && !!seal && blocking.length === 0 && !usesPolicy;
   const sealStale = gaps.some((gap) => gap.gapCode === 'evidence_seal_stale');
   const draftStale = gaps.some((gap) => gap.gapCode === 'draft_version_stale');
+  const canDecide = editable && data?.canEditDraftItems !== false && !sealStale && !draftStale && !generationInProgress;
+  const editingItem = canDecide && editing && editing.draftId === draft?.id ? editing.item : null;
   const canSeal = status === 'not_started' || status === 'drafting';
   const sealed = !!seal && !sealStale;
   const preparationFailed = gaps.some((gap) => gap.gapCode === 'posting_preparation_failed');
@@ -635,6 +668,24 @@ export default function SettlementPage() {
     <div className="space-y-6 pb-8">
       <TopBar title="活动结算" back={`/manage/activities/${activityId}`} />
 
+      {workbench.isError && (
+        <ErrorState
+          title="结算状态未能更新，请先重新读取再操作"
+          error={workbench.error}
+          onRetry={() => void workbench.refetch()}
+        />
+      )}
+      {((!seal && (data?.attendancePreparation || blockedByCheckouts)) || (seal && sealEvidence.awaitingCheck)) && (
+        <fieldset className="min-w-0" disabled={sealEvidence.isPending || sealEvidence.preparing}>
+          <AttendancePreparation
+            key={activityId}
+            activityId={activityId}
+            access={seal ? undefined : data?.attendancePreparation}
+            verifyOnly={seal ? sealEvidence.pendingSessions : undefined}
+            onSaved={sealEvidence.reset}
+          />
+        </fieldset>
+      )}
       <Section title="当前状态">
         <Card className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -660,15 +711,71 @@ export default function SettlementPage() {
             />
           )}
 
+          {sealEvidence.isError && !blockedByCheckouts && !(sealEvidence.error instanceof IdentityChangedError) && (
+            <p role="alert" className="text-sm text-danger">{errorMessage(sealEvidence.error)}</p>
+          )}
+          {seal && blockedByCheckouts && (
+            <p role="alert" className="text-sm text-danger">
+              重新封场失败，仍有人未签退。原封场记录还在，请联系考勤负责人核对打卡记录。
+            </p>
+          )}
+          {!seal && blockedByCheckouts && (
+            <div className="space-y-2">
+              <p role="alert" className="text-sm text-danger">上次封场时还有人没签退，请核对后再试。</p>
+              <Button variant="secondary" block onClick={() => {
+                const panel = document.getElementById('attendance-preparation');
+                panel?.focus();
+                panel?.scrollIntoView?.({ block: 'start' });
+              }}>去考勤整理</Button>
+            </div>
+          )}
+          {!seal && data?.attendancePreparation && (
+            <p className="text-sm text-ink-2">
+              封场后不能再补签退或录入纸质表。请先核对各场次名单和实际到离时间。
+            </p>
+          )}
+          {!seal && missingTimes > 0 && (
+            <p role="alert" className="text-sm text-danger">
+              还有 {missingTimes} 人次缺到离时间。请先{data?.attendancePreparation?.canReadRoster ? '在「考勤整理」录入纸质表' : '联系考勤负责人补齐'}，再封场。
+            </p>
+          )}
+          {!seal && canSeal && (
+            <Button variant="secondary" block loading={workbench.isFetching} onClick={() => void workbench.refetch()}>
+              刷新结算状态
+            </Button>
+          )}
+          {sealEvidence.awaitingCheck && (
+            <p role="alert" className="text-sm text-danger">还有考勤没核实。请在「考勤整理」切换到对应场次，重新读取并核对名单后再封场。</p>
+          )}
           {(!seal || (canSeal && sealStale)) && (
             <Button
               variant="primary"
               block
-              onClick={() => sealEvidence.mutate()}
-              disabled={workbench.isFetching}
+              onClick={async () => {
+                if (!seal && !data?.attendancePreparation && canSeal) {
+                  // An already open page can cross the cutoff. Show the newly
+                  // available roster before allowing an irreversible seal.
+                  try {
+                    requireConnection();
+                  } catch {
+                    toast.error('网络已断开，未封场。请联网后重新核对名单。');
+                    return;
+                  }
+                  const intent = Symbol();
+                  const identity = authBridge.getIdentityVersion();
+                  sealIntent.current = intent;
+                  const result = await workbench.refetch();
+                  if (identity !== authBridge.getIdentityVersion() || sealIntent.current !== intent) return;
+                  sealIntent.current = null;
+                  if (!result.isSuccess || result.data.seal || result.data.attendancePreparation ||
+                      result.data.gaps.some(gap => gap.gapCode === 'onsite_times_missing')) return;
+                }
+                sealEvidence.mutate();
+              }}
+              disabled={missingTimes > 0 || workbench.isFetching || workbench.isError || sealEvidence.preparing || sealEvidence.awaitingCheck}
               loading={sealEvidence.isPending}
             >
-              {seal ? '重新封场' : '封场'}
+              {sealEvidence.preparing ? '正在保存考勤…' : seal ? '重新封场' : '封场'}
             </Button>
           )}
           {seal && !sealStale && !draft && canSeal && (
@@ -763,7 +870,9 @@ export default function SettlementPage() {
                   <p className="mt-0.5 text-sm text-ink-2">
                     {sealed && gap.gapCode === 'settlement_run_missing'
                       ? '生成草稿后将建立结算记录'
-                      : SETTLEMENT_GAP_NEXT[gap.gapCode]}
+                      : gap.gapCode === 'open_segment' && seal
+                        ? SEALED_OPEN_GUIDE
+                        : SETTLEMENT_GAP_NEXT[gap.gapCode]}
                   </p>
                 </div>
                 <span className="shrink-0">
@@ -848,6 +957,19 @@ export default function SettlementPage() {
             />
           </div>
 
+          {canDecide && draft && data?.canEditDraftItems && (
+            <BatchDecision key={`${activityId}:${draft.id}`} activityId={activityId} version={draft.version}
+              rows={visible.filter(item => item.decisionCode === 'pending')} hasMore={!!itemsQuery.hasNextPage}
+              readFailed={itemsQuery.isError || workbench.isError}
+              retry={async () => {
+                if (workbench.isError) {
+                  const current = await workbench.refetch();
+                  if (!current.isSuccess || current.data.draft?.id !== draft.id) return;
+                }
+                await itemsQuery.refetch();
+              }}
+              refreshing={itemsQuery.isFetching || workbench.isFetching || keyword !== debounced} />
+          )}
           {itemsQuery.isPending ? (
             <SkeletonList rows={5} />
           ) : itemsQuery.isError && !itemsQuery.isFetchNextPageError ? (
@@ -874,29 +996,31 @@ export default function SettlementPage() {
             </Card>
           ) : visible.length === 0 ? (
             <Card>
-              <EmptyState title="这个筛选下没有人次" description="换一个筛选条件再试。" className="py-8" />
+              <EmptyState
+                title={itemsQuery.hasNextPage ? '已加载的名单里没有符合条件的人' : '这个筛选下没有人次'}
+                description={itemsQuery.hasNextPage ? '可以继续加载下一页。' : '换一个筛选条件再试。'}
+                className="py-8"
+              />
             </Card>
           ) : (
-            <>
-              <List>
-                {visible.map((item) => (
-                  <ItemRow
-                    key={item.identityId}
-                    item={item}
-                    editable={editable}
-                    onEdit={() => setEditing(item)}
-                  />
-                ))}
-              </List>
-              {!itemsQuery.isFetchNextPageError && (
-                <LoadMore
-                  loading={itemsQuery.isFetchingNextPage}
-                  hasMore={itemsQuery.hasNextPage}
-                  onClick={() => void itemsQuery.fetchNextPage()}
-                  endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
+            <List>
+              {visible.map((item) => (
+                <ItemRow
+                  key={item.identityId}
+                  item={item}
+                  editable={canDecide && workbench.isSuccess}
+                  onEdit={() => draft && setEditing({ draftId: draft.id, item })}
                 />
-              )}
-            </>
+              ))}
+            </List>
+          )}
+          {items.length > 0 && !itemsQuery.isError && !itemsQuery.isFetchNextPageError && (
+            <LoadMore
+              loading={itemsQuery.isFetchingNextPage}
+              hasMore={itemsQuery.hasNextPage}
+              onClick={() => void itemsQuery.fetchNextPage()}
+              endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
+            />
           )}
           {itemsQuery.isFetchNextPageError && (
             <ErrorState
@@ -909,9 +1033,9 @@ export default function SettlementPage() {
       </Section>
 
       <EditItemSheet
-        item={editing}
+        item={editingItem}
         draftVersion={draft?.version ?? 0}
-        open={!!editing}
+        open={!!editingItem}
         onClose={() => setEditing(null)}
         activityId={activityId}
       />

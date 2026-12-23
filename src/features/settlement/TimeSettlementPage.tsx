@@ -68,6 +68,7 @@ import {
   SHADOW_STATUS,
   TIME_BLOCKER,
   TIME_BLOCKER_NEXT,
+  SEALED_OPEN_GUIDE,
   TIME_REVISION_KIND,
   TIME_SOURCE_BLOCKER,
   TIME_SOURCE_RESULT,
@@ -934,7 +935,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
                 <div key={blocker.code} className="flex items-start justify-between gap-3 px-4 py-3.5">
                   <div className="min-w-0">
                     <p className="text-base font-medium text-ink">{labelOf(TIME_BLOCKER, blocker.code)}</p>
-                    <p className="mt-0.5 text-sm text-ink-2">{TIME_BLOCKER_NEXT[blocker.code]}</p>
+                    <p className="mt-0.5 text-sm text-ink-2">{blocker.code === 'open_segment' && draft?.evidenceSealId ? SEALED_OPEN_GUIDE : TIME_BLOCKER_NEXT[blocker.code]}</p>
                   </div>
                   <span className="shrink-0">
                     <StatusBadge tone={toneOf(TIME_BLOCKER, blocker.code)}>{blocker.count} 项</StatusBadge>

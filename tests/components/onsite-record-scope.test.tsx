@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -34,9 +35,9 @@ vi.mock('@/features/manage-people/onsite-api', async (original) => ({
 }));
 
 function mount() {
-  render(<MemoryRouter initialEntries={['/manage/activities/a/onsite']}><Routes>
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/manage/activities/a/onsite']}><Routes>
     <Route path="/manage/activities/:activityId/onsite" element={<OnsitePage />} />
-  </Routes></MemoryRouter>);
+  </Routes></MemoryRouter></QueryClientProvider>);
   fireEvent.click(screen.getByRole('button', { name: '打卡记录' }));
 }
 afterEach(() => { cleanup(); state.empty = false; state.close = 'open'; });

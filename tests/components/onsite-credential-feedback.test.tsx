@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -23,9 +24,9 @@ vi.mock('@/features/manage-people/onsite-api', async (original) => ({
 }));
 
 function view() {
-  return <MemoryRouter initialEntries={['/manage/activities/a/onsite']}><Routes>
+  return <QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/manage/activities/a/onsite']}><Routes>
     <Route path="/manage/activities/:activityId/onsite" element={<OnsitePage />} />
-  </Routes></MemoryRouter>;
+  </Routes></MemoryRouter></QueryClientProvider>;
 }
 
 afterEach(() => { cleanup(); scan.error = null; });

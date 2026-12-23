@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
 import type { MockActivity, MockDb, MockRegistration } from '@/mock/types';
@@ -999,6 +999,63 @@ describe('分配批次', () => {
 describe('现场补录', () => {
   const onsite = (body: Record<string, unknown>) =>
     call('POST', `${PREFIX}/act-01/onsite-participations`, body);
+
+  it('活动后补录的人在核实到离时间前阻止封场，预先报名但没有打卡的人不受影响', async () => {
+    await login('chenlan');
+    ensureInsurance('m-15', '2020-01-01', '2030-12-31');
+    const app = activity('act-01');
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    app.startAt = ago(180);
+    app.endAt = ago(30);
+    const db = getDb();
+    // Pure paper attendance with no imports or pending offline reviews.
+    db.onsite[app.id].reviewItems = [];
+    db.punchEvents = db.punchEvents.filter((e) => e.activityId !== app.id);
+    const path = `${PREFIX}/act-01`;
+    const receipt = (
+      await onsite({
+        operationKey: 'after-end',
+        memberId: 'm-15',
+        sessionId: 's-01a',
+        positionId: 'pos-01a-member',
+        reason: '纸质签到表第二页',
+      })
+    ).data as { participationIdentityId: string };
+    const read = async () =>
+      ((await call('GET', `${path}/settlement`)).data as { gaps: { gapCode: string }[] }).gaps;
+    expect(await read()).toContainEqual({ gapCode: 'onsite_times_missing', count: 1 });
+    const walkIn = db.participations.find((row) => row.id === receipt.participationIdentityId)!;
+    delete walkIn.requiresAttendanceTimes;
+    expect(await read()).toContainEqual({ gapCode: 'onsite_times_missing', count: 1 });
+    walkIn.requiresAttendanceTimes = false;
+    expect(await read()).not.toContainEqual(expect.objectContaining({ gapCode: 'onsite_times_missing' }));
+    walkIn.requiresAttendanceTimes = true;
+    app.endAt = new Date(Date.now() + 5_000).toISOString();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now()+10_000);
+      expect(await read()).toContainEqual({ gapCode: 'onsite_times_missing', count: 1 });
+      await expectCode(call('POST', `${path}/evidence-seals`), 20042);
+    } finally {
+      vi.useRealTimers();
+      app.endAt = ago(30);
+    }
+    await call('POST', `${path}/sessions/s-01a/manual-attendance`, {
+      operationKey: 'confirmed-walkin',
+      mode: 'paper',
+      reason: '按原件逐行核实',
+      confirmed: true,
+      items: [
+        {
+          participationIdentityId: receipt.participationIdentityId,
+          checkInAt: ago(120),
+          checkOutAt: ago(60),
+        },
+      ],
+    });
+    expect(await read()).not.toContainEqual(expect.objectContaining({ gapCode: 'onsite_times_missing' }));
+    await call('POST', `${path}/evidence-seals`);
+  });
 
   it('复用已取消的报名头，直接落位并占用名额', async () => {
     await login('chenlan');
