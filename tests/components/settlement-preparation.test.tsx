@@ -64,7 +64,7 @@ const workbench = () => ({
 });
 vi.mock('@/features/manage/api', () => ({
   useManagedActivity: (activityId?: string) => {
-    if (activityId) throw new Error('关账前不应额外读取完结身份');
+    if (activityId) throw new Error('完成结算前不应额外读取完结身份');
     return {};
   },
 }));
@@ -343,7 +343,7 @@ it('无认定权限时保留名单但不可批改', () => {
 it('结束后到场补录缺纸质时间时明确提示，不允许直接封场', () => {
   state.stale = 'onsite_times_missing';
   open();
-  expect(screen.queryByRole('button', { name: /封场并生成/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /锁定考勤并生成/ })).toBeNull();
   expect(screen.getByText(/还有 1 人次缺到离时间/)).toBeVisible();
   expect(screen.queryByText(/onsite_times_missing/)).toBeNull();
 });
@@ -358,7 +358,7 @@ it('结算页提前打开可以刷新，若此时有整理权限先核对名单�
   expect(screen.queryByText('考勤整理')).toBeNull();
   expect(screen.getByRole('button', { name: '刷新结算状态' })).toBeVisible();
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: '确认考勤无误，封场并生成结算' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认锁定考勤并生成结算' }));
   });
   expect(state.recheck).toHaveBeenCalledTimes(1);
 });
@@ -401,14 +401,14 @@ it('批量认定没有收到回执且读回失败时保留表单，让操作人�
 it('封场后有未签退记录时提示核对原记录，不指向已不可用的考勤整理', () => {
   Object.assign(state, { sealed: true, stale: 'open_segment' });
   open();
-  expect(screen.getByText(/已有封场记录。未送审或审核退回后/)).toBeVisible();
+  expect(screen.getByText(/已有锁定考勤记录。未送审或审核退回后/)).toBeVisible();
   expect(screen.queryByText(/到「考勤整理」核对/)).toBeNull();
 });
 
 it('重新封场返回 20041 时说明错误，不诱导绕过原封场', () => {
   Object.assign(state, { sealed: true, sealError: true, stale: 'evidence_seal_stale' });
   open();
-  expect(screen.getByText(/重新封场失败，仍有人未签退/)).toBeInTheDocument();
+  expect(screen.getByText(/重新锁定考勤失败，仍有人未签退/)).toBeInTheDocument();
   expect(screen.queryByText('去考勤整理')).toBeNull();
   expect(screen.queryByText('补录到场队员')).toBeNull();
 });
@@ -580,8 +580,8 @@ it('其他设备已封场时仅能核对遗留记录，不能恢复考勤写入'
   Object.assign(state,{sealed:true,verifyOnly:true,stale:'evidence_seal_stale'});
   open();
   expect(state.roster).toHaveBeenCalledWith('test','two');
-  expect(screen.getByText(/已封场，只能核对/)).toBeVisible();
-  expect(screen.queryByRole('button',{name:/封场并生成/})).toBeNull();
+  expect(screen.getByText(/考勤已锁定，只能核对/)).toBeVisible();
+  expect(screen.queryByRole('button',{name:/锁定考勤并生成/})).toBeNull();
   expect(screen.queryByText('补录到场队员')).toBeNull();
   expect(screen.queryByLabelText('全选未签退人员')).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'已核对这场的考勤'}));
@@ -602,7 +602,7 @@ it('名单读回成功，工作台失败，必须先重新核对草稿状态才�
 it('提前打开的结算页在离线点击或查询中途断网后都不能自动封场', async () => {
   state.waitingEnd=true;
   open();
-  const seal=screen.getByRole('button',{name:'确认考勤无误，封场并生成结算'});
+  const seal=screen.getByRole('button',{name:'确认锁定考勤并生成结算'});
   let finish!:()=>void;
   const pending = new Promise<void>(resolve => {finish=resolve;});
   state.recheck.mockImplementationOnce(async()=>{
@@ -623,7 +623,7 @@ it('提前打开的结算页在离线点击或查询中途断网后都不能自�
     state.recheck.mockResolvedValueOnce({isSuccess:true,data:{gaps:[]}});
     await act(async()=>{ fireEvent.click(seal); });
     expect(state.saveSeal).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '已核对，确认封场并生成结算' }));
+    fireEvent.click(screen.getByRole('button', { name: '已核对，确认锁定考勤并生成结算' }));
     expect(state.saveSeal).toHaveBeenCalledTimes(1);
   } finally {
     finish();

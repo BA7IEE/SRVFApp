@@ -77,8 +77,8 @@ describe('活动设置显示真实生效政策和场次岗位', () => {
     expect(screen.getAllByText('生效：模板贡献（来源：模板默认）')).toHaveLength(2);
     expect(screen.getAllByText('场次 · 东站接力场')).toHaveLength(2);
     expect(screen.getByText('补给岗', { exact: true })).toBeInTheDocument();
-    expect(screen.getByText('场次 · S-ARCHIVED')).toBeInTheDocument();
-    expect(screen.getByText('P-FALLBACK')).toBeInTheDocument();
+    expect(screen.getByText('场次 · 未命名场次')).toBeInTheDocument();
+    expect(screen.getByText('未命名岗位')).toBeInTheDocument();
   });
 
   it('未指定和尚无法核对不会显示生效，未配置时保留设置入口', () => {
@@ -88,7 +88,7 @@ describe('活动设置显示真实生效政策和场次岗位', () => {
       resolved: [{ scope: activityScope, pointer: null, sourceLayerCode: null }],
     } });
     renderPolicy();
-    expect(screen.getByText('还没有选择时长政策')).toBeInTheDocument();
+    expect(screen.getByText('还没有选择时长规则')).toBeInTheDocument();
     expect(screen.getByText('未生效：没有指定适用的政策')).toBeInTheDocument();
     expect(screen.getByText('暂时无法核对这个范围的生效政策')).toBeInTheDocument();
     expect(screen.queryByText(/^生效：/)).not.toBeInTheDocument();

@@ -10,7 +10,7 @@ import type {
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
 } from '@/api/generated/app/types';
-import { fmtDateTimeShort, fromDateTimeLocal, shortId, toDateTimeLocal } from '@/lib/format';
+import { fmtDateTimeShort, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
 import { asText, toNullable } from '@/lib/nullable';
 import { useMe } from '@/auth/session';
@@ -70,12 +70,12 @@ function defaultExpiry(): string {
 
 function sessionName(sessions: AppManagedActivitySessionDto[], sessionId: unknown): string {
   const id = typeof sessionId === 'string' ? sessionId : '';
-  return sessions.find((session) => session.sessionId === id)?.name ?? (id ? shortId(id) : '—');
+  return sessions.find((session) => session.sessionId === id)?.name ?? (id ? '名称暂不可用' : '—');
 }
 
 function positionName(positions: AppManagedActivitySessionPositionDto[], positionId: unknown): string {
   const id = typeof positionId === 'string' ? positionId : '';
-  return positions.find((position) => position.positionId === id)?.name ?? (id ? shortId(id) : '—');
+  return positions.find((position) => position.positionId === id)?.name ?? (id ? '名称暂不可用' : '—');
 }
 
 /** 在协办人候选里找姓名；找不到返回 null（负责人已有职责，不会出现在候选名单里）。 */

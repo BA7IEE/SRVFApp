@@ -7,10 +7,10 @@ import { useEndingWorkbench, useManagedActivity } from '@/features/manage/api';
 import { useSettlementVersion } from './api';
 
 const steps = [
-  ['核对考勤', '并封场'],
+  ['核对考勤', '并锁定'],
   ['核对每人', '结果'],
   ['提交', '审核'],
-  ['关账', '发时长'],
+  ['完成结算', '发时长'],
   ['完结', '开放评价'],
 ] as const;
 
@@ -93,7 +93,7 @@ export function CloseoutGuideCard({
   return (
     <Card id="closeout-guide" role="region" aria-label="活动收尾" tabIndex={-1} className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-md font-semibold text-ink">{finished ? '收尾已完成' : '活动收尾'}</h2>
+        <h2 className="text-md font-semibold text-ink">{finished ? '收尾已完成' : '收尾进度'}</h2>
         <span className={finished ? 'text-sm text-ok-ink' : 'text-sm text-navy tabular'}>
           {finished ? (terminated ? '已提前终止' : '已完结') : `第 ${step} / 5 步`}
         </span>

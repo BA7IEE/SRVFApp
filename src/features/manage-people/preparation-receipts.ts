@@ -91,7 +91,7 @@ export function usePreparationReceipts(activityId: string) {
       try {
         return read(prefix).length > 0;
       } catch {
-        throw new Error('无法读取本机的考勤回执。请检查浏览器存储设置再核对名单。');
+        throw new Error('无法读取本机的考勤处理结果。请检查浏览器存储设置再核对名单。');
       }
     },
     async track<T>(

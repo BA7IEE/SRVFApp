@@ -5,7 +5,7 @@ export type RegistrationErrorSection = 'page' | 'form' | 'preferences' | 'files'
 export interface RegistrationErrorInfo {
   /** 提示落在哪个区块。 */
   section: RegistrationErrorSection;
-  /** 服务端消息（网络错误时是固定说法）。 */
+  /** 按业务原因翻译的提示。 */
   message: string;
   /** 下一步怎么做。 */
   next: string;
@@ -24,7 +24,7 @@ const NEXT_STEPS: Record<
   20123: { section: 'page', next: '报名已截止，如需补报请联系活动负责人。' },
   20125: { section: 'page', next: '活动已结束，无法报名。' },
   20126: { section: 'page', next: '活动尚未发布或已下线，暂时不能报名。' },
-  21003: { section: 'page', next: '这次提交与上一次请求不一致。请再次点击「提交报名」。', rotate: true },
+  21003: { section: 'page', next: '请核对已有报名，确认未成功后再点击「提交报名」。', rotate: true },
   21030: { section: 'page', next: '你已报名通过或已有打卡记录，不需要重复报名。可以到「我的报名」查看。' },
   21032: { section: 'preferences', next: '名额已满，可以换一个场次或岗位再试。' },
   21034: { section: 'page', next: '该活动对性别有要求，无法报名。' },
@@ -48,17 +48,17 @@ export function describeRegistrationError(error: unknown): RegistrationErrorInfo
   if (!isApiError(error)) {
     return { section: 'page', message: errorMessage(error), next: '请稍后重试。' };
   }
-  if (error.isNetwork) {
+  if (error.isNetwork || isResultUnknown(error)) {
     return {
       section: 'page',
       message: errorMessage(error),
       next: isResultUnknown(error)
-        ? '这次提交没有收到回执，报名结果未知。请先到「我的报名」核对，不要直接重试。'
+        ? '暂时无法确认报名结果。请先到「我的报名」核对，不要直接重试。'
         : '请检查网络后重试。',
     };
   }
   const known = NEXT_STEPS[error.code];
-  if (known) return { ...known, message: error.message };
+  if (known) return { ...known, message: errorMessage(error) };
   if (error.isRetryable) return { section: 'page', message: errorMessage(error), next: '请稍后重试。' };
   return { section: 'page', message: errorMessage(error), next: '如果反复出现，请联系活动负责人。' };
 }

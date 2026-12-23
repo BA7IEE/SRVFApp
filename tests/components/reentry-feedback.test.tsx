@@ -32,7 +32,7 @@ it.each(['<h1>Forbidden</h1>', '', '{"detail":"denied"}'])('An HTTP 403 without 
 
 it('Only a same-origin guard error should explain the HTTPS entry requirement', async () => {
   const body = JSON.stringify({ code: 40300, message: '当前账号无法使用队员端' });
-  expect(await failure(login, body)).toContain('同源 HTTPS');
+  expect(await failure(login, body)).toBe('当前登录入口不可用，请从原来的安全链接重新打开。');
   expect(await failure('/api/app/v1/me', body)).toBe('当前账号无法使用队员端');
 });
 

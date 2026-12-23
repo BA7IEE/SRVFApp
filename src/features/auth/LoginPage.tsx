@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, Server } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
-import { lockRuntimeSettings, useSettings } from '@/api/settings';
+import { showDataSourceSettings, useSettings } from '@/api/settings';
 import { assertScanGeneration, readScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { authBridge } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
@@ -14,7 +14,7 @@ import { Button, Card, Field, IconButton, Input, Segmented, Sheet, Spinner, toas
 
 const DEMO_ACCOUNTS = [
   { username: 'chenlan', name: '陈岚', role: '活动负责人 · 5 级队员', note: '管理活动、考勤与结算' },
-  { username: 'linhai', name: '林海', role: '3 级队员 · 协办', note: '报名、签到、账本' },
+  { username: 'linhai', name: '林海', role: '3 级队员 · 协办', note: '报名、签到、时长' },
   { username: 'zhoumo', name: '周沫', role: '志愿者', note: '可看全队及本部门活动，报名看资格' },
   { username: 'admin', name: 'admin', role: '系统管理员', note: '无队员身份，进不了队员端' },
 ] as const;
@@ -289,7 +289,7 @@ export default function LoginPage() {
                   disabled={busy || cooldown > 0 || phone.trim().length < 11}
                   onClick={sendCode}
                 >
-                  {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+                  {cooldown > 0 ? `${cooldown} 秒` : '获取验证码'}
                 </Button>
               </div>
             </Field>
@@ -321,14 +321,14 @@ export default function LoginPage() {
         </div>
       </Card>
 
-      {!lockRuntimeSettings && <div className="mt-auto pt-6">
+      {showDataSourceSettings && <div className="mt-auto pt-6">
         <button
           type="button"
           onClick={() => setSourceOpen(true)}
           className="mx-auto flex min-h-11 items-center gap-2 rounded-full px-3 py-2 text-sm text-ink-2 active:bg-surface-3"
         >
           <Server size={15} />
-          数据源：{source === 'mock' ? '内置演示数据' : '真实 API'}
+          数据源：{source === 'mock' ? '内置演示数据' : '实际服务'}
           <span className="font-medium text-navy">切换</span>
         </button>
       </div>}
@@ -340,14 +340,14 @@ export default function LoginPage() {
         </div>
       )}
 
-      <Sheet
+      {showDataSourceSettings && <Sheet
         open={sourceOpen}
         onClose={() => setSourceOpen(false)}
-        title="数据源与会话"
+        title="调试设置"
         description="切换后会退出当前登录。"
       >
         <DataSourceSettings />
-      </Sheet>
+      </Sheet>}
     </div>
   );
 }

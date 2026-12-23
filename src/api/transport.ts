@@ -167,11 +167,11 @@ function toEnvelope<T>(read: ReadBody, request: FetchRequest): ApiEnvelope<T> {
       ...base,
       code: read.body?.code ?? read.status * 100,
       status: read.status,
-      message: read.body?.message ?? `请求失败（HTTP ${read.status}）`,
+      message: read.body?.message ?? '暂时无法完成操作，请稍后再试',
     });
   }
   if (!read.body || typeof read.body.code !== 'number') {
-    throw new ApiError({ ...base, code: -2, status: read.status, message: '服务返回的数据格式不符合约定' });
+    throw new ApiError({ ...base, code: -2, status: read.status, message: '未能读取处理结果，请刷新页面核对' });
   }
   if (read.body.code !== 0) {
     throw new ApiError({
@@ -248,7 +248,7 @@ const realTransport: Transport = {
       throw new ApiError({
         code: read.body?.code ?? read.status * 100,
         status: read.status,
-        message: read.body?.message ?? `二维码获取失败（HTTP ${read.status}）`,
+        message: read.body?.message ?? '暂时无法获取二维码，请稍后再试',
         method: request.method,
         path,
       });
@@ -258,7 +258,7 @@ const realTransport: Transport = {
       throw new ApiError({
         code: -2,
         status: response.status,
-        message: '二维码图像响应无效',
+        message: '二维码未能显示，请重新获取',
         method: 'POST',
         path,
       });

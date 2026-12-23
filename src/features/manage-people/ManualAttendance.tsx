@@ -188,7 +188,7 @@ export function ManualAttendance({
     <Sheet
       open
       title={paper ? '按纸质表录入到离时间' : '转手工认定'}
-      description="只记录实际时间。封场后，仍要由负责人认定时长和贡献分。"
+      description="只记录实际时间。锁定考勤后，仍要由负责人认定时长和贡献分。"
       onClose={() => {
         if (!save.isPending) close();
       }}
@@ -313,7 +313,7 @@ export function ManualAttendance({
           <p role="alert" className="text-danger">
             {items.length > 1
               ? '有人到场不足 30 分钟。请单独勾选这位队员，核实后再录入。'
-              : '这位队员到场不足 30 分钟。将保留纸质表到离时间，封场后请单独认定时长和贡献分。'}
+              : '这位队员到场不足 30 分钟。将保留纸质表到离时间，锁定考勤后请单独认定时长和贡献分。'}
           </p>
         )}
         <Checkbox

@@ -31,7 +31,7 @@ export function AllocationDetailSheet({
     <Sheet
       open
       onClose={onClose}
-      title="冻结的时长认定明细"
+      title="已锁定的时长认定明细"
       description={`第 ${revision} 版`}
       footer={
         query.isSuccess &&
@@ -63,7 +63,7 @@ export function AllocationDetailSheet({
                   value: detail.recognitionModeCode === 'manual' ? '手工认定' : '按政策自动认定',
                 },
                 {
-                  label: '认定凭证',
+                  label: '证明照片',
                   value: detail.evidence.length ? '共 ' + detail.evidence.length + ' 份' : '无附件',
                 },
                 {
@@ -74,7 +74,7 @@ export function AllocationDetailSheet({
                         {detail.manualReason?.trim() || '未记录手工原因'}
                       </span>
                     ) : (
-                      '按当时的时长政策计算'
+                      '按当时的时长规则计算'
                     ),
                 },
               ]}

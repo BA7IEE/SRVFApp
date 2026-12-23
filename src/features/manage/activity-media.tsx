@@ -28,7 +28,7 @@ export async function uploadActivityImage(activityId: string, file: File): Promi
   const { data: attachment } = await api.app.AppManagedActivityImagesControllerConfirm(activityId, {
     uploadToken: target.uploadToken,
   });
-  if (!attachment?.id) throw new Error('图片上传回执不完整');
+  if (!attachment?.id) throw new Error('暂时无法确认图片是否上传成功');
   return attachment.id;
 }
 

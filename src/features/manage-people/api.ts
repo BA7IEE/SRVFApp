@@ -57,7 +57,7 @@ export const managePeopleKeys = {
 };
 
 /** 写操作失败且没收到回执：结果未知，提示核对而不是重试。 */
-export const RESULT_UNKNOWN_HINT = '没有收到回执，操作可能已经生效。请刷新核对后再操作。';
+export const RESULT_UNKNOWN_HINT = '没有收到处理结果，操作可能已经生效。请刷新核对后再操作。';
 
 function errorHint(error: unknown): string | undefined {
   return isResultUnknown(error) ? RESULT_UNKNOWN_HINT : undefined;
@@ -217,7 +217,7 @@ export function useRegistrationDirectory(activityId: string | undefined, enabled
         );
         for (const item of result.data.items as AppManagedRegistrationListItemDto[]) {
           directory.set(item.registrationId, {
-            label: item.member.label ?? item.member.realName ?? item.member.memberNo ?? item.registrationId,
+            label: item.member.label ?? item.member.realName ?? item.member.memberNo ?? '队员信息暂不可用',
             statusCode: item.statusCode,
           });
         }
@@ -455,11 +455,11 @@ export function usePrepareAllocationBatch(
   return useAppMutation({
     mutationFn: (body: PrepareAppManagedActivityAllocationBatchDto) =>
       api.app.AppManagedActivityAllocationBatchesControllerPrepare(activityId, body).then((r) => r.data),
-    successMessage: '候选已冻结',
+    successMessage: '名单已锁定',
     onSuccess: (receipt) => handle(receipt.batch),
     onError: (error) => {
       const hint = errorHint(error);
-      if (hint) toast.error('冻结结果未知', hint);
+      if (hint) toast.error('暂时无法确认名单是否锁定', hint);
     },
   });
 }

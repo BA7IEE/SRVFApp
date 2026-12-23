@@ -12,7 +12,7 @@ import type {
   AppRecordActivityOutcomeDto,
 } from '@/api/generated/app/types';
 import { fmtDateTime, fmtRelative } from '@/lib/format';
-import { METRIC_REQUIREMENT, OUTCOME_STATUS, labelOf, toneOf } from '@/lib/labels';
+import { METRIC_REQUIREMENT, metricSetLabel, OUTCOME_STATUS, labelOf, toneOf } from '@/lib/labels';
 import { useOperationKey } from '@/lib/operation-key';
 import { flattenPages, useAppMutation } from '@/lib/query';
 import {
@@ -75,7 +75,7 @@ function formatValue(definition: Definition, value: number | string | boolean): 
   const config = definition.configuration;
   if (config.kindCode === 'boolean') return value ? '是' : '否';
   if (config.kindCode === 'single_choice')
-    return config.options.find((option) => option.code === value)?.label ?? String(value);
+    return config.options.find((option) => option.code === value)?.label ?? '选项名称暂不可用';
   return String(value);
 }
 
@@ -113,7 +113,7 @@ function parseInput(
     if (!config.options.some((option) => option.code === text)) return { error: '请选择一项' };
     return { value: text };
   }
-  return { error: '此指标不支持在 App 端录入' };
+  return { error: '该项目暂不支持在手机端填写' };
 }
 
 function toInput(definition: Definition, value: number | string | boolean): string {
@@ -128,7 +128,7 @@ function MetricRows({ values }: { values: AppActivityOutcomeValueDto[] }) {
           <div className="min-w-0">
             <p className="text-sm text-ink">{value.definition.name}</p>
             <p className="mt-0.5 text-xs text-ink-3">
-              {SOURCE_LABEL[value.sourceCode] ?? value.sourceCode}
+              {SOURCE_LABEL[value.sourceCode] ?? '其他来源'}
               {value.evidence.length > 0 ? ` · 证据 ${value.evidence.length} 份` : ' · 无证据'}
             </p>
           </div>
@@ -207,7 +207,7 @@ function OutcomeEditor({
     for (const { metricDefinitionId, definition } of definitions) {
       const raw = values[metricDefinitionId] ?? '';
       if (!raw.trim() && !completeSnapshot) {
-        if (newEvidence[metricDefinitionId]?.length) nextErrors[metricDefinitionId] = '有证据的指标需要填写值';
+        if (newEvidence[metricDefinitionId]?.length) nextErrors[metricDefinitionId] = '有证据的统计项目需要填写值';
         continue;
       }
       const parsed = parseInput(definition, raw);
@@ -250,7 +250,7 @@ function OutcomeEditor({
       }
     >
       <div className="space-y-4">
-        {blocked && <p role="alert" className="text-sm text-warn-ink">指标或草稿版本已更新，请重新打开录入后核对。</p>}
+        {blocked && <p role="alert" className="text-sm text-warn-ink">统计项目或草稿版本已更新，请重新打开录入后核对。</p>}
         {definitions.map(({ metricDefinitionId, definition, required }) => {
           const id = `metric-${metricDefinitionId}`;
           const config = definition.configuration;
@@ -322,8 +322,8 @@ function OutcomeEditor({
           );
         })}
         <p className="text-xs text-ink-3">
-          {completeSnapshot ? '保存更正时需要保留整份指标结果。' : '草稿可分次填写。'}
-          确认正式成果前，请填完必填指标，并为每项已填指标附上本活动的证据。
+          {completeSnapshot ? '保存更正时需要保留整份统计项目结果。' : '草稿可分次填写。'}
+          确认正式成果前，请填完必填统计项目，并为每项已填统计项目附上本活动的证据。
         </p>
       </div>
     </Sheet>
@@ -482,7 +482,7 @@ export default function OutcomesPage() {
     if (!isCorrection && currentAnchor && entry.data) {
       const entered = new Set(draft.values.map((value) => value.metricDefinitionId));
       const required = entry.data.definitions.filter((item) => item.required && !entered.has(item.metricDefinitionId));
-      if (required.length > 0) return `请先填写必填指标「${required.map((item) => item.definition.name).join('」「')}」。`;
+      if (required.length > 0) return `请先填写必填统计项目「${required.map((item) => item.definition.name).join('」「')}」。`;
     }
     if (confirmPlan.missing.length > 0)
       return `请先为「${confirmPlan.missing.join('」「')}」补齐活动证据。`;
@@ -620,10 +620,10 @@ export default function OutcomesPage() {
                       ? '录入草稿并确认后，这里会出现正式成果。'
                       : '活动完结或终止后，才能把草稿确认为正式成果。'
                     : requirement === 'not_required'
-                      ? '本活动不要求填报成果指标。'
+                      ? '本活动不要求填报成果统计项目。'
                       : status === 'draft'
                         ? '还未选择是否填报成果。请在活动设置中选择。'
-                        : '本活动尚未配置成果指标，请联系负责人核对。'}
+                        : '本活动尚未配置成果统计项目，请联系负责人核对。'}
                 </p>
               </div>
             )}
@@ -637,7 +637,7 @@ export default function OutcomesPage() {
             hint={
               isCorrection
                 ? '确认更正前，正式成果保持不变。'
-                : '确认前可以反复录入，每次保存都是一份完整快照。'
+                : '确认前可以反复录入，每次保存都是一份完整记录。'
             }
           >
             {draft ? (
@@ -695,17 +695,17 @@ export default function OutcomesPage() {
                   {canEdit
                     ? isCorrection
                       ? '需要修正正式成果时，发起一份更正草稿。'
-                      : '把指标取值录入成草稿，确认后成为正式成果。'
+                      : '把统计项目取值录入成草稿，确认后成为正式成果。'
                     : isCorrection && !canCorrect
                       ? correctionUnavailable
                       : entry.isPending && !isCorrection
-                      ? '正在读取本活动选择的指标。'
+                      ? '正在读取本活动选择的统计项目。'
                       : entryDenied
-                        ? '当前无法录入。请核对活动的指标设置和你的成果录入权限。'
-                        : '暂时无法读取本活动的指标。'}
+                        ? '当前无法录入。请核对活动的统计项目设置和你的成果录入权限。'
+                        : '暂时无法读取本活动的统计项目。'}
                 </p>
                 {entry.isError && !entryDenied && !isCorrection && (
-                  <Button variant="secondary" className="mt-2" onClick={() => void entry.refetch()}>重新读取指标</Button>
+                  <Button variant="secondary" className="mt-2" onClick={() => void entry.refetch()}>重新读取统计项目</Button>
                 )}
                 {canEdit && (
                   <div className="mt-4">
@@ -723,8 +723,8 @@ export default function OutcomesPage() {
           </Section>
         )}
 
-        {/* 指标要求 */}
-        <Section title="指标要求">
+        {/* 统计项目要求 */}
+        <Section title="统计项目要求">
           <Card>
             <KeyValue
               items={[
@@ -736,8 +736,8 @@ export default function OutcomesPage() {
                     </StatusBadge>
                   ),
                 },
-                { label: '指标集', value: selection.data?.metricSetName ?? (pointer ? pointer.code : '—') },
-                { label: '选择修订号', value: report.data.metricSelectionRevision },
+                { label: '成果统计项目', value: pointer || selection.data?.metricSetName ? metricSetLabel(selection.data?.metricSetName) : '—' },
+                { label: '选择版本', value: `第 ${report.data.metricSelectionRevision} 版` },
                 ...(isCorrection
                   ? [{ label: '可否更正成果', value: canEdit ? '可以' : '暂不可用' }]
                   : requirement === 'required'
@@ -756,9 +756,9 @@ export default function OutcomesPage() {
 
         <MetricCandidatesSection key={activityId} activityId={activityId} isDraft={status === 'draft'} />
 
-        {/* 历史修订 */}
+        {/* 历史版本 */}
         <Section
-          title="历史修订"
+          title="历史版本"
           hint={
             revisions.length > 0 ? `共 ${history.data?.pages[0]?.total ?? revisions.length} 版` : undefined
           }
@@ -861,15 +861,13 @@ export default function OutcomesPage() {
                     </StatusBadge>
                   ),
                 },
-                { label: '指标集', value: detail.data.metricSetVersionId },
-                { label: '上一版', value: detail.data.priorRevisionId ?? '—' },
-                { label: '修订号', value: detail.data.revision },
+                { label: '成果版本', value: `第 ${detail.data.revision} 版` },
               ]}
             />
             <div>
               <h3 className="mb-1 flex items-center gap-1.5 text-sm font-medium text-ink-2">
                 <History size={15} />
-                指标取值
+                统计项目取值
               </h3>
               <MetricRows values={detail.data.values} />
             </div>

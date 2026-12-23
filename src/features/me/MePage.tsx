@@ -25,11 +25,11 @@ import { useMyAvatar } from './api';
 /** 分组入口：图标 + 名称 + 目标路由。 */
 const PARTICIPATION_ENTRIES = [
   { to: '/my/registrations', label: '我的报名', hint: '报名状态与审核结果', icon: ClipboardCheck },
-  { to: '/ledger', label: '参与账本', hint: '服务时长与贡献分', icon: BookOpen },
+  { to: '/ledger', label: '时长与贡献明细', hint: '服务时长与贡献分', icon: BookOpen },
   { to: '/ledger/proof', label: '时长明细', hint: '查看分类时长与记录', icon: ScrollText },
   { to: '/my/certificates', label: '证书', hint: '资质与核验状态', icon: Award },
   { to: '/my/insurances', label: '保险', hint: '自购保单与审核', icon: ShieldCheck },
-  { to: '/my/credential', label: '成员凭证', hint: '现场签到用的二维码', icon: IdCard },
+  { to: '/my/credential', label: '我的签到二维码', hint: '现场出示给负责人扫码', icon: IdCard },
 ] as const;
 
 const ACCOUNT_ENTRIES = [

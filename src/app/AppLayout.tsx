@@ -3,6 +3,7 @@ import { normalizeEncodedScanHash } from './scan-hash-compat';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
+import { showDataSourceSettings } from '@/api/settings';
 import { api } from '@/api/client';
 import { qk } from '@/api/query';
 import { useCapabilities, useMe, useSession, useSessionStatus } from '@/auth/session';
@@ -53,9 +54,9 @@ function AccessDenied() {
         {labelOf(APP_ACCESS_REASON, me?.appAccessReason)}。请联系管理员处理后再试。
       </p>
       <div className="mt-6 flex w-full max-w-[320px] flex-col gap-2">
-        <ButtonLink to="/me/settings" variant="secondary" block icon={<Settings size={17} />}>
-          数据源与会话设置
-        </ButtonLink>
+        {showDataSourceSettings && <ButtonLink to="/me/settings" variant="secondary" block icon={<Settings size={17} />}>
+          调试设置
+        </ButtonLink>}
         <Button variant="ghost" block icon={<LogOut size={17} />} onClick={() => void logout()}>
           退出登录
         </Button>
@@ -159,7 +160,7 @@ export function NotFoundPage() {
   }
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
-      <p className="text-hero font-semibold text-ink">404</p>
+      <h1 className="text-xl font-semibold text-ink">找不到这个页面</h1>
       <p className="mt-2 text-sm text-ink-2">这个页面不存在，或者已经移动了。</p>
       <ButtonLink to="/" variant="secondary" className="mt-5">
         回到首页

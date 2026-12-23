@@ -30,14 +30,22 @@ describe('时长明细', () => {
   it('提供可复制的汇总，并说明它不是对外凭证', async () => {
     render(<MemoryRouter><TimeProofPage /></MemoryRouter>);
     expect(screen.getByRole('heading', { name: '时长明细' })).toBeInTheDocument();
-    expect(screen.getByText('可用于核对两份数据是否一致，不作为对外凭证')).toBeInTheDocument();
+    expect(screen.getByText('仅供核对，不作为对外证明')).toBeInTheDocument();
     expect(screen.queryByText('可下载的正式证明')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '复制文字汇总' }));
     await waitFor(() => expect(copy).toHaveBeenCalledOnce());
     expect(copy.mock.calls[0]?.[0]).toContain('参与时长汇总');
     expect(copy.mock.calls[0]?.[0]).toContain('常规认定服务');
-    expect(copy.mock.calls[0]?.[0]).not.toMatch(/旧链|历史认定服务/);
+    expect(copy.mock.calls[0]?.[0]).not.toMatch(/原结算|历史认定服务/);
     expect(screen.getByText(/未分类结算按「常规认定服务」计入/)).toBeInTheDocument();
-    expect(copy.mock.calls[0]?.[0]).toContain('本汇总用于核对数据，不作为对外凭证');
+    expect(copy.mock.calls[0]?.[0]).toContain('本汇总仅供核对，不作为对外证明');
+    expect(copy.mock.calls[0]?.[0]).not.toMatch(/12345678|数据摘要|启用记录/);
+    const toggle = screen.getByText('核对用技术信息');
+    expect(toggle.closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText(/启用记录：test/)).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(screen.getByText(/启用记录：test/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '复制完整摘要' }));
+    expect(copy).toHaveBeenLastCalledWith('123456789abcdef0');
   });
 });

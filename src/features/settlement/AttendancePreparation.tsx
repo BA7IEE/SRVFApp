@@ -27,7 +27,7 @@ export function AttendancePreparation({
     <div id="attendance-preparation" className="scroll-mt-20 space-y-3 [@media(min-height:640px)]:scroll-mt-[22rem]" tabIndex={-1}>
       <Card className="space-y-3">
         <h2 className="text-base font-semibold">考勤整理</h2>
-        {verifyOnly && <p className="text-sm text-ink-2">已封场，只能核对上次保存的结果。若记录不符，请联系结算负责人。</p>}
+        {verifyOnly && <p className="text-sm text-ink-2">考勤已锁定，只能核对上次保存的结果。若记录不符，请联系结算负责人。</p>}
         {canRead ? (
           <>
             {sessions.isError && (
@@ -75,13 +75,13 @@ export function AttendancePreparation({
         )}
         {access?.canReadRoster && !access.canAddOnsiteParticipation && (
           <p className="text-sm text-ink-2">
-            没打卡的到场人员，封场前要录入实际到离时间。名单里缺人，请让报名负责人补录。
+            没打卡的到场人员，锁定考勤前要录入实际到离时间。名单里缺人，请让报名负责人补录。
           </p>
         )}
         {access?.canAddOnsiteParticipation && (
           <>
             <p className="text-sm text-ink-2">
-              纸质表上有、名单里没有的人，先补录到场队员。没打卡的到场人员，封场前要录入实际到离时间。
+              纸质表上有、名单里没有的人，先补录到场队员。没打卡的到场人员，锁定考勤前要录入实际到离时间。
             </p>
             <Button variant="secondary" block aria-expanded={adding} onClick={() => setAdding(!adding)}>
               {adding ? '收起补录表单' : '补录到场队员'}

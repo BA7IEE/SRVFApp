@@ -68,7 +68,7 @@ const LIST_PAGE_SIZE = 50;
 const POLL_INTERVAL_MS = 1000;
 
 /** 写操作失败且没收到回执：结果未知，提示核对而不是重试。 */
-export const RESULT_UNKNOWN_HINT = '没有收到回执，操作可能已经生效。请刷新核对后再操作。';
+export const RESULT_UNKNOWN_HINT = '没有收到处理结果，操作可能已经生效。请刷新核对后再操作。';
 
 // ───────────────────────── 读 ─────────────────────────
 
@@ -371,7 +371,7 @@ export function useRecordManualAttendance(activityId:string,sessionId:string){
       guarded,
     ),
     onSuccess: (receipt) => {
-      toast.success(`已记录 ${receipt.items.length} 人。封场后请认定时长和贡献分。`);
+      toast.success(`已记录 ${receipt.items.length} 人。锁定考勤后请认定时长和贡献分。`);
       reload();
     },
   });
@@ -572,7 +572,7 @@ function useOnsiteCommand<TData, TVars>(
       options.onSuccess?.(data);
     },
     onError: (error) => {
-      if (isResultUnknown(error)) toast.info('没有收到回执', RESULT_UNKNOWN_HINT);
+      if (isResultUnknown(error)) toast.info('没有收到处理结果', RESULT_UNKNOWN_HINT);
       options.onError?.(error);
     },
   });

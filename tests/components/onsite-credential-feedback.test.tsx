@@ -34,8 +34,8 @@ afterEach(() => { cleanup(); scan.error = null; });
 it('成员码无效时给工作人员刷新路径，下一次正常操作不保留旧提示', () => {
   scan.error = new ApiError({ status: 404, code: 22084, message: '二维码凭证不存在或无效' });
   const { rerender } = render(view());
-  expect(screen.getByRole('alert')).toHaveTextContent('请队员在「我的 → 成员凭证」点「立即刷新」，再扫新码');
-  expect(screen.getByRole('button', { name: '扫队员凭证' })).toBeEnabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('请队员在「我的 → 我的签到二维码」点「立即刷新」，再扫新码');
+  expect(screen.getByRole('button', { name: '扫队员二维码' })).toBeEnabled();
   scan.error = null;
   rerender(view());
   expect(screen.queryByText(/再扫新码/)).not.toBeInTheDocument();

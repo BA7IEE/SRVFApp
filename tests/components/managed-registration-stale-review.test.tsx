@@ -128,7 +128,7 @@ test('未核实的业务错误不假定请求已结束，读回并保持待核�
   fixture.countsRefetch.mockResolvedValue({ isError: false });
   mount();
   approve();
-  await screen.findByText(/请联系维护者核实这次操作已结束/);
+  await screen.findByText(/请联系管理员核实这次操作已结束/);
   expect(fixture.listRefetch).toHaveBeenCalled();
   expect(fixture.countsRefetch).toHaveBeenCalled();
 });

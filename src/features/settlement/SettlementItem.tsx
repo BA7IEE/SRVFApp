@@ -162,7 +162,7 @@ export function EditItemSheet({
       open={open}
       onClose={onClose}
       title={item.member.label}
-      description={`${item.session.name} · 草稿 v${draftVersion}`}
+      description={`${item.session.name} · 草稿 第 ${draftVersion} 版`}
       footer={
         <>
           <Button variant="secondary" block onClick={onClose} disabled={update.isPending}>

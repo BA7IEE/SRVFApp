@@ -48,10 +48,10 @@ it('编辑期间进入待审须停用修改，撤回后仍可以编辑', () => {
   const client = new QueryClient();
   const view = render(show('form', client));
   fireEvent.click(screen.getByRole('button', { name: '编辑「集合备注」' }));
-  expect(screen.getByRole('dialog', { name: '编辑字段' })).toBeInTheDocument();
+  expect(screen.getByRole('dialog', { name: '编辑题目' })).toBeInTheDocument();
   review.status = 'pending';
   view.rerender(show('form', client));
-  expect(screen.queryByRole('dialog', { name: '编辑字段' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog', { name: '编辑题目' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '保存报名表' })).not.toBeInTheDocument();
   review.status = 'withdrawn';
   view.rerender(show('form', client));

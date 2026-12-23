@@ -1,7 +1,7 @@
 import { isApiError, errorMessage, isResultUnknown } from '@/api/errors';
 
 export interface PunchErrorInfo {
-  /** 服务端消息。 */
+  /** 按业务原因翻译的提示。 */
   message: string;
   /** 下一步怎么做。 */
   next: string;
@@ -19,7 +19,7 @@ const NEXT_STEPS: Record<number, Omit<PunchErrorInfo, 'message'>> = {
   22085: { next: '请联系现场负责人重新获取二维码后再扫。', rescan: true },
   22086: { next: '请重新扫描正确的二维码。', rescan: true },
   22087: { next: '二维码已更新，请重新扫描。', rescan: true },
-  22088: { next: '这次提交与之前的一次请求冲突，请重新扫码后再提交。', rescan: true },
+  22088: { next: '请先刷新打卡状态，确认没有成功后再扫码。', rescan: true },
   22089: { next: '请核对活动时间，或请现场负责人确认二维码是否有效。' },
   22090: { next: '请开启定位后重试。', relocate: true },
   22091: { next: '请到达签到点附近再试，或联系现场负责人。', relocate: true },
@@ -34,16 +34,16 @@ export function describePunchError(error: unknown): PunchErrorInfo {
   if (!isApiError(error)) {
     return { message: errorMessage(error), next: '请稍后重试。' };
   }
-  if (error.isNetwork) {
+  if (error.isNetwork || isResultUnknown(error)) {
     return {
       message: errorMessage(error),
       next: isResultUnknown(error)
-        ? '这次提交没有收到回执，是否已打卡未知。请先刷新打卡状态核对，不要直接重试。'
+        ? '暂时无法确认是否打卡成功。请先刷新打卡状态核对，不要直接重试。'
         : '请检查网络后重试。',
     };
   }
   const known = NEXT_STEPS[error.code];
-  if (known) return { ...known, message: error.message };
+  if (known) return { ...known, message: errorMessage(error) };
   if (error.isRetryable) return { message: errorMessage(error), next: '请稍后重试。' };
   return { message: errorMessage(error), next: '如果反复出现，请联系现场负责人。' };
 }

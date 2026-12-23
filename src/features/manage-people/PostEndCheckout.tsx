@@ -194,8 +194,8 @@ function PostEndList({
             {savingElsewhere
               ? '考勤正在保存。请等保存结束再刷新名单。如果提交页面已关闭，请稍后重新核对。'
               : canVerify
-              ? '上次保存没收到回执。请核对下面的名单，漏记的先补齐，再确认这场考勤。'
-              : '这场还有操作没收到回执，请先刷新名单。'}
+              ? '上次保存没收到确认结果。请核对下面的名单，漏记的先补齐，再确认这场考勤。'
+              : '这场还有操作没收到确认结果，请先刷新名单。'}
           </p>
           <Button
             variant="secondary"
@@ -240,7 +240,7 @@ function PostEndList({
           </p>
           {!canPostEndCheckout && (
             <p role="status" className="text-sm text-warn">
-              目前不能补签退。请核对签退截止时间和封场状态。
+              目前不能补签退。请核对签退截止时间和锁定考勤状态。
             </p>
           )}
           <fieldset

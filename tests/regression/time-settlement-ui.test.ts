@@ -72,9 +72,9 @@ test.each(['pending_first_review', 'pending_final_review', 'posted', 'closed'])(
       envelope(page([])),
     );
     const ui = mount(React.createElement(TimeSettlementPage));
-    expect(await ui.findByText('已送审修订 r2')).toBeTruthy();
+    expect(await ui.findByText('已送审 第 2 版')).toBeTruthy();
     expect(
-      ui.queryAllByText(/封场凭证已过期|重新封场|先在.*生成草稿|需要结算草稿与有效封场凭证/),
+      ui.queryAllByText(/锁定考勤记录已过期|重新锁定考勤|先在.*生成草稿|需要结算草稿与有效锁定考勤记录/),
     ).toHaveLength(0);
     expect(ui.queryByRole('button', { name: '随结算送审' })).toBeNull();
     expect(ui.getByRole('link', { name: '回到活动收尾' })).toBeTruthy();
@@ -95,7 +95,7 @@ test('a stale seal in a draft still tells the owner to reseal', async () => {
     envelope(page([settlementItem])),
   );
   const ui = mount(React.createElement(TimeSettlementPage));
-  expect(await ui.findByText(/重新封场并重新生成草稿/)).toBeTruthy();
+  expect(await ui.findByText(/重新锁定考勤并重新生成草稿/)).toBeTruthy();
   expect(ui.queryByRole('button', { name: '准备分类时长' })).toBeNull();
 });
 
@@ -122,7 +122,7 @@ test('settlement overview labels a loaded page as subtotal', async () => {
   expect(label.parentElement?.textContent).toContain('贡献分小计 100');
   expect(label.parentElement?.textContent).toContain('已加载 50 / 100 人次');
   expect(ui.queryByText('草稿认定服务时长')).toBeNull();
-  expect(ui.getByText('草稿 v1，共 100 人次')).toBeTruthy();
+  expect(ui.getByText('草稿 第 1 版，共 100 人次')).toBeTruthy();
   expect(ui.getByRole('button', { name: /加载更多/ })).toBeTruthy();
   expect(read).toHaveBeenCalledTimes(1);
 });
@@ -197,7 +197,7 @@ test('the organizer can refresh settlement through both backend review stages an
   fireEvent.click(ui.getByRole('button', { name: '刷新结算状态' }));
   expect(await ui.findByText(/终审已通过，正在入账/)).toBeInTheDocument();
   fireEvent.click(ui.getByRole('button', { name: '刷新结算状态' }));
-  expect(await ui.findByText(/审核已通过，关账后/)).toBeInTheDocument();
+  expect(await ui.findByText(/审核已通过，完成结算后/)).toBeInTheDocument();
   expect(ui.queryByRole('button', { name: '刷新结算状态' })).not.toBeInTheDocument();
   expect(workbench).toHaveBeenCalledTimes(4);
   expect(submission).not.toHaveBeenCalled();
@@ -286,7 +286,7 @@ test('现场证据更新时先重封再用新凭证生成草稿，两个阶段�
     return envelope({ outcome: 'draft', settlementVersionId: 'draft-2', settlementVersion: 2 });
   });
   const ui = mount(React.createElement(SettlementPage));
-  const readForReseal = await ui.findByRole('button', { name: '确认考勤无误，封场并生成结算' });
+  const readForReseal = await ui.findByRole('button', { name: '确认锁定考勤并生成结算' });
   expect(ui.queryByRole('button', { name: '提交审核' })).toBeNull();
   expect(ui.queryByRole('button', { name: '重新生成结算草稿' })).toBeNull();
   fireEvent.click(readForReseal);
@@ -294,7 +294,7 @@ test('现场证据更新时先重封再用新凭证生成草稿，两个阶段�
   expect(reseal).toHaveBeenCalledOnce();
   expect(reseal.mock.invocationCallOrder[0]).toBeLessThan(generate.mock.invocationCallOrder[0]);
   expect(ui.queryByRole('button', { name: '提交审核' })).toBeNull();
-  expect(ui.queryByRole('button', { name: /封场并生成/ })).toBeNull();
+  expect(ui.queryByRole('button', { name: /锁定考勤并生成/ })).toBeNull();
   readGeneration.resolve();
   expect(await ui.findByRole('button', { name:'提交审核' })).toBeEnabled();
   expect(generate).toHaveBeenCalledOnce();
@@ -397,7 +397,7 @@ test('第二页的服务段确需人工认定时直接打开该段，保存后�
 test('unavailable later source page prevents all automatic writes', async () => {
   const { ui, allocate, success } = autoAllocation(51, 'page');
   expect(ui.queryByRole('button', {name:/一键自动认定/})).toBeNull();
-  expect(await ui.findByText('无法读齐服务段，本次未开始认定。')).toBeVisible();
+  expect(await ui.findByText('无法读齐出勤时段，本次未开始认定。')).toBeVisible();
   expect(await ui.findByText('后页暂时无法读取')).toBeVisible();
   expect(allocate).not.toHaveBeenCalled();
   expect(success).not.toHaveBeenCalled();
@@ -407,9 +407,9 @@ test('unavailable later source page prevents all automatic writes', async () => 
 
 test('an interrupted allocation reports confirmed progress and retry skips what is already saved', async () => {
   const { ui, allocate, success } = autoAllocation(3, 'write');
-  expect(await ui.findByText('已确认 1 / 3 条服务段认定成功。请核对剩余服务段后再继续。')).toBeVisible();
-  expect(await ui.findByText('操作结果暂时无法确认，请先核对业务状态。')).toBeVisible();
-  expect(ui.queryByText(/请打开待认定的服务段|请核对本段是否要求手工认定/)).toBeNull();
+  expect(await ui.findByText('已确认 1 / 3 条出勤时段认定成功。请核对剩余出勤时段后再继续。')).toBeVisible();
+  expect(await ui.findByText('操作结果暂时无法确认，请先刷新页面核对，避免重复提交。')).toBeVisible();
+  expect(ui.queryByText(/请打开待认定的出勤时段|请核对本段是否要求手工认定/)).toBeNull();
   expect(allocate).toHaveBeenCalledTimes(2);
   expect(success).not.toHaveBeenCalled();
   const retry = ui.getByRole('button', { name: '重新核对并计算' });
@@ -435,27 +435,27 @@ test.each(['posted', 'closed', 'correction_open'])('settlement shows the current
   const label = await ui.findByText('已入账服务时长');
   expect(label.parentElement?.textContent).toContain('1.72小时');
   expect(label.parentElement?.textContent).toContain('认定贡献分合计 4');
-  expect(ui.getByText('已入账 v4，共 2 人次')).toBeTruthy();
+  expect(ui.getByText('已入账 第 4 版，共 2 人次')).toBeTruthy();
   expect(ui.getByText(/认定 0.98 小时/)).toBeTruthy();
   expect(ui.getByText(/认定 0.73 小时/)).toBeTruthy();
   expect(ui.queryByText('草稿认定服务时长')).toBeNull();
   expect(clients[0].getQueryCache().getAll().some((item) => item.queryKey.includes('items') && item.queryKey.includes('posted-4'))).toBe(true);
 });
 
-test.each([true, false])('工作台只在没有封场凭证时指引先封场，有凭证 %s', async (sealed) => {
+test.each([true, false])('工作台只在没有锁定考勤记录时指引先锁定考勤，有凭证 %s', async (sealed) => {
   vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({
     run: null, seal: sealed ? { id: 'seal-1', sealRevision: 1 } : null, draft: null,
     submitted: null, posted: null, closure: null,
     gaps: [{ gapCode: 'settlement_run_missing', count: 1 }, { gapCode: 'draft_missing', count: 1 }],
   }));
   const ui = mount(React.createElement(SettlementPage));
-  await ui.findByRole('button', { name: sealed ? '重试生成结算草稿' : '确认考勤无误，封场并生成结算' });
+  await ui.findByRole('button', { name: sealed ? '重试生成结算草稿' : '确认锁定考勤并生成结算' });
   if (sealed) {
-    expect(ui.queryAllByText(/先封场/)).toHaveLength(0);
-    expect(ui.getByText('考勤已封场，结算草稿还没生成，不用再封场。')).toBeTruthy();
-    expect(ui.queryByRole('button', { name: /封场并生成/ })).toBeNull();
+    expect(ui.queryAllByText(/先锁定考勤/)).toHaveLength(0);
+    expect(ui.getByText('考勤已锁定，结算草稿还没生成，不用再锁定考勤。')).toBeTruthy();
+    expect(ui.queryByRole('button', { name: /锁定考勤并生成/ })).toBeNull();
   } else {
-    expect(ui.getByText('请核对签到和签退，封场后考勤会锁定。')).toBeTruthy();
+    expect(ui.getByText('请核对签到和签退，确认锁定后将不能直接修改考勤。')).toBeTruthy();
     expect(ui.queryByRole('button', { name: '重试生成结算草稿' })).toBeNull();
   }
 });
@@ -479,7 +479,7 @@ test.each(['manual', 'automatic'] as const)(
     if (mode === 'manual') fireEvent.change(sheet.getByLabelText(/调整原因/), { target: { value: '审核现场记录' } });
     const submit = sheet.getByRole('button', { name: mode === 'manual' ? '保存手工认定' : '按政策自动认定' });
     const file = new File(['synthetic'], '在岗记录.png', { type: 'image/png' });
-    const pick = () => fireEvent.change(sheet.getByLabelText('上传认定凭证'), { target: { files: [file] } });
+    const pick = () => fireEvent.change(sheet.getByLabelText('上传证明照片'), { target: { files: [file] } });
     let complete!: (id: string) => void;
     upload.mockReturnValueOnce(new Promise<string>((resolve) => { complete = resolve; }));
     pick();
@@ -527,7 +527,7 @@ test('a rejected batch directs the owner to add evidence per segment, with no si
   const sheet = within(await ui.findByRole('dialog', { name: '时长认定' }));
   expect(sheet.getByText(/请核对时段和分类/)).toBeVisible();
   fireEvent.change(sheet.getByLabelText(/调整原因/), { target: { value: '按值勤名单认定' } });
-  fireEvent.change(sheet.getByLabelText('上传认定凭证'), { target: { files: [image] } });
+  fireEvent.change(sheet.getByLabelText('上传证明照片'), { target: { files: [image] } });
   expect(await sheet.findByText(/图片格式不支持/)).toBeVisible();
   expect(sheet.getByRole('button', { name: '按政策自动认定' })).toBeDisabled();
   expect(sheet.getByRole('button', { name: '保存手工认定' })).toBeDisabled();
@@ -564,7 +564,7 @@ test('a successful single allocation clears the stale failed batch notice', asyn
   fireEvent.click(single.getByRole('button', { name: '按政策自动认定' }));
   await waitFor(() => expect(committed.size).toBe(1));
   await waitFor(() => expect(ui.queryByRole('dialog', { name: '时长认定' })).not.toBeInTheDocument());
-  expect(ui.queryByText(/请核对剩余服务段|本次未开始认定/)).toBeNull();
+  expect(ui.queryByText(/请核对剩余出勤时段|本次未开始认定/)).toBeNull();
   expect(ui.queryByText(/这个时段需要你手工核对/)).toBeNull();
   expect(failNotice).not.toHaveBeenCalled();
 });
@@ -577,7 +577,7 @@ test('an unconfirmed individual write keeps an inline warning until the user che
   fireEvent.click(await ui.findByRole('button', { name: /synthetic member.*待认定/ }));
   const single = within(ui.getByRole('dialog', { name: '时长认定' }));
   fireEvent.click(single.getByRole('button', { name: '按政策自动认定' }));
-  expect(await single.findByText('操作结果暂时无法确认，请先核对业务状态。')).toBeVisible();
+  expect(await single.findByText('操作结果暂时无法确认，请先刷新页面核对，避免重复提交。')).toBeVisible();
   expect(single.queryByText(/请核对时段和分类/)).toBeNull();
   expect(allocate).toHaveBeenCalledTimes(1);
   expect(failNotice).not.toHaveBeenCalled();
@@ -625,12 +625,12 @@ test('M28 更正后的分类汇总和更正账本使用生效版本，原时长�
   expect((await ui.findByText('已认定分类时长')).parentElement?.textContent).toContain('0.98小时');
   expect(current).toHaveBeenCalledWith('synthetic','corrected-version',expect.anything());
   expect((await ui.findAllByTitle('志愿服务 0.98 小时')).length).toBe(2);
-  expect(ui.getByText(/原始修订/)).toBeVisible();
+  expect(ui.getByText(/原结算结果/)).toBeVisible();
   expect(ui.getByText('按最新生效的更正汇总')).toBeVisible();
-  expect(ui.queryByText(/修订 r1 的认定结果|可在本页查看已送审的分类汇总/)).toBeNull();
+  expect(ui.queryByText(/第 1 版 的认定结果|可在本页查看已送审的分类汇总/)).toBeNull();
 });
 
-test.each(['current','changed','unbalanced'])('M28 分页冲销后读取完整补记，版本和合计必须吻合 %s', async mode=>{
+test.each(['current','changed','unbalanced'])('M28 分页扣回后读取完整补记，版本和合计必须吻合 %s', async mode=>{
   vi.spyOn(api.app,'AppManagedActivityTimeSettlementControllerWorkbench').mockResolvedValue(envelope({
     run:{statusCode:'posted',currentPostedVersionId:'v3',viewerIsOwner:true},draft:null,
     latestRevision:{timeRevisionId:'time-1',settlementVersionId:'v1',kindCode:'submitted',revision:1,
@@ -649,7 +649,7 @@ test.each(['current','changed','unbalanced'])('M28 分页冲销后读取完整�
   if(mode==='current'){
     expect((await ui.findByText('已认定分类时长')).parentElement?.textContent).toContain('0.98小时');
   }else{
-    expect(await ui.findByText('更正账本与当前入账版本不一致')).toBeVisible();
+    expect(await ui.findByText('更正明细与当前入账版本不一致')).toBeVisible();
     expect(ui.queryByText('已认定分类时长')).toBeNull();
   }
   expect(current).toHaveBeenCalledTimes(2);

@@ -27,13 +27,13 @@ export function SegmentComparison({ verified, label }: { verified: Verified; lab
       <p className="break-words font-medium text-ink">{label}</p>
       {verified.plan.changes.map(({ i, edit, source }) => (
         <div key={source.segmentKey} className="space-y-1">
-          <h4 className="text-sm font-medium text-ink">第 {i+1} 段 · {source.allocation.recognitionModeCode === 'automatic' ? '按原政策分摊' : '按人工分摊'}</h4>
+          <h4 className="text-sm font-medium text-ink">第 {i+1} 段 · {source.allocation.recognitionModeCode === 'automatic' ? '按原政策分配' : '按人工分配'}</h4>
           <p className="text-sm">原时段 {prettyInstant(source.checkInAt)} 至 {prettyInstant(source.checkOutAt)}</p>
           <Slices edit={{...source, slices: source.allocation.slices}} />
           <p className="text-sm">更正后 {prettyInstant(edit.checkInAt)} 至 {prettyInstant(edit.checkOutAt)}</p>
           <Slices edit={edit} />
-          {!!source.allocation.manualReason && <p className="text-sm text-ink-2">原分摊说明 · {source.allocation.manualReason}</p>}
-          {source.allocation.evidence.length > 0 && <p className="text-sm text-ink-2">沿用原分摊凭证 {source.allocation.evidence.length} 份</p>}
+          {!!source.allocation.manualReason && <p className="text-sm text-ink-2">原分配说明 · {source.allocation.manualReason}</p>}
+          {source.allocation.evidence.length > 0 && <p className="text-sm text-ink-2">沿用原证明照片 {source.allocation.evidence.length} 份</p>}
         </div>
       ))}
       <p className="whitespace-pre-wrap break-words text-sm text-ink-2">更正依据 · {verified.changeReason}</p>
@@ -110,10 +110,10 @@ export function SegmentEditor({ context, available, loading, targets, identityId
           </Select>
         </Field>
         {loading ? <SkeletonList rows={2} /> : !available || changedDuringEdit ? (
-          <p role="alert" className="text-sm text-warn-ink">账本或时段来源有更新，暂不能提交。请关闭后按最新记录重新核对。</p>
+          <p role="alert" className="text-sm text-warn-ink">入账记录或时段来源有更新，暂不能提交。请关闭后按最新记录重新核对。</p>
         ) : (!targets.length || (identityId && !context)) ? (
           <div className="space-y-2">
-            <p role="alert" className="text-sm text-warn-ink">未能核对该场次的完整时段、分摊和账本。请确认负责人权限和当前入账记录。</p>
+            <p role="alert" className="text-sm text-warn-ink">未能核对该场次的完整时段、分配和入账记录。请确认负责人权限和当前入账记录。</p>
             <Button variant="secondary" onClick={onRetry}>重新核对</Button>
           </div>
         ) : context && (
@@ -123,23 +123,23 @@ export function SegmentEditor({ context, available, loading, targets, identityId
               const manual = a.recognitionModeCode === 'manual';
               return (
                 <Card key={src.segmentKey} className="space-y-3">
-                  <h4 className="font-medium text-ink">第 {i+1} 段 · {manual ? '人工分摊' : '按原政策分摊'}</h4>
+                  <h4 className="font-medium text-ink">第 {i+1} 段 · {manual ? '人工分配' : '按原政策分配'}</h4>
                   <p className="text-sm text-ink-2">原时段 {prettyInstant(src.checkInAt)} 至 {prettyInstant(src.checkOutAt)}</p>
                   <Slices edit={context.original[i]} />
                   <InstantInput id={`segment-${i}-start`} label="更正后签到" value={row.checkInAt}
                     update={v => patch(i,editBoundary(src,row,'checkInAt',v))} />
                   <InstantInput id={`segment-${i}-end`} label="更正后签退" value={row.checkOutAt}
                     update={v => patch(i,editBoundary(src,row,'checkOutAt',v))} />
-                  {manual && <p className="text-sm text-ink-2">原分摊说明 · {a.manualReason}</p>}
+                  {manual && <p className="text-sm text-ink-2">原分配说明 · {a.manualReason}</p>}
                   {manual && a.policy.allowSplit && row.slices.map((s,j) => {
                     const change = (value: typeof s) => patch(i, { ...row, slices: row.slices.map((slice,k) => j === k ? value : slice) });
                     return <div className="space-y-2" key={j}>
                       <p className="text-sm">{labelOf(TIME_CATEGORY, s.categoryCode)}</p>
-                      <InstantInput id={`slice-${i}-${j}-start`} label="分摊开始" value={s.startAt} update={v => change({...s,startAt:v})} />
-                      <InstantInput id={`slice-${i}-${j}-end`} label="分摊结束" value={s.endAt} update={v => change({...s,endAt:v})} />
+                      <InstantInput id={`slice-${i}-${j}-start`} label="分配开始" value={s.startAt} update={v => change({...s,startAt:v})} />
+                      <InstantInput id={`slice-${i}-${j}-end`} label="分配结束" value={s.endAt} update={v => change({...s,endAt:v})} />
                     </div>;
                   })}
-                  {a.evidence.length > 0 && <p className="text-sm text-ink-2">保留原分摊凭证 {a.evidence.length} 份</p>}
+                  {a.evidence.length > 0 && <p className="text-sm text-ink-2">保留原证明照片 {a.evidence.length} 份</p>}
                   <Button variant="secondary" onClick={() => patch(i,context.original[i])}>恢复本段原时段</Button>
                 </Card>
               );

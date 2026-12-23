@@ -1,3 +1,4 @@
+import { errorMessage } from '@/api/errors';
 import { useEffect, useRef, useState } from 'react';
 import 'vditor/dist/index.css';
 import type Vditor from 'vditor';
@@ -87,7 +88,7 @@ export function ActivityBodyEditor(props: Props) {
         latest.current.onChange(body);
         return '';
       } catch (failure) {
-        const message = failure instanceof Error ? failure.message : '无法上传正文图片';
+        const message = errorMessage(failure);
         if (active) setError(message);
         return message;
       } finally {

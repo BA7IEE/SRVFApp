@@ -7,7 +7,7 @@ import {
 } from '@/features/manage/activity-media';
 import { errorMessage, isApiError } from '@/api/errors';
 import type { AppTimeSettlementDraftDto, AppTimeSettlementSourceDto } from '@/api/generated/app/types';
-import { fmtDuration, fmtRange, fromDateTimeLocal, shortId, toDateTimeLocal } from '@/lib/format';
+import { fmtDuration, fmtRange, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import { TIME_CATEGORY, TIME_CATEGORY_ORDER, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
@@ -38,8 +38,8 @@ type TimeCategory = (typeof TIME_CATEGORY_ORDER)[number];
 type SourceFilter = 'all' | 'todo' | 'done' | 'blocked';
 
 const SOURCE_NOT_READY_HINT =
-  '认定未完成。请核对本段是否要求手工认定。也可能是签到时没有有效时长政策，或参与来源尚未就绪。请联系负责人核对。现在补选政策不会自动修改历史记录。';
-const RECOGNITION_INVALID_HINT = '请核对时段和分类。若政策要求凭证，请先上传图片再认定。';
+  '认定未完成。请核对本段是否要求手工认定。也可能是签到时没有有效时长规则，或参与来源尚未就绪。请联系负责人核对。现在补选政策不会自动修改历史记录。';
+const RECOGNITION_INVALID_HINT = '请核对时段和分类。如需证明照片，请先上传图片再认定。';
 
 export function allocationMessage(error: unknown): string {
   if (isApiError(error)) {
@@ -98,7 +98,7 @@ function AllocationSheet({
   if (!source && seeded !== null) setSeeded(null);
   if (source && seeded !== source.sourceSegmentId) {
     setSeeded(source.sourceSegmentId);
-    setEvidence(initialEvidence.map((id, index) => ({ id, name: '原认定凭证 ' + (index + 1) })));
+    setEvidence(initialEvidence.map((id, index) => ({ id, name: '原证明照片 ' + (index + 1) })));
     setFeedback(null);
     setSlices([
       {
@@ -213,13 +213,13 @@ function AllocationSheet({
                 label: '当前认定',
                 value: source.allocationRevisionId ? `第 ${source.allocationRevision} 版` : '尚未认定',
               },
-              { label: '服务段状态', value: labelOf(TIME_SOURCE_RESULT, source.resultCode) },
+              { label: '出勤时段状态', value: labelOf(TIME_SOURCE_RESULT, source.resultCode) },
             ]}
           />
         </Card>
 
         <div className="space-y-2">
-          <p className="text-sm text-ink-2">若本段政策要求凭证，请先上传图片，再选择自动认定或手工调整。</p>
+          <p className="text-sm text-ink-2">这段出勤如需证明照片，请先上传图片，再选择自动认定或手工调整。</p>
           {evidence.map((item) => (
             <div key={item.id} className="flex items-center justify-between gap-2">
               <span className="min-w-0 break-all text-sm text-ink">{item.name}</span>
@@ -233,7 +233,7 @@ function AllocationSheet({
             </div>
           ))}
           <ActivityImageInput
-            label="上传认定凭证"
+            label="上传证明照片"
             disabled={busy}
             upload={async (file) => {
               const id = await uploadActivityImage(activityId, file);
@@ -246,7 +246,7 @@ function AllocationSheet({
           />
           {feedback?.state === 'error' && (
             <div role="alert" className="text-sm text-danger-ink">
-              凭证未上传成功。{errorMessage(feedback.error)}
+              证明照片未上传成功。{errorMessage(feedback.error)}
               <Button size="sm" variant="ghost" onClick={() => setFeedback(null)}>
                 放弃这次上传
               </Button>
@@ -261,7 +261,7 @@ function AllocationSheet({
             </Button>
           </div>
           <p className="text-sm text-ink-2">
-            把这条服务段按时间段拆开，每段归到一个分类；时间要在服务段范围内，各段不得重叠。
+            把这条出勤时段按时间段拆开，每段归到一个分类；时间要在出勤时段范围内，各段不得重叠。
           </p>
           {slices.map((slice, index) => (
             <Card key={index} className="space-y-3 bg-surface-2">
@@ -407,7 +407,7 @@ export function TimeSegments({
     <>
       <Section
         title={onSaved ? '核对服务时段' : '服务时段'}
-        hint={`共 ${sourcesQuery.data?.pages[0]?.total ?? sources.length} 条服务段`}
+        hint={`共 ${sourcesQuery.data?.pages[0]?.total ?? sources.length} 条出勤时段`}
       >
         {target && onSaved && !editing && (
           <Button
@@ -425,19 +425,19 @@ export function TimeSegments({
         ) : sourcesQuery.isError ? (
           <Card>
             <ErrorState
-              title="服务段加载失败"
+              title="出勤时段加载失败"
               error={sourcesQuery.error}
               onRetry={() => void sourcesQuery.refetch()}
             />
           </Card>
         ) : sources.length === 0 ? (
           <Card>
-            <EmptyState title="没有服务段" description="现场还没有形成有效服务段。" className="py-8" />
+            <EmptyState title="没有出勤时段" description="现场还没有形成有效出勤时段。" className="py-8" />
           </Card>
         ) : (
           <div className="space-y-3">
             <Segmented<SourceFilter>
-              ariaLabel="服务段筛选"
+              ariaLabel="出勤时段筛选"
               value={filter}
               onChange={setFilter}
               options={[
@@ -450,7 +450,7 @@ export function TimeSegments({
             {visible.length === 0 ? (
               <Card>
                 <EmptyState
-                  title="这个筛选下没有服务段"
+                  title="这个筛选下没有出勤时段"
                   description="换一个筛选条件再试。"
                   className="py-8"
                 />
@@ -469,7 +469,7 @@ export function TimeSegments({
                     return (
                       <ListRow
                         key={source.sourceSegmentId}
-                        title={info?.label ?? `身份 ${shortId(source.participationIdentityId, 6, 4)}`}
+                        title={info?.label ?? '队员信息暂不可用'}
                         subtitle={`${info?.session ?? ''} · ${fmtRange(source.checkInAt, source.checkOutAt)}`}
                         meta={
                           <div className="flex flex-col items-end gap-1">
@@ -482,7 +482,7 @@ export function TimeSegments({
                                 {labelOf(TIME_SOURCE_RESULT, source.resultCode)}
                               </StatusBadge>
                             ) : (
-                              <StatusBadge tone="ok">{`已认定 r${source.allocationRevision}`}</StatusBadge>
+                              <StatusBadge tone="ok">{`已认定 · 第 ${source.allocationRevision} 次`}</StatusBadge>
                             )}
                           </div>
                         }

@@ -388,12 +388,12 @@ test('未点停止直接离开并返回，旧请求最终返回 409 后跨卸载
   fireEvent.click(screen.getByRole('button', { name: '切换活动 B' }));
   await screen.findByRole('button', { name: /乙队员/ });
   fireEvent.click(screen.getByRole('button', { name: '切换活动 A' }));
-  await screen.findByText(/请联系维护者核实这次操作已结束/);
+  await screen.findByText(/请联系管理员核实这次操作已结束/);
   fireEvent.click(await screen.findByRole('button', { name: /甲队员/ }));
   expect(screen.queryByRole('button', { name: /^通过$/ })).not.toBeInTheDocument();
   fixture.states.a = 'reject';
   await act(async () => fail(conflict()));
-  await waitFor(() => expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument());
   expect(await screen.findByRole('button', { name: /甲队员/ })).toHaveTextContent('未通过');
   expect(fixture.approve).toHaveBeenCalledTimes(1);
 });
@@ -404,7 +404,7 @@ test('未决记录在组件重新挂载后仍保留，不能从旧列表自动�
   await waitFor(() => expect(fixture.approve).toHaveBeenCalledTimes(1));
   cleanup();
   setup();
-  await screen.findByText(/请联系维护者核实这次操作已结束/);
+  await screen.findByText(/请联系管理员核实这次操作已结束/);
   fireEvent.click(await screen.findByRole('button', { name: /甲队员/ }));
   expect(screen.queryByRole('button', { name: /^通过$/ })).not.toBeInTheDocument();
   expect(fixture.approve).toHaveBeenCalledTimes(1);
@@ -413,15 +413,15 @@ test('未决记录在组件重新挂载后仍保留，不能从旧列表自动�
 test('网络断连后需要维护者确认原请求结束，才可手动解除未知状态', async () => {
   fixture.approve.mockRejectedValue(new ApiError({ status: 0, code: 0, message: 'network', method: 'PATCH' }));
   setup(); await screen.findByRole('button', { name: /甲队员/ }); openApprove('甲队员');
-  const acknowledge = await screen.findByRole('button', { name: '维护者已核实' });
+  const acknowledge = await screen.findByRole('button', { name: '管理员已核实' });
   fireEvent.click(acknowledge);
   const confirm = screen.getByRole('dialog', { name: '确认解除待核对状态' });
-  expect(confirm).toHaveTextContent('仅查看报名当前状态不能证明请求结束');
+  expect(confirm).toHaveTextContent('仅查看报名当前状态无法确认上次操作已经结束');
   fireEvent.click(within(confirm).getByRole('button', { name: '取消' }));
-  expect(screen.getByText(/请联系维护者核实这次操作已结束/)).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '维护者已核实' }));
-  fireEvent.click(within(screen.getByRole('dialog', { name: '确认解除待核对状态' })).getByRole('button', { name: '已核实原请求结束' }));
-  await waitFor(() => expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument());
+  expect(screen.getByText(/请联系管理员核实这次操作已结束/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '管理员已核实' }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: '确认解除待核对状态' })).getByRole('button', { name: '已核实上次操作结束' }));
+  await waitFor(() => expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument());
   expect(fixture.approve).toHaveBeenCalledTimes(1);
 });
 
@@ -441,10 +441,10 @@ test('未点停止离开后原请求成功，回到原活动读回新状态并�
   fireEvent.click(screen.getByRole('button', { name: '切换活动 B' }));
   await screen.findByRole('button', { name: /乙队员/ });
   fireEvent.click(screen.getByRole('button', { name: '切换活动 A' }));
-  await screen.findByText(/请联系维护者核实这次操作已结束/);
+  await screen.findByText(/请联系管理员核实这次操作已结束/);
   fixture.states.a = 'pass';
   await act(async () => finish({ data: { activityId: 'a', registrationId: 'reg-a', reviewNote: null, cancelReason: null } }));
-  await waitFor(() => expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument());
   expect(await screen.findByRole('button', { name: /甲队员/ })).toHaveTextContent('已通过');
   expect(fixture.approve).toHaveBeenCalledTimes(1);
 });
@@ -453,22 +453,36 @@ test('未点停止离开后原请求成功，回到原活动读回新状态并�
 test('服务端 500 无明确终态时保持待核对，不暗示可以重试', async () => {
   fixture.approve.mockRejectedValue(new ApiError({ status: 500, code: 50000, message: '服务器错误', method: 'PATCH' }));
   setup(); await screen.findByRole('button', { name: /甲队员/ }); openApprove('甲队员');
-  await screen.findByText(/请联系维护者核实这次操作已结束/);
+  await screen.findByText(/请联系管理员核实这次操作已结束/);
   fireEvent.click(await screen.findByRole('button', { name: /甲队员/ }));
   expect(screen.queryByRole('button', { name: /^通过$/ })).not.toBeInTheDocument();
   expect(fixture.approve).toHaveBeenCalledTimes(1);
 });
 
 
+const rejectionHints: Record<number, string> = {
+  15001: '找不到这名队员，请刷新后核对',
+  17030: '队员当前未启用，请联系管理员核对',
+  20001: '找不到这场活动，请刷新活动列表',
+  20124: '活动已取消或完结，不能再通过报名',
+  20126: '活动尚未发布，暂时不能办理报名或考勤',
+  21001: '没有找到这条报名，请刷新后核对',
+  21032: '名额已满',
+  21033: '已有考勤记录，不能取消报名',
+  21038: '请从活动详情页报名',
+  21040: '尚未满足报名条件',
+  21041: '暂时无法确认参加资格，请联系活动负责人核对',
+  26030: '现有保险未覆盖活动日期',
+};
 test.each([[21032, '活动名额已满'], [21041, '资格规则配置无法安全判定']])('明确的通过报名拒绝 %s 提示原因后可继续处理另一人', async (code, message) => {
   fixture.extra = true;
   fixture.approve.mockRejectedValue(new ApiError({ status: 409, code, message, method: 'PATCH',
     path: '/api/app/v1/my/managed-activities/a/registrations/reg-a/approve', data: { code, message } }));
   const errors = vi.spyOn(toast, 'error').mockImplementation(() => undefined);
   setup(); await screen.findByRole('button', { name: /甲队员/ }); openApprove('甲队员');
-  await waitFor(() => expect(errors).toHaveBeenCalledWith(message));
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(rejectionHints[code]));
   fireEvent.click(within(screen.getByRole('dialog', { name: '通过报名' })).getByRole('button', { name: '返回' }));
-  expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /第二队员/ }));
   fireEvent.click(screen.getByRole('button', { name: /^通过$/ }));
   expect(screen.getByRole('dialog', { name: '通过报名' })).toBeVisible();
@@ -483,9 +497,9 @@ test('明确 21033 考勤阻止取消后显示原因并允许继续', async () =
   setup(); fireEvent.click(await screen.findByRole('button', { name: /甲队员/ }));
   fireEvent.click(screen.getByRole('button', { name: /^取消报名$/ }));
   fireEvent.click(within(screen.getByRole('dialog', { name: '取消报名' })).getByRole('button', { name: '取消报名' }));
-  await waitFor(() => expect(errors).toHaveBeenCalledWith('报名已有考勤记录,不可取消'));
+  await waitFor(() => expect(errors).toHaveBeenCalledWith('已有考勤记录，不能取消报名'));
   fireEvent.click(within(screen.getByRole('dialog', { name: '取消报名' })).getByRole('button', { name: '返回' }));
-  expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /^取消报名$/ })).toBeVisible();
 });
 
@@ -502,7 +516,7 @@ test.each([
 ])('未核实的拒绝 (status=%s code=%s method=%s path=%s body=%s) 保持未知', async (status, code, method, path, bodyCode) => {
   fixture.approve.mockRejectedValue(new ApiError({ status, code, message: '无法确认', method, path, data: { code: bodyCode } }));
   setup(); await screen.findByRole('button', { name: /甲队员/ }); openApprove('甲队员');
-  await screen.findByText(/请联系维护者核实这次操作已结束/);
+  await screen.findByText(/请联系管理员核实这次操作已结束/);
   fireEvent.click(await screen.findByRole('button', { name: /甲队员/ }));
   expect(screen.queryByRole('button', { name: /^通过$/ })).not.toBeInTheDocument();
 });
@@ -522,7 +536,7 @@ test.each([
   if (action === 'reject') fireEvent.change(within(dialog).getByLabelText(/拒绝理由/), { target: { value: '理由' } });
   fireEvent.click(within(dialog).getByRole('button', { name: title }));
   await screen.findByText('报名状态已变化，名单和统计已更新，请核对。');
-  expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument();
 });
 
 
@@ -533,12 +547,12 @@ test('停止等待后收到明确名额拒绝，显示真实原因并解除待�
   setup(); await screen.findByRole('button', { name: /甲队员/ }); openApprove('甲队员');
   await waitFor(() => expect(fixture.approve).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole('button', { name: '停止等待并核对状态' }));
-  await screen.findByText(/请联系维护者核实这次操作已结束/);
+  await screen.findByText(/请联系管理员核实这次操作已结束/);
   await act(async () => fail(new ApiError({ status: 409, code: 21032, message: '活动名额已满', method: 'PATCH',
     path: '/api/app/v1/my/managed-activities/a/registrations/reg-a/approve', data: { code: 21032 } })));
-  await waitFor(() => expect(errors).toHaveBeenCalledWith('活动名额已满'));
+  await waitFor(() => expect(errors).toHaveBeenCalledWith('名额已满'));
   await screen.findByText('请求已返回，名单和统计已更新，请核对。');
-  expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument();
 });
 
 
@@ -553,7 +567,7 @@ test('离开活动后收到明确名额拒绝，返回原活动可看到真实�
     path: '/api/app/v1/my/managed-activities/a/registrations/reg-a/approve', data: { code: 21032 } })));
   expect(screen.queryByText(/上次报名操作未通过/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '切换活动 A' }));
-  expect(await screen.findByText('上次报名操作未通过：活动名额已满')).toBeVisible();
+  expect(await screen.findByText('上次报名操作未通过：名额已满')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '切换账号' }));
   expect(screen.queryByText(/上次报名操作未通过/)).not.toBeInTheDocument();
 });
@@ -580,8 +594,8 @@ test.each(confirmedRejections)('明确业务拒绝 %s HTTP %s 代码 %s 保留�
   const dialog = screen.getByRole('dialog', { name: title });
   if (action === 'reject') fireEvent.change(within(dialog).getByLabelText(/拒绝理由/), { target: { value: '理由' } });
   fireEvent.click(within(dialog).getByRole('button', { name: title }));
-  await waitFor(() => expect(errors).toHaveBeenCalledWith(message));
-  expect(screen.queryByText(/请联系维护者核实这次操作已结束/)).not.toBeInTheDocument();
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(rejectionHints[code]));
+  expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument();
 });
 
 test.each([
@@ -608,11 +622,11 @@ test.each([
   } else {
     await act(async () => fail(new ApiError({ status: 409, code: 21040, message: '报名者未满足活动资格条件', method: 'PATCH',
       path: '/api/app/v1/my/managed-activities/a/registrations/reg-a/approve', data: { code: 21040 } })));
-    await waitFor(() => expect(errors).toHaveBeenCalledWith('报名者未满足活动资格条件'));
+    await waitFor(() => expect(errors).toHaveBeenCalledWith('尚未满足报名条件'));
     const dialog = screen.queryByRole('dialog', { name: '通过报名' });
     if (dialog) fireEvent.click(within(dialog).getByRole('button', { name: '返回' }));
   }
-  const receiptText = outcome === 'success' ? /操作已成功/ : /操作未通过：报名者未满足活动资格条件/;
+  const receiptText = outcome === 'success' ? /操作已成功/ : /操作未通过：尚未满足报名条件/;
   await screen.findByText(receiptText);
   expect(screen.queryByText(/操作结果未知，可能仍在处理/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '重新读取名单和统计' }));

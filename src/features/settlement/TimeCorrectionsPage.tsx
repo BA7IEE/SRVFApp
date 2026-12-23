@@ -7,7 +7,7 @@ import type {
   AppActivityTimeCorrectionJobLinkDto,
   AppActivityTimeCorrectionListItemDto,
 } from '@/api/generated/app/types';
-import { fmtDateTime, fmtDecimal, shortId } from '@/lib/format';
+import { fmtDateTime, fmtDecimal } from '@/lib/format';
 import { TIME_CATEGORY, TIME_CORRECTION_STATUS, TIME_CORRECTION_TYPE, labelOf, toneOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
 import { flattenPages } from '@/lib/query';
@@ -84,7 +84,7 @@ interface FormInitial {
 }
 
 const segmentCorrectionNotice =
-  '本次结算按贡献政策计分。更正需要核对原始打卡时段和分摊记录。修改时段后需重新审核，已核定的贡献分保留。';
+  '本次结算按贡献分规则计分。更正需要核对原始打卡时段和分配记录。修改时段后需重新审核，已核定的贡献分保留。';
 
 const minutesOf = (seconds: number) => fmtDecimal(seconds / 60);
 const hoursOf = (seconds: number) => fmtDecimal(seconds / 3600);
@@ -118,7 +118,7 @@ function AbsenceEffect({ name, points }: { name: string; points: number }) {
     <Card className="space-y-1 break-words text-base">
       <p className="font-medium">{name} · 到场 → 缺席</p>
       <p>仅此场次四类时长归零，认定贡献从 {fmtDecimal(points)} 分变为 0 分。</p>
-      <p className="text-sm text-ink-2">更正生效后需重新关账。失去评价资格时，原评价保留，不能再修改。</p>
+      <p className="text-sm text-ink-2">更正生效后需重新完成结算。失去评价资格时，原评价保留，不能再修改。</p>
     </Card>
   );
 }
@@ -188,7 +188,7 @@ function CorrectionFormSheet({
   if (!open) return null;
 
   const labelOfIdentity = (identityId: string) =>
-    identityOptions.find((option) => option.id === identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`;
+    identityOptions.find((option) => option.id === identityId)?.label ?? '队员信息暂不可用';
   const prior = targets.get(target);
   const seconds: Record<string, number> = {};
   const invalidEntries: string[] = [];
@@ -253,7 +253,7 @@ function CorrectionFormSheet({
       }
     >
       <div className="space-y-4">
-        {!available && <p role="alert" className="text-sm text-warn-ink">账本正在核对或版本已更新。请关闭表单，确认最新账本后重新打开。</p>}
+        {!available && <p role="alert" className="text-sm text-warn-ink">入账记录正在核对或版本已更新。请关闭表单，确认最新入账记录后重新打开。</p>}
         {lockTarget && initial ? (
           <KeyValue items={[{
             label: '更正目标',
@@ -404,7 +404,7 @@ function JobPanel({
       />
       <p className="text-sm text-ink-2">
         {data.stage === 'applied'
-          ? '更正已生效，旧关账失效，需要重新关账。'
+          ? '更正已生效，请重新完成结算。'
           : data.stage === 'failed'
             ? data.retryAllowed
               ? '这次尝试没有生效，可以重试。'
@@ -580,7 +580,7 @@ export default function TimeCorrectionsPage() {
   const enqueue = useEnqueueCommitJob(activityId);
 
   const labelOfIdentity = (identityId: string) =>
-    identityOptions.find((option) => option.id === identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`;
+    identityOptions.find((option) => option.id === identityId)?.label ?? '队员信息暂不可用';
 
   /** 申请里改了哪些分录：与当前有效时长逐条比对。 */
   const changedRows = useMemo(() => {
@@ -726,7 +726,7 @@ export default function TimeCorrectionsPage() {
             {canCreate && policyVersion
               ? segmentCorrectionNotice
               : canStart
-              ? '更正会冲销已入账的分类时长并补记更正后的时长，生成新的已入账版本；旧关账随之失效，需要重新关账。'
+              ? '更正会扣回已入账的分类时长并补记更正后的时长，生成新的已入账版本；原结算结果会失效，需要重新完成结算。'
               : baseVersionId && !isOwner
                 ? '本场更正由活动负责人发起。'
                 : baseVersionId
@@ -753,9 +753,9 @@ export default function TimeCorrectionsPage() {
           {canCreate && !rootsReady && (
             <div className="space-y-2">
               <p className="text-sm text-ink-2">{rootsLoading
-                ? '正在读取已入账版本的完整时长分录'
-                : '无法核对完整账本，暂时不能提交更正或通过审核。'}</p>
-              {!rootsLoading && <Button variant="secondary" onClick={rereadLedger}>重新读取账本</Button>}
+                ? '正在读取已入账版本的完整时长明细'
+                : '无法核对完整入账记录，暂时不能提交更正或通过审核。'}</p>
+              {!rootsLoading && <Button variant="secondary" onClick={rereadLedger}>重新读取入账记录</Button>}
             </div>
           )}
         </Card>
@@ -774,10 +774,10 @@ export default function TimeCorrectionsPage() {
           ) : (
             <>
               <List>
-                {jobLinks.map((job) => (
+                {jobLinks.map((job, index) => (
                   <ListRow
                     key={job.jobId}
-                    title={`更正申请 · ${shortId(job.requestId, 8, 4)}`}
+                    title={`更正进度 · 第 ${index + 1} 项`}
                     subtitle={fmtDateTime(job.createdAt)}
                     onClick={() => setOpenedJob(job)}
                   />
@@ -853,7 +853,7 @@ export default function TimeCorrectionsPage() {
         open={creating}
         onClose={() => setCreating(false)}
         title="发起时长更正"
-        description={baseVersionId ? `基于已入账版本 ${shortId(baseVersionId, 8, 4)}` : ''}
+        description={baseVersionId ? '按已入账的结算结果申请更正' : ''}
         baseVersionId={formBaseline?.baseVersionId ?? ''}
         baseHash={formBaseline?.baseHash ?? ''}
         entries={formBaseline?.entries ?? []}
@@ -962,7 +962,7 @@ export default function TimeCorrectionsPage() {
         title="更正申请"
         description={
           selected
-            ? `${labelOf(TIME_CORRECTION_TYPE, selected.requestTypeCode)} · ${shortId(selected.requestId, 8, 4)}`
+            ? labelOf(TIME_CORRECTION_TYPE, selected.requestTypeCode)
             : undefined
         }
       >
@@ -984,13 +984,12 @@ export default function TimeCorrectionsPage() {
                     ),
                   },
                   { label: '类型', value: labelOf(TIME_CORRECTION_TYPE, selected.requestTypeCode) },
-                  { label: '基础版本', value: shortId(selected.baseSettlementVersionId, 8, 4) },
                   { label: '提交时间', value: fmtDateTime(selected.submittedAt) },
                   {
                     label: '审核时间',
                     value: selected.reviewedAt ? fmtDateTime(asText(selected.reviewedAt)) : '—',
                   },
-                  { label: '凭证', value: selected.evidenceStatusCode === 'frozen' ? '已冻结' : '未冻结' },
+                  { label: '证明材料', value: selected.evidenceStatusCode === 'frozen' ? '已锁定' : '未锁定' },
                 ]}
               />
             </Card>
@@ -1026,9 +1025,9 @@ export default function TimeCorrectionsPage() {
                       <p className="text-sm text-ink-2">
                         {selectedStatus === 'pending' && viewerAction === 'review'
                           ? segmentRequest
-                            ? '本页无法逐段核对打卡时段和分摊记录，暂不可通过。'
-                            : '无法与当前完整账本核对这份申请，暂不可通过。'
-                          : '当前账本无法核对原申请的变更。'}
+                            ? '本页无法逐段核对打卡时段和分配记录，暂不可通过。'
+                            : '无法与当前完整入账记录核对这份申请，暂不可通过。'
+                          : '当前入账记录无法核对原申请的变更。'}
                       </p>
                     </Card>
                   ) : changedRows.length === 0 ? (
@@ -1081,9 +1080,7 @@ export default function TimeCorrectionsPage() {
                     <div className="border-t border-hairline pt-2">
                       <div className="text-sm text-ink-2">附件</div>
                       <div className="mt-1 flex flex-wrap gap-1">
-                        {selected.attachmentIds.map((id) => (
-                          <Tag key={id}>{shortId(id, 8, 4)}</Tag>
-                        ))}
+                        <Tag>共 {selected.attachmentIds.length} 份附件</Tag>
                       </div>
                     </div>
                   )}
@@ -1164,7 +1161,7 @@ export default function TimeCorrectionsPage() {
               </Button>
             ) : segmentRequest || policyVersion ? (
               <p role="status" className="text-sm text-ink-2">
-                这份更正需要逐段核对打卡时段和分摊记录，不能用普通表单重新提交。
+                这份更正需要逐段核对打卡时段和分配记录，不能用普通表单重新提交。
               </p>
             ) : resubmitInitial ? (
               <Button variant="primary" block disabled={!rootsReady} onClick={() => {
@@ -1182,8 +1179,8 @@ export default function TimeCorrectionsPage() {
               <div className="space-y-2">
                 <p role="status" className="text-sm text-ink-2">
                   {selectedStatus === 'approved'
-                    ? '入账基线已经变化。原入账仍有效，请重新准备更正。'
-                    : '入账基线已经变化，正在核对更正申请。'}
+                    ? '原结算结果已经变化。原入账仍有效，请重新准备更正。'
+                    : '原结算结果已经变化，正在核对更正申请。'}
                 </p>
                 {selectedStatus === 'applying' && !detail.isFetching && (
                   <Button variant="secondary" onClick={() => void detail.refetch()}>重新读取申请</Button>
@@ -1279,7 +1276,7 @@ export default function TimeCorrectionsPage() {
               selectedStatus === 'voided') && (
               <p className="text-sm text-ink-2">
                 {selectedStatus === 'applied'
-                  ? '更正已生效，旧关账失效，需要回到「活动收尾」重新关账。'
+                  ? '更正已生效，请回到「活动收尾」重新完成结算。'
                   : selectedStatus === 'rejected'
                     ? '这张申请已被拒绝。'
                     : '这张申请已作废。'}
@@ -1292,7 +1289,7 @@ export default function TimeCorrectionsPage() {
       <ConfirmDialog
         open={confirmCommit && canApply && !!application}
         title="立即生效"
-        description="会冲销已入账的分类时长并补记更正后的时长，生成新的已入账版本。旧关账随之失效，之后需要重新关账。"
+        description="会扣回已入账的分类时长并补记更正后的时长，生成新的已入账版本。原结算结果会失效，之后需要重新完成结算。"
         confirmLabel="确认生效"
         danger
         loading={commit.isPending}
@@ -1337,8 +1334,8 @@ function RequestRow({
 }) {
   return (
     <ListRow
-      title={`更正单 · ${shortId(request.requestId, 8, 4)}`}
-      subtitle={`提交于 ${fmtDateTime(request.submittedAt)} · 基础版本 ${shortId(request.baseSettlementVersionId, 8, 4)}`}
+      title={`时长更正申请 · 第 ${request.requestVersion} 版`}
+      subtitle={`提交于 ${fmtDateTime(request.submittedAt)}`}
       meta={
         <StatusBadge tone={toneOf(TIME_CORRECTION_STATUS, request.statusCode)}>
           {labelOf(TIME_CORRECTION_STATUS, request.statusCode)}

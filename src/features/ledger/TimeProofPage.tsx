@@ -66,8 +66,8 @@ function categorySegments(proof: AppParticipationTimeProofResponseDto): BarSegme
 }
 
 function rangeError(from: string, to: string): string | undefined {
-  if (!from || !to) return '请选择起始与结束日期';
-  if (from > to) return '起始日期不能晚于结束日期';
+  if (!from || !to) return '请选择开始和结束日期';
+  if (from > to) return '开始日期不能晚于结束日期';
   if (!isValidProofRange(from, to)) return '一次最多查询 366 天，请缩短范围';
   return undefined;
 }
@@ -82,9 +82,8 @@ function proofText(proof: AppParticipationTimeProofResponseDto, name: string, me
     `可计入服务时长：${hours(proof.eligibleServiceSeconds)} 小时`,
     `志愿服务 ${hours(proof.volunteerServiceSeconds)} 小时 · 培训 ${hours(proof.trainingSeconds)} 小时 · 组织 ${hours(proof.organizationSeconds)} 小时 · 不计分 ${hours(proof.nonCreditableSeconds)} 小时 · 常规认定服务 ${hours(proof.legacyRecognizedSeconds)} 小时`,
     `分项 ${proof.total} 条`,
-    `数据摘要：${shortId(proof.proofSetHash, 8, 6)}`,
     `生成时间：${fmtDateTime(proof.asOf)}（北京时间）`,
-    `说明：分类时长账本启用日期 ${fmtDate(proof.cutoverAt)}；本汇总用于核对数据，不作为对外凭证。`,
+    `说明：从 ${fmtDate(proof.cutoverAt)} 起按类别统计时长。本汇总仅供核对，不作为对外证明。`,
   ].join('\n');
 }
 
@@ -165,7 +164,7 @@ export default function TimeProofPage() {
             className="max-[360px]:grid-flow-row max-[360px]:grid-cols-2 min-[360px]:grid-cols-[1fr_1fr_1.6fr_1fr]"
           />
           <div className="mt-3 grid gap-3 min-[390px]:grid-cols-2">
-            <Field label="起始日期" htmlFor="proof-from">
+            <Field label="开始日期" htmlFor="proof-from">
               <Input
                 id="proof-from"
                 type="date"
@@ -261,11 +260,8 @@ export default function TimeProofPage() {
       </Section>
 
       {summary && summary.total > 0 && (
-        <Section title="数据摘要" hint="可用于核对两份数据是否一致，不作为对外凭证">
+        <Section title="时长汇总" hint="仅供核对，不作为对外证明">
           <Card>
-            <p className="text-lg font-semibold tracking-tight text-ink tabular">
-              {shortId(summary.proofSetHash, 8, 6)}
-            </p>
             <p className="mt-1 text-sm text-ink-2">数据截至 {fmtDateTime(summary.asOf)}（北京时间）</p>
             <div className="mt-4 flex flex-col gap-2">
               <Button
@@ -278,15 +274,12 @@ export default function TimeProofPage() {
               >
                 {copied ? '已复制文字汇总' : '复制文字汇总'}
               </Button>
-              <Button variant="secondary" block onClick={() => void copyText(summary.proofSetHash)}>
-                复制完整摘要
-              </Button>
             </div>
           </Card>
         </Section>
       )}
 
-      <Section title="分项" hint="按账本日升序；带「更正」的是更正账本里的调整">
+      <Section title="分项" hint="按日期从早到晚排列。标有「更正」的是后来调整的记录。">
         {proof.isPending ? (
           <SkeletonList rows={4} />
         ) : proof.isError ? (
@@ -302,7 +295,7 @@ export default function TimeProofPage() {
                 <ProofItemRow
                   key={`${item.sourceEntryId}|${item.ledgerDate}`}
                   item={item}
-                  title={titleOf.get(item.activityId) ?? `活动 ${item.activityId}`}
+                  title={titleOf.get(item.activityId)?.trim() || '活动名称暂不可用'}
                 />
               ))}
             </List>
@@ -317,15 +310,25 @@ export default function TimeProofPage() {
       </Section>
 
       {summary && (
-        <Section title="口径说明">
+        <Section title="时长怎么算">
           <Card className="space-y-2 text-sm text-ink-2">
             <p>
-              分类时长账本于 {fmtDate(summary.cutoverAt)}（北京时间）启用，数据版本 v{summary.proofVersion}
-              ，启用收据 {summary.cutoverReceiptId}。
+              从 {fmtDate(summary.cutoverAt)}（北京时间）起，按类别统计时长。
             </p>
             <p>未分类结算按「常规认定服务」计入。分类结算区分志愿服务、培训、组织和不计分时长。</p>
             <p>服务时长合计为常规认定服务与志愿服务之和。培训、组织与不计分时长单独列示。</p>
-            <p>更正账本里的冲销以负数出现在分项中，合计时自动扣减。</p>
+            <p>更正时扣回的时长显示为负数，合计时会自动扣减。</p>
+            <details>
+              <summary className="cursor-pointer py-3">核对用技术信息</summary>
+              <div className="space-y-2 wrap-anywhere">
+                <p>数据摘要：{shortId(summary.proofSetHash, 8, 6)}</p>
+                <p>数据版本：第 {summary.proofVersion} 版</p>
+                <p>启用记录：{summary.cutoverReceiptId}</p>
+                <Button variant="secondary" block onClick={() => void copyText(summary.proofSetHash)}>
+                  复制完整摘要
+                </Button>
+              </div>
+            </details>
           </Card>
         </Section>
       )}

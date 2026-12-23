@@ -29,7 +29,7 @@ export class ErrorBoundary extends Component<
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('[SRVF] 未捕获的渲染错误', error, info.componentStack);
+    if (import.meta.env.DEV) console.error('[SRVF] 未捕获的渲染错误', error.name, info.componentStack);
   }
 
   private reset = () => this.setState({ error: null });
@@ -41,7 +41,13 @@ export class ErrorBoundary extends Component<
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center" role="alert">
         <h1 className="text-lg font-semibold text-ink">页面出了点问题</h1>
-        <p className="max-w-[28em] text-sm text-ink-2">{error.message || '发生了未预期的错误'}</p>
+        <p className="max-w-[28em] text-sm text-ink-2">请重试或回到首页。如果刚提交过，请先核对结果。</p>
+        {error.message && (
+          <details className="max-w-[28em] text-sm text-ink-2">
+            <summary className="cursor-pointer py-2">技术详情（仅排查用）</summary>
+            <p className="wrap-anywhere">{/https?:|token|password|authorization|cookie|[A-Za-z0-9_-]{32,}/i.test(error.message) ? '错误信息可能包含隐私内容，已隐藏。' : error.message}</p>
+          </details>
+        )}
         <div className="mt-2 flex gap-2">
           <Button variant="secondary" onClick={this.reset}>
             重试

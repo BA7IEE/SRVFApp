@@ -40,7 +40,7 @@ function replaceEdit<T>(edits: Record<string, Edit<T>>, id: string, edit?: Edit<
 }
 
 const fieldLabels: Record<string, string> = {
-  code: '编码',
+  code: '编号',
   name: '名称',
   startAt: '开始时间',
   endAt: '结束时间',
@@ -93,7 +93,9 @@ function displayField(key: string, value: unknown): string {
 
 function EditDiff<T extends Session | Position>({ edit }: { edit: Edit<T> }) {
   if (edit.cancelled) return <p className="text-sm text-warn-ink">申请取消「{edit.value.name}」</p>;
-  const fields = Object.keys(changedFields(edit.value, edit.original)) as (keyof T)[];
+  const fields = Object.keys(changedFields(edit.value, edit.original)).filter(
+    (key) => key !== 'code',
+  ) as (keyof T)[];
   if (!fields.length) return null;
   return (
     <ul className="space-y-1 break-words text-sm text-ink-2">

@@ -24,7 +24,7 @@ it('H5 不展示不能执行的退出全部设备操作', () => {
 it('H5 退出请求未获服务端确认时不报告成功', async () => {
   useSettings.setState({ sessionMode: 'h5' });
   useSession.setState({ logout: vi.fn().mockResolvedValue(false) });
-  await expect(useSession.getState().logoutAll()).rejects.toThrow('服务端没有确认退出');
+  await expect(useSession.getState().logoutAll()).rejects.toThrow('暂时无法确认其他设备的登录状态');
 });
 
 it('退出时清除当前标签待恢复的扫码目标', async () => {

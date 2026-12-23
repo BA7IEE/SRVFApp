@@ -52,7 +52,7 @@ describe('已打开的标签页收到新扫码链接', () => {
   ] as const)('不改变不匹配的地址 %s %s %#', async (path, enabled, destination) => {
     const app = begin(path, enabled);
     await act(async () => { await app.navigate(destination); });
-    expect(screen.getByText('404')).toBeTruthy();
+    expect(screen.getByText('找不到这个页面')).toBeTruthy();
     expect(window.location.hash).toBe('#' + destination);
   });
 });

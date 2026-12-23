@@ -150,6 +150,6 @@ it('预选后资格失效须能移除，不把已拒绝的场次或岗位送出'
 it('实际活动使用一级类型时显示中文名，子类保留父子关系，未知类型不冒充已知类型', () => {
   expect(activityTypeLabel('training')).toBe('训练');
   expect(activityTypeLabel('team_training')).toBe('训练 · 队伍训练');
-  expect(activityTypeLabel('unknown_code')).toBe('unknown_code');
+  expect(activityTypeLabel('unknown_code')).toBe('暂未识别');
   expect(activityTypeLabel(null)).toBe('—');
 });

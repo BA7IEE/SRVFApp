@@ -84,9 +84,9 @@ function checkEdit(source: Source, edit: SegmentEdit): string {
   const hundredths = Math.round((Date.parse(end) - Date.parse(start)) / 36000);
   if (hundredths < 1 || hundredths > 2400) return '时段长度超出可更正范围，请核对起止时间。';
   if (start < a.effectiveFrom || (a.effectiveUntil !== null && end > a.effectiveUntil)) {
-    return '更正后的时段超出原时长政策的有效期。';
+    return '更正后的时段超出原时长规则的有效期。';
   }
-  if (!slices.length || slices.length > 500) return '分摊记录不完整。';
+  if (!slices.length || slices.length > 500) return '分配记录不完整。';
   if (!a.policy.allowSplit || a.recognitionModeCode === 'automatic') {
     if (slices.length !== 1 || slices[0].startAt !== start || slices[0].endAt !== end ||
         (a.recognitionModeCode === 'automatic' && slices[0].categoryCode !== a.slices[0].categoryCode)) {
@@ -97,7 +97,7 @@ function checkEdit(source: Source, edit: SegmentEdit): string {
   for (const slice of slices) {
     if (!categories.includes(slice.categoryCode) || !validInstant(slice.startAt) ||
         !validInstant(slice.endAt) || slice.startAt < previous || slice.endAt > end ||
-        slice.startAt >= slice.endAt) return '分摊应在对应时段内，按时间排列且不能重叠。';
+        slice.startAt >= slice.endAt) return '分配应在对应时段内，按时间排列且不能重叠。';
     previous = slice.endAt;
   }
   return '';

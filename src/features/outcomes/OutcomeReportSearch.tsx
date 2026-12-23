@@ -78,7 +78,7 @@ export function OutcomeReportSearch({ activities }: { activities: AppManagedActi
           reports.data?.map((report) => (
             <div key={report.activityId} className="mt-3 border-t border-hairline pt-3">
               <ButtonLink to={'/manage/activities/' + report.activityId + '/outcomes'} variant="secondary">
-                {activities.find((item) => item.activityId === report.activityId)?.title ?? report.activityId}
+                {activities.find((item) => item.activityId === report.activityId)?.title ?? '活动名称暂不可用'}
               </ButtonLink>
               <p className="mt-2 text-sm text-ink-2">
                 {report.currentConfirmed

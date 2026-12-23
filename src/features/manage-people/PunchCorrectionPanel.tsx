@@ -39,7 +39,7 @@ type Action = 'void' | 'replace';
 const ACTION = { void: '作废', replace: '替代' };
 const EVENT = { check_in: '签到', check_out: '签退', early_departure_close: '签退（提前离场）' };
 const STATE = { active: '有效', voided: '已作废', replaced: '已替代' };
-const UNKNOWN = '暂未查到已提交的回执，操作可能仍在处理中。请稍后再次核查，不要重复提交。';
+const UNKNOWN = '暂未查到已提交的处理结果，操作可能仍在处理中。请稍后再次核查，不要重复提交。';
 const TIMEOUT_MS = 15_000;
 
 function matchesCorrectionReceipt(
@@ -225,7 +225,7 @@ export function PunchCorrectionPanel({
       if (!(await reserveOnsiteWrite(scope, 'correction', body.operationKey, body, target))) {
         if (stillCurrent()) {
           setConfirm(null);
-          setMessage('本场次已有待核对操作，请先查询回执。');
+          setMessage('本场次已有待核对操作，请先查询处理结果。');
         }
         return;
       }
@@ -302,10 +302,10 @@ export function PunchCorrectionPanel({
               disabled={guardError}
               onClick={() => void run(() => lookup(guard.scope, pendingCorrection))}
             >
-              查询更正回执
+              查询更正结果
             </Button>
           ) : (
-            <p className="text-sm text-ink-2">请到「代签与批量」查询回执。</p>
+            <p className="text-sm text-ink-2">请到「代签与批量」查询处理结果。</p>
           )}
         </div>
       )}

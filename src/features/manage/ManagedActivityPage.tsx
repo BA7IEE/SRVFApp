@@ -261,7 +261,7 @@ function OverviewCard({
 
 function closedArchiveHint(readiness: Detail['settledArchiveReadiness']): string {
   if (readiness === 'waiting') return '归档等待期尚未结束';
-  if (readiness === 'not_closed') return '当前没有生效的关账记录，暂不能归档';
+  if (readiness === 'not_closed') return '请先完成结算，再归档';
   return '暂时无法确认归档条件，请刷新后重试';
 }
 

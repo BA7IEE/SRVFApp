@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AppSettlementWorkbenchResponseDto } from '@/api/generated/app/types';
-import { fmtDateTime, shortId } from '@/lib/format';
+import { fmtDateTime } from '@/lib/format';
 import { SETTLEMENT_VERSION_STATUS, labelOf, toneOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
 import {
@@ -55,13 +55,13 @@ export function SettlementVersions({
             </Button>
           </Section>
         )}
-        <Section title="版本" hint="点开看这一版的封场凭证与差异">
+        <Section title="版本" hint="点开看这一版的锁定考勤记录与差异">
           <List>
             {pointers.map(({ key, label, pointer }) =>
               pointer ? (
                 <ListRow
                   key={key}
-                  title={`${label} v${pointer.version}`}
+                  title={`${label} 第 ${pointer.version} 版`}
                   subtitle={pointer.submittedAt ? `提交于 ${fmtDateTime(pointer.submittedAt)}` : '尚未提交'}
                   meta={
                     <StatusBadge tone={toneOf(SETTLEMENT_VERSION_STATUS, pointer.statusCode)}>
@@ -76,8 +76,8 @@ export function SettlementVersions({
             )}
             {closure && (
               <ListRow
-                title={`关账第 ${closure.revision} 版`}
-                subtitle={`${fmtDateTime(closure.closedAt)} · 批次 ${shortId(closure.postingBatchId)}`}
+                title={`第 ${closure.revision} 次完成结算`}
+                subtitle={fmtDateTime(closure.closedAt)}
                 meta={<StatusBadge tone="ok">已生效</StatusBadge>}
                 className="cursor-default"
               />
@@ -88,7 +88,7 @@ export function SettlementVersions({
       <Sheet
         open={!!versionId}
         onClose={() => setVersionId(null)}
-        title={version.data ? `结算版本 v${version.data.version.version}` : '版本详情'}
+        title={version.data ? `结算 第 ${version.data.version.version} 版` : '版本详情'}
         description={
           version.data ? labelOf(SETTLEMENT_VERSION_STATUS, version.data.version.statusCode) : undefined
         }
@@ -108,13 +108,8 @@ export function SettlementVersions({
                   },
                   { label: '提交时间', value: fmtDateTime(version.data.version.submittedAt) },
                   {
-                    label: '人数 / 人次 / 服务段',
+                    label: '人数 / 人次 / 出勤时段',
                     value: `${version.data.version.personCount} / ${version.data.version.sessionParticipationCount} / ${version.data.version.serviceSegmentCount}`,
-                  },
-                  { label: '内容摘要', value: shortId(version.data.version.contentHash, 8, 6) },
-                  {
-                    label: '证据 / 人口 / 流程修订',
-                    value: `${version.data.version.evidenceRevision} / ${version.data.version.populationRevision} / ${version.data.version.workflowRevision}`,
                   },
                   ...(version.data.version.returnReason
                     ? [{ label: '退回原因', value: asText(version.data.version.returnReason) ?? '—' }]
@@ -131,13 +126,13 @@ export function SettlementVersions({
               />
             </Card>
             <div>
-              <h3 className="mb-2 text-sm font-medium text-ink-2">封场凭证</h3>
+              <h3 className="mb-2 text-sm font-medium text-ink-2">锁定考勤记录</h3>
               <List>
                 {version.data.sealRevisions.map((sealRevision) => (
                   <ListRow
                     key={sealRevision.id}
                     title={`第 ${sealRevision.sealRevision} 版`}
-                    subtitle={`${fmtDateTime(sealRevision.sealedAt)} · 证据修订 ${sealRevision.evidenceRevision}`}
+                    subtitle={fmtDateTime(sealRevision.sealedAt)}
                     meta={
                       <StatusBadge
                         tone={['active', 'current'].includes(sealRevision.statusCode) ? 'ok' : 'neutral'}

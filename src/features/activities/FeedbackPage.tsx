@@ -92,7 +92,7 @@ export default function FeedbackPage() {
             icon={<MessageSquareText size={22} />}
             title="现在还不能评价"
             description={awaitingCompletion
-              ? '活动完结并关账后，有有效到场记录的队员可在评价窗口内提交。'
+              ? '活动结算完成并正式完结后，有有效到场记录的队员可以在评价期内提交评价。'
               : '找不到这场活动的评价信息。'}
             action={
               <ButtonLink to="/my/activities" variant="secondary">
