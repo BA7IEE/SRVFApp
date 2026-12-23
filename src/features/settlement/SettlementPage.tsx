@@ -1124,6 +1124,7 @@ export default function SettlementPage() {
           onClose={() => setSealReview(null)}
           onPrepare={() => {
             setSealReview(null);
+            if (data?.attendancePreparation?.canReadRoster) sealEvidence.refreshPreparation();
             setPreparationRequest({ activityId });
           }}
           onConfirm={() => {

@@ -9,7 +9,7 @@ import { useSession } from '@/auth/session';
 import { useSettings } from '@/api/settings';
 import { api } from '@/api/client';
 import { ApiError } from '@/api/errors';
-import { useSealEvidence, useSettlementWorkbench, useUpdateDraftItems } from '@/features/settlement/api';
+import { useSealEvidence, useSettlementActivity, useSettlementWorkbench, useUpdateDraftItems } from '@/features/settlement/api';
 import { useCreateOnsiteParticipation } from '@/features/manage-people/api';
 import { useRecordManualAttendance, usePostEndCheckouts, usePreparationRoster } from '@/features/manage-people/onsite-api';
 
@@ -20,27 +20,38 @@ it('等待初审和终审时不轮询，切回立即读取状态且不影响其�
   const read = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench')
     .mockResolvedValueOnce({ data: { run: { statusCode: 'pending_first_review' } } } as never)
     .mockResolvedValue({ data: { run: { statusCode: 'pending_final_review' } } } as never);
-  const view = renderHook(() => useSettlementWorkbench('review'), {
+  const detail = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail')
+    .mockResolvedValue({ data: { id: 'review' } } as never);
+  const view = renderHook(() => ({
+    workbench: useSettlementWorkbench('review'),
+    activity: useSettlementActivity('review'),
+  }), {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
   });
   try {
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(read).toHaveBeenCalledTimes(1);
-    expect(view.result.current.data?.run?.statusCode).toBe('pending_first_review');
-    expect(view.result.current.isStale).toBe(true);
+    expect(view.result.current.workbench.data?.run?.statusCode).toBe('pending_first_review');
+    expect(view.result.current.workbench.isStale).toBe(true);
+    expect(view.result.current.activity.isStale).toBe(false);
+    // 让对照查询也过期，确认只有结算状态响应切回。
+    await act(() => vi.advanceTimersByTimeAsync(25_000));
+    expect(view.result.current.activity.isStale).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
     await act(async () => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
       await vi.advanceTimersByTimeAsync(10);
     });
-    expect(view.result.current.data?.run?.statusCode).toBe('pending_final_review');
+    expect(view.result.current.workbench.data?.run?.statusCode).toBe('pending_final_review');
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(read).toHaveBeenCalledTimes(2);
-    expect(client.getDefaultOptions().queries).toEqual(defaults);
+    expect(detail).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     client.clear();
     read.mockRestore();
+    detail.mockRestore();
     focusManager.setFocused(undefined);
     vi.useRealTimers();
   }

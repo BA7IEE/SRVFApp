@@ -111,6 +111,31 @@ it('封场前核对所有场次和名单分页，返回整理不写入，补录�
   expect(seal).toHaveBeenCalledExactlyOnceWith('event');
 });
 
+it('其他设备已补录时，返回整理同步当前场次名单并保留仍有效的勾选', async () => {
+  const { roster, seal } = mount();
+  await screen.findByText('考勤整理');
+  const panel = within(document.getElementById('attendance-preparation')!);
+  const first = await panel.findByRole('checkbox', { name: /队员2/ });
+  fireEvent.click(first);
+  expect(first).toBeChecked();
+  expect(panel.getByRole('button', { name: '按纸质表录入到离时间' })).toBeVisible();
+
+  roster.mockImplementation(async (_id, session) =>
+    session === 'a'
+      ? page([member('1', 'checked_out', 'paper'), member('2', 'present')])
+      : page([member('6')]),
+  );
+  const dialog = await openConfirmation();
+  expect(await dialog.findByText(/下午场 1 人/)).toBeVisible();
+  expect(dialog.queryByText(/上午场/)).toBeNull();
+  fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
+  await waitFor(() => expect(panel.queryByRole('button', { name: '按纸质表录入到离时间' })).toBeNull());
+  expect(panel.getByRole('checkbox', { name: /队员2/ })).toBeChecked();
+  expect(panel.getByLabelText('核对场次')).toHaveValue('a');
+  expect(roster.mock.calls.filter(([, session]) => session === 'b')).toHaveLength(1);
+  expect(seal).not.toHaveBeenCalled();
+});
+
 it('没有名单权限仍要明确确认，不查询场次和名单，也不虚报人数', async () => {
   const { seal, sessions, roster } = mount(false);
   const dialog = await openConfirmation();
