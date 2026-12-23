@@ -397,7 +397,10 @@ function QrCard({
   );
 }
 
-function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & { checkoutOnly: boolean }) {
+function StaffScanCard({ activityId, session, demo, checkoutOnly, canManageAttendance }: TabProps & {
+  checkoutOnly: boolean;
+  canManageAttendance: boolean;
+}) {
   const scan = useStaffScan(activityId, session.sessionId);
   const key = useIntentKey();
   const location = useOnsiteLocation(session);
@@ -462,6 +465,7 @@ function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & {
       {scan.data && <ReceiptLine receipt={scan.data} />}
       <QrScanner
         open={open}
+        allowManual={canManageAttendance}
         onClose={() => setOpen(false)}
         onResult={submit}
         title={`扫描队员二维码（${ACTION_LABEL[action]}）`}
@@ -491,10 +495,19 @@ function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & {
   );
 }
 
-function QrTab({ activityId, session, demo, fallbackActivityStatus, activityEndAt, visible }: TabProps & {
+function QrTab({
+  activityId,
+  session,
+  demo,
+  fallbackActivityStatus,
+  activityEndAt,
+  visible,
+  canManageAttendance,
+}: TabProps & {
   activityEndAt?: string;
   fallbackActivityStatus?: string;
   visible: boolean;
+  canManageAttendance: boolean;
 }) {
   const activityStatusCode = session.activityStatusCode ?? fallbackActivityStatus;
   const canWrite = activityStatusCode === 'published';
@@ -621,6 +634,7 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus, activityEndA
           session={session}
           demo={demo}
           checkoutOnly={terminated}
+          canManageAttendance={canManageAttendance}
         />
       )}
 
@@ -2923,7 +2937,15 @@ export default function OnsitePage() {
               {visited.qr && (
                 <div key={`qr-${session.sessionId}`} className="space-y-4" hidden={tab !== 'qr'}>
                   {!sessionsQuery.isError && (
-                    <QrTab activityId={activityId} session={session} demo={demo} visible={tab === 'qr'} fallbackActivityStatus={activity.data?.activity.statusCode} activityEndAt={activity.data?.activity.endAt} />
+                    <QrTab
+                      activityId={activityId}
+                      session={session}
+                      demo={demo}
+                      visible={tab === 'qr'}
+                      canManageAttendance={activity.isSuccess && activity.data.myResponsibility?.canManageAttendance === true}
+                      fallbackActivityStatus={activity.data?.activity.statusCode}
+                      activityEndAt={activity.data?.activity.endAt}
+                    />
                   )}
                 </div>
               )}

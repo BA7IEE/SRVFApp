@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import ResetPasswordPage from '@/features/auth/ResetPasswordPage';
 import AccountPage from '@/features/me/AccountPage';
+import { api } from '@/api/client';
 
 vi.mock('@/features/me/api', () => ({
   meKeys: { avatar: ['avatar'], wecom: ['wecom'] },
@@ -17,7 +18,18 @@ function mount(page: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(<QueryClientProvider client={client}><MemoryRouter>{page}</MemoryRouter></QueryClientProvider>);
 }
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it('找回密码发送验证码后用秒显示倒计时', async () => {
+  const send = vi.spyOn(api.auth, 'AuthControllerSendPasswordResetCode').mockResolvedValue({
+    code: 0, message: 'ok', data: { expiresInSeconds: 300 },
+  });
+  mount(<ResetPasswordPage />);
+  fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13900000000' } });
+  fireEvent.click(screen.getByRole('button', { name: '获取验证码' }));
+  expect(await screen.findByRole('button', { name: '60 秒' })).toBeDisabled();
+  expect(send).toHaveBeenCalledWith({ phone: '13900000000' });
+});
 
 it('找回密码必须填写一致的确认密码才能提交', () => {
   mount(<ResetPasswordPage />);

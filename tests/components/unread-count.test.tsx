@@ -104,6 +104,13 @@ it.each(routes)('$path distinguishes read failures from confirmed counts', async
   });
 });
 
+it('我的页面用活动提醒和通知说明通知入口', async () => {
+  readUnreadCount.mockResolvedValue({ data: { unreadCount: 0 } });
+  renderRoute('/me', MePage);
+  expect(screen.getByRole('link', { name: /活动提醒和通知/ })).toHaveAttribute('href', '/notifications');
+  expect(await screen.findByText('全部已读')).toBeVisible();
+});
+
 it.each(['/me', '/activities/example'])('普通队员在 %s 切回应用时只发起一次权限刷新', async (path) => {
   readUnreadCount.mockResolvedValue({ data: { unreadCount: 0 } });
   renderRoute(path, MePage);
