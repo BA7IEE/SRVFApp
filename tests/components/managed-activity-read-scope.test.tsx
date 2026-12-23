@@ -71,7 +71,7 @@ it.each([
   });
   const { client } = mount();
   await screen.findByText('基本信息');
-  if (workbench) await screen.findByText('活动发布并结束后再处理');
+  if (workbench) await screen.findByText('活动成果');
   if (registrations) await screen.findByText('已通过报名');
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(reads.list).toHaveBeenCalledTimes(registrations ? 2 : 0);
@@ -83,7 +83,7 @@ it.each([
   expect(reads.ending).toHaveBeenCalledTimes(workbench ? 1 : 0);
   expect(!!screen.queryByText('已通过报名')).toBe(registrations);
   expect(!!screen.queryByText('报名数')).toBe(registrations);
-  expect(!!screen.queryByText('收尾')).toBe(workbench);
+  expect(!!screen.queryByText('活动成果')).toBe(workbench);
   expect(screen.queryByText('重新加载')).toBeNull();
 });
 
@@ -99,7 +99,7 @@ it('活动详情立即返回且仍有权时，刷新后读回新报名数和收�
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
   mount(client);
   expect(await screen.findAllByText('321')).toHaveLength(2);
-  await screen.findByText('活动发布并结束后再处理');
+  await screen.findByText('活动成果');
   total = 322;
   await act(async () => {
     await client.invalidateQueries({ queryKey: manageKeys.all });
@@ -115,7 +115,7 @@ it('刷新等待期间不沿用旧权限，详情到达后只读取仍允许的�
   const { scope, detail, reads } = await fixture();
   detail.mockResolvedValueOnce(scope(true, true));
   const { client } = mount();
-  await screen.findByText('活动发布并结束后再处理');
+  await screen.findByText('活动成果');
   await waitFor(() => expect(client.isFetching()).toBe(0));
   reads.list.mockClear();
   reads.ending.mockClear();
@@ -130,7 +130,7 @@ it('刷新等待期间不沿用旧权限，详情到达后只读取仍允许的�
   await act(async () => {
     refreshed = client.invalidateQueries({ queryKey: manageKeys.all });
   });
-  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('活动成果')).toBeNull());
   expect(reads.ending).not.toHaveBeenCalled();
   expect(reads.list).not.toHaveBeenCalled();
   await act(async () => {
@@ -139,7 +139,7 @@ it('刷新等待期间不沿用旧权限，详情到达后只读取仍允许的�
   });
   await waitFor(() => expect(reads.list).toHaveBeenCalledTimes(2));
   expect(reads.ending).not.toHaveBeenCalled();
-  expect(screen.queryByText('收尾')).toBeNull();
+  expect(screen.queryByText('活动成果')).toBeNull();
 });
 
 it('发起人没有收尾读取权时，满足闲置条件的草稿仍可进入归档确认', async () => {
@@ -178,13 +178,13 @@ it('同一标签内切换活动再回到缓存中的草稿，重新确认许可�
     .mockResolvedValueOnce(other)
     .mockResolvedValueOnce(scope(false, true));
   mount(new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } }));
-  await screen.findByText('活动发布并结束后再处理');
+  await screen.findByText('活动成果');
   fireEvent.click(screen.getByText('换活动'));
   await waitFor(() => expect(detail).toHaveBeenCalledWith('act-02'));
-  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('活动成果')).toBeNull());
   fireEvent.click(screen.getByText('回到草稿'));
   await waitFor(() => expect(detail).toHaveBeenCalledTimes(3));
-  await screen.findByText('活动发布并结束后再处理');
+  await screen.findByText('活动成果');
   expect(reads.ending).toHaveBeenCalledTimes(2);
   expect(reads.list).not.toHaveBeenCalled();
 });
@@ -217,14 +217,14 @@ it('刷新活动时重新判权，不和新详情并发读取旧范围', async (
   const { scope, detail, reads } = await fixture();
   detail.mockResolvedValueOnce(scope(true, true)).mockResolvedValue(scope(false, false));
   const { client } = mount();
-  await screen.findByText('活动发布并结束后再处理');
+  await screen.findByText('活动成果');
   await waitFor(() => expect(client.isFetching()).toBe(0));
   reads.list.mockClear();
   reads.ending.mockClear();
   await act(async () => {
     await client.invalidateQueries({ queryKey: manageKeys.all });
   });
-  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('活动成果')).toBeNull());
   expect(detail).toHaveBeenCalledTimes(2);
   expect(reads.list).not.toHaveBeenCalled();
   expect(reads.ending).not.toHaveBeenCalled();
@@ -243,7 +243,7 @@ it.each([
   await screen.findByText('基本信息');
   await waitFor(() => expect(reads.ending).toHaveBeenCalledOnce());
   await waitFor(() => expect(client.isFetching()).toBe(0));
-  await waitFor(() => expect(screen.queryByText('收尾')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('活动成果')).toBeNull());
   expect(screen.queryByText('重新加载')).toBeNull();
   expect(screen.queryByText('已通过报名')).toBeNull();
 });
@@ -254,12 +254,12 @@ it('有权读取时，服务临时失败仍能手动重试', async () => {
   reads.ending.mockRejectedValueOnce(new ApiError({ status: 503, code: 50000, message: '服务暂不可用' }));
   mount();
   fireEvent.click(await screen.findByText('重新加载'));
-  await screen.findByText('活动发布并结束后再处理');
+  await screen.findByText('活动成果');
   expect(reads.ending).toHaveBeenCalledTimes(2);
   expect(reads.list).not.toHaveBeenCalled();
 });
 
-it('先到先得可直接修改资格，日常和收尾的九个入口都指向当前活动，收尾默认不展开', async () => {
+it('先到先得可直接修改资格，日常和其他工具指向当前活动，草稿不展示收尾，其他工具默认不展开', async () => {
   const { scope, detail } = await fixture();
   const item = scope(true, true);
   detail.mockResolvedValue({
@@ -277,16 +277,17 @@ it('先到先得可直接修改资格，日常和收尾的九个入口都指向�
   ]) {
     expect(section.getByRole('link', { name })).toHaveAttribute('href', base + '/' + path);
   }
-  const toggle = section.getByText('收尾与高级');
+  expect(screen.queryByRole('region', {name:'活动收尾'})).toBeNull();
+  expect(document.querySelector(`a[href="${base}/settlement"]`)).toBeNull();
+  const toggle = section.getByText('其他工具（非必填）');
   expect(toggle.closest('details')).not.toHaveAttribute('open');
   fireEvent.click(toggle);
   for (const [name, path] of [
     ['访客与邀请', 'guests'],
     ['分配', 'allocation'],
-    ['活动结算', 'settlement'],
-    ['分类时长结算', 'time-settlement'],
+    ['分类时长明细', 'time-settlement'],
     ['时长更正', 'time-corrections'],
-    ['成果', 'outcomes'],
+    ['活动成果', 'outcomes'],
   ]) {
     expect(section.getByRole('link', { name })).toHaveAttribute('href', base + '/' + path);
   }

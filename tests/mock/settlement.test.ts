@@ -782,6 +782,31 @@ describe('生成 → 提交 → 审核 → 入账 → 关账', () => {
     ).toBe(true);
   });
 
+  it('手机端完结要求本人负责且状态合规，完结和重复调用均不改动已有账本', async () => {
+    const path = `${base}/act-04/complete`;
+    await login('chenlan');
+    await expectCode(call('POST', path), 20030);
+    const posted = await postAct04();
+    const closed = await call('POST', `${base}/act-04/settlement/close`, {
+      operationKey: 'op-close-complete',
+      expectedSettlementVersionId: posted.versionId,
+      expectedPostingBatchId: posted.postingBatchId,
+    });
+    expect(closed.data).toMatchObject({outcome:'closed'});
+    const ledger=structuredClone(getDb().ledger);
+    await login('linhai');
+    await expect(call('POST', path)).rejects.toMatchObject({status:403});
+    await login('chenlan');
+    const activity=getDb().activities.find(row=>row.id==='act-04')!;
+    activity.statusCode='terminated';
+    await expectCode(call('POST', path), 20030);
+    getDb().activities.find(row=>row.id==='act-04')!.statusCode='published';
+    expect((await call('POST', path)).data).toEqual({activityId:'act-04',statusCode:'completed'});
+    expect(getDb().activities.find(row=>row.id==='act-04')?.statusCode).toBe('completed');
+    await expectCode(call('POST', path),20030);
+    expect(getDb().ledger).toEqual(ledger);
+  });
+
   it('分类认定使用对外结算错误码，不暴露内部认定错误码', async () => {
     await login('chenlan');
     closeOpenSegments();
@@ -1221,6 +1246,14 @@ describe('时长更正', () => {
 
 // ───────────────────────── 页面渲染 ─────────────────────────
 
+function usePolicyFixture() {
+  const db = getDb();
+  db.policySelections['act-04'] = {
+    time: db.policySelections['act-04']?.time ?? null,
+    contribution: db.policySelections['act-03']!.contribution,
+  };
+}
+
 describe('页面渲染', () => {
   beforeEach(() => {
     useSettings.getState().setMockLatency(0);
@@ -1229,12 +1262,13 @@ describe('页面渲染', () => {
   it('活动结算：三种状态都能渲染出下一步', async () => {
     await login('chenlan');
     const act04 = renderPage(SettlementPage, 'settlement', 'act-04');
-    expect(await screen.findByText('现场证据尚未封场')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '封场' })).toBeInTheDocument();
+    expect(await screen.findByText('第 1 / 5 步')).toBeVisible();
+    expect(within(screen.getByRole('region',{name:'活动收尾'})).getByRole('button', { name: /去核对考勤|确认考勤无误/ })).toBeVisible();
     act04.unmount();
 
     const act05 = renderPage(SettlementPage, 'settlement', 'act-05');
-    expect(await screen.findByText('待终审')).toBeInTheDocument();
+    expect(await screen.findByText(/正在等终审/)).toBeVisible();
+    fireEvent.click(screen.getByText('查看结算版本'));
     expect(screen.getByRole('button', { name: /^草稿 v1(?:\s|$)/ })).toBeEnabled();
     expect(screen.getByRole('button', { name: /^送审 v2(?:\s|$)/ })).toBeEnabled();
     const participantResults = screen.getByRole('heading', { name: '逐人结果' }).closest('section');
@@ -1245,7 +1279,7 @@ describe('页面渲染', () => {
     act05.unmount();
 
     renderPage(SettlementPage, 'settlement', 'act-06');
-    expect(await screen.findByText('更正处理中')).toBeInTheDocument();
+    expect(await screen.findByText(/有时长更正正在处理/)).toBeVisible();
     expect(screen.getAllByText('关账第 1 版').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: '去处理更正申请' })).toBeInTheDocument();
   });
@@ -1254,48 +1288,45 @@ describe('页面渲染', () => {
     closeOpenSegments();
     await sealAndDraft();
     renderPage(SettlementPage, 'settlement', 'act-04');
-    expect(await screen.findByRole('button', { name: '提交送审' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '提交审核' })).toBeEnabled();
     const rows = await screen.findAllByRole('button', { name: /认定/ });
     fireEvent.click(rows[0]!);
     expect(await screen.findByRole('button', { name: '保存认定' })).toBeInTheDocument();
     expect(screen.getByLabelText(/认定依据/)).toBeInTheDocument();
   });
 
-  it('分类时长结算：没有草稿时说明原因；有草稿时列出待认定服务段', async () => {
+  it('分类时长明细始终只读，草稿的时段只在活动收尾页认定', async () => {
     await login('chenlan');
     // act-05 已经送审并完成一审，不能提示重新生成草稿。
     const act05 = renderPage(TimeSettlementPage, 'time-settlement', 'act-05');
-    expect(await screen.findByText('已送审，只读')).toBeInTheDocument();
-    expect(screen.getByText('已完成分类认定')).toBeInTheDocument();
-    expect(screen.queryByText('现在不能认定分类时长')).not.toBeInTheDocument();
-    expect(screen.queryByText('去活动结算生成草稿')).not.toBeInTheDocument();
+    expect(await screen.findByText(/分类时长已随结算送审/)).toBeVisible();
+    expect(screen.queryByText(/先在.*生成草稿/)).toBeNull();
+    expect(screen.getByRole('link', {name:'回到活动收尾'})).toHaveAttribute('href','/manage/activities/act-05/settlement');
     act05.unmount();
 
     const beforeDraft = renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
-    expect(await screen.findByText('现在不能认定分类时长')).toBeInTheDocument();
-    expect(screen.getByText('先在「活动结算」生成草稿，并保持封场凭证有效。')).toBeInTheDocument();
+    expect(await screen.findByText('还没有分类时长修订')).toBeVisible();
+    expect(screen.getByText(/先在「活动收尾」生成草稿/)).toBeVisible();
     beforeDraft.unmount();
 
     closeOpenSegments();
     await sealAndDraft();
     renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
-    expect(await screen.findByRole('button', { name: /一键自动认定/ })).toBeInTheDocument();
-    const rows = await screen.findAllByRole('button', { name: /待认定/ });
-    fireEvent.click(rows[0]!);
-    expect(await screen.findByRole('button', { name: '按政策自动认定' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '保存手工认定' })).toBeInTheDocument();
+    expect((await screen.findAllByText(/待认定/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button',{name:/一键自动认定|按政策自动认定|保存手工认定|准备分类|提交审核/})).toBeNull();
   });
 
   it('分类认定来源未就绪时提示核对签到前政策，不显示全部认定成功', async () => {
+    usePolicyFixture();
     closeOpenSegments();
     await sealAndDraft();
     const allocate = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerAllocate').mockRejectedValueOnce(
       new ApiError({ code: 20222, status: 409, message: '分类结算参与来源尚未就绪' }),
     );
-    renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
-    const bulk = await screen.findByRole('button', { name: /一键自动认定/ });
-    await waitFor(() => expect(bulk).toBeEnabled());
-    fireEvent.click(bulk);
+    renderPage(SettlementPage, 'settlement', 'act-04');
+    const dialog = within(await screen.findByRole('dialog', {name:'时长认定'}));
+    expect(dialog.getByRole('button',{name:'按政策自动认定'})).toBeEnabled();
+    expect(dialog.getByRole('button',{name:'保存手工认定'})).toBeInTheDocument();
     expect(await screen.findByText(/可能是签到时没有有效时长政策/)).toBeInTheDocument();
     expect(await screen.findByText(/请核对本段是否要求手工认定/)).toBeVisible();
     expect(screen.queryByText(/请打开待认定的服务段/)).toBeNull();
@@ -1329,26 +1360,28 @@ describe('页面走通整条流程', () => {
     closeOpenSegments();
     await sealAndDraft();
     renderPage(SettlementPage, 'settlement', 'act-04');
-    fireEvent.click(await screen.findByRole('button', { name: '提交送审' }));
-    const confirm = await screen.findAllByRole('button', { name: '提交送审' });
-    fireEvent.click(confirm[confirm.length - 1]!);
-    await waitFor(() => expect(screen.getByText('待初审')).toBeInTheDocument());
+    fireEvent.click(await screen.findByRole('button', { name: '提交审核' }));
+    const confirm = await screen.findByRole('button', { name:'确认提交审核' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    await screen.findByText(/正在等初审/);
     expect(getDb().settlement['act-04']?.run.statusCode).toBe('pending_first_review');
   });
 
-  it('分类时长结算：自动认定 → 准备 → 随结算送审', async () => {
+  it('活动收尾自动认定并准备分类时长，在同页核对合计并送审', async () => {
+    usePolicyFixture();
     closeOpenSegments();
     await sealAndDraft();
-    renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
-    const bulk = await screen.findByRole('button', { name: /一键自动认定/ });
-    // 服务段列表加载完才能点：按钮在列表到齐前是禁用的。
-    await waitFor(() => expect(bulk).toBeEnabled());
-    fireEvent.click(bulk);
-    fireEvent.click(await screen.findByRole('button', { name: '准备分类时长' }, { timeout: 25_000 }));
-    fireEvent.click(await screen.findByRole('button', { name: '随结算送审' }));
-    const confirm = await screen.findAllByRole('button', { name: '提交送审' });
-    fireEvent.click(confirm[confirm.length - 1]!);
-    await waitFor(() => expect(screen.getByText('待初审')).toBeInTheDocument());
+    renderPage(SettlementPage, 'settlement', 'act-04');
+    const submit = await screen.findByRole('button', { name:'提交审核' }, {timeout: 25_000});
+    expect(screen.queryByRole('button',{name:/一键自动认定|准备分类时长/})).toBeNull();
+    expect(getDb().timeSettlement['act-04']?.revisions.at(-1)?.kindCode).toBe('draft');
+    fireEvent.click(submit);
+    const confirm = await screen.findByRole('button', {name:'确认提交审核'});
+    await waitFor(() => expect(confirm).toBeEnabled());
+    for (const text of ['结算人数','总时长','贡献分合计']) expect(screen.getByText(text)).toBeVisible();
+    fireEvent.click(confirm);
+    await screen.findByText(/正在等初审/);
     const state = getDb().timeSettlement['act-04'];
     expect(state?.revisions.at(-1)?.kindCode).toBe('submitted');
     expect(getDb().settlement['act-04']?.run.statusCode).toBe('pending_first_review');

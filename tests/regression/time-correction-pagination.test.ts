@@ -198,7 +198,7 @@ test.each(['applied', 'pending'] as const)('an old correction baseline is shown 
   if (statusCode === 'applied') {
     expect(detail.getByText('已生效', { exact: true })).toBeVisible();
     expect(detail.queryByText(/暂不可通过/)).toBeNull();
-    expect(detail.getByText('这是已生效的历史申请。可在「活动结算」查看当前入账版本。')).toBeVisible();
+    expect(detail.getByText('这是已生效的历史申请。可在「活动收尾」查看当前入账版本。')).toBeVisible();
     expect(detail.queryByRole('button', { name: '通过' })).toBeNull();
   } else {
     expect(detail.getByText(/当前已入账版本已经变化/)).toBeVisible();

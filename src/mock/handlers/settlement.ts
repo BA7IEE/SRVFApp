@@ -1,5 +1,6 @@
 import { acceptsWalkIns, attendanceFinal, attendanceFrozen } from '../domain/attendance-preparation';
 import type {
+  AppContributionProofDto,
   AppEvidenceSealResultDto,
   AppSettlementCloseCheckDto,
   AppSettlementCloseGapDto,
@@ -681,6 +682,27 @@ export function settlementGaps(
   return gaps;
 }
 
+// 演示数据只汇总已有的逐人认定分；正式的政策计算由后端负责。
+export function mockDraftContribution(db: MockDb, activityId: string): AppContributionProofDto | undefined {
+  const selection = db.policySelections[activityId]?.contribution;
+  const settlement = settlementOf(db, activityId);
+  if (!selection || settlement?.run.statusCode !== 'drafting') return;
+  const draft = versionAt(settlement, settlement.run.currentDraftVersion);
+  if (!draft) return;
+  const state = db.timeSettlement[activityId];
+  const latest = state?.revisions.at(-1);
+  const prepared = latest?.kindCode === 'draft' && latest.settlementVersionId === draft.id &&
+    latest.contentHash === draft.contentHash && !state?.allocations.some(row => row.createdAt > latest.createdAt);
+  const rows = settlement.items[draft.id] ?? [];
+  const cents = rows.reduce((sum, item) => sum + Math.round((item.recognizedContributionPoints ?? 0) * 100), 0);
+  return {
+    regimeCode:'policy_v1',pending:!prepared,selectionHash:selection.selectionHash,sourceSetHash:null,
+    revisionId:prepared ? latest.timeRevisionId : null, sourceKindCode: prepared ? 'time' : null,
+    evaluationSetHash:null, recognizedPointsTotal:prepared ? (cents / 100).toFixed(2) : null,
+    evaluationCount:prepared ? rows.length : null, hasMore:false, evaluations:[],
+  };
+}
+
 function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWorkbenchResponseDto {
   const db = ctx.db;
   const state = settlementOf(db, activity.id);
@@ -691,11 +713,14 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
   const postingBatchId = run?.statusCode === 'posted' || run?.statusCode === 'closed' ? posted?.postingBatchId ?? null : null;
   const member = requireMember(ctx);
   const gaps = settlementGaps(db, activity, state, ctx.now);
+  const contributionProof = mockDraftContribution(db, activity.id);
+  if (contributionProof?.pending) gaps.push({gapCode:'contribution_pending',count:1});
   const prepare = !attendanceFrozen(db, activity.id) && (activity.statusCode === 'terminated' ||
     (activity.statusCode === 'published' && ctx.now.getTime() > Date.parse(activity.endAt)));
   return {
     activityId: activity.id,
     activityStatusCode: activity.statusCode,
+    contributionProof,
     canUnlockAttendance: !!seal && ['published', 'terminated'].includes(activity.statusCode) &&
       isOwner(activity, member.id) && !attendanceFinal(db, activity.id),
     attendancePreparation: prepare ? {

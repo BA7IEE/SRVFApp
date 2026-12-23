@@ -4,7 +4,18 @@ import { afterEach, expect, it, vi } from 'vitest';
 import SettlementPage from '@/features/settlement/SettlementPage';
 
 const { update, policy } = vi.hoisted(() => ({ update: vi.fn(), policy: { pending: false } }));
+vi.mock('@/features/manage/api', () => ({
+  useManagedActivity: (activityId?: string) => {
+    if (activityId) throw new Error('关账前不应额外读取完结身份');
+    return {};
+  },
+}));
 vi.mock('@/features/settlement/api', () => ({
+  useCompleteActivity: () => ({}),
+  useTimeBuckets: () => ({}),
+  useTimeSettlementWorkbench: () => ({}),
+  useAllocateAllTime: () => ({}),
+  usePrepareTimeSettlement: () => ({}),
   useSettlementWorkbench: () => ({
     isSuccess: true,
     data: { run: { statusCode: 'drafting' }, seal: { id: 'seal-1', sealRevision: 1 }, ...(policy.pending ? { contributionProof: { regimeCode: 'policy_v1', pending: true } } : {}), draft: { id: 'v3', version: 3, statusCode: 'draft' } },
@@ -122,8 +133,9 @@ it('待计算不预填人工零分，也不允许从普通送审入口绕过政�
   expect((points as HTMLInputElement).value).toBe('');
   expect((save as HTMLButtonElement).disabled).toBe(true);
   expect((sheet.getByRole('button', {name:'按现场计算值填入'}) as HTMLButtonElement).disabled).toBe(true);
-  expect(document.querySelector('a[href="/manage/activities/test/time-settlement"]')?.textContent).toContain('核对贡献分');
-  expect(screen.queryByText(/^提交送审$/)).toBeNull();
+  expect(document.querySelector('a[href="/manage/activities/test/time-settlement"]')).toBeNull();
+  expect(screen.getByText(/时长和人员结果还没对齐/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: '提交审核'})).toBeNull();
 });
 
 it('跨日长场次逐人认定与批量认定使用同一时长范围，不自动舍入多余的小数', () => {

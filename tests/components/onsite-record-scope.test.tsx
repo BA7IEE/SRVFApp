@@ -16,8 +16,10 @@ vi.mock('@/features/manage-people/onsite-api', async (original) => ({
     terminationCheckOutDeadline:id==='b'?'2026-12-06T01:40:00Z':null,
     locationRequired: false,
   })) }),
-  useDemoSnapshot: () => ({ available: false, loading: false, snapshot: { segments: {} } }),
+  useDemoSnapshot: () => ({ available: false, loading: false, snapshot: { segments: {}, participants: [], packages: [] } }),
   useQrCredentials: () => ({ isPending: true }),
+  useOfflineReviewItems: () => ({isPending:false,data:{pages:[{items:[],total:0}]}}),
+  useOwnOfflinePackages: () => ({isPending:false,data:{pages:[{items:[],total:0}]}}),
   useIssueQr: () => ({}),
   useRevokeQr: () => ({}),
   useIntentKey: () => ({ next: vi.fn(), reset: vi.fn() }),
@@ -43,6 +45,21 @@ function mount() {
 afterEach(() => { cleanup(); state.empty = false; state.close = 'open'; });
 
 describe('现场签到记录范围', () => {
+  it('从收尾页进入时直接定位到离线复核', () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/manage/activities/a/onsite?tab=review']}>
+          <Routes>
+            <Route path="/manage/activities/:activityId/onsite" element={<OnsitePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const review = document.getElementById('offline-review');
+    expect(review).toBeVisible();
+    expect(review).toHaveFocus();
+    expect(review).toHaveTextContent('离线复核');
+  });
   it('按场次查看签到和签退安排，提前终止以实际签退码为准', () => {
     mount();
     fireEvent.change(screen.getByLabelText('场次'), { target: { value: 'a' } });

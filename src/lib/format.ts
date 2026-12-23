@@ -98,7 +98,8 @@ export function fmtDecimal(value?: string | number | null, maxScale = 2): string
 export function secondsToHours(seconds?: number | string | null): number {
   const n = typeof seconds === 'string' ? Number(seconds) : seconds;
   if (n === null || n === undefined || !Number.isFinite(n)) return 0;
-  return Math.round((n / 3600) * 100) / 100;
+  // 直接换成百分之一小时，避免 3618 秒经过 1.005 的浮点误差被舍成 1.00。
+  return Math.round(n / 36) / 100;
 }
 
 export function fmtHoursFromSeconds(seconds?: number | string | null): string {

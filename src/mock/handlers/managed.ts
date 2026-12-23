@@ -486,7 +486,7 @@ function syncClosure(db: MockDb, activity: MockActivity, now: Date): void {
   }
   const ended = Date.parse(activity.endAt) < now.getTime();
   activity.closureStatus = 'published';
-  activity.nextAction = ended ? '处理活动结算' : null;
+  activity.nextAction = ended ? '处理活动收尾' : null;
 }
 
 function activeAssignments(db: MockDb, activityId: string): MockCollaborator[] {
@@ -2077,6 +2077,25 @@ export const managedRoutes: RouteDef[] = [
       };
       return result;
     });
+  }),
+
+  route('POST', `${BASE}/:activityId/complete`, (ctx) => {
+    const activity = loadOwned(ctx, ctx.params.activityId);
+    if (activity.publishReview?.requestType === 'change' && activity.publishReview.status === 'pending')
+      throw fail.conflict('活动已有待处理的发布审核', 20032);
+    if (activity.statusCode !== 'published' || Date.parse(activity.endAt) >= ctx.now.getTime())
+      throw fail.conflict('活动当前状态不允许此操作', 20030);
+    const run = ctx.db.settlement[activity.id]?.run;
+    if (run ? !run.currentPostedVersion || !['posted', 'closed'].includes(run.statusCode)
+      : activeSessions(ctx.db, activity.id).some(s => s.statusCode === 'scheduled') ||
+        ctx.db.participations.some(row => row.activityId === activity.id) ||
+        ctx.db.punchEvents.some(row => row.activityId === activity.id)) {
+      throw fail.conflict('考勤结算尚未入账，请先完成结算入账。', 20030);
+    }
+    activity.statusCode = 'completed';
+    touch(activity, ctx.now);
+    syncClosure(ctx.db, activity, ctx.now);
+    return { activityId: activity.id, statusCode: 'completed' };
   }),
 
   route('POST', `${BASE}/:activityId/terminate`, (ctx) => {
