@@ -10,7 +10,7 @@ import { MEMBER_CREDENTIAL_REFRESH_MS, useMemberCredential } from './api';
 const REFRESH_SECONDS = Math.round(MEMBER_CREDENTIAL_REFRESH_MS / 1000);
 
 /**
- * 成员凭证：后端只返回 SVG，页面原样交给 <QrCode> 渲染。
+ * 我的签到二维码：后端只返回 SVG，页面原样交给 <QrCode> 渲染。
  * 不解析、不保存、不打印凭证内容；离开页面后内存里的 SVG 立即释放。
  */
 export default function MemberCredentialPage() {
@@ -22,7 +22,7 @@ export default function MemberCredentialPage() {
 
   return (
     <div>
-      <TopBar title="成员凭证" back="/me" />
+      <TopBar title="我的签到二维码" back="/me" />
 
       <div className="space-y-4 pt-4">
         <Section>
@@ -48,7 +48,7 @@ export default function MemberCredentialPage() {
 
             <p className="mt-4 flex items-center gap-1.5 text-sm text-ink-2">
               <ShieldCheck aria-hidden size={16} className="shrink-0 text-ok" />
-              凭证每 {REFRESH_SECONDS} 秒自动轮换
+              二维码每 {REFRESH_SECONDS} 秒自动更新
             </p>
             {credential.dataUpdatedAt > 0 && (
               <p className="mt-1 text-xs text-ink-3 tabular">
@@ -61,7 +61,7 @@ export default function MemberCredentialPage() {
         {credential.isError && (
           <Section>
             <ErrorState
-              title="凭证获取失败"
+              title="签到二维码获取失败"
               error={credential.error}
               onRetry={() => void credential.refetch()}
               className="py-8"
@@ -72,10 +72,10 @@ export default function MemberCredentialPage() {
         <Section>
           <Card className="space-y-3">
             <p className="text-sm leading-relaxed text-ink-2">
-              现场负责人用工作端扫描这个二维码来核对身份。请把屏幕亮度调高，让对方直接扫屏幕。
+              请向现场负责人出示这个二维码，方便核对身份。请把屏幕亮度调高，让对方直接扫屏幕。
             </p>
             <p className="text-sm leading-relaxed text-ink-2">
-              凭证短时有效并会自动轮换，不要截图或转发，截图很快就会失效。
+              二维码会自动更新，请勿截图或转发。
             </p>
             <Button
               variant="secondary"

@@ -40,9 +40,9 @@ it('AM-P06 贡献入账和冲销均显示零分，保留封顶差额和正负号
     { ...credit, entryKey: 'zero', activityTitle: '明确核零' },
     { ...credit, entryKey: 'cap', activityTitle: '当天满额', recognizedPointsDelta: 2, cappedOutPointsDelta: 2 },
     { ...credit, entryKey: 'credit', activityTitle: '核定正分', creditedPointsDelta: 1.25 },
-    { ...reversal, entryKey: 'reverse-zero', activityTitle: '零分冲销' },
-    { ...reversal, entryKey: 'reverse', activityTitle: '正分冲销', creditedPointsDelta: -1.25 },
-    { ...reversal, entryKey: 'cap-reversal', activityTitle: '封顶冲销', recognizedPointsDelta: -4.25,
+    { ...reversal, entryKey: 'reverse-zero', activityTitle: '零分扣回' },
+    { ...reversal, entryKey: 'reverse', activityTitle: '正分扣回', creditedPointsDelta: -1.25 },
+    { ...reversal, entryKey: 'cap-reversal', activityTitle: '封顶扣回', recognizedPointsDelta: -4.25,
       creditedPointsDelta: -3, cappedOutPointsDelta: -1.25 },
   ];
   vi.spyOn(api.app, 'AppMyParticipationLedgerControllerList').mockResolvedValue({
@@ -51,16 +51,16 @@ it('AM-P06 贡献入账和冲销均显示零分，保留封顶差额和正负号
   renderLedger();
   const row = (name: string) => within(screen.getByRole('button', { name: new RegExp(name) }));
   await screen.findByText('明确核零');
-  for (const title of ['明确核零', '当天满额', '零分冲销']) {
+  for (const title of ['明确核零', '当天满额', '零分扣回']) {
     expect(row(title).getByText('0 分')).toBeVisible();
     expect(row(title).queryByText(/小时/)).toBeNull();
   }
   expect(row('当天满额').getByText(/另有 2 分因每日封顶未计入/)).toBeVisible();
-  expect(row('封顶冲销').getByText('−3 分')).toBeVisible();
-  expect(row('封顶冲销').getByText('同步冲销原先因每日封顶未计入的 1.25 分')).toBeVisible();
-  expect(row('封顶冲销').queryByText(/另有 -/)).toBeNull();
+  expect(row('封顶扣回').getByText('−3 分')).toBeVisible();
+  expect(row('封顶扣回').getByText('同步扣回原先因每日封顶未计入的 1.25 分')).toBeVisible();
+  expect(row('封顶扣回').queryByText(/另有 -/)).toBeNull();
   expect(row('核定正分').getByText('+1.25 分')).toBeVisible();
-  expect(row('正分冲销').getByText('−1.25 分')).toBeVisible();
+  expect(row('正分扣回').getByText('−1.25 分')).toBeVisible();
   expect(row('救援训练').queryByText('0 分')).toBeNull();
   expect(row('救援训练').getByText('+1 小时')).toBeVisible();
 });
@@ -95,11 +95,11 @@ describe('参与账本分页失败恢复', () => {
     renderLedger();
     await screen.findByText('救援训练');
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    const panel = within(screen.getByRole('dialog', { name: '筛选分录' }));
-    fireEvent.change(panel.getByLabelText('分录类型'), { target: { value: 'service_credit' } });
+    const panel = within(screen.getByRole('dialog', { name: '筛选明细记录' }));
+    fireEvent.change(panel.getByLabelText('明细记录类型'), { target: { value: 'service_credit' } });
     fireEvent.click(panel.getByRole('button', { name: '应用筛选' }));
     expect(await screen.findByText('没有读取到完整结果，请重试。')).toBeInTheDocument();
-    expect(screen.queryByText('没有符合筛选条件的分录')).not.toBeInTheDocument();
+    expect(screen.queryByText('没有符合筛选条件的明细记录')).not.toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fetch).toHaveBeenCalledTimes(3);
     failures = false;
@@ -119,7 +119,7 @@ describe('参与账本分页失败恢复', () => {
     renderLedger();
     await screen.findByText('救援训练');
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
-    expect(await screen.findByText('更多分录加载失败')).toBeInTheDocument();
+    expect(await screen.findByText('更多明细记录加载失败')).toBeInTheDocument();
     expect(screen.getByText('救援训练')).toBeInTheDocument();
     failures = false;
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }));

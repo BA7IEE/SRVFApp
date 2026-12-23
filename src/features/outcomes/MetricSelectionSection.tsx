@@ -9,7 +9,7 @@ import type {
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
 import { manageKeys } from '@/features/manage/api';
-import { METRIC_REQUIREMENT, labelOf } from '@/lib/labels';
+import { METRIC_REQUIREMENT, metricSetLabel, labelOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
 import { flattenPages, useAppMutation, useInfiniteList } from '@/lib/query';
@@ -51,7 +51,7 @@ function SelectionEditor({
   const save = useAppMutation({
     mutationFn: (body: AppSelectActivityMetricSetDto) =>
       api.app.AppManagedActivityMetricsControllerSelect(activityId, body).then(({ data }) => data),
-    successMessage: '成果指标已保存',
+    successMessage: '成果统计项目已保存',
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: outcomeKeys.all }),
@@ -85,7 +85,7 @@ function SelectionEditor({
         });
       }}
     >
-      <Field label="草稿成果指标" htmlFor="draft-metric-set">
+      <Field label="草稿成果统计项目" htmlFor="draft-metric-set">
         <Select
           id="draft-metric-set"
           value={choice}
@@ -97,12 +97,12 @@ function SelectionEditor({
         >
           <option value="">未选择</option>
           {current && current !== 'not_required' && !sets.some(({ id }) => id === current) && (
-            <option value={current}>保留当前指标集</option>
+            <option value={current}>保留当前成果统计项目</option>
           )}
           <option value="not_required">无需填报</option>
           {sets.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.name} · v{item.version}
+              {metricSetLabel(item.name)} · 第 {item.version} 版
             </option>
           ))}
         </Select>
@@ -110,7 +110,7 @@ function SelectionEditor({
       {options.isError ? (
         <MetricReadError
           error={options.error}
-          deniedTitle="无权查看可选指标"
+          deniedTitle="无权查看可选统计项目"
           retry={() => void options.refetch()}
         />
       ) : options.isPending ? (
@@ -123,7 +123,7 @@ function SelectionEditor({
         />
       )}
       <Button type="submit" variant="secondary" loading={save.isPending} disabled={!canSave}>
-        保存成果指标
+        保存成果统计项目
       </Button>
       {isApiError(save.error) && save.error.isForbidden && (
         <p role="alert" className="text-sm text-warn-ink">
@@ -163,21 +163,21 @@ export function MetricSelectionSection({
     detail.publishReview?.status !== 'pending';
   const value = selection.data;
   return (
-    <Section title="成果指标">
+    <Section title="成果统计项目">
       <Card>
         {selection.isPending ? (
           <Skeleton className="h-12" />
         ) : selection.isError || !value ? (
           <MetricReadError
             error={selection.error}
-            deniedTitle="无权查看当前成果指标"
+            deniedTitle="无权查看当前成果统计项目"
             retry={() => void selection.refetch()}
           />
         ) : (
           <>
             <p className="text-sm text-ink">
               {labelOf(METRIC_REQUIREMENT, value.metricRequirementCode)}
-              {value.metricSetName ? ' · ' + value.metricSetName : ''} · 修订 {value.metricSelectionRevision}
+              {value.metricSetName ? ' · ' + metricSetLabel(value.metricSetName) : ''} · 第 {value.metricSelectionRevision} 版
             </p>
             {writable ? (
               <SelectionEditor

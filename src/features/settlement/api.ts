@@ -498,7 +498,7 @@ export function useUnlockAttendance(activityId: string) {
       }
       return data;
     },
-    successMessage: '已解锁考勤，核对后请重新封场',
+    successMessage: '已解锁考勤，核对后请重新锁定考勤',
     onSuccess: refresh,
     onError: refresh,
   });
@@ -515,10 +515,10 @@ export function useSealEvidence(activityId: string | undefined) {
     mutationFn: async () => {
       requireConnection();
       // Check again at dispatch, before the next render can disable the button.
-      if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再封场。');
+      if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再锁定考勤。');
       if (await receipts.hasPending()) throw new Error('考勤保存结果还不确定，请先核对该场次名单。');
       requireConnection();
-      if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再封场。');
+      if (client.isMutating(preparation)) throw new Error('考勤还在保存，请稍后再锁定考勤。');
       return (await api.app.AppManagedActivitiesControllerEvidenceSeal(activityId ?? '')).data;
     },
     showErrorToast: false,
@@ -804,7 +804,7 @@ export function useAllocateAllTime(
       };
       check();
       const first = await readTimeSourcesPage(id, 1);
-      const changedMessage = '服务段已有变化，请核对最新列表后再试。';
+      const changedMessage = '出勤时段已有变化，请核对最新列表后再试。';
       if (first.page !== 1 || !Number.isSafeInteger(first.pageSize) || first.pageSize <= 0 ||
           !Number.isSafeInteger(first.total) || first.total < expectedPendingCount ||
           first.items.length !== Math.min(first.pageSize, first.total)) throw new Error(changedMessage);

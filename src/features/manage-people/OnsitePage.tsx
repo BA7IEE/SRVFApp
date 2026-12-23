@@ -34,7 +34,6 @@ import {
   fmtDistance,
   fmtRange,
   fromDateTimeLocal,
-  shortId,
   toDateTimeLocal,
 } from '@/lib/format';
 import { useCopyToClipboard, useGeolocation, useNow, useOnline } from '@/lib/hooks';
@@ -211,7 +210,7 @@ function useOnsiteLocation(session: AppManagedOnsiteSessionDto, required = sessi
 
   let note = '本场次不要求定位';
   if (required) {
-    if (isMock) note = '演示数据源：使用签到点附近的演示坐标';
+    if (isMock) note = '演示时会模拟你在签到点附近';
     else if (geo.state === 'locating') note = '正在获取定位…';
     else if (geo.position) note = `定位已获取，精度约 ${Math.round(geo.position.accuracy)} 米`;
     else note = geo.error ?? '本场次要求定位，请先获取定位';
@@ -367,7 +366,7 @@ function QrCard({
             <QrCode svg={svg.data} size={220} />
           ) : null}
           <p className="mt-2 text-center text-sm text-ink-3">
-            {terminated ? '请让尚未签退的队员当面扫码，不要转发。' : '只在本场次时间窗内有效；请让队员当面扫码，不要转发。'}
+            {terminated ? '请让尚未签退的队员当面扫码，不要转发。' : '只在上面的时间内有效。请让队员当面扫码，不要转发。'}
           </p>
         </div>
       ) : (
@@ -424,7 +423,7 @@ function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & {
     try {
       submit(await credential.issue(memberId));
     } catch {
-      toast.error('演示凭证生成失败', '请重试。');
+      toast.error('演示二维码生成失败', '请重试。');
     }
   };
 
@@ -432,7 +431,7 @@ function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & {
     <Card>
       <CardHeader
         title="工作人员扫码"
-        subtitle={checkoutOnly ? '活动已终止，仅可扫码签退。' : '队员出示成员凭证，由你代为完成签到或签退'}
+        subtitle={checkoutOnly ? '活动已终止，仅可扫码签退。' : '队员出示签到二维码，由你代为完成签到或签退'}
       />
       {!checkoutOnly && (
         <Segmented
@@ -453,11 +452,11 @@ function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & {
         disabled={location.missing}
         onClick={() => setOpen(true)}
       >
-        扫队员凭证
+        扫队员二维码
       </Button>
       {isApiError(scan.error) && scan.error.status === 404 && scan.error.code === 22084 && (
         <p role="alert" className="mt-3 text-sm text-warn-ink">
-          成员凭证无效，可能已过期。请队员在「我的 → 成员凭证」点「立即刷新」，再扫新码。
+          签到二维码无效，可能已过期。请队员在「我的 → 我的签到二维码」点「立即刷新」，再扫新码。
         </p>
       )}
       {scan.data && <ReceiptLine receipt={scan.data} />}
@@ -465,12 +464,12 @@ function StaffScanCard({ activityId, session, demo, checkoutOnly }: TabProps & {
         open={open}
         onClose={() => setOpen(false)}
         onResult={submit}
-        title={`扫描队员凭证（${ACTION_LABEL[action]}）`}
-        hint="只接受本活动队员的成员凭证"
+        title={`扫描队员二维码（${ACTION_LABEL[action]}）`}
+        hint="只接受本活动队员的签到二维码"
         demo={
           demo.available ? (
             <div className="space-y-2">
-              <p className="text-sm text-white/70">演示：模拟队员出示成员凭证</p>
+              <p className="text-sm text-white/70">演示：模拟队员出示签到二维码</p>
               <div className="flex flex-wrap gap-2">
                 {demo.snapshot.participants.map((item) => (
                   <button
@@ -501,7 +500,7 @@ function QrTab({ activityId, session, demo, fallbackActivityStatus, activityEndA
   const canWrite = activityStatusCode === 'published';
   const now = useNow(1_000).getTime();
   const terminated = activityStatusCode === 'terminated';
-  // 工作人员扫的是队员凭证，不依赖现场展示码的有效期。
+  // 工作人员扫的是队员二维码，不依赖现场展示码的有效期。
   const staffExpired = terminated && (
     now > Date.parse(session.terminationCheckOutDeadline ?? '') || now > Date.parse(activityEndAt ?? '')
   );
@@ -783,8 +782,8 @@ function CorrectSheet({
   const label = ACTION_LABEL[target];
 
   const options: SegmentOption<PunchAction>[] = [
-    { value: 'check_out', label: '签退事件', disabled: !events.checkOutEventId },
-    { value: 'check_in', label: '签到事件' },
+    { value: 'check_out', label: '签退记录', disabled: !events.checkOutEventId },
+    { value: 'check_in', label: '签到记录' },
   ];
 
   const run = (action: 'void' | 'replace') => {
@@ -842,7 +841,7 @@ function CorrectSheet({
           ]}
         />
         <p className="mt-2 text-sm text-ink-2">
-          作废：这次{label}不再计入服务段。替换：追加一条替代事实，以当前时间作为这次{label}
+          作废：这次{label}不再计入出勤时段。替换：添加一条新的打卡记录，以当前时间作为这次{label}
           的时间。原事件都会保留在记录里。
         </p>
         <Field className="mt-3" label="更正原因" htmlFor="correct-reason" required hint="会记入操作记录">
@@ -856,7 +855,7 @@ function CorrectSheet({
         </Field>
         {corrected && <p className="mt-2 text-sm text-warn">这条事件已经更正过，不能再次更正。</p>}
         {!events.checkOutEventId && target === 'check_out' && (
-          <p className="mt-2 text-sm text-warn">这条记录还没有签退事件。</p>
+          <p className="mt-2 text-sm text-warn">这条记录还没有签退记录。</p>
         )}
       </Sheet>
       <ConfirmDialog
@@ -1271,13 +1270,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       if (pending.kind === 'import') {
         setLookupMessage('本场次有待核对的 CSV 导入，请到「导入」查询同一批结果。');
       } else if (pending.kind === 'correction') {
-        setLookupMessage('本场次有待核对的考勤更正，请到「打卡记录」查询更正回执。');
+        setLookupMessage('本场次有待核对的考勤更正，请到「打卡记录」查询更正结果。');
       } else if (pending.kind === 'early') {
         const { data } = await api.app.AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt(activityId, session.sessionId, { eventKey: pending.operationKey });
         if (!stillCurrent()) return;
         if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
-        if (data.status !== 'committed' || data.actionCode !== 'early_departure_close' || typeof data.eventId !== 'string' || !data.eventId || typeof data.participationIdentityId !== 'string' || !data.participationIdentityId || typeof data.occurredAt !== 'string' || !Number.isFinite(Date.parse(data.occurredAt))) throw new Error('回执不完整');
-        if (!(await matchesEarlyReceiptTarget(pending, data.participationIdentityId)) || !stillCurrent()) throw new Error('回执目标不一致');
+        if (data.status !== 'committed' || data.actionCode !== 'early_departure_close' || typeof data.eventId !== 'string' || !data.eventId || typeof data.participationIdentityId !== 'string' || !data.participationIdentityId || typeof data.occurredAt !== 'string' || !Number.isFinite(Date.parse(data.occurredAt))) throw new Error('处理结果不完整');
+        if (!(await matchesEarlyReceiptTarget(pending, data.participationIdentityId)) || !stillCurrent()) throw new Error('处理结果与所选队员不符');
         const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, targetDigest: pending.targetDigest, stillCurrent });
         if (!released || !stillCurrent()) return;
         setLookupMessage(`已确认提前离场操作于 ${fmtDateTime(data.occurredAt)} 提交，当前状态请以名单为准。`);
@@ -1286,7 +1285,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         const { data } = await api.app.AppManagedActivityOnsiteOperationsControllerLookupProxyPunch(activityId, session.sessionId, { eventKey: pending.operationKey });
         if (!stillCurrent()) return;
         if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
-        if (data.status !== 'committed' || typeof data.eventId !== 'string' || !data.eventId || typeof data.participationIdentityId !== 'string' || !data.participationIdentityId || typeof data.occurredAt !== 'string' || !data.occurredAt || Number.isNaN(Date.parse(data.occurredAt)) || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('回执不完整');
+        if (data.status !== 'committed' || typeof data.eventId !== 'string' || !data.eventId || typeof data.participationIdentityId !== 'string' || !data.participationIdentityId || typeof data.occurredAt !== 'string' || !data.occurredAt || Number.isNaN(Date.parse(data.occurredAt)) || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('处理结果不完整');
         const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, stillCurrent });
         if (!released) return;
         if (!stillCurrent()) return;
@@ -1296,7 +1295,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         const { data } = await api.app.AppManagedActivityOnsiteOperationsControllerLookupBulkPunch(activityId, session.sessionId, { operationKey: pending.operationKey });
         if (!stillCurrent()) return;
         if (data.status === 'unknown') { setLookupMessage('暂时查不到结果，操作可能仍在处理中。请稍后再次核查。'); return; }
-        if (data.status !== 'committed' || typeof data.jobId !== 'string' || !data.jobId || typeof data.jobStatus !== 'string' || !data.jobStatus || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('回执不完整');
+        if (data.status !== 'committed' || typeof data.jobId !== 'string' || !data.jobId || typeof data.jobStatus !== 'string' || !data.jobStatus || (data.actionCode !== 'check_in' && data.actionCode !== 'check_out')) throw new Error('处理结果不完整');
         const released = await releaseOnsiteWrite(scope, pending.operationKey, { kind: pending.kind, payloadDigest: pending.payloadDigest, stillCurrent });
         if (!released) return;
         if (!stillCurrent()) return;
@@ -1357,7 +1356,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         return;
       }
       const result = await early.mutateAsync({ ...payload, eventKey });
-      if (!result || result.eventTypeCode !== 'early_departure_close' || result.segmentStatusCode !== 'closed_zero' || typeof result.eventId !== 'string' || !result.eventId || typeof result.occurredAt !== 'string' || !Number.isFinite(Date.parse(result.occurredAt))) throw new Error('提前离场回执不完整');
+      if (!result || result.eventTypeCode !== 'early_departure_close' || result.segmentStatusCode !== 'closed_zero' || typeof result.eventId !== 'string' || !result.eventId || typeof result.occurredAt !== 'string' || !Number.isFinite(Date.parse(result.occurredAt))) throw new Error('提前离场处理结果不完整');
       settle(scope, eventKey, 'early');
       if (contextRef.current === context) {
         setEarlyReceipt({ context, receipt: result });
@@ -1425,7 +1424,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         </div>
       )}
       {receiptContext === context && lookupMessage && <p role="status" className="mt-2 text-sm text-ink-2">{lookupMessage}</p>}
-      {receiptContext === context && proxyReceipt && <p role="status" className="mt-2 text-sm text-ink-2">已确认代{ACTION_LABEL[proxyReceipt.actionCode]}：{fmtDateTime(proxyReceipt.occurredAt)} · 记录 {shortId(proxyReceipt.eventId)}</p>}
+      {receiptContext === context && proxyReceipt && <p role="status" className="mt-2 text-sm text-ink-2">已确认代{ACTION_LABEL[proxyReceipt.actionCode]}：{fmtDateTime(proxyReceipt.occurredAt)}</p>}
       {guard.context === context && guard.state === 'unavailable' && (
         <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
           无法安全核对操作状态。请先查看打卡记录或批任务，再检查浏览器存储。
@@ -1545,7 +1544,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         <Card>
           <CardHeader
             title="提前离场闭合"
-            subtitle="特殊提前离场会闭合本服务段，该段工时和贡献均记为 0。"
+            subtitle="提前离开将结束这段出勤，本段时长和贡献分都记为 0。"
           />
           {!ready ? (
             <p className="mt-3 text-sm text-ink-2">请先加载本场次名单。</p>
@@ -1680,7 +1679,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       <ConfirmDialog
         open={confirm?.type === 'early' && confirm.fingerprint === earlyFingerprint && canEarly}
         title="确认提前离场"
-        description={`为${earlyTarget?.memberLabel ?? '该队员'}结束本服务段，本段工时和贡献均记为 0，原因会记入记录。`}
+        description={`为${earlyTarget?.memberLabel ?? '该队员'}结束这段出勤，这段时长和贡献分都记为 0，原因会记入记录。`}
         confirmLabel="确认提前离场"
         onConfirm={() => void submitEarly()}
         onCancel={() => setConfirm(null)}
@@ -1700,7 +1699,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         <Card>
           <CardHeader
             title="批量任务"
-            subtitle={`任务 ${shortId(jobId)}`}
+
             action={
               jobData ? (
                 <StatusBadge tone={toneOf(BATCH_JOB_STATUS, jobData.statusCode)}>
@@ -1968,7 +1967,7 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
 
   const reviewerName = (item: AppManagedOfflineReviewItemDto) =>
     participants.find((entry) => entry.participationIdentityId === item.participationIdentityId)?.name ??
-    (item.participationIdentityId ? `参与身份 ${shortId(item.participationIdentityId)}` : '无法识别参与人');
+    '队员信息暂不可用';
 
   return (
     <>
@@ -2165,7 +2164,7 @@ function OfflineTab({ activityId, session, demo }: TabProps) {
                 onChange={(event) => setPriorHash(event.target.value)}
               />
             </Field>
-            <Field className="mt-3" label="队员成员凭证" htmlFor="upload-member-credential" required>
+            <Field className="mt-3" label="队员签到二维码" htmlFor="upload-member-credential" required>
               <Textarea
                 id="upload-member-credential"
                 rows={2}
@@ -2612,7 +2611,7 @@ function ImportTab({
   const displayedReceipt = outcome.data ?? receipt;
   const sessionLabel = (sessionId: string) => {
     const found = sessions.find((item) => item.sessionId === sessionId);
-    return found ? `${found.code} · ${found.name}` : '未知场次';
+    return found ? found.name : '未知场次';
   };
 
   return (
@@ -2669,8 +2668,8 @@ function ImportTab({
       )}
       {pendingImport && (
         <Card className="space-y-2">
-          <CardHeader title="上次导入待核对" subtitle={`预览 ${shortId(pendingImport.importPreviewId)}`} />
-          <p className="text-sm text-ink-2">请先读取本次批次结果，避免重复导入。</p>
+          <CardHeader title="上次导入待核对" />
+          <p className="text-sm text-ink-2">请先读取这次的处理结果，避免重复导入。</p>
           <Button variant="secondary" loading={checking} disabled={busy} onClick={() => void lookupPendingImport()}>
             核对上次导入
           </Button>
@@ -2686,7 +2685,7 @@ function ImportTab({
 
       {previewId && (
         <Card>
-          <CardHeader title="导入预览" subtitle={`预览 ${shortId(previewId)}`} />
+          <CardHeader title="导入预览" />
           {preview.isError ? (
             <ErrorState
               title="预览读取失败"
@@ -2760,7 +2759,7 @@ function ImportTab({
 
       {knownJob && !displayedReceipt && (
         <Card>
-          <CardHeader title="导入结果" subtitle={`任务 ${shortId(knownJob)}`} />
+          <CardHeader title="导入结果" />
           {outcome.isError ? (
             <ErrorState title="导入批次暂时读不到" error={outcome.error} onRetry={() => void outcome.refetch()} />
           ) : <Skeleton className="mt-3 h-12 w-full" />}
@@ -2770,7 +2769,7 @@ function ImportTab({
         <Card>
           <CardHeader
             title="导入结果"
-            subtitle={`任务 ${shortId(displayedReceipt.jobId)}`}
+
             action={
               <StatusBadge tone={toneOf(BATCH_JOB_STATUS, displayedReceipt.statusCode)}>
                 {labelOf(BATCH_JOB_STATUS, displayedReceipt.statusCode)}
@@ -2795,7 +2794,7 @@ function ImportTab({
             <CardHeader title="已有预览" subtitle="演示库里已生成的导入预览" />
           </div>
           <List className="rounded-none border-0 border-t border-hairline">
-            {demo.snapshot.previews.map((item) => (
+            {demo.snapshot.previews.map((item, index) => (
               <ListRow
                 key={item.jobId}
                 onClick={busy ? undefined : () => {
@@ -2803,7 +2802,7 @@ function ImportTab({
                   setNeedsPreview(false);
                   setReceipt(null);
                 }}
-                title={`预览 ${shortId(item.jobId)}`}
+                title={`导入预览 · 第 ${index + 1} 份`}
                 subtitle={`${sessionLabel(item.sessionId)} · ${item.total} 行，${item.failed} 行不合格${item.executed ? ' · 已执行' : ''}`}
                 meta={
                   <StatusBadge tone={toneOf(PREVIEW_STATUS, item.statusCode)}>
@@ -2850,6 +2849,9 @@ export default function OnsitePage() {
     if (!reviewEntry.current || !sessionId || tab !== 'offline') return;
     const panel = document.getElementById('offline-review');
     if (!panel) return;
+    // 只有从收尾页主动进入复核时才展开。普通进入时保持收起。
+    const tools = panel.closest('details');
+    if (tools) tools.open = true;
     reviewEntry.current = false;
     panel.focus();
     panel.scrollIntoView?.({ block:'start' });
@@ -2895,7 +2897,7 @@ export default function OnsitePage() {
                 >
                   {sessions.map((item) => (
                     <option key={item.sessionId} value={item.sessionId}>
-                      {item.code} · {item.name}（{fmtRange(item.startAt, item.endAt)}）
+                      {item.name}（{fmtRange(item.startAt, item.endAt)}）
                     </option>
                   ))}
                 </Select>
@@ -2949,7 +2951,10 @@ export default function OnsitePage() {
               )}
               {visited.offline && (
                 <div key={`offline-${session.sessionId}`} className="space-y-4" hidden={tab !== 'offline'}>
-                  <OfflineTab activityId={activityId} session={session} demo={demo} />
+                  <details className="space-y-4">
+                    <summary className="cursor-pointer px-4 py-3 font-medium">离线应急工具（一般活动无需使用）</summary>
+                    <OfflineTab activityId={activityId} session={session} demo={demo} />
+                  </details>
                 </div>
               )}
               {visited.import && (

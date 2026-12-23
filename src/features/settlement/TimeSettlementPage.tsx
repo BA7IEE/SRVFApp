@@ -5,7 +5,6 @@ import {
   fmtDateTime,
   fmtDecimal,
   fmtHoursFromSeconds,
-  shortId,
 } from '@/lib/format';
 import { TIME_CATEGORY, TIME_CATEGORY_COLOR, TIME_CATEGORY_ORDER, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
@@ -86,7 +85,7 @@ function RevisionDetail({
   const corrections = useCorrectionLedger(activityId, settlementVersionId, tab === 'corrections');
 
   const labelOfIdentity = (identityId: string) =>
-    identityInfo.get(identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`;
+    identityInfo.get(identityId)?.label ?? '队员信息暂不可用';
   const bucketRows = flattenPages(buckets.data?.pages);
   const sourceRows = flattenPages(sources.data?.pages);
   const ledgerRows = flattenPages(ledger.data?.pages);
@@ -99,15 +98,15 @@ function RevisionDetail({
   return (
     <div className="space-y-3">
       <Tabs<DetailTab>
-        ariaLabel="修订明细"
+        ariaLabel="版本明细"
         value={tab}
         onChange={setTab}
         options={[
           { value: 'buckets', label: '分类记录' },
           { value: 'sources', label: '来源' },
-          { value: 'ledger', label: '账本' },
+          { value: 'ledger', label: '入账记录' },
           { value: 'shadow', label: '时长对照' },
-          { value: 'corrections', label: '更正账本' },
+          { value: 'corrections', label: '更正明细' },
         ]}
       />
 
@@ -135,7 +134,7 @@ function RevisionDetail({
                   title={`${labelOfIdentity(bucket.participationIdentityId)} · ${labelOf(TIME_CATEGORY, bucket.categoryCode)}`}
                   subtitle={
                     bucket.emptyReasonCode
-                      ? '没有有效服务段'
+                      ? '没有有效出勤时段'
                       : `计算 ${fmtHoursFromSeconds(bucket.calculatedSeconds)} 小时 · 认定 ${fmtHoursFromSeconds(bucket.recognizedSeconds)} 小时`
                   }
                   meta={
@@ -177,11 +176,11 @@ function RevisionDetail({
         ) : (
           <>
             <List>
-              {sourceRows.map((row) => (
+              {sourceRows.map((row, index) => (
                 <ListRow
                   key={row.sourceId}
-                  title={`服务段 ${shortId(row.sourceSegmentId, 8, 4)}`}
-                  subtitle={`认定 ${shortId(row.allocationRevisionId, 8, 4)} · 第 ${row.sourceSegmentRevision} 版`}
+                  title={`出勤时段 ${index + 1}`}
+                  subtitle={`第 ${row.sourceSegmentRevision} 版`}
                   meta={
                     <span className="text-sm text-ink tabular">
                       {fmtDecimal(Number(row.rawRecognizedMilliseconds) / 3_600_000)} 小时
@@ -205,13 +204,13 @@ function RevisionDetail({
           <SkeletonList rows={4} />
         ) : ledger.isError ? (
           <Card>
-            <ErrorState title="时长账本加载失败" error={ledger.error} onRetry={() => void ledger.refetch()} />
+            <ErrorState title="时长入账记录加载失败" error={ledger.error} onRetry={() => void ledger.refetch()} />
           </Card>
         ) : !ledgerReport ? (
           <Card>
             <EmptyState
-              title="这一版还没有时长账本"
-              description="入账后才会生成时长账本。"
+              title="这一版还没有时长入账记录"
+              description="入账后才会生成时长入账记录。"
               className="py-8"
             />
           </Card>
@@ -220,10 +219,7 @@ function RevisionDetail({
             <Card className="bg-surface-2">
               <KeyValue
                 items={[
-                  { label: '入账批次', value: shortId(ledgerReport.postingBatchId) },
-                  { label: '清单', value: shortId(ledgerReport.manifestId) },
-                  { label: '内容摘要', value: shortId(ledgerReport.contentHash, 8, 6) },
-                  { label: '分录数', value: ledgerReport.entryCount },
+                  { label: '明细条数', value: ledgerReport.entryCount },
                   {
                     label: '认定合计',
                     value: `${fmtDecimal(Number(ledgerReport.recognizedSecondsTotal) / 3600)} 小时`,
@@ -236,7 +232,6 @@ function RevisionDetail({
                 <ListRow
                   key={entry.id}
                   title={`${labelOfIdentity(entry.participationIdentityId)} · ${labelOf(TIME_CATEGORY, entry.categoryCode)}`}
-                  subtitle={`分录 ${shortId(entry.id, 10, 4)}`}
                   meta={
                     <span className="text-sm text-ink tabular">
                       {fmtHoursFromSeconds(entry.recognizedSeconds)} 小时
@@ -250,7 +245,7 @@ function RevisionDetail({
               loading={ledger.isFetchingNextPage}
               hasMore={ledger.hasNextPage}
               onClick={() => void ledger.fetchNextPage()}
-              endLabel={`共 ${ledgerReport.entryCount} 条分录`}
+              endLabel={`共 ${ledgerReport.entryCount} 条明细`}
             />
           </div>
         ))}
@@ -278,8 +273,6 @@ function RevisionDetail({
                   { label: '一致', value: shadowReport.summary.matched },
                   { label: '有差异', value: shadowReport.summary.different },
                   { label: '不可比', value: shadowReport.summary.notComparable },
-                  { label: '原认定记录校验码', value: shortId(shadowReport.legacyContentHash, 8, 6) },
-                  { label: '本次记录校验码', value: shortId(shadowReport.draftContentHash, 8, 6) },
                 ]}
               />
             </Card>
@@ -319,8 +312,8 @@ function RevisionDetail({
         ) : corrections.isError ? (
           <Card>
             <ErrorState
-              title="更正账本加载失败"
-              description="这一版还没有更正账本，或者它不是已入账版本。"
+              title="更正明细加载失败"
+              description="这一版还没有更正明细，或者它不是已入账版本。"
               error={corrections.error}
               onRetry={() => void corrections.refetch()}
             />
@@ -328,8 +321,8 @@ function RevisionDetail({
         ) : !correctionReport ? (
           <Card>
             <EmptyState
-              title="这一版没有更正账本"
-              description="只有更正生效过的已入账版本才有更正账本。"
+              title="这一版没有更正明细"
+              description="只有更正生效过的已入账版本才有更正明细。"
               className="py-8"
             />
           </Card>
@@ -338,9 +331,8 @@ function RevisionDetail({
             <Card className="bg-surface-2">
               <KeyValue
                 items={[
-                  { label: '更正清单', value: shortId(correctionReport.manifestId) },
                   {
-                    label: '冲销合计',
+                    label: '扣回合计',
                     value: `${fmtDecimal(Number(correctionReport.reversalSecondsTotal) / 3600)} 小时`,
                   },
                   {
@@ -359,7 +351,7 @@ function RevisionDetail({
                 <ListRow
                   key={entry.id}
                   title={`${labelOfIdentity(entry.participationIdentityId)} · ${labelOf(TIME_CATEGORY, entry.categoryCode)}`}
-                  subtitle={`${labelOf(CORRECTION_ENTRY_TYPE, entry.entryTypeCode)} · 根分录 ${shortId(entry.rootEntryId, 10, 4)}`}
+                  subtitle={labelOf(CORRECTION_ENTRY_TYPE, entry.entryTypeCode)}
                   meta={
                     <span
                       className={
@@ -380,7 +372,7 @@ function RevisionDetail({
               loading={corrections.isFetchingNextPage}
               hasMore={corrections.hasNextPage}
               onClick={() => void corrections.fetchNextPage()}
-              endLabel={`共 ${corrections.data?.pages[0]?.total ?? correctionRows.length} 条分录`}
+              endLabel={`共 ${corrections.data?.pages[0]?.total ?? correctionRows.length} 条明细`}
             />
           </div>
         ))}
@@ -508,11 +500,11 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
             </StatusBadge>
             {draft && (
               <Tag>
-                {submittedReadOnly ? '送审依据' : '结算草稿'} v{draft.version}
+                {submittedReadOnly ? '送审依据' : '结算草稿'} 第 {draft.version} 版
               </Tag>
             )}
-            {draft && !draft.sealCurrent && <Tag>封场凭证已过期</Tag>}
-            {latest && <Tag>{`${labelOf(TIME_REVISION_KIND, latest.kindCode)} r${latest.revision}`}</Tag>}
+            {draft && !draft.sealCurrent && <Tag>锁定考勤记录已过期</Tag>}
+            {latest && <Tag>{`${labelOf(TIME_REVISION_KIND, latest.kindCode)} 第 ${latest.revision} 版`}</Tag>}
           </div>
           <p className="text-sm text-ink-2">
             {corrected
@@ -531,7 +523,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
               label={canShowBucketTotal ? '已认定分类时长' : '已加载分类时长小计'}
               value={fmtHoursFromSeconds(recognizedTotal)}
               unit="小时"
-              caption={`${corrected ? "更正已入账" : `修订 r${latest.revision}`} · ${canShowBucketTotal ? `${bucketTotal} 条分类记录` : `已加载 ${buckets.length} / ${bucketTotal} 条分类记录`} · ${latest.sourceCount} 条来源`}
+              caption={`${corrected ? "更正已入账" : `第 ${latest.revision} 版`} · ${canShowBucketTotal ? `${bucketTotal} 条分类记录` : `已加载 ${buckets.length} / ${bucketTotal} 条分类记录`} · ${latest.sourceCount} 条来源`}
             />
           )}
 
@@ -566,11 +558,11 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
         <TimeSegments activityId={activityId} draft={draft} identityInfo={identityInfo} />
       )}
 
-      <Section title="分类汇总" hint={corrected ? '按最新生效的更正汇总' : latest ? `修订 r${latest.revision} 的认定结果` : '准备后才有分类汇总'}>
+      <Section title="分类汇总" hint={corrected ? '按最新生效的更正汇总' : latest ? `第 ${latest.revision} 版 的认定结果` : '准备后才有分类汇总'}>
         {!latest ? (
           <Card>
             <EmptyState
-              title="还没有分类时长修订"
+              title="暂时没有分类时长记录"
               description="收尾页计算完成后，这里会按人、按分类汇总。"
               className="py-8"
             />
@@ -587,7 +579,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
           </Card>
         ) : corrected && !active ? (
           <Card>
-            <ErrorState title="更正账本与当前入账版本不一致" description="请重新核对后再查看分类汇总。"
+            <ErrorState title="更正明细与当前入账版本不一致" description="请重新核对后再查看分类汇总。"
               onRetry={() => { void workbench.refetch(); void current.refetch(); }} />
           </Card>
         ) : buckets.length === 0 ? (
@@ -609,7 +601,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
                 <div key={identityId} className="px-4 py-3.5">
                   <div className="flex items-baseline justify-between gap-3">
                     <span className="truncate text-base font-medium text-ink">
-                      {identityInfo.get(identityId)?.label ?? `身份 ${shortId(identityId, 6, 4)}`}
+                      {identityInfo.get(identityId)?.label ?? '队员信息暂不可用'}
                     </span>
                     <span className="shrink-0 text-sm text-ink tabular">
                       {fmtDecimal(Object.values(row).reduce((sum, value) => sum + value, 0) / 3600)} 小时
@@ -619,7 +611,7 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
                     className="mt-2"
                     segments={categorySegments(row)}
                     formatValue={(value) => `${fmtHoursFromSeconds(value)} 小时`}
-                    ariaLabel={`${identityInfo.get(identityId)?.label ?? identityId} 的分类时长`}
+                    ariaLabel={`${identityInfo.get(identityId)?.label ?? '队员信息暂不可用'} 的分类时长`}
                   />
                 </div>
               ))}
@@ -631,8 +623,8 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
       </Section>
 
       {latest && (
-        <Section title={corrected ? '原始修订与更正账本' : '修订明细'} hint={`修订 r${latest.revision} · ${fmtDateTime(latest.createdAt)}`}>
-          {corrected && <p className="text-sm text-ink-2">原始记录用于追溯。当前认定时长请看分类汇总和更正账本。</p>}
+        <Section title={corrected ? '原结算结果与更正明细' : '版本明细'} hint={`第 ${latest.revision} 版 · ${fmtDateTime(latest.createdAt)}`}>
+          {corrected && <p className="text-sm text-ink-2">原始记录用于追溯。当前认定时长请看分类汇总和更正明细。</p>}
           <RevisionDetail
             activityId={activityId}
             timeRevisionId={latest.timeRevisionId}

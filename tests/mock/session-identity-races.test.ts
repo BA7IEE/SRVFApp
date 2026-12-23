@@ -125,7 +125,7 @@ it.each(['h5', 'token'] as const)('real %s mode refuses sign in when Web Locks a
   const { api } = await import('@/api/client');
   const send = mode === 'h5' ? vi.spyOn(api.auth, 'AuthControllerLoginH5') : vi.spyOn(api.auth, 'AuthControllerLogin');
   const { useSession } = await import('@/auth/session');
-  await expect(useSession.getState().loginWithPassword('old-user', 'synthetic')).rejects.toThrow('不支持安全的会话同步');
+  await expect(useSession.getState().loginWithPassword('old-user', 'synthetic')).rejects.toThrow('当前浏览器无法同步登录状态，请更新浏览器后重试。');
   expect(send).not.toHaveBeenCalled();
   useSession.getState().reset();
 });

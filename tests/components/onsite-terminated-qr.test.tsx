@@ -168,7 +168,7 @@ it('旧页保持打开时同步其他窗口重签与提前终止，不沿用上�
 
 it('活动提前终止后，工作人员只能扫码签退，实际截止一刻仍可用', async () => {
   showQr({ state: 'terminated', deadline: '2026-12-12T01:10:00+08:00' });
-  expect(await screen.findByRole('button', { name: '扫队员凭证' })).toBeEnabled();
+  expect(await screen.findByRole('button', { name: '扫队员二维码' })).toBeEnabled();
   expect(screen.queryByRole('radiogroup', { name: '扫码动作' })).not.toBeInTheDocument();
   expect(screen.getByText(/仅可扫码签退/)).toBeVisible();
 });
@@ -176,7 +176,7 @@ it('活动提前终止后，工作人员只能扫码签退，实际截止一刻�
 it('提前终止的实际签退截止后，工作人员不再能打开成员扫码器', async () => {
   showQr({ state: 'terminated', deadline: '2026-12-12T01:09:59+08:00' });
   expect(await screen.findByText('当前没有可用的签退码。')).toBeVisible();
-  expect(screen.queryByRole('button', { name: '扫队员凭证' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '扫队员二维码' })).not.toBeInTheDocument();
   expect(screen.getByText(/工作人员扫码已结束/)).toBeVisible();
 });
 
@@ -264,7 +264,7 @@ it.each([
   ['check_out', '签退码', 1, '签退码已签发'],
   ['check_in', '签到码', 2, '签到码已重新签发'],
   ['check_out', '签退码', 2, '签退码已重新签发'],
-] as const)('现场签发提示匹配回执 %s %s 第 %i 版', async (actionCode, label, version, message) => {
+] as const)('现场签发提示匹配处理结果 %s %s 第 %i 版', async (actionCode, label, version, message) => {
   const notify = vi.spyOn(toast, 'success').mockImplementation(() => undefined);
   const issue = vi.spyOn(api.app, 'AppManagedActivityAttendanceQrControllerIssue').mockResolvedValue(success({
     credentialId: 'issued',
@@ -388,7 +388,7 @@ it('真正的签发回执丢失仍提示先核实，不自动重发', async () =
     .mockRejectedValueOnce(new ApiError({ code: -1, status: 0, method: 'POST', message: '断网' }));
   showQr({ state: 'published', existing: false });
   fireEvent.click(await screen.findByRole('button', { name: '签发签到码' }));
-  await waitFor(() => expect(notify).toHaveBeenCalledWith('没有收到回执', expect.stringContaining('请刷新核对')));
+  await waitFor(() => expect(notify).toHaveBeenCalledWith('没有收到处理结果', expect.stringContaining('请刷新核对')));
   expect(issue).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
 });

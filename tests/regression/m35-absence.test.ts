@@ -204,13 +204,13 @@ const open = async (ui: ReturnType<typeof render>) => {
 };
 const tick = /改为缺席/;
 const openRequest = async (ui: ReturnType<typeof render>) => {
-  fireEvent.click(await ui.findByText(/pending-/));
+  fireEvent.click(await ui.findByText(/时长更正申请 · 第/));
   return within(await ui.findByRole('dialog', { name: '更正申请' }));
 };
 
 test('M28 已按贡献政策入账时，在填写前说明需要逐段分摊，不再发起 V2 申请', async () => {
   const { ui, submit } = setup(undefined, 'native');
-  expect(await ui.findByText(/更正需要核对原始打卡时段和分摊记录/)).toBeVisible();
+  expect(await ui.findByText(/更正需要核对原始打卡时段和分配记录/)).toBeVisible();
   expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
   expect(ui.queryByText(/此处只支持修改分类时长|在这里发起更正/)).toBeNull();
   expect(submit).not.toHaveBeenCalled();
@@ -331,12 +331,13 @@ test.each(['native', 'stale', 'page2', 'absent', 'wrong-target', 'wrong-amount',
 
 test('M35 无类型的列表不冒称分类时长，打开详情才能展示服务端结算结果类型', async () => {
   const { ui } = setup(request());
-  const item = await ui.findByRole('button', { name: /pending-/ });
+  const item = await ui.findByRole('button', { name: /时长更正申请 · 第/ });
   expect(item).not.toHaveTextContent('分类时长');
-  expect(item).toHaveTextContent('更正单 · pending-');
+  expect(item).toHaveTextContent('时长更正申请 · 第');
   fireEvent.click(item);
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
-  expect(await detail.findByText(/结算结果 · pending-/)).toBeVisible();
+  expect((await detail.findAllByText(/^结算结果$/)).length).toBe(2);
+  expect(detail.queryByText(/pending-/)).toBeNull();
   expect(await detail.findByText(/甲 · 上午.*到场.*缺席/)).toBeVisible();
 });
 

@@ -118,11 +118,11 @@ it.each(['missing', 'different end'] as const)('活动详情不可见或改期�
   expect(screen.getByRole('button', { name: '补录参与' })).toBeEnabled();
 });
 
-it.each(['lottery', 'qualification_rank'] as const)('有场次但没有报名截止时，%s 说明原因并禁用冻结', (mode) => {
+it.each(['lottery', 'qualification_rank'] as const)('有场次但没有报名截止时，%s 说明原因并禁用锁定', (mode) => {
   state.allocationModeCode = mode;
   mount();
-  expect(screen.getByText('请先设置报名截止时间。报名截止后才能冻结候选。')).toBeVisible();
-  expect(screen.getByRole('button', { name: '冻结候选' })).toBeDisabled();
+  expect(screen.getByText('请先设置报名截止时间。报名截止后才能锁定名单。')).toBeVisible();
+  expect(screen.getByRole('button', { name: '锁定名单' })).toBeDisabled();
 });
 
 it('已有报名截止时保持服务端判定，页面不依赖设备时钟阻止冻结', () => {
@@ -130,6 +130,6 @@ it('已有报名截止时保持服务端判定，页面不依赖设备时钟阻�
   state.allocationModeCode = 'lottery';
   state.registrationDeadline = '2026-12-12T09:00:00.000Z';
   mount();
-  expect(screen.queryByText('请先设置报名截止时间。报名截止后才能冻结候选。')).toBeNull();
-  expect(screen.getByRole('button', { name: '冻结候选' })).toBeEnabled();
+  expect(screen.queryByText('请先设置报名截止时间。报名截止后才能锁定名单。')).toBeNull();
+  expect(screen.getByRole('button', { name: '锁定名单' })).toBeEnabled();
 });

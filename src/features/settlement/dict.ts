@@ -17,38 +17,38 @@ export const SETTLEMENT_RUN_STATUS: Dict = {
   pending_final_review: d('待终审', 'warn'),
   posting: d('入账中', 'navy'),
   posted: d('已入账', 'ok'),
-  closed: d('已关账', 'ok'),
+  closed: d('结算已完成', 'ok'),
   correction_open: d('更正处理中', 'warn'),
 };
 
 /** 工作台缺口：还差什么才能提交。 */
 export const SETTLEMENT_GAP: Dict = {
   onsite_times_missing: d('补录人员还缺到离时间', 'warn'),
-  contribution_pending: d('贡献初分待计算', 'warn'),
+  contribution_pending: d('还没计算建议贡献分', 'warn'),
   settlement_run_missing: d('还没有结算记录', 'neutral'),
-  evidence_seal_missing: d('现场证据尚未封场', 'warn'),
-  evidence_seal_stale: d('现场证据已变化，封场凭证过期', 'danger'),
+  evidence_seal_missing: d('考勤还没锁定', 'warn'),
+  evidence_seal_stale: d('考勤有变化，请重新锁定', 'danger'),
   manual_review_pending: d('还有现场人工复核待处理', 'warn'),
   draft_missing: d('还没有结算草稿', 'neutral'),
-  draft_version_stale: d('草稿与当前封场凭证不一致', 'danger'),
+  draft_version_stale: d('草稿和刚锁定的考勤不一致', 'danger'),
   posting_preparation_failed: d('上次入账准备未完成', 'warn'),
   pending_result: d('还有人员结果待认定', 'warn'),
-  open_segment: d('还有未闭合的服务段', 'warn'),
+  open_segment: d('还有未签退的出勤时段', 'warn'),
   missing_contribution_rule: d('有到场人员缺少贡献分规则', 'danger'),
 };
 
 /** 缺口对应的下一步。 */
-export const SEALED_OPEN_GUIDE = '已有封场记录。未送审或审核退回后，请由活动负责人在收尾页解锁考勤，核对后重新封场。';
+export const SEALED_OPEN_GUIDE = '已有锁定考勤记录。未送审或审核退回后，请由活动负责人在收尾页解锁考勤，核对后重新锁定考勤。';
 
 export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
   onsite_times_missing: '签退截止后，在「考勤整理」选择场次，按纸质表录入实际到离时间',
   contribution_pending: '核对人员结果后，系统会计算时长和贡献分',
-  settlement_run_missing: '先封场，再生成草稿',
-  evidence_seal_missing: '确认现场作业已全部结束后封场',
-  evidence_seal_stale: '确认现场记录后重新封场',
+  settlement_run_missing: '先锁定考勤，再生成草稿',
+  evidence_seal_missing: '确认现场工作全部结束后，锁定考勤',
+  evidence_seal_stale: '确认现场记录后重新锁定考勤',
   manual_review_pending: '到「现场签到」处理完待复核的记录',
   draft_missing: '生成草稿',
-  draft_version_stale: '用当前封场凭证重新生成草稿；如封场凭证过期，请先重新封场',
+  draft_version_stale: '请用已锁定的考勤重新生成草稿。考勤有变化时，请先重新锁定',
   posting_preparation_failed: '核对现场记录后重新生成草稿',
   pending_result: '在下方逐人结果里把待认定项认定完',
   open_segment: '到「考勤整理」核对未签退人员，按实际离开时间补签退',
@@ -58,14 +58,14 @@ export const SETTLEMENT_GAP_NEXT: Record<string, string> = {
 
 /** 关账八类闸门。 */
 export const CLOSURE_CHECK: Dict = {
-  execution_not_ended: d('执行态', 'neutral'),
-  evidence_not_sealed: d('封场凭证', 'neutral'),
+  execution_not_ended: d('活动是否已结束', 'neutral'),
+  evidence_not_sealed: d('锁定考勤记录', 'neutral'),
   pending_work_exists: d('待办事项', 'neutral'),
-  participation_unresolved: d('报名与身份终态', 'neutral'),
-  settlement_incomplete: d('结算覆盖', 'neutral'),
-  result_inconsistent: d('结果一致性', 'neutral'),
-  ledger_incomplete: d('账本完整性', 'neutral'),
-  closure_already_active: d('关账状态', 'neutral'),
+  participation_unresolved: d('报名和参加情况', 'neutral'),
+  settlement_incomplete: d('结算名单是否齐全', 'neutral'),
+  result_inconsistent: d('结果是否一致', 'neutral'),
+  ledger_incomplete: d('入账明细是否齐全', 'neutral'),
+  closure_already_active: d('结算状态', 'neutral'),
 };
 
 /** 逐人结果里可手工选的结果（后端 PATCH 不接受 early_departure_zero，它由现场推导）。 */
@@ -84,16 +84,16 @@ export const EDITABLE_RESULT_CODES = [
 // ───────────────────────── 分类时长结算 ─────────────────────────
 
 export const TIME_BLOCKER: Dict = {
-  contribution_pending: d('贡献初分待计算', 'warn'),
+  contribution_pending: d('还没计算建议贡献分', 'warn'),
   pending_result: d('还有人员结果待认定', 'warn'),
-  open_segment: d('还有未闭合的服务段', 'warn'),
-  allocation_required: d('还有服务段没做时长认定', 'warn'),
-  policy_mixed: d('同一队员的时长政策不一致', 'danger'),
-  overlap: d('同一队员的服务段时间重叠', 'danger'),
-  invalid: d('认定与服务段现状不符', 'danger'),
-  source_not_ready: d('结算草稿或封场凭证不可用', 'neutral'),
-  stale: d('封场凭证已过期', 'warn'),
-  scale_limit: d('认定规模超出上限', 'danger'),
+  open_segment: d('还有未签退的出勤时段', 'warn'),
+  allocation_required: d('还有出勤时段没做时长认定', 'warn'),
+  policy_mixed: d('同一队员的时长规则不一致', 'danger'),
+  overlap: d('同一队员的出勤时段时间重叠', 'danger'),
+  invalid: d('认定与出勤时段现状不符', 'danger'),
+  source_not_ready: d('结算草稿或锁定考勤记录不可用', 'neutral'),
+  stale: d('锁定考勤记录已过期', 'warn'),
+  scale_limit: d('一次处理的记录太多', 'danger'),
 };
 
 export const TIME_BLOCKER_NEXT: Record<string, string> = {
@@ -101,11 +101,11 @@ export const TIME_BLOCKER_NEXT: Record<string, string> = {
   pending_result: '到「活动收尾」把待认定的人员结果认定完',
   open_segment: '到「考勤整理」核对未签退人员，按实际离开时间补签退',
   allocation_required: '到活动收尾页核对需要手工处理的时段',
-  policy_mixed: '把同一队员的服务段重新认定为同一版本的时长政策',
+  policy_mixed: '把同一队员的出勤时段重新认定为同一版本的时长规则',
   overlap: '到「现场签到」处理重叠的签到签退',
-  invalid: '重新认定这条服务段',
-  source_not_ready: '先在「活动收尾」生成草稿并保持封场凭证有效',
-  stale: '回到「活动收尾」重新封场并重新生成草稿',
+  invalid: '重新认定这条出勤时段',
+  source_not_ready: '先在「活动收尾」生成草稿并保持锁定考勤记录有效',
+  stale: '回到「活动收尾」重新锁定考勤并重新生成草稿',
   scale_limit: '分批认定，或联系管理员调整上限',
 };
 
@@ -113,17 +113,17 @@ export const TIME_SOURCE_RESULT: Dict = {
   valid: d('有效', 'ok'),
   early_departure_zero: d('提前离场（零时长）', 'warn'),
   voided: d('已作废', 'neutral'),
-  open: d('未闭合', 'warn'),
+  open: d('未签退', 'warn'),
 };
 
 export const TIME_SOURCE_BLOCKER: Dict = {
-  open_segment: d('未闭合', 'warn'),
+  open_segment: d('未签退', 'warn'),
   allocation_required: d('待认定', 'warn'),
 };
 
 export const TIME_REVISION_KIND: Dict = {
-  draft: d('草稿修订', 'neutral'),
-  submitted: d('已送审修订', 'navy'),
+  draft: d('草稿', 'neutral'),
+  submitted: d('已送审', 'navy'),
 };
 
 export const RECOGNITION_MODE: Dict = {
@@ -140,11 +140,11 @@ export const SHADOW_STATUS: Dict = {
 };
 
 export const SHADOW_REASON: Dict = {
-  missing_legacy_result: d('旧链没有该人员的结果', 'neutral'),
+  missing_legacy_result: d('原结算没有该人员的结果', 'neutral'),
   missing_bucket: d('分类记录不完整', 'danger'),
-  legacy_unclassified: d('旧链结果未分类', 'neutral'),
-  invalid_source: d('服务段来源无效', 'danger'),
-  calculation_unknown: d('旧链没有计算值', 'neutral'),
+  legacy_unclassified: d('原结算结果未分类', 'neutral'),
+  invalid_source: d('出勤时段来源无效', 'danger'),
+  calculation_unknown: d('原结算没有计算值', 'neutral'),
   manual_recognition_present: d('存在手工认定', 'navy'),
   non_volunteer_time_present: d('含非志愿服务时长', 'navy'),
   unexplained: d('差异原因待查', 'warn'),
@@ -167,6 +167,6 @@ export const CORRECTION_JOB_STAGE: Dict = {
 };
 
 export const CORRECTION_ENTRY_TYPE: Dict = {
-  reversal: d('冲销', 'danger'),
+  reversal: d('扣回', 'danger'),
   credit: d('补记', 'ok'),
 };

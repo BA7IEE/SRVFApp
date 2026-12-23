@@ -120,9 +120,9 @@ it('活动列表刷新后释放批查名额、清除旧结果且只提交仍可�
 });
 
 it.each([
-  ['AppManagedActivityMetricsControllerGet', '无权查看当前成果指标'],
-  ['AppManagedActivityMetricsControllerMetricSetOptions', '无权查看可选指标'],
-] as const)('指标读取被拒时说明权限问题，不让用户反复刷新（%s）', async (method, title) => {
+  ['AppManagedActivityMetricsControllerGet', '无权查看当前成果统计项目'],
+  ['AppManagedActivityMetricsControllerMetricSetOptions', '无权查看可选统计项目'],
+] as const)('统计项目读取被拒时说明权限问题，不让用户反复刷新（%s）', async (method, title) => {
   const read = vi.spyOn(api.app, method).mockRejectedValueOnce(
     new ApiError({ code: 20020, status: 403, message: '无权为该组织发起活动' }),
   );
@@ -140,11 +140,11 @@ it('可选指标临时加载失败时仍可重试，恢复后显示选项', asyn
     new ApiError({ code: 50000, status: 500, message: '服务暂时不可用' }),
   );
   mount('/manage/activities/act-09/setup?tab=policy');
-  const notice = (await screen.findByText('服务暂时不可用')).closest<HTMLElement>('[role="alert"]');
+  const notice = (await screen.findByText('服务暂时不可用，请稍后再试')).closest<HTMLElement>('[role="alert"]');
   if (!notice) throw new Error('没有显示加载失败提示');
   fireEvent.click(within(notice).getByRole('button', { name: '重新加载' }));
-  expect(await screen.findByRole('option', { name: /训练成果指标集/ })).toBeTruthy();
-  expect(screen.queryByText('服务暂时不可用')).toBeNull();
+  expect(await screen.findByRole('option', { name: /训练成果统计项目/ })).toBeTruthy();
+  expect(screen.queryByText('服务暂时不可用，请稍后再试')).toBeNull();
   expect(read).toHaveBeenCalledTimes(2);
 });
 
@@ -155,28 +155,28 @@ it('活动设置保存草稿指标集，重新打开读到选择；已发布不�
   initiator.organizationIds.push('org-water');
   const draft = mount('/manage/activities/act-07/setup');
   fireEvent.click(await screen.findByRole('button', { name: '策略' }));
-  const select = await screen.findByLabelText('草稿成果指标');
-  await screen.findByRole('option', { name: /训练成果指标集/ });
+  const select = await screen.findByLabelText('草稿成果统计项目');
+  await screen.findByRole('option', { name: /训练成果统计项目/ });
   fireEvent.change(select, { target: { value: 'ms-02' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存成果指标' }));
-  expect(await screen.findByText(/训练成果指标集 · 修订 1/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '保存成果统计项目' }));
+  expect(await screen.findByText(/训练成果统计项目 · 第 1 版/)).toBeTruthy();
   draft.unmount();
 
   const reopened = mount('/manage/activities/act-07/setup');
   fireEvent.click(await screen.findByRole('button', { name: '策略' }));
-  expect(await screen.findByText(/训练成果指标集 · 修订 1/)).toBeTruthy();
+  expect(await screen.findByText(/训练成果统计项目 · 第 1 版/)).toBeTruthy();
   reopened.unmount();
 
   mount('/manage/activities/act-01/setup');
   fireEvent.click(await screen.findByRole('button', { name: '策略' }));
   expect(await screen.findByText(/仅可修改未处于发布审核中的自有草稿/)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: '保存成果指标' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '保存成果统计项目' })).toBeNull();
 });
 
 it('未选择指标的草稿不能说成无需填报', async () => {
   mount('/manage/activities/act-07/outcomes');
-  expect(await screen.findByText('未配置指标')).toBeTruthy();
-  expect(screen.queryByText('本活动不要求填报成果指标。')).toBeNull();
+  expect(await screen.findByText('未配置统计项目')).toBeTruthy();
+  expect(screen.queryByText('本活动不要求填报成果统计项目。')).toBeNull();
   expect(screen.getByText('还未选择是否填报成果。请在活动设置中选择。')).toBeTruthy();
   expect(screen.queryByText('可否继续录入')).toBeNull();
   expect(screen.queryByRole('button', { name: '录入草稿' })).toBeNull();
@@ -185,7 +185,7 @@ it('未选择指标的草稿不能说成无需填报', async () => {
 
 it('明确无需填报是有效选择，不表示可以继续录入', async () => {
   mount('/manage/activities/act-01/outcomes');
-  expect(await screen.findByText('本活动不要求填报成果指标。')).toBeTruthy();
+  expect(await screen.findByText('本活动不要求填报成果统计项目。')).toBeTruthy();
   expect(screen.queryByText('可否继续录入')).toBeNull();
   expect(screen.queryByRole('button', { name: '录入草稿' })).toBeNull();
 });
@@ -205,12 +205,12 @@ it('按业务名称计算系统候选，重开页面后从版本列表读取', a
   const first = mount(path);
   const selectCount = () => screen.findByRole('checkbox', { name: /实际参与人数/ });
   fireEvent.click(await selectCount());
-  fireEvent.click(screen.getByRole('button', { name: '计算并保存候选' }));
+  fireEvent.click(screen.getByRole('button', { name: '计算并保存试算结果' }));
   expect(await screen.findByText(/实际参与人数：/)).toBeTruthy();
   first.unmount();
 
   mount(path);
-  const candidates = (await screen.findByText('系统指标候选')).closest('section');
+  const candidates = (await screen.findByText('系统试算结果')).closest('section');
   if (!candidates) throw new Error('Missing candidate section');
   fireEvent.click(await within(candidates).findByRole('button', { name: /第 1 版/ }));
   expect(await within(candidates).findByText('有效')).toBeTruthy();
@@ -246,10 +246,10 @@ it('计算遇到版本冲突时重新读取，不自动提交，下一次使用�
     bindingIds: [data.rules[0].bindingId],
   });
 
-  fireEvent.click(screen.getByRole('button', { name: '计算并保存候选' }));
+  fireEvent.click(screen.getByRole('button', { name: '计算并保存试算结果' }));
   await screen.findByRole('button', { name: /第 1 版 ·/ });
   expect(getDb().outcomes[activityId].candidates).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: '计算并保存候选' }));
+  fireEvent.click(screen.getByRole('button', { name: '计算并保存试算结果' }));
   expect(await screen.findByRole('button', { name: /第 2 版 ·/ })).toBeTruthy();
   expect(getDb().outcomes[activityId].candidates).toHaveLength(2);
 });
@@ -285,7 +285,7 @@ it('成果更正与确认分别取服务端许可，有权可以打开带旧证�
   expect(screen.queryByRole('button', {name: '确认更正'})).toBeNull();
 });
 
-it.each(['completed','terminated'] as const)('现场结束 %s，仍可为重录的每个指标补活动证据', async (activityStatusCode) => {
+it.each(['completed','terminated'] as const)('现场结束 %s，仍可为重录的每个统计项目补活动证据', async (activityStatusCode) => {
   const original = await api.app.AppManagedActivitiesControllerGetOutcomeReport('act-05');
   vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue({
     ...original,

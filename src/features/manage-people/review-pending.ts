@@ -28,13 +28,13 @@ export function readPendingReview(key: string): PendingReview | null {
   } else throw new Error('待核对报名无法读取');
   let confirmed: ConfirmedReview | undefined;
   if (value.confirmed !== undefined) {
-    if (!value.confirmed || typeof value.confirmed !== 'object') throw new Error('审核回执无法读取');
+    if (!value.confirmed || typeof value.confirmed !== 'object') throw new Error('审核处理结果无法读取');
     const receipt = value.confirmed as Record<string, unknown>;
     if (batch && receipt.kind === 'batch') confirmed = { kind: 'batch' };
     else if (!batch && receipt.kind === 'success') confirmed = { kind: 'success' };
     else if (receipt.kind === 'rejected' && typeof receipt.code === 'number' && typeof receipt.message === 'string') {
       confirmed = { kind: 'rejected', code: receipt.code, message: receipt.message };
-    } else throw new Error('审核回执无法读取');
+    } else throw new Error('审核处理结果无法读取');
   }
   const fallback = volatileConfirmed.get(key);
   if (!confirmed && fallback?.id === value.id) confirmed = fallback.receipt;

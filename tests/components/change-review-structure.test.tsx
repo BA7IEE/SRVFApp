@@ -252,7 +252,7 @@ describe('已发布活动结构变更', () => {
     expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
     click('新增场次');
     fill('场次名称', '合成替换场次');
-    fill('场次编码', 'S2');
+    fill('场次编号', 'S2');
     click('保存到变更申请');
     fireEvent.click(screen.getByRole('checkbox'));
     expect(screen.getByRole('button', { name: '提交审核' })).toBeEnabled();
@@ -269,13 +269,13 @@ describe('已发布活动结构变更', () => {
     show(submit);
     click('新增场次');
     fill('场次名称', '合成新场次');
-    fill('场次编码', 'S2');
+    fill('场次编号', 'S2');
     click('保存到变更申请');
 
     const newSession = screen.getByRole('heading', { name: '申请新增场次 · 合成新场次' }).closest('section')!;
     fireEvent.click(within(newSession).getByRole('button', { name: '新增岗位' }));
     fill('岗位名称', '合成新岗位');
-    fill('岗位编码', 'P2');
+    fill('岗位编号', 'P2');
     click('保存到变更申请');
 
     click('申请取消岗位');

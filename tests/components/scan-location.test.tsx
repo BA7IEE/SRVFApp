@@ -216,7 +216,7 @@ describe('权威窗口与扫码', () => {
     expect(completion.parentElement).toHaveTextContent('已签退');
     expect(screen.getByText('只有重新到场才需要再次签到。')).toBeVisible();
     expect(screen.queryByText('请扫描现场负责人展示的签到二维码。')).not.toBeInTheDocument();
-    expect(screen.queryByText('扫码后自动签到，成功后显示回执。')).not.toBeInTheDocument();
+    expect(screen.queryByText('扫码后自动签到，成功后显示处理结果。')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled();
     expect(testState.mutate).not.toHaveBeenCalled();
   });
@@ -259,7 +259,7 @@ describe('权威窗口与扫码', () => {
     { startedPresent: true, next: 'present', expected: '已签到', button: '扫码签退' },
     { startedPresent: false, next: 'checked_out', expected: '已签退', button: '扫码签到' },
     { startedPresent: false, next: 'early_departed', expected: '提前离场', button: '扫码签到' },
-  ] as const)('同场后续事件 $next 应取代旧扫码回执，不能阻止再次打卡', async ({ startedPresent, next, expected, button }) => {
+  ] as const)('同场后续事件 $next 应取代旧扫码处理结果，不能阻止再次打卡', async ({ startedPresent, next, expected, button }) => {
     const at = '2026-12-06T08:00:00Z';
     const later = '2026-12-06T08:31:00Z';
     const previous = '2026-12-06T07:15:00Z';
@@ -906,7 +906,8 @@ describe('场次签到定位', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: `扫码${label}` }));
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
-    await screen.findByText(message as string);
+    await screen.findByText(code === 22094 ? '签到还不满 30 分钟' : '这张二维码无效');
+    expect(screen.queryByText(message as string)).toBeNull();
     fireEvent.click(screen.getAllByRole('button', { name: '重新扫码' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: '模拟扫码结果' }));
     await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));

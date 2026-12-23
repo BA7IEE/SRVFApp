@@ -90,13 +90,13 @@ export default function HomePage() {
           ) : summary.isError ? (
             <div>
               <p className="text-sm font-medium text-ink-2">累计服务时长</p>
-              <p className="mt-2 text-sm text-ink-2">暂时读不到账本数据，稍后再试。</p>
+              <p className="mt-2 text-sm text-ink-2">暂时无法查看时长，请稍后再试。</p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Button variant="secondary" size="sm" loading={summary.isFetching} onClick={() => void summary.refetch()}>
                   重试
                 </Button>
                 <ButtonLink to="/ledger" variant="ghost" size="sm" iconRight={<ChevronRight size={15} />}>
-                  查看账本
+                  查看时长
                 </ButtonLink>
               </div>
             </div>
@@ -111,7 +111,7 @@ export default function HomePage() {
                 }
                 action={
                   <ButtonLink to="/ledger" variant="ghost" size="sm" className="-ml-3" iconRight={<ChevronRight size={15} />}>
-                    查看账本
+                    查看时长
                   </ButtonLink>
                 }
               />

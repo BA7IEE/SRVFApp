@@ -33,7 +33,7 @@ import type {
   ChangeReviewSessionPositionCreateDto,
 } from '@/api/generated/app/types';
 import { cn } from '@/lib/cn';
-import { fmtDateTime, fmtRange, fromDateTimeLocal, shortId, toDateTimeLocal } from '@/lib/format';
+import { fmtDateTime, fmtRange, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import {
   ACTIVITY_STATUS,
   ATTENDANCE_ROLE,
@@ -350,7 +350,7 @@ function validateSessionForm(
   activity: AppManagedActivityProjectionDto,
 ): string | null {
   if (!form.name.trim()) return '请填写场次名称';
-  if (!form.code.trim()) return '请填写场次编码';
+  if (!form.code.trim()) return '请填写场次编号';
   const issue = locationError(
     activity.isOnline,
     form.locationText,
@@ -527,20 +527,23 @@ export function SessionSheet({
             placeholder="例如：上午演练"
           />
         </Field>
-        <Field
-          label="场次编码"
+        <details open={!session} className="group">
+            <summary className="cursor-pointer py-2 text-sm text-ink-2">{session ? '技术详情（仅排查用）' : '场次编号（必填）'}</summary>
+            <Field
+          label="场次编号"
           htmlFor={`${id}-code`}
           required
-          hint={session ? '编码创建后不可修改' : '同一活动内唯一，例如 S2'}
+          hint={session ? '编号创建后不可修改' : '同一活动内不能重复'}
         >
           <Input
             id={`${id}-code`}
             value={form.code}
             disabled={!!session}
             onChange={(event) => set('code', event.target.value)}
-            placeholder="S2"
+            placeholder="填写场次编号"
           />
         </Field>
+          </details>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="开始时间" htmlFor={`${id}-start`} required>
             <DateTimeInput
@@ -724,7 +727,7 @@ function validatePositionForm(
   window: { startAt: string; endAt: string },
 ): string | null {
   if (!form.name.trim()) return '请填写岗位名称';
-  if (session && !form.code.trim()) return '请填写岗位编码';
+  if (session && !form.code.trim()) return '请填写岗位编号';
   if (form.capacity.trim() !== '' && !isCount(form.capacity)) return '容量必须是不小于 1 的整数';
   if ((form.startAt === null) !== (form.endAt === null)) return '起止时间需要同时填写或同时留空';
   if (form.startAt && form.endAt) {
@@ -886,20 +889,23 @@ export function PositionSheet({
           />
         </Field>
         {session && (
-          <Field
-            label="岗位编码"
+          <details open={!position} className="group">
+            <summary className="cursor-pointer py-2 text-sm text-ink-2">{position ? '技术详情（仅排查用）' : '岗位编号（必填）'}</summary>
+            <Field
+            label="岗位编号"
             htmlFor={`${id}-code`}
             required
-            hint={position ? '编码创建后不可修改' : '同一场次内唯一'}
+            hint={position ? '编号创建后不可修改' : '同一场次内不能重复'}
           >
             <Input
               id={`${id}-code`}
               value={form.code}
               disabled={!!position}
               onChange={(event) => set('code', event.target.value)}
-              placeholder="safety"
+              placeholder="填写岗位编号"
             />
           </Field>
+          </details>
         )}
         <div className="grid grid-cols-2 gap-3">
           <Field label="考勤角色" htmlFor={`${id}-role`} required>
@@ -1178,7 +1184,7 @@ function StructureTab({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-md font-semibold text-ink">{session.name}</h3>
-                          <Tag>{session.code}</Tag>
+
                           <StatusBadge tone={toneOf(SESSION_STATUS, session.statusCode)}>
                             {labelOf(SESSION_STATUS, session.statusCode)}
                           </StatusBadge>
@@ -1545,11 +1551,11 @@ function isUint(value: string): boolean {
 }
 
 function validateFieldDraft(draft: FieldDraft, others: FieldDraft[]): string | null {
-  if (!draft.label.trim()) return '请填写字段名称';
+  if (!draft.label.trim()) return '请填写题目名称';
   const code = draft.fieldCode.trim();
   if (!FIELD_CODE_PATTERN.test(code))
-    return '字段编码须以小写字母开头，只含小写字母、数字和下划线，长度 2–40 位';
-  if (others.some((other) => other.fieldCode.trim() === code)) return `字段编码「${code}」已存在`;
+    return '题目编号须以小写字母开头，只含小写字母、数字和下划线，长度 2–40 位';
+  if (others.some((other) => other.fieldCode.trim() === code)) return '题目编号已被使用，请换一个';
   if (isTextType(draft.typeCode)) {
     for (const [label, value] of [
       ['最小长度', draft.minLength],
@@ -1658,20 +1664,20 @@ function FieldSheet({
     <Sheet
       open
       onClose={onClose}
-      title={isNew ? '新增字段' : '编辑字段'}
-      description={isNew ? '字段编码保存后不可修改' : undefined}
+      title={isNew ? '新增题目' : '编辑题目'}
+      description={isNew ? '题目编号保存后不可修改' : undefined}
       footer={
         <SheetFooter
           onClose={onClose}
           onSubmit={submit}
-          submitLabel={isNew ? '添加字段' : '应用修改'}
+          submitLabel={isNew ? '添加题目' : '应用修改'}
           loading={false}
         />
       }
     >
       <div className="space-y-4">
         {error && <Notice tone="warn">{error}</Notice>}
-        <Field label="字段名称" htmlFor={`${id}-label`} required>
+        <Field label="题目名称" htmlFor={`${id}-label`} required>
           <Input
             id={`${id}-label`}
             value={form.label}
@@ -1679,22 +1685,25 @@ function FieldSheet({
             placeholder="例如：紧急联系人"
           />
         </Field>
-        <Field
-          label="字段编码"
+        <details open={isNew} className="group">
+            <summary className="cursor-pointer py-2 text-sm text-ink-2">{!isNew ? '技术详情（仅排查用）' : '题目编号（必填）'}</summary>
+            <Field
+          label="题目编号"
           htmlFor={`${id}-code`}
           required
-          hint={isNew ? '小写字母开头，只含小写字母、数字和下划线' : '编码保存后不可修改'}
+          hint={isNew ? '小写字母开头，只含小写字母、数字和下划线' : '编号保存后不可修改'}
         >
           <Input
             id={`${id}-code`}
             value={form.fieldCode}
             disabled={!isNew}
             onChange={(event) => set('fieldCode', event.target.value)}
-            placeholder="emergency_contact"
+            placeholder="填写题目编号"
           />
         </Field>
+          </details>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="字段类型" htmlFor={`${id}-type`} required>
+          <Field label="题目类型" htmlFor={`${id}-type`} required>
             <Select
               id={`${id}-type`}
               value={form.typeCode}
@@ -1721,7 +1730,7 @@ function FieldSheet({
             </Select>
           </Field>
         </div>
-        <Field label="填写说明" htmlFor={`${id}-help`} hint="选填，展示在字段下方">
+        <Field label="填写说明" htmlFor={`${id}-help`} hint="选填，展示在题目下方">
           <Input
             id={`${id}-help`}
             value={form.helpText}
@@ -1836,7 +1845,7 @@ function FieldSheet({
           checked={form.governed}
           onChange={(checked) => set('governed', checked)}
           label="填写收集用途和保留期限"
-          description="说明这个字段收集用途与保留期限。整张表要么都记录，要么都不记录。"
+          description="说明这个题目收集用途与保留期限。整张表要么都记录，要么都不记录。"
         />
         {form.governed && (
           <Field label="收集用途" htmlFor={`${id}-purpose`} required>
@@ -1968,7 +1977,7 @@ function FormEditor({
   const submit = () => {
     if (conflict) return;
     if (drafts.length === 0) {
-      setError('报名表至少需要一个字段');
+      setError('报名表至少需要一个题目');
       return;
     }
     for (let index = 0; index < drafts.length; index += 1) {
@@ -1977,7 +1986,7 @@ function FormEditor({
         drafts.filter((_, position) => position !== index),
       );
       if (message) {
-        setError(`字段「${drafts[index].label || drafts[index].fieldCode}」：${message}`);
+        setError(`题目「${drafts[index].label || `第 ${index + 1} 题`}」：${message}`);
         return;
       }
     }
@@ -2004,7 +2013,7 @@ function FormEditor({
             label="报名表版本"
             value={form?.version ?? 0}
             unit="版"
-            caption={`${drafts.length} 个字段 · 必填 ${requiredCount} 个${drafts.length > 0 && governedCount === drafts.length ? ' · 已填写用途和保留期限' : ''}`}
+            caption={`${drafts.length} 个题目 · 必填 ${requiredCount} 个${drafts.length > 0 && governedCount === drafts.length ? ' · 已填写用途和保留期限' : ''}`}
           />
           <p className="mt-3 text-sm text-ink-2">保存后版本 +1，已提交的报名不受影响。</p>
         </Card>
@@ -2013,7 +2022,7 @@ function FormEditor({
       {mixed && (
         <div className="px-4">
           <Notice tone="warn">
-            请统一设置收集用途和保留期限。{drafts.length} 个字段中有 {governedCount} 个已填写。
+            请统一设置收集用途和保留期限。{drafts.length} 个题目中有 {governedCount} 个已填写。
             <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 variant="secondary"
@@ -2046,7 +2055,7 @@ function FormEditor({
       )}
 
       <Section
-        title="字段"
+        title="题目"
         hint={canEdit ? '按从上到下的顺序展示给队员' : undefined}
         action={
           canEdit && (
@@ -2061,7 +2070,7 @@ function FormEditor({
                 })
               }
             >
-              新增字段
+              新增题目
             </Button>
           )
         }
@@ -2070,7 +2079,7 @@ function FormEditor({
           <Card>
             <EmptyState
               title="还没有报名表"
-              description="新增第一个字段后，队员报名时会看到这张表。"
+              description="新增第一个题目后，队员报名时会看到这张表。"
               className="py-8"
               action={
                 canEdit && (
@@ -2080,7 +2089,7 @@ function FormEditor({
                     icon={<Plus size={16} />}
                     onClick={() => setEditing({ index: -1, draft: newFieldDraft(false) })}
                   >
-                    新增第一个字段
+                    新增第一个题目
                   </Button>
                 )
               }
@@ -2178,9 +2187,9 @@ function FormEditor({
       )}
       <ConfirmDialog
         open={canEdit && deletingDraft !== null}
-        title={deletingDraft ? `删除字段「${deletingDraft.label}」` : '删除字段'}
-        description="删除后保存，新报名不再看到该字段。已提交的报名仍保留原来的填写内容。"
-        confirmLabel="删除字段"
+        title={deletingDraft ? `删除题目「${deletingDraft.label}」` : '删除题目'}
+        description="删除后保存，新报名不再看到该题目。已提交的报名仍保留原来的填写内容。"
+        confirmLabel="删除题目"
         danger
         onConfirm={() => {
           setDrafts((current) => current.filter((_, position) => position !== deleting));
@@ -2363,11 +2372,11 @@ function scopeLabel(
 ): string {
   if (set.sessionId === null) return '活动级';
   const session = sessions.find((candidate) => candidate.sessionId === set.sessionId);
-  if (set.positionId === null) return `场次 · ${session?.name ?? set.sessionId}`;
+  if (set.positionId === null) return `场次 · ${session?.name ?? '场次名称暂不可用'}`;
   const position = (sessionPositions[set.sessionId] ?? []).find(
     (candidate) => candidate.positionId === set.positionId,
   );
-  return `岗位 · ${session?.name ?? set.sessionId} / ${position?.name ?? set.positionId}`;
+  return `岗位 · ${session?.name ?? '场次名称暂不可用'} / ${position?.name ?? '岗位名称暂不可用'}`;
 }
 
 function ruleSummary(draft: RuleDraft, organizations: AppActivityInitiationOrganizationOptionDto[]): string {
@@ -2378,11 +2387,11 @@ function ruleSummary(draft: RuleDraft, organizations: AppActivityInitiationOrgan
       return draft.codes.map((code) => labelOf(GENDER, code)).join('、');
     case 'organization':
       return draft.organizationIds
-        .map((id) => organizations.find((option) => option.organizationId === id)?.name ?? id)
+        .map((id) => organizations.find((option) => option.organizationId === id)?.name ?? '组织名称暂不可用')
         .join('、');
     case 'certificate':
     case 'training':
-      return draft.standardIds;
+      return `符合 ${parseStandards(draft.standardIds).length} 项标准中的任意一项`;
     case 'age':
       return `${draft.minYears.trim() || '不限'}–${draft.maxYears.trim() || '不限'} 周岁`;
     default:
@@ -2495,18 +2504,20 @@ function RuleSheet({
                 description={option.pathLabel}
               />
             ))}
-            {unknownOrganizations.map((value) => (
+            {unknownOrganizations.map((value, index) => (
               <Checkbox
                 key={value}
                 checked
                 onChange={() => toggle('organizationIds', value)}
-                label={`已不在可选列表的组织（${value}）`}
+                label={`已不在可选列表的组织（第 ${index + 1} 个）`}
                 description="取消勾选可移除"
               />
             ))}
           </div>
         )}
         {(form.ruleTypeCode === 'certificate' || form.ruleTypeCode === 'training') && (
+          <details open={isNew || !form.standardIds} className="space-y-2">
+            <summary className="cursor-pointer py-2">{isNew || !form.standardIds ? '填写标准编号（必填）' : '技术详情（仅排查用）'}</summary>
           <Field
             label="标准编号"
             htmlFor={`${id}-standards`}
@@ -2517,9 +2528,10 @@ function RuleSheet({
               id={`${id}-standards`}
               value={form.standardIds}
               onChange={(event) => set('standardIds', event.target.value)}
-              placeholder="std-first-aid"
+              placeholder="填写适用的标准编号"
             />
           </Field>
+          </details>
         )}
         {form.ruleTypeCode === 'age' && (
           <div className="grid grid-cols-2 gap-3">
@@ -3369,7 +3381,7 @@ function PolicyScopeSheet({
       open
       onClose={onClose}
       title={`设置${kind === 'time' ? '时长' : '贡献'}政策`}
-      description={`${target.label} · 基于修订 ${revision} 保存`}
+      description={`${target.label} · 按第 ${revision} 版保存`}
       footer={
         <SheetFooter
           onClose={onClose}
@@ -3399,7 +3411,7 @@ function PolicyScopeSheet({
             disabled={!allowInherit}
             onChange={() => setMode('inherit')}
             label="继承上级"
-            description={allowInherit ? inheritDescription : '贡献政策必须指定活动级政策，不能继承'}
+            description={allowInherit ? inheritDescription : '贡献分规则必须指定活动级政策，不能继承'}
           />
           <Radio
             name={`${id}-mode`}
@@ -3429,7 +3441,7 @@ function PolicyScopeSheet({
               <option value="">请选择政策版本</option>
               {currentMissing && currentPointer && (
                 <option value={currentPointer.versionId}>
-                  当前选择（{shortId(currentPointer.versionId)}）
+                  保留当前选择
                 </option>
               )}
               {options.map((option) => (
@@ -3500,20 +3512,20 @@ function PolicyCard({
   const targetCount = asNumber(summary.targetCount) ?? 0;
   const resolvedCount = asNumber(summary.resolvedTargetCount) ?? 0;
   const optionName = (versionId: string) =>
-    options.find((option) => option.versionId === versionId)?.policyName ?? shortId(versionId);
+    options.find((option) => option.versionId === versionId)?.policyName ?? '规则名称暂不可用';
 
   return (
     <Card flush>
       <div className="p-4">
         <CardHeader
-          title={kind === 'time' ? '时长政策' : '贡献政策'}
-          subtitle={`修订 ${selection?.revision ?? 0} · 选择摘要 ${shortId(selection?.selectionHash, 6, 4)} · 已解析 ${resolvedCount} / ${targetCount} 个范围`}
+          title={kind === 'time' ? '时长规则' : '贡献分规则'}
+          subtitle={`已确认适用规则 ${resolvedCount} / ${targetCount} 个范围`}
         />
       </div>
       {items.length === 0 ? (
         <div className="border-t border-hairline">
           <EmptyState
-            title={kind === 'time' ? '还没有选择时长政策' : '还没有选择贡献政策'}
+            title={kind === 'time' ? '还没有选择时长规则' : '还没有选择贡献分规则'}
             description="先为活动指定一个政策版本，场次与岗位可以继承它。"
             className="py-8"
             action={
@@ -3546,7 +3558,7 @@ function PolicyCard({
                   </div>
                   <p className="mt-0.5 text-sm text-ink-2">
                     {item?.mode === 'explicit' && item.pointer
-                      ? `${optionName(item.pointer.versionId)} · 定义 ${shortId(item.pointer.definitionHash, 6, 4)}`
+                      ? optionName(item.pointer.versionId)
                       : unset
                         ? '还没有选择'
                         : '这个范围不单独指定政策'}
@@ -3697,7 +3709,7 @@ function TemplateSection({
         <Card>
           <CardHeader
             title="活动级"
-            subtitle={data?.templateVersionId ? `模板版本 ${shortId(data.templateVersionId)}` : '未使用模板'}
+            subtitle={data?.templateVersionId ? '已使用活动模板' : '未使用模板'}
           />
           <ResolutionRows
             className="mt-2"
@@ -3723,7 +3735,7 @@ function TemplateSection({
               <Card key={sessionId ?? index} flush>
                 <div className="p-4">
                   <CardHeader
-                    title={`场次 · ${liveSession?.name ?? asText(session.name) ?? asText(session.code) ?? '未命名场次'}`}
+                    title={`场次 · ${liveSession?.name ?? asText(session.name) ?? '未命名场次'}`}
                     subtitle={fmtRange(liveSession?.startAt ?? asText(session.startAt), liveSession?.endAt ?? asText(session.endAt))}
                   />
                   <ResolutionRows
@@ -3744,7 +3756,7 @@ function TemplateSection({
                         return (
                           <div key={positionId ?? positionIndex} className="py-2.5">
                             <p className="text-base font-medium text-ink">
-                              {livePosition?.name ?? asText(position.name) ?? asText(position.code) ?? '未命名岗位'}
+                              {livePosition?.name ?? asText(position.name) ?? '未命名岗位'}
                             </p>
                             <ResolutionRows
                               record={asRecord(position.resolution) ?? {}}
@@ -3813,10 +3825,10 @@ function PolicyTab({
       <div className="px-4">
         <Card>
           <HeroFigure
-            label="时长策略修订"
+            label="时长规则版本"
             value={time.data?.revision ?? 0}
             unit="版"
-            caption={`贡献政策修订 ${contribution.data?.revision ?? 0} 版 · 时长 ${targets.length} 个范围 · 贡献 ${contributionTargets.length} 个范围`}
+            caption={`贡献分规则第 ${contribution.data?.revision ?? 0} 版 · 时长 ${targets.length} 个范围 · 贡献 ${contributionTargets.length} 个范围`}
           />
         </Card>
       </div>

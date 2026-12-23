@@ -44,7 +44,7 @@ export function SealConfirmation({
   return (
     <Modal
       open
-      title="确认封场"
+      title="确认锁定考勤"
       onClose={onClose}
       footer={
         <div className="grid w-full gap-2">
@@ -56,7 +56,7 @@ export function SealConfirmation({
             disabled={canReadRoster && (checking || summary.isError || open > 0)}
             onClick={onConfirm}
           >
-            已核对，确认封场并生成结算
+            已核对，确认锁定考勤并生成结算
           </Button>
         </div>
       }
@@ -86,7 +86,7 @@ export function SealConfirmation({
           </p>
         )}
         <p className="text-balance">
-          封场后考勤会锁定，实际到场的队员请先按纸质表录入时间。送审后，只有审核退回才能解锁。
+          锁定后不能直接修改考勤。请先按纸质表录入实际到场队员的时间。送审后，只有审核退回才能解锁。
         </p>
       </div>
     </Modal>

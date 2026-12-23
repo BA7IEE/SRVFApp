@@ -18,7 +18,7 @@ const base = '/manage/activities/' + id;
 const envelope = (data: unknown) => ({ code: 0, data, message: 'ok' }) as never;
 const page = (items: unknown[], page = 1, total = items.length, pageSize = 50) =>
   envelope({ items, page, total, pageSize });
-const sealLabel = '确认考勤无误，封场并生成结算';
+const sealLabel = '确认锁定考勤并生成结算';
 const completeLabel = '完结活动（开放队员评价）';
 const client = new QueryClient({
   defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
@@ -315,9 +315,9 @@ it('从详情开始只点五次，弹窗计入次数，草稿、时段和审核�
     await screen.findByText(/正在等终审/);
     await ops.advance('posting');
     await screen.findByText(/正在入账/);
-    expect(screen.queryByRole('button', { name: '关账' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '完成结算' })).toBeNull();
     await ops.advance('posted');
-    await click('关账');
+    await click('完成结算');
     expect(ops.close).toHaveBeenCalledExactlyOnceWith(id, {
       expectedSettlementVersionId: 'posted',
       expectedPostingBatchId: 'batch',
@@ -340,7 +340,7 @@ it('从详情开始只点五次，弹窗计入次数，草稿、时段和审核�
       return command.mock.invocationCallOrder[0];
     });
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(clicks).toEqual([sealLabel, '提交审核', '确认提交审核', '关账', completeLabel]);
+    expect(clicks).toEqual([sealLabel, '提交审核', '确认提交审核', '完成结算', completeLabel]);
   } finally {
     document.removeEventListener('click', record, true);
   }

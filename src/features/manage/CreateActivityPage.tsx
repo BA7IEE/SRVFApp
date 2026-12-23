@@ -24,6 +24,7 @@ import {
   ATTENDANCE_ROLE,
   GENDER_REQUIREMENT,
   REGISTRATION_MODE,
+  metricSetLabel,
   labelOf,
 } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
@@ -282,7 +283,7 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
       form.sessions.forEach((session, index) => {
         const prefix = `sessions.${index}`;
         if (!session.name.trim()) errors[`${prefix}.name`] = '请填写场次名称';
-        if (!session.code.trim()) errors[`${prefix}.code`] = '请填写场次编码';
+        if (!session.code.trim()) errors[`${prefix}.code`] = '请填写场次编号';
         const placeError = locationError(form.isOnline, session.locationText, session.coordinates);
         if (placeError) errors[`${prefix}.locationText`] = placeError;
         if (session.locationRequired && session.radiusMeters.trim() && radius(session.radiusMeters) === null)
@@ -300,7 +301,7 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
         session.positions.forEach((position, positionIndex) => {
           const positionKey = `${prefix}.positions.${positionIndex}`;
           if (!position.name.trim()) errors[`${positionKey}.name`] = '请填写岗位名称';
-          if (!position.code.trim()) errors[`${positionKey}.code`] = '请填写岗位编码';
+          if (!position.code.trim()) errors[`${positionKey}.code`] = '请填写岗位编号';
           if (position.capacity && !isPositiveInteger(position.capacity))
             errors[`${positionKey}.capacity`] = '名额必须是大于 0 的整数';
         });
@@ -310,7 +311,7 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
   if (step === 2 && (mode === 'quick' || mode === 'professional')) {
     if (form.defaultLocationRequired && form.defaultRadiusMeters && radius(form.defaultRadiusMeters) === null)
       errors.defaultRadiusMeters = '请输入 50–10000 米之间的整数';
-    if (form.metricChoice === 'required' && !form.metricSetId) errors.metricSetId = '请选择指标集';
+    if (form.metricChoice === 'required' && !form.metricSetId) errors.metricSetId = '请选择成果统计项目';
   }
   if (step === 2 && mode === 'emergency' && form.callOrganizationIds.length === 0) {
     errors.callOrganizationIds = '请至少选择一个呼叫组织';
@@ -626,15 +627,15 @@ function SaveDraftMetrics({
         metricSelection: selection,
       });
     },
-    successMessage: '成果指标已保存',
+    successMessage: '成果统计项目已保存',
   });
   const denied = isApiError(save.error) && save.error.isForbidden;
   return (
     <Card className="space-y-3">
-      <p>{selection.metricRequirementCode === 'required' ? '需要成果指标' : '无需成果指标'}</p>
+      <p>{selection.metricRequirementCode === 'required' ? '需要成果统计项目' : '无需成果统计项目'}</p>
       {denied && (
         <p role="alert" className="text-sm text-warn-ink">
-          草稿已经建立。当前账号没有这场草稿的指标配置权限，完成配置前无法提交审核。
+          草稿已经建立。当前账号没有这场草稿的统计项目配置权限，完成配置前无法提交审核。
           请让超级管理员在电脑端打开这份草稿，选好成果要求。完成后回到这份草稿提交审核。
         </p>
       )}
@@ -644,7 +645,7 @@ function SaveDraftMetrics({
         loading={save.isPending}
         disabled={save.isSuccess}
       >
-        {save.isSuccess ? '成果指标已保存' : '保存成果指标'}
+        {save.isSuccess ? '成果统计项目已保存' : '保存成果统计项目'}
       </Button>
     </Card>
   );
@@ -767,11 +768,11 @@ function SessionEditor({
                 />
               </Field>
               <Field
-                label="编码"
+                label="场次编号"
                 required
                 htmlFor={`${prefix}.code`}
                 error={errors[`${prefix}.code`]}
-                hint="同一活动内唯一"
+                hint="同一活动内不能重复"
               >
                 <Input
                   id={`${prefix}.code`}
@@ -883,8 +884,8 @@ function SessionEditor({
                     </div>
                     <div className="col-span-3">
                       <Input
-                        aria-label={`场次 ${index + 1} 岗位 ${positionIndex + 1} 编码`}
-                        placeholder="编码"
+                        aria-label={`场次 ${index + 1} 岗位 ${positionIndex + 1} 编号`}
+                        placeholder="岗位编号"
                         value={position.code}
                         onChange={(event) =>
                           updatePosition(index, positionIndex, { code: event.target.value })
@@ -1070,10 +1071,20 @@ function ActivityCreationForm() {
   const organizationName =
     organizations.data?.find((organization) => organization.organizationId === form.organizationId)?.name ??
     '—';
-  const templateLabel = (item: NonNullable<typeof templates.data>[number]) =>
-    `${item.family.name} · ${item.name}（v${item.version} · ${item.family.id.slice(-8)}）`;
+  // 同名同版的模板按本次列表顺序区分，提交时仍使用原来的版本编号。
+  const templateLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    const totals = new Map<string, number>();
+    for (const item of templates.data ?? []) {
+      const name = `${item.family.name} · ${item.name}（第 ${item.version} 版）`;
+      const nth = (totals.get(name) ?? 0) + 1;
+      totals.set(name, nth);
+      labels.set(item.id, nth === 1 ? name : `${name} · 同名模板 ${nth}`);
+    }
+    return labels;
+  }, [templates.data]);
   const chosenTemplate = templates.data?.find((template) => template.id === form.templateVersionId);
-  const templateName = chosenTemplate ? templateLabel(chosenTemplate) : '—';
+  const templateName = chosenTemplate ? templateLabels.get(chosenTemplate.id) : '—';
   const creationUnavailable = controlPlane.data?.creationAvailability === 'unavailable';
 
   /**
@@ -1246,7 +1257,7 @@ function ActivityCreationForm() {
         setSubmitError(
           error.code === 30100
             ? '无法用此模板创建活动。请管理员核对全局活动创建权限和所选组织的发起资格。'
-            : '无法用此模板创建活动。请管理员核对所选组织的发起资格，以及时长和贡献政策选择权限。',
+            : '无法用此模板创建活动。请管理员核对所选组织的发起资格，以及时长和贡献分规则选择权限。',
         );
         return;
       }
@@ -1324,7 +1335,7 @@ function ActivityCreationForm() {
                   ? '暂时读不到上一次创建结果。'
                   : recoveredActivityId
                     ? '草稿已创建，可以打开原草稿继续。'
-                    : '暂时没查到创建回执。可以稍后再核对。'}
+                    : '暂时没查到创建结果。可以稍后再核对。'}
             </p>
             {recoveredActivityId && (
               <Button
@@ -1455,7 +1466,7 @@ function ActivityCreationForm() {
             <option value="">{templates.isPending ? '正在读取模板' : '请选择'}</option>
             {templates.data?.map((template) => (
               <option key={template.id} value={template.id}>
-                {templateLabel(template)}
+                {templateLabels.get(template.id)}
               </option>
             ))}
           </Select>
@@ -1464,7 +1475,7 @@ function ActivityCreationForm() {
           )}
           {form.templateVersionId && (
             <p className="text-sm text-ink-2">
-              从模板创建需要全局活动创建权限和所选组织的发起资格。使用时长或贡献政策还需对应的选择权限。
+              从模板创建需要全局活动创建权限和所选组织的发起资格。使用时长或贡献分规则还需对应的选择权限。
             </p>
           )}
           {templates.isError && (
@@ -1728,7 +1739,7 @@ function ActivityCreationForm() {
         </Select>
       </Field>
       <GradeLimit value={form.gradeCodes} onChange={(gradeCodes) => patch({ gradeCodes })} />
-      <Field label="成果指标" htmlFor="metricChoice">
+      <Field label="成果统计项目" htmlFor="metricChoice">
         <Select
           id="metricChoice"
           value={form.metricChoice}
@@ -1742,7 +1753,7 @@ function ActivityCreationForm() {
         </Select>
       </Field>
       {form.metricChoice === 'required' && (
-        <Field label="指标集" htmlFor="metricSetId" error={errors.metricSetId}>
+        <Field label="成果统计项目" htmlFor="metricSetId" error={errors.metricSetId}>
           <Select
             id="metricSetId"
             value={form.metricSetId}
@@ -1752,7 +1763,7 @@ function ActivityCreationForm() {
             <option value="">请选择</option>
             {metricSets.data?.map((set) => (
               <option key={set.id} value={set.id}>
-                {set.name}
+                {metricSetLabel(set.name)}
               </option>
             ))}
           </Select>
@@ -1765,7 +1776,7 @@ function ActivityCreationForm() {
             <p className="mt-0.5 text-sm text-ink-2">留空则沿用组织默认策略，创建后可在活动设置里调整。</p>
           </div>
           <Field
-            label="时长政策"
+            label="时长规则"
             htmlFor="timePolicy"
             hint={plannedFrom && plannedUntil ? undefined : '先填好起止时间'}
           >
@@ -1783,11 +1794,11 @@ function ActivityCreationForm() {
               ))}
             </Select>
             <p className="mt-1 text-sm text-ink-2">
-              未选择时不会自动配置时长政策，可能导致活动结束后无法完成分类时长结算。
+              未选择时不会自动配置时长规则，可能导致活动结束后无法完成分类时长结算。
             </p>
           </Field>
           <Field
-            label="贡献政策"
+            label="贡献分规则"
             htmlFor="contributionPolicy"
             hint={plannedFrom && plannedUntil ? undefined : '先填好起止时间'}
           >
@@ -1989,7 +2000,7 @@ function ActivityCreationForm() {
                                   label: '类型',
                                   value:
                                     activityTypes.data?.find(({ code }) => code === form.activityTypeCode)
-                                      ?.label ?? form.activityTypeCode,
+                                      ?.label ?? '活动类型暂不可用',
                                 },
                               ]),
                           {
@@ -2034,15 +2045,14 @@ function ActivityCreationForm() {
                                   value: `${form.sessions.length} 个，共 ${form.sessions.reduce((sum, session) => sum + session.positions.length, 0)} 个岗位`,
                                 },
                                 {
-                                  label: '成果指标',
+                                  label: '成果统计项目',
                                   value:
                                     METRIC_CHOICES.find((choice) => choice.value === form.metricChoice)
                                       ?.label ??
-                                    metricSets.data?.find((set) => set.id === form.metricSetId)?.name ??
-                                    '—',
+                                    metricSetLabel(metricSets.data?.find((set) => set.id === form.metricSetId)?.name),
                                 },
                                 {
-                                  label: '时长政策',
+                                  label: '时长规则',
                                   value: (
                                     <TimePolicySummary
                                       policyName={
@@ -2054,7 +2064,7 @@ function ActivityCreationForm() {
                                   ),
                                 },
                                 {
-                                  label: '贡献政策',
+                                  label: '贡献分规则',
                                   value:
                                     contributionPolicies.data?.find(
                                       (policy) => policy.versionId === form.contributionPolicyVersionId,
@@ -2076,7 +2086,7 @@ function ActivityCreationForm() {
                                     .map(
                                       (id) =>
                                         organizations.data?.find((item) => item.organizationId === id)
-                                          ?.name ?? id,
+                                          ?.name ?? '组织名称暂不可用',
                                     )
                                     .join('、'),
                                 },

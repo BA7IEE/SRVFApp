@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { useSettings } from '@/api/settings';
-import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
+import { errorMessage, friendlyText, isApiError, isResultUnknown } from '@/api/errors';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
 import { REVIEW_PENDING_CHANGED, clearPendingReview, finishPendingRequest, hasActivePendingRequest, readPendingReview, readReviewRejection, rememberConfirmedReview, rememberReviewRejection, reservePendingReview, reviewPendingKey, type PendingReview } from './review-pending';
@@ -510,7 +510,7 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
     };
     const settleSuccess = async (registration: AppManagedRegistrationDto) => {
       if (reservation && registration.registrationId === reservation.registrationId && registration.activityId === activityId) {
-        try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'success' }); } catch { /* 进程内继续保留回执，无法持久化不猜测。 */ }
+        try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'success' }); } catch { /* 进程内继续保留处理结果，无法持久化不猜测。 */ }
       } else {
         await settleReservation(false);
         if (mounted.current && isCurrent(scope)) stopWaiting();
@@ -521,7 +521,7 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
     };
     const settleError = async (error: unknown) => {
       if (reservation && knownRejection(error) && isApiError(error)) {
-        try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'rejected', code: error.code, message: errorMessage(error) }); } catch { /* 回执仍保留在进程内。 */ }
+        try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'rejected', code: error.code, message: errorMessage(error) }); } catch { /* 处理结果仍保留在进程内。 */ }
       }
       if (!mounted.current && knownRejection(error)) rememberReviewRejection(pendingKey, errorMessage(error));
       // 只把业务契约中的 409/21030 当作本次冲突回执；其他失败保守保留待核对。
@@ -553,17 +553,17 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
         void mutation.mutateAsync({ ids, reviewNote: text }).then(
           async (result) => {
             if (!Array.isArray(result?.succeeded) || !Array.isArray(result.failed) || result.failed.some((item) => !item?.id || !item.message)) {
-              await settleError(new Error('批量回执无法读取'));
+              await settleError(new Error('批量处理结果无法读取'));
               return;
             }
             const returned = [...result.succeeded, ...result.failed.map((item) => item.id)];
             if (returned.length !== ids.length || new Set(returned).size !== ids.length || ids.some((id) => !returned.includes(id))) {
-              await settleError(new Error('批量回执与所选报名不符'));
+              await settleError(new Error('批量处理结果与所选报名不符'));
               return;
             }
             const succeeded = new Set(result.succeeded);
-            const failed = new Map(result.failed.map((item) => [item.id, item.message]));
-            try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'batch' }); } catch { /* 会话内保留已收到的回执。 */ }
+            const failed = new Map(result.failed.map((item) => [item.id, friendlyText(item.message, '未能处理这条报名，请刷新名单核对')]));
+            try { rememberConfirmedReview(pendingKey, reservation.id, { kind: 'batch' }); } catch { /* 会话内保留已收到的处理结果。 */ }
             await settleReservation(true);
             const stopped = stoppedRequest.current;
             if (stopped?.original === scope) {
@@ -638,22 +638,22 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
         <div role="status" className="px-4 pt-3 text-sm text-ink-2">
           {storedReview.record?.confirmed ? (
             <>
-              <p>{storedReview.record.confirmed.kind === 'batch' ? '已收到批量审核的逐项回执' : storedReview.record.confirmed.kind === 'success' ? '操作已成功' : `操作未通过：${storedReview.record.confirmed.message}`}，请重新读取名单和统计后继续。</p>
+              <p>{storedReview.record.confirmed.kind === 'batch' ? '已收到批量审核的逐项处理结果' : storedReview.record.confirmed.kind === 'success' ? '操作已成功' : `操作未通过：${friendlyText(storedReview.record.confirmed.message)}`}，请重新读取名单和统计后继续。</p>
               {confirmedRetryFailed && <p>名单或统计暂时无法读取，请重试。</p>}
               <Button variant="secondary" size="sm" onClick={() => void retryConfirmed()} loading={confirmedRetrying}>重新读取名单和统计</Button>
             </>
-          ) : <p>操作结果未知，可能仍在处理。请联系维护者核实这次操作已结束，再决定后续处理；不要重复审核。</p>}
-          {storedReview.record && <p className="break-all">待核对报名：{storedReview.record.registrationIds?.join('、') ?? storedReview.record.registrationId}；操作：{REVIEW_ACTION_LABELS[storedReview.record.action] ?? '报名审核'}；提交时间：{fmtDateTimeShort(storedReview.record.startedAt)}</p>}
+          ) : <p>操作结果未知，可能仍在处理。请联系管理员核实这次操作已结束，再决定后续处理；不要重复审核。</p>}
+          {storedReview.record && <p className="break-all">待核对报名：{storedReview.record.registrationIds?.length ?? 1} 条。操作：{REVIEW_ACTION_LABELS[storedReview.record.action] ?? '报名审核'}；提交时间：{fmtDateTimeShort(storedReview.record.startedAt)}</p>}
           {storedReview.record && !storedReview.record.confirmed && !hasActivePendingRequest(storedReview.record.id) && (
-            <Button variant="secondary" size="sm" onClick={() => setShowUnknownConfirmation(true)}>维护者已核实</Button>
+            <Button variant="secondary" size="sm" onClick={() => setShowUnknownConfirmation(true)}>管理员已核实</Button>
           )}
         </div>
       )}
       <ConfirmDialog
         open={showUnknownConfirmation}
         title="确认解除待核对状态"
-        description="只有维护者已核实原请求已经结束时才能继续。仅查看报名当前状态不能证明请求结束；无法确认时请选择取消。"
-        confirmLabel="已核实原请求结束"
+        description="只有管理员已核实上次操作已经结束时才能继续。仅查看报名当前状态无法确认上次操作已经结束；无法确认时请选择取消。"
+        confirmLabel="已核实上次操作结束"
         onCancel={() => setShowUnknownConfirmation(false)}
         onConfirm={() => {
           const record = storedReview.record;

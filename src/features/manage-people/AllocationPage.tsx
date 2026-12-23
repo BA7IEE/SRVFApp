@@ -6,7 +6,7 @@ import type {
   AppActivityAllocationCandidateDto,
 } from '@/api/generated/app/types';
 import { OnsiteForm } from './OnsiteForm';
-import { fmtDateTimeShort, fmtDecimal, shortId } from '@/lib/format';
+import { fmtDateTimeShort, fmtDecimal } from '@/lib/format';
 import { ALLOCATION_MODE, labelOf, type Tone } from '@/lib/labels';
 import { useOperationKey } from '@/lib/operation-key';
 import {
@@ -51,7 +51,7 @@ const BATCH_STATUS: Record<string, { label: string; tone: Tone }> = {
 };
 
 const ALLOCATION_RESULT: Record<string, { label: string; tone: Tone }> = {
-  allocated: { label: '已落位', tone: 'ok' },
+  allocated: { label: '已安排岗位', tone: 'ok' },
   waitlisted: { label: '候补', tone: 'navy' },
   not_selected: { label: '未入选', tone: 'neutral' },
 };
@@ -59,9 +59,9 @@ const ALLOCATION_RESULT: Record<string, { label: string; tone: Tone }> = {
 const QUALIFICATION_HINT: Record<string, string> = { warn: '资格有提醒项', fail: '资格不通过' };
 
 const MODE_CAPTION: Record<string, string> = {
-  first_come: '审批通过时就占用名额，不需要分配批次。',
-  qualification_rank: '报名截止后冻结候选，按资格分从高到低落位，同分看报名时间。',
-  lottery: '报名截止后冻结候选，公布抽签校验码，按抽签结果安排岗位。',
+  first_come: '审批通过时就占用名额，不需要分配分配记录。',
+  qualification_rank: '报名截止后锁定名单，按资格分从高到低分配岗位，同分看报名时间。',
+  lottery: '报名截止后锁定名单，按抽签结果安排岗位。',
 };
 
 const EMPTY_DIRECTORY = new Map<string, DirectoryEntry>();
@@ -86,7 +86,7 @@ function candidateLabel(
   candidate: AppActivityAllocationCandidateDto,
   directory: Map<string, DirectoryEntry>,
 ): string {
-  return directory.get(candidate.registrationId)?.label ?? shortId(candidate.registrationId);
+  return directory.get(candidate.registrationId)?.label || '队员信息暂不可用';
 }
 
 function CandidateRow({
@@ -119,7 +119,7 @@ function CandidateRow({
   );
 }
 
-/** 历史批次里的一行：按 id 读取批次摘要。 */
+/** 历史分配记录里的一行：按 id 读取分配记录摘要。 */
 function HistoryRow({
   activityId,
   batchId,
@@ -145,7 +145,7 @@ function HistoryRow({
   if (batch.isError) {
     return (
       <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-        <span className="text-sm text-ink-2">批次 {shortId(batchId)} 读取失败</span>
+        <span className="text-sm text-ink-2">暂时无法读取这次分配结果</span>
         <Button variant="ghost" size="sm" onClick={() => void batch.refetch()}>
           重试
         </Button>
@@ -153,7 +153,7 @@ function HistoryRow({
     );
   }
   const status = BATCH_STATUS[batch.data.statusCode] ?? {
-    label: batch.data.statusCode,
+    label: '状态待确认',
     tone: 'neutral' as Tone,
   };
   return (
@@ -165,7 +165,7 @@ function HistoryRow({
     >
       <div className="flex items-start justify-between gap-3">
         <span className="min-w-0 truncate text-base font-medium text-ink">
-          {sessionNames.get(batch.data.sessionId) ?? shortId(batch.data.sessionId)} ·{' '}
+          {sessionNames.get(batch.data.sessionId) ?? '场次名称暂不可用'} ·{' '}
           {labelOf(ALLOCATION_MODE, batch.data.modeCode)}
         </span>
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
@@ -247,7 +247,7 @@ export default function AllocationPage() {
     return counts;
   }, [candidates]);
   const status = current
-    ? (BATCH_STATUS[current.statusCode] ?? { label: current.statusCode, tone: 'neutral' as Tone })
+    ? (BATCH_STATUS[current.statusCode] ?? { label: '状态待确认', tone: 'neutral' as Tone })
     : null;
   const preparingOpen = current?.statusCode === 'preparing';
 
@@ -288,7 +288,7 @@ export default function AllocationPage() {
 
       {deferred && (
         <>
-          <Section title="生成批次" hint="冻结候选后先核对，再提交结果。">
+          <Section title="准备分配" hint="锁定名单后先核对，再提交结果。">
             <Card>
               <div className="space-y-3">
                 <Field
@@ -318,7 +318,7 @@ export default function AllocationPage() {
                 <Field
                   label="岗位"
                   htmlFor="allocation-position"
-                  hint="不选表示场次级批次：按每个人的岗位志愿依次尝试"
+                  hint="不选表示场次级分配记录：按每个人的岗位志愿依次尝试"
                 >
                   <Select
                     id="allocation-position"
@@ -342,7 +342,7 @@ export default function AllocationPage() {
                 </Field>
                 {!hasRegistrationDeadline && (
                   <p role="status" className="text-sm text-ink-2">
-                    请先设置报名截止时间。报名截止后才能冻结候选。
+                    请先设置报名截止时间。报名截止后才能锁定名单。
                   </p>
                 )}
                 <Button
@@ -358,14 +358,14 @@ export default function AllocationPage() {
                     )
                   }
                 >
-                  冻结候选
+                  锁定名单
                 </Button>
               </div>
             </Card>
           </Section>
 
           {batchId && (
-            <Section title="当前批次">
+            <Section title="当前分配记录">
               {batch.isPending ? (
                 <SkeletonList rows={3} />
               ) : batch.isError ? (
@@ -374,7 +374,7 @@ export default function AllocationPage() {
                 <div className="space-y-3">
                   <Card>
                     <CardHeader
-                      title={`${sessionNames.get(current.sessionId) ?? shortId(current.sessionId)}${current.positionId ? ` · ${positionNames.get(current.positionId) ?? shortId(current.positionId)}` : ' · 场次级'}`}
+                      title={`${sessionNames.get(current.sessionId) ?? '场次名称暂不可用'}${current.positionId ? ` · ${positionNames.get(current.positionId) ?? '岗位名称暂不可用'}` : ' · 场次级'}`}
                       subtitle={`${labelOf(ALLOCATION_MODE, current.modeCode)} · ${current.candidates.length} 位候选`}
                       action={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
                     />
@@ -385,24 +385,12 @@ export default function AllocationPage() {
                           ? [
                               {
                                 label: '结果',
-                                value: `落位 ${resultCounts.allocated} · 候补 ${resultCounts.waitlisted} · 未入选 ${resultCounts.not_selected}`,
+                                value: `安排岗位 ${resultCounts.allocated} · 候补 ${resultCounts.waitlisted} · 未入选 ${resultCounts.not_selected}`,
                               },
                               {
                                 label: '提交时间',
                                 value: (
                                   <span className="tabular">{fmtDateTimeShort(current.committedAt)}</span>
-                                ),
-                              },
-                            ]
-                          : []),
-                        ...(current.randomSeedReveal
-                          ? [
-                              {
-                                label: '抽签校验码',
-                                value: (
-                                  <span className="break-all text-xs tabular">
-                                    {current.randomSeedReveal}
-                                  </span>
                                 ),
                               },
                             ]
@@ -418,6 +406,12 @@ export default function AllocationPage() {
                           : []),
                       ]}
                     />
+                    {current.randomSeedReveal && (
+                      <details className="mt-2 text-sm text-ink-2">
+                        <summary className="cursor-pointer py-3">技术详情（仅排查用）</summary>
+                        <p className="break-all">抽签校验码：{current.randomSeedReveal}</p>
+                      </details>
+                    )}
                     {current.statusCode !== 'voided' && (
                       <div className="mt-3 flex gap-2">
                         {preparingOpen && (
@@ -426,15 +420,15 @@ export default function AllocationPage() {
                           </Button>
                         )}
                         <Button variant="danger" block onClick={() => setDialog('void')}>
-                          作废批次
+                          作废分配记录
                         </Button>
                       </div>
                     )}
                   </Card>
                   {candidates.length === 0 ? (
                     <EmptyState
-                      title="这个批次没有候选"
-                      description="冻结时没有符合条件的报名：需要已通过审核、尚未在该场次落位，并且有该场次的志愿。"
+                      title="这个分配记录没有候选"
+                      description="锁定名单时没有符合条件的报名：需要已通过审核、尚未在该场次安排岗位，并且有该场次的志愿。"
                       className="py-8"
                     />
                   ) : (
@@ -454,9 +448,9 @@ export default function AllocationPage() {
             </Section>
           )}
 
-          <Section title="历史批次" hint="本机记住的最近 8 个批次。">
+          <Section title="历史分配记录" hint="这里显示本机最近 8 次分配。">
             {remembered.length === 0 ? (
-              <EmptyState title="还没有批次" description="冻结候选后会出现在这里。" className="py-8" />
+              <EmptyState title="还没有分配记录" description="锁定名单后会出现在这里。" className="py-8" />
             ) : (
               <List>
                 {remembered.map((id) => (
@@ -481,7 +475,7 @@ export default function AllocationPage() {
         </Section>
       ) : activity.data && (
         <Section title="现场补录">
-          <p className="text-sm text-ink-2">当前不能补录。只有能管理报名的人，才可在活动发布后、封场前补录到场队员。</p>
+          <p className="text-sm text-ink-2">当前不能补录。只有能管理报名的人，才可在活动发布后、锁定考勤前补录到场队员。</p>
         </Section>
       )}
 
@@ -509,11 +503,11 @@ export default function AllocationPage() {
       <Modal
         open={dialog === 'void'}
         onClose={closeDialog}
-        title="作废批次"
+        title="作废分配记录"
         description={
           current?.statusCode === 'committed'
-            ? '已提交的结果会被撤销：已落位的名额全部释放，相关报名回到待审核，需要重新审批。'
-            : '冻结的候选会被丢弃，之后可以重新生成批次。'
+            ? '已提交的结果会被撤销：已安排岗位的名额全部释放，相关报名回到待审核，需要重新审批。'
+            : '这份锁定的名单将作废，之后可以重新准备分配。'
         }
         footer={
           <>
@@ -538,7 +532,7 @@ export default function AllocationPage() {
                 );
               }}
             >
-              作废批次
+              作废分配记录
             </Button>
           </>
         }

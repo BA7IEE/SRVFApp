@@ -84,8 +84,8 @@ function mount(canReadRoster = true) {
 }
 
 async function openConfirmation() {
-  fireEvent.click(await screen.findByRole('button', { name: '确认考勤无误，封场并生成结算' }));
-  return within(await screen.findByRole('dialog', { name: '确认封场' }));
+  fireEvent.click(await screen.findByRole('button', { name: '确认锁定考勤并生成结算' }));
+  return within(await screen.findByRole('dialog', { name: '确认锁定考勤' }));
 }
 
 it('封场前核对所有场次和名单分页，返回整理不写入，补录后重新统计再确认', async () => {
@@ -97,7 +97,7 @@ it('封场前核对所有场次和名单分页，返回整理不写入，补录�
   expect(dialog.getByText(/上午场 1 人/)).toBeVisible();
   expect(dialog.getByText(/下午场 2 人/)).toBeVisible();
   expect(
-    dialog.getByText(/封场后考勤会锁定，实际到场的队员请先按纸质表录入时间/),
+    dialog.getByText(/锁定后不能直接修改考勤。请先按纸质表录入实际到场队员的时间/),
   ).toBeVisible();
   expect(seal).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
@@ -107,7 +107,7 @@ it('封场前核对所有场次和名单分页，返回整理不写入，补录�
 
   roster.mockResolvedValue(page([member('1', 'checked_out', 'paper')]));
   const second = await openConfirmation();
-  const confirm = second.getByRole('button', { name: '已核对，确认封场并生成结算' });
+  const confirm = second.getByRole('button', { name: '已核对，确认锁定考勤并生成结算' });
   await waitFor(() => expect(confirm).toBeEnabled());
   expect(second.queryByText(/人次已报名/)).toBeNull();
   expect(second.getByText(/送审后，只有审核退回才能解锁/)).toBeVisible();
@@ -156,7 +156,7 @@ it('整理区首次读取比封场核对还慢，迟到的旧名单不能覆盖�
     .mockImplementation(async (_id, session) => session==='b' ? page([member('2')]) : page([member('1', 'checked_out', 'paper')]));
   await waitFor(() => expect(roster).toHaveBeenCalledTimes(1));
   const dialog = await openConfirmation();
-  await waitFor(() => expect(dialog.getByRole('button', { name: '已核对，确认封场并生成结算' })).toBeEnabled());
+  await waitFor(() => expect(dialog.getByRole('button', { name: '已核对，确认锁定考勤并生成结算' })).toBeEnabled());
   fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
   await act(async () => {
     release();
@@ -175,7 +175,7 @@ it('没有名单权限仍要明确确认，不查询场次和名单，也不虚�
   expect(sessions).not.toHaveBeenCalled();
   expect(roster).not.toHaveBeenCalled();
   expect(seal).not.toHaveBeenCalled();
-  fireEvent.click(dialog.getByRole('button', { name: '已核对，确认封场并生成结算' }));
+  fireEvent.click(dialog.getByRole('button', { name: '已核对，确认锁定考勤并生成结算' }));
   await waitFor(() => expect(seal).toHaveBeenCalledOnce());
 });
 
@@ -189,7 +189,7 @@ it('名单没读全时不拿已加载的人数确认，能直接回到考勤整�
   const dialog = await openConfirmation();
   expect(await dialog.findByText(/未能读全/)).toBeVisible();
   expect(dialog.queryByText(/人次已报名/)).toBeNull();
-  expect(dialog.getByRole('button', { name: '已核对，确认封场并生成结算' })).toBeDisabled();
+  expect(dialog.getByRole('button', { name: '已核对，确认锁定考勤并生成结算' })).toBeDisabled();
   fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
   expect(document.activeElement?.id).toBe('attendance-preparation');
   expect(seal).not.toHaveBeenCalled();
@@ -207,7 +207,7 @@ it('名单尚未读完不能确认，返回考勤后迟到的结果不会重新�
     return page([member('late')]);
   });
   const dialog = await openConfirmation();
-  expect(dialog.getByRole('button', { name: '已核对，确认封场并生成结算' })).toBeDisabled();
+  expect(dialog.getByRole('button', { name: '已核对，确认锁定考勤并生成结算' })).toBeDisabled();
   fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
   await act(async () => {
     release();
@@ -225,7 +225,7 @@ it('确认期间掉线，重连后必须重新核对，不能沿用上次的确�
   act(() => onlineManager.setOnline(false));
   expect(screen.queryByRole('dialog')).toBeNull();
   await act(async () => onlineManager.setOnline(true));
-  await waitFor(() => expect(screen.getByRole('button', { name: '确认考勤无误，封场并生成结算' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: '确认锁定考勤并生成结算' })).toBeEnabled());
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(seal).not.toHaveBeenCalled();
 });
@@ -257,7 +257,7 @@ it('退回后确认解锁指定凭证，补录期间不能送审，重封后提�
       attendancePreparation: { canReadRoster: true }, gaps: [{ gapCode: 'pending_result', count: 1 }] }));
     return envelope({ activityId: 'event', supersededSealId: 'sealed-2' });
   });
-  await screen.findByRole('button', {name:'确认考勤无误，封场并生成结算'});
+  await screen.findByRole('button', {name:'确认锁定考勤并生成结算'});
   const show = async (data: unknown) => {
     workbench.mockResolvedValue(envelope(data));
     await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
@@ -267,17 +267,17 @@ it('退回后确认解锁指定凭证，补录期间不能送审，重封后提�
   const button = await screen.findByRole('button', {name:'解锁考勤'});
   fireEvent.click(button);
   const dialog = within(await screen.findByRole('dialog',{name:'确认解锁考勤'}));
-  expect(dialog.getByText(/当前封场凭证会失效/)).toBeVisible();
+  expect(dialog.getByText(/当前锁定考勤记录会失效/)).toBeVisible();
   fireEvent.click(dialog.getByRole('button',{name:'取消'}));
   expect(unlock).not.toHaveBeenCalled();
   fireEvent.click(button);
   fireEvent.click(await screen.findByRole('button',{name:'确认解锁'}));
-  expect(await screen.findByRole('button',{name:'确认考勤无误，封场并生成结算'})).toBeEnabled();
+  expect(await screen.findByRole('button',{name:'确认锁定考勤并生成结算'})).toBeEnabled();
   expect(unlock).toHaveBeenCalledWith('event', {expectedSealId:'sealed-2'});
   expect(unlock).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('link',{name:'去现场考勤核对或更正打卡'})).toHaveAttribute('href','/manage/activities/event/onsite?tab=records');
   expect(screen.queryByRole('button',{name:'提交审核'})).toBeNull();
-  expect(screen.getByText(/重新封场并生成草稿，再逐人认定/)).toBeVisible();
+  expect(screen.getByText(/重新锁定考勤并生成草稿，再逐人认定/)).toBeVisible();
   await show({...returned, seal:{id:'sealed-3',sealRevision:3},gaps:[{gapCode:'draft_version_stale',count:1}]});
   expect(await screen.findByRole('button',{name:'重新生成结算草稿'})).toBeEnabled();
   expect(screen.queryByRole('button',{name:'提交审核'})).toBeNull();
@@ -286,7 +286,7 @@ it('退回后确认解锁指定凭证，补录期间不能送审，重封后提�
 it('旧确认不能解锁其他设备的新凭证，审核中不显示解锁', async () => {
   const { workbench } = mount();
   const unlock = vi.spyOn(api.app, 'AppManagedActivitiesControllerUnlockAttendance');
-  await screen.findByRole('button',{name:'确认考勤无误，封场并生成结算'});
+  await screen.findByRole('button',{name:'确认锁定考勤并生成结算'});
   const show = async (data: unknown) => {
     workbench.mockResolvedValue(envelope(data));
     await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
@@ -302,9 +302,9 @@ it('旧确认不能解锁其他设备的新凭证，审核中不显示解锁', a
   expect(unlock).not.toHaveBeenCalled();
 });
 
-it.each(['published','terminated','completed'])('关账后按 %s 判断是否由负责人在手机上完结', async activityStatusCode => {
+it.each(['published','terminated','completed'])('完成结算后按 %s 判断是否由负责人在手机上完结', async activityStatusCode => {
   const { workbench } = mount();
-  await screen.findByRole('button',{name:'确认考勤无误，封场并生成结算'});
+  await screen.findByRole('button',{name:'确认锁定考勤并生成结算'});
   workbench.mockResolvedValue(envelope({ gaps:[], activityStatusCode, run:{statusCode:'closed'} }));
   await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
   await screen.findByText(activityStatusCode === 'published' ? /点完结后队员/ : '收尾已完成');
@@ -318,7 +318,7 @@ it.each(['published','terminated','completed'])('关账后按 %s 判断是否由
 it('确认解锁至读到新状态前，旧版本不能抢先送审或编辑', async () => {
   const {workbench} = mount();
   vi.spyOn(api.app, 'AppManagedActivitiesControllerUnlockAttendance').mockImplementation(() => new Promise(() => {}));
-  await screen.findByRole('button',{ name:'确认考勤无误，封场并生成结算' });
+  await screen.findByRole('button',{ name:'确认锁定考勤并生成结算' });
   workbench.mockResolvedValue(envelope(returned));
   await act(async () => { await client.invalidateQueries({queryKey:['settlement','event','workbench']}); });
   fireEvent.click(await screen.findByRole('button',{name:'只改结果，去逐人核对'}));

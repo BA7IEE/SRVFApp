@@ -174,7 +174,7 @@ class StartupSyncTimeout extends Error {
 
 async function withLock<T>(run: () => Promise<T>, limitStartupWait = false): Promise<T> {
   const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
-  if (!locks && getSettings().source === 'real') throw new Error('当前浏览器不支持安全的会话同步，请更新浏览器后重试。');
+  if (!locks && getSettings().source === 'real') throw new Error('当前浏览器无法同步登录状态，请更新浏览器后重试。');
   if (!locks) return run();
   if (!limitStartupWait) return await locks.request(LOCK_NAME, { mode: 'exclusive' }, run);
 
@@ -304,7 +304,7 @@ async function doRefresh(version: number): Promise<boolean> {
       const { data } = await api.auth.AuthControllerRefreshH5();
       assertIdentityVersion(version);
       if (!data || data.tokenType !== 'Bearer' || typeof data.accessToken !== 'string' || !data.accessToken)
-        throw new Error('续登响应无效，请重新登录。');
+        throw new Error('无法保持登录状态，请重新登录。');
       adoptAccess(data.accessToken, data.expiresIn);
       if (usesSharedGeneration() && !identityGeneration) {
         await markGeneration('active');
@@ -477,7 +477,7 @@ useSession.setState({
       if (error instanceof StartupSyncTimeout) {
         if (version !== authBridge.getIdentityVersion()) return;
         clearAccessOnly();
-        toAnonymous(error.message, true, true);
+        toAnonymous(errorMessage(error), true, true);
         return;
       }
       const retryable = isKnownRefreshThrottle(error);
@@ -596,7 +596,7 @@ useSession.setState({
         clearLocal();
         version = authBridge.getIdentityVersion();
         toAnonymous();
-        if (!bindingRequired) throw new Error('微信会话未建立，请重试。');
+        if (!bindingRequired) throw new Error('微信登录未完成，请重试。');
         return response;
       }
       storeTokenLogin({
@@ -631,7 +631,7 @@ useSession.setState({
         assertIdentityVersion(version);
         if (scanGeneration !== undefined) resultingGeneration = closedGeneration;
         if (response.data.bindingRequired) return response;
-        if (!response.data.session) throw new Error('企业微信会话未建立，请重试。');
+        if (!response.data.session) throw new Error('企业微信登录未完成，请重试。');
         adoptAccess(response.data.session.accessToken, response.data.session.expiresIn);
         await markGeneration('active');
         if (scanGeneration !== undefined) resultingGeneration = identityGeneration;
@@ -729,7 +729,7 @@ useSession.setState({
     clearWecomAuthAttempt();
     if (sessionKind !== 'token') {
       const confirmed = await useSession.getState().logout();
-      if (!confirmed) throw new Error('已退出本机，但服务端没有确认退出。');
+      if (!confirmed) throw new Error('已退出本机，暂时无法确认其他设备的登录状态。');
       return 0;
     }
     authBridge.invalidateIdentity();

@@ -560,7 +560,7 @@ function AvatarCard() {
         )}
         <div className="min-w-0 flex-1">
           <p className="text-base font-medium text-ink">头像</p>
-          <p className="mt-0.5 text-sm text-ink-2">用于活动名单与成员凭证；上传后会去掉拍摄位置等信息。</p>
+          <p className="mt-0.5 text-sm text-ink-2">用于活动名单与签到二维码；上传后会去掉拍摄位置等信息。</p>
         </div>
       </div>
       <div className="mt-3 flex items-center gap-2">
@@ -584,7 +584,7 @@ function AvatarCard() {
       <ConfirmDialog
         open={confirmClear}
         title="删除头像"
-        description="删除后成员凭证与名单里会显示姓名首字。"
+        description="删除后签到二维码与名单里会显示姓名首字。"
         confirmLabel="删除头像"
         danger
         loading={clear.isPending}

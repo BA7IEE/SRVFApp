@@ -58,7 +58,7 @@ export function PageHeader({ title, subtitle, actions, className }: { title: Rea
 const TABS = [
   { to: '/', label: '首页', icon: House, end: true },
   { to: '/activities', label: '活动', icon: CalendarDays, end: false },
-  { to: '/ledger', label: '账本', icon: BookOpen, end: false },
+  { to: '/ledger', label: '时长', icon: BookOpen, end: false },
   { to: '/manage', label: '管理', icon: ClipboardList, end: false },
   { to: '/me', label: '我的', icon: User, end: false },
 ] as const;

@@ -1,6 +1,6 @@
 /**
  * 字典：后端只传 code，界面文案与语气（tone）在这里统一。
- * 未知 code 原样显示，不吞掉信息。
+ * 未收录的新选项显示中文提示，避免把内部编号当成名称。
  */
 
 export type Tone = 'neutral' | 'brand' | 'navy' | 'ok' | 'warn' | 'danger' | 'gold';
@@ -177,7 +177,7 @@ export const PUNCH_EVENT_TYPE: Dict = {
 };
 
 export const SEGMENT_STATUS: Dict = {
-  open: d('未闭合', 'warn'),
+  open: d('未签退', 'warn'),
   closed_valid: d('有效', 'ok'),
   closed_zero: d('零时长', 'neutral'),
   voided: d('已作废', 'danger'),
@@ -332,8 +332,8 @@ export const TIME_CATEGORY_COLOR: Record<string, string> = {
 export const LEDGER_ENTRY_TYPE: Dict = {
   service_credit: d('原始时长入账', 'ok'),
   contribution_credit: d('贡献分入账', 'ok'),
-  service_reversal: d('原始时长冲销', 'danger'),
-  contribution_reversal: d('贡献分冲销', 'danger'),
+  service_reversal: d('扣回原时长', 'danger'),
+  contribution_reversal: d('扣回贡献分', 'danger'),
 };
 
 export const TIME_CORRECTION_STATUS: Dict = {
@@ -364,7 +364,7 @@ export const OUTCOME_STATUS: Dict = {
 };
 
 export const METRIC_REQUIREMENT: Dict = {
-  unconfigured: d('未配置指标', 'warn'),
+  unconfigured: d('未配置统计项目', 'warn'),
   not_required: d('无需填报', 'neutral'),
   required: d('必须填报', 'brand'),
 };
@@ -402,7 +402,7 @@ export const BATCH_JOB_STATUS: Dict = {
   partial_failed: d('部分失败', 'warn'),
   failed: d('失败', 'danger'),
   cancelled: d('已取消', 'neutral'),
-  dead: d('已死信', 'danger'),
+  dead: d('多次发送失败', 'danger'),
 };
 
 export const OFFLINE_ANOMALY: Dict = {
@@ -412,19 +412,24 @@ export const OFFLINE_ANOMALY: Dict = {
   device_mismatch: d('设备不匹配'),
   sequence_gap: d('序号跳变'),
   sequence_duplicate: d('序号重复'),
-  future_time: d('时间超前'),
-  time_out_of_window: d('超出时间窗'),
-  hash_chain_invalid: d('哈希链无效'),
-  signature_invalid: d('签名无效'),
-  participant_snapshot_mismatch: d('参与人快照不匹配'),
+  future_time: d('记录时间晚于当前时间'),
+  time_out_of_window: d('不在允许的时间内'),
+  hash_chain_invalid: d('离线记录不完整，请重新核对'),
+  signature_invalid: d('无法确认记录来源'),
+  participant_snapshot_mismatch: d('参加名单已变化，请重新核对'),
 };
 
 // ───────────────────────── 读取 ─────────────────────────
 
+/** 旧模板的名称里也可能带有早期用语。只处理展示文本，选择和提交仍用原值。 */
+export function metricSetLabel(name: string | null | undefined): string {
+  return name?.trim().replace(/(?:成果)?指标集/g, '成果统计项目') || '项目名称暂不可用';
+}
+
 export function labelOf(dict: Dict, code: unknown): string {
   if (code === null || code === undefined || code === '') return '—';
   const key = String(code);
-  return dict[key]?.label ?? key;
+  return dict[key]?.label ?? '暂未识别';
 }
 
 export function toneOf(dict: Dict, code: unknown): Tone {

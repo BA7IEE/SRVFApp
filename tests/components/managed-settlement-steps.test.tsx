@@ -64,7 +64,7 @@ it('已到期未封场，五步引导置顶，次要操作默认收起', async (
   const card = await guide();
   expect(card.getAllByRole('listitem')).toHaveLength(5);
   expect(card.getByText('第 1 / 5 步')).toBeVisible();
-  expect(card.getByRole('button',{name:/去核对考勤|确认考勤无误/})).toBeVisible();
+  expect(card.getByRole('button',{name:/去核对考勤|确认锁定考勤/})).toBeVisible();
   expect(main).toHaveBeenCalledWith('act-04');
   expect(read).not.toHaveBeenCalled();
   const more = screen.getByText('更多操作').closest('details')!;
@@ -115,7 +115,7 @@ it.each([
   ['other', true, 1, '去逐人核对'],
   ['current', false, 1, '重新读取'],
   ['current', true, 0, '去逐人核对'],
-] as const)('草稿更换、凭证过期或重新封场不沿用旧准备结果 %s %s %s', async (version, seal, revision, expected) => {
+] as const)('草稿更换、凭证过期或重新锁定考勤不沿用旧准备结果 %s %s %s', async (version, seal, revision, expected) => {
   const prepare = policyDraft(version, seal, revision);
   const card = await guide();
   expect(await card.findByRole(expected === '去逐人核对' ? 'link' : 'button',{name: expected})).toBeVisible();
@@ -142,7 +142,7 @@ it('读取失败不声称尚未开始或已经完成', async () => {
 });
 
 it.each([
-  ['posted', /审核已通过，关账后/],
+  ['posted', /审核已通过，完成结算后/],
   ['correction_open', /有时长更正正在处理/],
   ['pending_first_review', /正在等初审/],
   ['unknown', /进度暂时无法确认/],
@@ -155,7 +155,7 @@ it.each([
   expect(screen.queryByText('活动结算闭环后进行')).toBeNull();
 });
 
-it.each(['published','completed','terminated'])('关账后的 %s 活动准确引导完结和必填成果', async activityStatusCode => {
+it.each(['published','completed','terminated'])('完成结算后的 %s 活动准确引导完结和必填成果', async activityStatusCode => {
   const main = watchMain().mockResolvedValue({data:{
     activityId:'act-04',run:{statusCode:'closed'},gaps:[],activityStatusCode,
   }} as never);
@@ -213,7 +213,7 @@ it('终止前讲明通知范围和签退时限，未确认不提交', async () =
 it.each([
   ['cancel', '取消活动', '已取消'],
   ['terminate', '终止活动', '已终止'],
-])('%s 收到回执就移除旧操作，详情慢读时不再允许二次提交', async (command, label, expected) => {
+])('%s 收到处理结果就移除旧操作，详情慢读时不再允许二次提交', async (command, label, expected) => {
   const item = getDb().activities.find(a => a.id === 'act-02')!;
   const start = new Date(Date.now() + (command === 'cancel' ? 1 : -1) * 300_000).toISOString();
   item.startAt = start;
@@ -254,7 +254,7 @@ it.each([
   }
 });
 
-it.each(['refused', 'wrong-activity', 'wrong-status'])('%s 不把拒绝或不符的回执当作终止成功', async result => {
+it.each(['refused', 'wrong-activity', 'wrong-status'])('%s 不把拒绝或不符的处理结果当作终止成功', async result => {
   const item = getDb().activities.find(a => a.id === 'act-02')!;
   item.startAt = new Date(Date.now() - 5 * 60_000).toISOString();
   const send = vi.spyOn(api.app, 'AppManagedActivitiesControllerTerminate');

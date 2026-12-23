@@ -24,6 +24,7 @@ vi.mock('@/api/settings', () => ({
   useSettings: (select: (value: { source: string; sessionMode: string }) => unknown) => select({ source: 'real', sessionMode: state.mode }),
   getSettings: () => ({ source: 'real', sessionMode: state.mode }),
   lockRuntimeSettings: vi.fn(),
+  showDataSourceSettings: false,
 }));
 vi.mock('@/auth/session', () => ({
   useSession: Object.assign((select: (value: Record<string, unknown>) => unknown) => select({

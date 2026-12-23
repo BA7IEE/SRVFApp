@@ -484,7 +484,7 @@ it('补签退已保存但手机没收到结果，最新名单已全部签退时�
   if (verify.hasAttribute('disabled')) fireEvent.click(screen.getByRole('button', { name: '刷新名单' }));
   await waitFor(() => expect(verify).toBeEnabled());
   fireEvent.click(verify);
-  await waitFor(() => expect(screen.queryByText(/没收到回执|操作结果暂时无法确认/)).toBeNull());
+  await waitFor(() => expect(screen.queryByText(/没收到确认结果|操作结果暂时无法确认/)).toBeNull());
   expect(save).toHaveBeenCalledTimes(1);
 });
 
@@ -541,7 +541,7 @@ it('甲丢回执后乙单独转手工，重试甲仍用同一个键', async () =
     openCheckInAt: i===0 ? '2026-12-06T07:00:00Z' : '2026-12-06T07:45:00Z'}));
   const receipt=(i:number)=>({eventId:'close-'+i,occurredAt:at,receivedAt:at,participationIdentityId:people[i].participationIdentityId});
   const save=vi.spyOn(api.app,'AppManagedActivityAttendancesControllerPostEndCheckouts')
-    .mockRejectedValueOnce(new ApiError({code:-1,status:504,message:'没收到回执',method:'POST'}))
+    .mockRejectedValueOnce(new ApiError({code:-1,status:504,message:'没收到确认结果',method:'POST'}))
     .mockResolvedValue(response({items:[receipt(0)]}));
   const transfer=vi.spyOn(api.app,'AppManagedActivityAttendancesControllerRecordManualAttendance')
     .mockResolvedValue(response({items:[receipt(1)]}));
@@ -587,7 +587,7 @@ it('名单第二页拒绝立即清除旧名单和草稿，恢复权限从第一�
   const previousKey = [...rosterKey, 'session-two', 'operator-one'];
   client.setQueryData(previousKey, client.getQueryData(currentKey));
   fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
-  await screen.findByText('没有权限执行此操作');
+  await screen.findByText('当前账号暂无此操作权限，请联系管理员开通');
   expect(screen.queryAllByText('测试成员甲', { exact: false })).toHaveLength(0);
   expect(screen.queryByLabelText(/^批量原因/)).not.toBeInTheDocument();
   expect(screen.queryByLabelText(/^代签原因/)).not.toBeInTheDocument();
@@ -813,7 +813,7 @@ it.each([
   fireEvent.change(document.querySelector('input[accept=".csv,text/csv"]')!, {
     target: { files: [new File(['synthetic-csv'], 'synthetic.csv', { type: 'text/csv' })] },
   });
-  fireEvent.change(screen.getByLabelText(/^导入原因/), { target: { value: '合成回执验证' } });
+  fireEvent.change(screen.getByLabelText(/^导入原因/), { target: { value: '合成处理结果验证' } });
   const generate = screen.getByRole('button', { name: '生成预览' });
   await waitFor(() => expect(generate).toBeEnabled());
   fireEvent.click(generate);
@@ -894,7 +894,7 @@ describe('真实模式提前离场', () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [eligible, ineligible], total: 2, page: 1, pageSize: 50 }));
     const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockResolvedValue(response({ eventId: 'evt', eventTypeCode: 'early_departure_close', occurredAt: at, segmentStatusCode: 'closed_zero', serverTime: at, geoVerified: false, lowAccuracy: false, nextAllowedAction: 'check_in' }));
     await mount();
-    expect(await screen.findByText(/该段工时和贡献均记为 0/)).toBeInTheDocument();
+    expect(await screen.findByText(/本段时长和贡献分都记为 0/)).toBeInTheDocument();
     const select = await screen.findByLabelText(/^提前离场队员/);
     expect(within(select).getByRole('option', { name: '测试成员乙' })).toBeInTheDocument();
     expect(within(select).queryByRole('option', { name: '测试成员甲' })).not.toBeInTheDocument();
@@ -904,7 +904,7 @@ describe('真实模式提前离场', () => {
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     expect(close).not.toHaveBeenCalled();
-    expect(screen.getByText(/本段工时和贡献均记为 0，原因会记入记录/)).toBeInTheDocument();
+    expect(screen.getByText(/这段时长和贡献分都记为 0，原因会记入记录/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(close.mock.calls[0]?.[2]).toMatchObject({ participationIdentityId: 'ineligible', reason: '身体不适' });
@@ -913,7 +913,7 @@ describe('真实模式提前离场', () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockRejectedValue(new ApiError({ code: 30100, status: 403, message: '无权操作' }));
     const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose');
     await mount();
-    expect(await screen.findByText('没有权限执行此操作')).toBeInTheDocument();
+    expect(await screen.findByText('当前账号暂无此操作权限，请联系管理员开通')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '按提前离场闭合' })).not.toBeInTheDocument();
     expect(close).not.toHaveBeenCalled();
   });
@@ -947,7 +947,7 @@ describe('真实模式提前离场', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(button).toBeDisabled();
   });
-  it.each([true, false])('只在提前离场回执与原目标匹配=%s 时解除待确认', async (matches) => {
+  it.each([true, false])('只在提前离场处理结果与原目标匹配=%s 时解除待确认', async (matches) => {
     const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
     await reserveOnsiteWrite(scope, 'early', 'saved-early-key', { participationIdentityId: 'ineligible', reason: 'private reason' });
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
@@ -956,7 +956,7 @@ describe('真实模式提前离场', () => {
     fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
     if (matches) {
       expect(await screen.findByText(/已确认提前离场操作于.*提交，当前状态请以名单为准/)).toBeInTheDocument();
-      expect(screen.queryByText(/已确认提前离场：.*该服务段工时和贡献均记为 0/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/已确认提前离场：.*该出勤时段工时和贡献均记为 0/)).not.toBeInTheDocument();
       expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).toBeNull();
     } else {
       expect(await screen.findByText(/暂时无法核对结果/)).toBeInTheDocument();
@@ -1000,7 +1000,7 @@ describe('真实模式提前离场', () => {
 });
 
 describe('真实数据源现场作业', () => {
-  it.each(['proxy', 'bulk'] as const)('核查 %s 回执等待锁时切场次，返回后仍可核查原操作', async (kind) => {
+  it.each(['proxy', 'bulk'] as const)('核查 %s 处理结果等待锁时切场次，返回后仍可核查原操作', async (kind) => {
     const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
     await reserveOnsiteWrite(scope, kind, 'saved-pending-key', {});
     let resume!: () => void;

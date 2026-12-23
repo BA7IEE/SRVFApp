@@ -49,7 +49,7 @@ it.each(['retry', 'discard'])('基本信息保存失败后，%s 清除本次错�
   const other = '另一条提示' + choice;
   act(() => { toast.info(other); });
   fireEvent.click(panel.getByRole('button', { name: '保存' }));
-  expect(await screen.findByText(message)).toBeVisible();
+  expect(await screen.findByText('请检查场次时间和签到签退时间')).toBeVisible();
   expect(input).toHaveValue(note);
   if (choice === 'retry') {
     fireEvent.change(input, { target: { value: note + '已确认' } });
@@ -60,7 +60,7 @@ it.each(['retry', 'discard'])('基本信息保存失败后，%s 清除本次错�
   }
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑基本信息' })).toBeNull());
   expect(update).toHaveBeenCalledTimes(choice === 'retry' ? 2 : 1);
-  expect(screen.queryByText(message)).toBeNull();
+  expect(screen.queryByText('请检查场次时间和签到签退时间')).toBeNull();
   expect(screen.getByText(other)).toBeVisible();
 });
 

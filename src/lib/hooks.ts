@@ -112,7 +112,7 @@ export function useGeolocation(): { state: GeoState; position: GeoPosition | nul
           setError(code === 3 ? '定位超时，请重试' : '暂时无法获取位置');
         } else {
           setState('unavailable');
-          setError(reason instanceof Error ? reason.message : '定位失败');
+          setError('定位失败，请检查定位设置后重试');
         }
       },
     );

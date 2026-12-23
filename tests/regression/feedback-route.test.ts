@@ -77,7 +77,7 @@ test('closed feedback window does not imply there was no attendance', () => {
 });
 
 test.each([
-  [409, 35030, '活动完结并关账后，有有效到场记录的队员可在评价窗口内提交。'],
+  [409, 35030, '活动结算完成并正式完结后，有有效到场记录的队员可以在评价期内提交评价。'],
   [404, 20001, '找不到这场活动的评价信息。'],
 ])('feedback absence uses the observed service status (%s, %s)', (status, code, description) => {
   const screen = renderFeedback(undefined, new ApiError({ status, code, message: '当前不可评价' }));

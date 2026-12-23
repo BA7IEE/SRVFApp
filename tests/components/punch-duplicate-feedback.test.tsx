@@ -40,11 +40,11 @@ test('does not duplicate inline punch errors in the global toast while other ope
   await act(async () => {
     await expect(mutations.result.current.inlineSignup.mutateAsync(registration)).rejects.toBe(registrationError);
   });
-  expect(screen.queryByText('报名信息不完整')).not.toBeInTheDocument();
+  expect(screen.queryByText('报名表有内容需要修改')).not.toBeInTheDocument();
 
   await act(async () => {
     await expect(mutations.result.current.signup.mutateAsync(registration)).rejects.toBe(registrationError);
   });
-  expect(screen.getByText('报名信息不完整')).toBeVisible();
+  expect(screen.getByText('报名表有内容需要修改')).toBeVisible();
   client.clear();
 });

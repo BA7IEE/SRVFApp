@@ -65,7 +65,7 @@ interface Filters {
 
 const NO_FILTERS: Filters = { type: '', from: '', to: '' };
 
-/** 带符号的数值：冲销是负数，用真正的减号。 */
+/** 带符号的数值：扣回是负数，用真正的减号。 */
 function signed(value: number): string {
   const text = fmtDecimal(Math.abs(value), 2);
   if (value > 0) return `+${text}`;
@@ -171,7 +171,7 @@ function EntryRow({
         {entry.cappedOutPointsDelta !== 0 && (
           <div className="mt-0.5 text-xs text-ink-3">
             {entry.cappedOutPointsDelta < 0
-              ? `同步冲销原先因每日封顶未计入的 ${fmtDecimal(-entry.cappedOutPointsDelta)} 分`
+              ? `同步扣回原先因每日封顶未计入的 ${fmtDecimal(-entry.cappedOutPointsDelta)} 分`
               : `另有 ${fmtDecimal(entry.cappedOutPointsDelta)} 分因每日封顶未计入`}
           </div>
         )}
@@ -221,7 +221,7 @@ function EntryDetail({
             items={[
               { label: '活动', value: current.activityTitle ?? activity.data?.title ?? title },
               { label: '场次', value: current.sessionName ?? session?.name ?? '场次名称暂不可用' },
-              { label: '记账日', value: current.ledgerDate },
+              { label: '记录日期', value: current.ledgerDate },
               { label: '类型', value: labelOf(LEDGER_ENTRY_TYPE, current.entryTypeCode) },
               ...(current.entryTypeCode.startsWith('service_')
                 ? [{ label: '本笔时长变动', value: `${signed(current.serviceHoursDelta)} 小时` }]
@@ -230,7 +230,7 @@ function EntryDetail({
           />
           {current.entryTypeCode.startsWith('service_') && (
             <p className="text-sm text-ink-2">
-              这里保留每次入账和冲销的原值。当前服务时长以更正后的认定结果为准，培训、组织和不计分时长单独统计。
+              这里保留每次入账和扣回的原值。当前服务时长以更正后的认定结果为准，培训、组织和不计分时长单独统计。
             </p>
           )}
           {current.entryTypeCode === 'service_credit' && (
@@ -259,7 +259,7 @@ function EntryDetail({
                       ]}
                     />
                   ))}
-                  <p className="mt-2 text-sm text-ink-2">出勤间隔和分录保留原记录。更正后的认定时长请查看「时长明细」。</p>
+                  <p className="mt-2 text-sm text-ink-2">这里保留原来的出勤时段和明细。更正后的认定时长请查看「时长明细」。</p>
                 </>
               ) : (
                 <p className="mt-2 text-sm text-ink-2">这笔工时暂无可核对的签到、签退时间。</p>
@@ -298,8 +298,8 @@ function FilterSheet({
     <Sheet
       open
       onClose={onClose}
-      title="筛选分录"
-      description="筛选作用于全部已入账分录。"
+      title="筛选明细记录"
+      description="从所有已入账的记录中筛选。"
       footer={
         <div className="flex gap-2">
           <Button variant="secondary" block onClick={() => setDraft(NO_FILTERS)}>
@@ -312,7 +312,7 @@ function FilterSheet({
       }
     >
       <div className="space-y-4">
-        <Field label="分录类型" htmlFor="ledger-filter-type">
+        <Field label="明细记录类型" htmlFor="ledger-filter-type">
           <Select
             id="ledger-filter-type"
             value={draft.type}
@@ -327,7 +327,7 @@ function FilterSheet({
           </Select>
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="起始账本日" htmlFor="ledger-filter-from">
+          <Field label="开始日期" htmlFor="ledger-filter-from">
             <Input
               id="ledger-filter-from"
               type="date"
@@ -336,7 +336,7 @@ function FilterSheet({
             />
           </Field>
           <Field
-            label="结束账本日"
+            label="结束日期"
             htmlFor="ledger-filter-to"
             error={invalid ? '起始日期不能晚于结束日期' : undefined}
           >
@@ -410,7 +410,7 @@ export default function LedgerPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="参与账本" subtitle="已入账的服务时长与贡献分" />
+      <PageHeader title="时长与贡献明细" subtitle="已入账的服务时长与贡献分" />
 
       <div className="px-4">
         <Card>
@@ -422,7 +422,7 @@ export default function LedgerPage() {
             </div>
           ) : summary.isError ? (
             <ErrorState
-              title="账本汇总加载失败"
+              title="时长汇总加载失败"
               error={summary.error}
               onRetry={() => void summary.refetch()}
               className="py-6"
@@ -433,12 +433,12 @@ export default function LedgerPage() {
                 label="已入账服务时长"
                 value={committedHours == null ? '—' : fmtDecimal(committedHours)}
                 unit="小时"
-                caption={`来自 ${summary.data.activityCount} 场活动，共 ${summary.data.recordCount} 条账本日记录（含更正）`}
+                caption={`来自 ${summary.data.activityCount} 场活动，共 ${summary.data.recordCount} 条按天统计的记录（含更正）`}
               />
               <div className="mt-4 grid grid-cols-3 gap-3 border-t border-hairline pt-4">
                 <Stat label="贡献分" value={fmtDecimal(committedPoints)} />
-                <Stat label="在途时长" value={fmtDecimal(inFlightHours)} unit="小时" hint="已送审待入账" />
-                <Stat label="在途贡献分" value={fmtDecimal(inFlightPoints)} hint="已送审待入账" />
+                <Stat label="审核中时长" value={fmtDecimal(inFlightHours)} unit="小时" hint="已提交，等待入账" />
+                <Stat label="审核中贡献分" value={fmtDecimal(inFlightPoints)} hint="已提交，等待入账" />
               </div>
             </>
           )}
@@ -475,8 +475,8 @@ export default function LedgerPage() {
       </Section>
 
       <Section
-        title="分录"
-        hint="分录保留入账和冲销记录。当前认定时长请看上方汇总。"
+        title="明细记录"
+        hint="这里列出每次增加和扣回的时长与贡献分。当前认定时长请看上方汇总。"
         action={
           <Button
             variant="secondary"
@@ -500,16 +500,16 @@ export default function LedgerPage() {
           </div>
         )}
         {isFetchNextPageError && (entries.isCatchingUp || filtering) ? (
-          <ErrorState title="分录加载失败" description="没有读取到完整结果，请重试。" error={entries.error} onRetry={() => void fetchNextPage()} />
+          <ErrorState title="明细记录加载失败" description="没有读取到完整结果，请重试。" error={entries.error} onRetry={() => void fetchNextPage()} />
         ) : entriesLoading ? (
           <SkeletonList rows={4} />
         ) : entries.isError && !isFetchNextPageError ? (
-          <ErrorState title="分录加载失败" error={entries.error} onRetry={() => void entries.refetch()} />
+          <ErrorState title="明细记录加载失败" error={entries.error} onRetry={() => void entries.refetch()} />
         ) : groups.length === 0 ? (
           <Card>
             {filtering ? (
               <EmptyState
-                title="没有符合筛选条件的分录"
+                title="没有符合筛选条件的明细记录"
                 description="换个类型或日期范围再试。"
                 action={
                   <Button variant="secondary" size="sm" onClick={() => setFilters(NO_FILTERS)}>
@@ -521,7 +521,7 @@ export default function LedgerPage() {
             ) : (
               <EmptyState
                 icon={<ScrollText size={22} />}
-                title="还没有已入账的分录"
+                title="还没有已入账的明细记录"
                 description="活动结算入账后，服务时长与贡献分会出现在这里。"
                 action={
                   <ButtonLink to="/activities" variant="secondary" size="sm">
@@ -552,9 +552,9 @@ export default function LedgerPage() {
               ))}
             </div>
             {isFetchNextPageError ? (
-              <ErrorState title="更多分录加载失败" error={entries.error} onRetry={() => void fetchNextPage()} />
+              <ErrorState title="更多明细记录加载失败" error={entries.error} onRetry={() => void fetchNextPage()} />
             ) : filtering && hasMore ? (
-              <p className="py-4 text-center text-xs text-ink-3">正在加载其余分录以完成筛选</p>
+              <p className="py-4 text-center text-xs text-ink-3">正在加载其余明细记录以完成筛选</p>
             ) : (
               <LoadMore
                 loading={isFetchingNextPage}
@@ -562,8 +562,8 @@ export default function LedgerPage() {
                 onClick={() => void fetchNextPage()}
                 endLabel={
                   filtering
-                    ? `共 ${groups.reduce((sum, [, items]) => sum + items.length, 0)} 条符合条件的分录`
-                    : '已显示全部已入账分录'
+                    ? `共 ${groups.reduce((sum, [, items]) => sum + items.length, 0)} 条符合条件的明细记录`
+                    : '已显示全部已入账的明细记录'
                 }
               />
             )}

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { LogOut, ShieldAlert } from 'lucide-react';
 import { errorMessage } from '@/api/errors';
-import { lockRuntimeSettings, useSettings, type ThemePref } from '@/api/settings';
+import { showDataSourceSettings, useSettings, type ThemePref } from '@/api/settings';
 import { useMe, useSession } from '@/auth/session';
 import { DataSourceSettings } from '@/app/DataSourceSettings';
 import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
@@ -30,7 +30,7 @@ export default function SettingsPage() {
     setBusy(true);
     try {
       const confirmed = await logout();
-      if (!confirmed) toast.info('已退出本机', '服务端没有确认退出，登录凭证可能仍然有效');
+      if (!confirmed) toast.info('已退出本机', '还未收到退出确认，登录状态可能仍然有效');
     } finally {
       setBusy(false);
       setConfirm(null);
@@ -42,8 +42,7 @@ export default function SettingsPage() {
     try {
       const revoked = await logoutAll();
       toast.success(
-        '已退出全部设备',
-        sessionMode === 'token' ? `撤销了 ${revoked} 个登录凭证` : '当前会话方式只退出本机',
+        sessionMode === 'token' ? `已退出 ${revoked} 台设备` : '已退出本机',
       );
     } catch (error) {
       toast.error(errorMessage(error), '退出没有成功，请稍后重试');
@@ -94,7 +93,7 @@ export default function SettingsPage() {
           </Card>
         </Section>
 
-        {!lockRuntimeSettings && <Section title="数据源与会话" hint="切换数据源或会话方式会退出当前登录。">
+        {showDataSourceSettings && <Section title="调试设置" hint="切换数据源或会话方式会退出当前登录。">
           <Card>
             <DataSourceSettings />
           </Card>
@@ -105,10 +104,10 @@ export default function SettingsPage() {
             <KeyValue
               items={[
                 { label: '应用版本', value: <span className="tabular">{pkg.version}</span> },
-                ...(!lockRuntimeSettings ? [
-                  { label: '后端契约版本', value: <span className="tabular">{CONTRACT_VERSION}</span> },
-                  { label: '数据源', value: source === 'mock' ? '内置演示数据' : '真实 API' },
-                  { label: '会话方式', value: sessionMode === 'token' ? 'Token' : 'H5 Cookie' },
+                ...(showDataSourceSettings ? [
+                  { label: '服务版本', value: <span className="tabular">{CONTRACT_VERSION}</span> },
+                  { label: '数据源', value: source === 'mock' ? '内置演示数据' : '实际服务' },
+                  { label: '会话方式', value: sessionMode === 'token' ? '本机登录' : '网页登录' },
                 ] : []),
               ]}
             />
@@ -137,7 +136,7 @@ export default function SettingsPage() {
             )}
             <p className="text-sm text-ink-2">
               {sessionMode === 'token'
-                ? '退出全部设备会撤销所有设备上的登录凭证，需要重新登录。'
+                ? '所有设备都会退出登录，之后需要重新登录。'
                 : '退出登录只影响当前设备。'}
             </p>
           </Card>
@@ -147,7 +146,7 @@ export default function SettingsPage() {
       <ConfirmDialog
         open={confirm === 'logout'}
         title="退出登录"
-        description="退出后需要重新登录才能查看报名与账本。"
+        description="退出后需要重新登录才能查看报名和时长记录。"
         confirmLabel="退出登录"
         danger
         loading={busy}
@@ -159,8 +158,8 @@ export default function SettingsPage() {
         title="退出全部设备"
         description={
           sessionMode === 'token'
-            ? '所有设备上的登录凭证都会失效，需要重新登录。'
-            : '当前会话方式下只会退出本机。'
+            ? '所有设备都会退出登录，之后需要重新登录。'
+            : '当前登录方式只会退出本机。'
         }
         confirmLabel="退出全部设备"
         danger

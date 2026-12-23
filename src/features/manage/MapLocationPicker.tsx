@@ -1,3 +1,4 @@
+import { errorMessage } from '@/api/errors';
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   mapConfigured,
@@ -48,7 +49,7 @@ export function MapLocationPicker({ address, onSelect, ...saved }: Props) {
         setReady(true);
       })
       .catch((error: Error) => {
-        if (active) setNotice(error.message);
+        if (active) setNotice(errorMessage(error));
       });
     return () => {
       active = false;
@@ -80,7 +81,7 @@ export function MapLocationPicker({ address, onSelect, ...saved }: Props) {
       if (matches.length === 1) map.current?.select(matches[0]);
       else setNotice(matches.length ? '请选择搜索结果' : '没有找到这个地点，请换个关键词');
     } catch (error) {
-      if (request === searchGeneration.current.value) setNotice((error as Error).message);
+      if (request === searchGeneration.current.value) setNotice(errorMessage(error));
     } finally {
       if (request === searchGeneration.current.value) setSearching(false);
     }

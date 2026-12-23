@@ -162,7 +162,7 @@ describe('本场次真实考勤事件更正', () => {
       .mockResolvedValueOnce({ data: committed });
     const page = mount();
     await confirmReplace();
-    await screen.findByText(/暂未查到已提交的回执/);
+    await screen.findByText(/暂未查到已提交的处理结果/);
     const [activity, targetEventId, body] = fake.replace.mock.calls[0]!;
     expect([activity, targetEventId, body.reason]).toEqual(['activity', active.eventId, '合成更正原因']);
     expect(fake.receipt).toHaveBeenCalledWith('activity', 'session-a', {
@@ -173,14 +173,14 @@ describe('本场次真实考勤事件更正', () => {
     expect(JSON.stringify(localStorage)).not.toMatch(/合成更正原因|operator-a|测试队员/);
     page.unmount();
     mount();
-    const lookup = await screen.findByRole('button', { name: '查询更正回执' });
+    const lookup = await screen.findByRole('button', { name: '查询更正结果' });
     fireEvent.click(lookup);
-    await screen.findByText(/暂未查到已提交的回执/);
+    await screen.findByText(/暂未查到已提交的处理结果/);
     fireEvent.click(lookup);
     await screen.findByText(/已确认替代操作/);
     expect(fake.replace).toHaveBeenCalledTimes(1);
     expect(fake.voidEvent).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: '查询更正回执' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '查询更正结果' })).not.toBeInTheDocument();
   });
 
   it('账号切换后不为旧提交查回执，也不把待确认状态显示给新账号', async () => {
@@ -202,6 +202,6 @@ describe('本场次真实考勤事件更正', () => {
     const edit = await screen.findByRole('button', { name: '更正' });
     await waitFor(() => expect(edit).toBeEnabled());
     expect(fake.receipt).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: '查询更正回执' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '查询更正结果' })).not.toBeInTheDocument();
   });
 });

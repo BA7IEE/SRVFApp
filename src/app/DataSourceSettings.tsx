@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { RotateCcw } from 'lucide-react';
-import { useSettings } from '@/api/settings';
+import { showDataSourceSettings, useSettings } from '@/api/settings';
 import { queryClient } from '@/api/query';
 import { useSession } from '@/auth/session';
 import { Button, Field, Input, Segmented, toast } from '@/ui';
@@ -20,21 +20,23 @@ export function DataSourceSettings() {
   const setMockLatency = useSettings((state) => state.setMockLatency);
   const [url, setUrl] = useState(baseUrl);
 
+  if (!showDataSourceSettings) return null;
+
   const resetDemo = () => {
     // Mock 引擎按需加载，设置页不把它打进主包。
     void import('@/mock/engine').then((engine) => engine.resetDb());
     queryClient.clear();
     useSession.getState().reset();
-    toast.success('演示数据已重置', '所有活动、报名与账本恢复为初始状态');
+    toast.success('演示数据已重置', '活动、报名和时长记录已恢复为初始状态');
   };
 
   return (
     <div className="space-y-5">
-      <Field label="数据源" hint={source === 'mock' ? '所有数据都在浏览器里，不请求任何服务器。' : '所有请求都发往下面的 API。'}>
+      <Field label="数据源" hint={source === 'mock' ? '所有数据都在浏览器里，不请求任何服务器。' : '使用下方地址提供的服务。'}>
         <Segmented
           options={[
             { value: 'mock', label: '内置演示数据' },
-            { value: 'real', label: '真实 API' },
+            { value: 'real', label: '实际服务' },
           ]}
           value={source}
           onChange={setSource}
@@ -44,7 +46,7 @@ export function DataSourceSettings() {
 
       {source === 'real' ? (
         <>
-          <Field label="API 根地址" hint="留空表示与页面同源（/api/...）。">
+          <Field label="服务地址" hint="留空使用当前网站地址。">
             <Input
               value={url}
               onChange={(event) => setUrl(event.target.value)}
@@ -59,14 +61,14 @@ export function DataSourceSettings() {
             label="会话方式"
             hint={
               sessionMode === 'h5'
-                ? 'H5 Cookie：页面与 API 必须同源且 HTTPS，续登凭证在 HttpOnly Cookie 里。'
-                : 'Token：access 放内存，refresh 存本机；可跨域，四种登录方式齐全。'
+                ? '使用当前网站保持登录，请通过安全链接打开。'
+                : '在本机保持登录，支持全部登录方式。'
             }
           >
             <Segmented
               options={[
-                { value: 'token', label: 'Token' },
-                { value: 'h5', label: 'H5 Cookie' },
+                { value: 'token', label: '本机登录' },
+                { value: 'h5', label: '网页登录' },
               ]}
               value={sessionMode}
               onChange={setSessionMode}

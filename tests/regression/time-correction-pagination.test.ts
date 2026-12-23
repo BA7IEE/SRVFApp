@@ -127,7 +127,7 @@ test('review surfaces all differences against the complete effective report', as
     } },
   };
   const { ui } = prepare(rowSet, fullReport, 120, request);
-  fireEvent.click(await ui.findByText(/review-a/));
+  fireEvent.click(await ui.findByText(/时长更正申请 · 第/));
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
   await detail.findAllByText(/当前 0.5 小时/);
   expect(detail.getByText('只更正第一人')).toBeVisible();
@@ -142,7 +142,7 @@ test('review surfaces all differences against the complete effective report', as
 test.each(['error', 'drift'] as const)('incomplete or mixed-version pages block mutation: %s', async (fault) => {
   const { ui, ledger, submit } = prepare(roots(101), [], 0, undefined, fault);
   await waitFor(() => expect(ledger).toHaveBeenCalledTimes(2));
-  expect(await ui.findByText(/无法核对完整账本/)).toBeVisible();
+  expect(await ui.findByText(/无法核对完整入账记录/)).toBeVisible();
   expect(ui.getByRole('button', { name: '发起更正' })).toBeDisabled();
   expect(submit).not.toHaveBeenCalled();
 });
@@ -192,7 +192,7 @@ test.each(['applied', 'pending'] as const)('an old correction baseline is shown 
   const { ui } = prepare([root], [], 0, request);
   const create = await ui.findByRole('button', { name: '发起更正' });
   await waitFor(() => expect(create).toBeEnabled());
-  fireEvent.click(await ui.findByText(/history-/));
+  fireEvent.click(await ui.findByText(/时长更正申请 · 第/));
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
   expect(await detail.findByText('原申请说明')).toBeVisible();
   if (statusCode === 'applied') {

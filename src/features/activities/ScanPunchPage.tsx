@@ -718,7 +718,7 @@ function PunchPanel({
                     ? '考勤状态已变化，请刷新后重新扫码。'
                     : canReturn && !intent
                       ? '已记录本次签退，无需重复扫码。'
-                      : `扫码后自动${actionLabel}，成功后显示回执。`}
+                      : `扫码后自动${actionLabel}，成功后显示打卡结果。`}
           </p>
           {resultUnknown && (
             <Button variant="secondary" className="mt-3" onClick={refreshState}>

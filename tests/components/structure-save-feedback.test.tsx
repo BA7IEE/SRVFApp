@@ -59,7 +59,7 @@ it.each(['场次', '岗位'])('%s 重名改正后不叠加上一次失败的提�
   );
   const dialog = within(screen.getByRole('dialog', { name: '新增' + noun }));
   const name = dialog.getByLabelText(new RegExp(noun + '名称'));
-  const code = dialog.getByLabelText(new RegExp(noun + '编码'));
+  const code = dialog.getByLabelText(new RegExp(noun + '编号'));
   fireEvent.change(name, { target: { value: '原名' } });
   fireEvent.change(code, { target: { value: 'example02' } });
   act(() => { toast.info('独立的提示'); });

@@ -310,7 +310,7 @@ export function CloseoutFlow({
     try {
       requireConnection();
     } catch {
-      toast.error('网络已断开，未封场。请联网后重新核对名单。');
+      toast.error('网络已断开，还没锁定考勤。请联网后重新核对名单。');
       return;
     }
     const identity = authBridge.getIdentityVersion();
@@ -492,7 +492,7 @@ export function CloseoutFlow({
   const regenerationReason = generationFailed
     ? '上次生成未完成，请核对后重试。'
     : draftStale
-      ? '重新生成将使用最新封场凭证。'
+      ? '重新生成将使用最新锁定考勤记录。'
       : preparationFailed
         ? '上次入账准备未完成，请先核对现场记录。'
         : '请先确认贡献规则已补齐。';
@@ -809,7 +809,7 @@ export function CloseoutFlow({
           step: 5,
           terminated,
           finished: true,
-          message: '活动提前终止，已关账，收尾已完成，无需完结。',
+          message: '活动提前终止，结算已完成，收尾已完成，无需完结。',
         };
       if (data.activityStatusCode === 'completed')
         return { step: 5, finished: true, message: '活动已完结，队员可以评价了。' };
@@ -819,7 +819,7 @@ export function CloseoutFlow({
       ) {
         return {
           step: 5,
-          message: '已关账，请重新读取活动确认负责人。',
+          message: '结算已完成，请刷新活动信息，确认负责人。',
           action: {
             label: '重新读取活动',
             run: () => void ownerDetail.refetch(),
@@ -831,18 +831,18 @@ export function CloseoutFlow({
         checkOwner &&
         (!ownerDetail.isSuccess || !ownerDetail.isFetchedAfterMount || ownerDetail.isFetching)
       ) {
-        return { step: 5, message: '已关账，正在确认活动负责人。' };
+        return { step: 5, message: '结算已完成，正在确认活动负责人。' };
       }
       if (assisting || (checkOwner && ownerDetail.data?.myResponsibility?.responsibilityType !== 'owner')) {
-        return { step: 5, message: '已关账，等活动负责人完结后，队员就能评价。' };
+        return { step: 5, message: '结算已完成，等活动负责人完结后，队员就能评价。' };
       }
       if (isApiError(complete.error) && complete.error.code === 20032)
         return { step: 5, message: '活动变更还在审核，处理完成后才能完结。', action: reviewAction };
       if (data.activityStatusCode !== 'published')
-        return { step: 5, message: '已关账，请核对活动状态。', action: refreshAction };
+        return { step: 5, message: '结算已完成，请核对活动状态。', action: refreshAction };
       return {
         step: 5,
-        message: '已关账，点完结后队员就能评价这次活动。',
+        message: '结算已完成，点完结后队员就能评价这次活动。',
         action: {
           label: '完结活动（开放队员评价）',
           run: () => complete.mutate(),
@@ -852,38 +852,38 @@ export function CloseoutFlow({
       };
     }
     if (assisting && !reviewing) {
-      if (isPosted) return { step: 4, message: '已入账，由活动负责人核对并关账。' };
+      if (isPosted) return { step: 4, message: '已入账，由活动负责人核对并完成结算。' };
       if (sealed)
         return {
           step: 2,
-          message: '考勤已封场，结果由活动负责人核对后送审。',
+          message: '考勤已锁定，结果由活动负责人核对后送审。',
           action: selected ? { label: '查看逐人结果', run: main + '#results' } : undefined,
         };
       return {
         step: 1,
-        message: '请协助核对考勤，确认后由活动负责人封场。',
+        message: '请协助核对考勤，确认后由活动负责人锁定考勤。',
         action: { label: '去核对考勤', run: base + '/onsite?tab=records' },
       };
     }
     if (status === 'correction_open')
       return {
         step: 4,
-        message: '有时长更正正在处理，处理完再关账。',
+        message: '有时长更正正在处理，处理完再完成结算。',
         action: { label: '去处理更正申请', run: `${base}/time-corrections` },
       };
     if (status === 'posted')
       return canClose
         ? {
             step: 4,
-            message: '审核已通过，关账后队员可查看时长，之后修改要走时长更正。',
+            message: '审核已通过，完成结算后队员可查看时长，之后修改要走时长更正。',
             action: {
-              label: '关账',
+              label: '完成结算',
               run: confirmClose,
               disabled: workbench.isFetching,
               loading: close.isPending,
             },
           }
-        : { step: 4, message: '读不到已入账版本的账本批次，暂时不能关账。', action: refreshAction };
+        : { step: 4, message: '暂时无法查看入账记录，暂时不能完成结算。', action: refreshAction };
     if (reviewing)
       return {
         step: 3,
@@ -899,7 +899,7 @@ export function CloseoutFlow({
         message: '正在核对解锁结果，请稍候。',
         action: !unlock.isPending && !workbench.isFetching ? refreshAction : undefined,
       };
-    if (sealEvidence.isPending) return { step: 1, message: '正在封场，完成后会自动生成结算。' };
+    if (sealEvidence.isPending) return { step: 1, message: '正在锁定考勤，完成后会自动生成结算。' };
     if (generate.isPending || generationInProgress)
       return {
         step: 2,
@@ -914,7 +914,7 @@ export function CloseoutFlow({
         action: { label: '去复核考勤', run: `${base}/onsite?tab=review` },
       };
     if (sealCode === 20044)
-      return { step: 1, message: '活动变更还在审核，处理完成后才能封场。', action: reviewAction };
+      return { step: 1, message: '活动变更还在审核，处理完成后才能锁定考勤。', action: reviewAction };
     if (sealCode === 20043)
       return {
         step: 1,
@@ -932,7 +932,7 @@ export function CloseoutFlow({
     if (blockedByCheckouts && seal)
       return {
         step: 1,
-        message: '重新封场失败，仍有人未签退，请核对原始打卡。',
+        message: '重新锁定考勤失败，仍有人未签退，请核对原始打卡。',
         action: canUnlock ? unlockAction : attendanceAction,
       };
     if (missingTimes || open || blockedByCheckouts)
@@ -942,7 +942,7 @@ export function CloseoutFlow({
           ? `还有 ${missingTimes} 人次缺到离时间，请先补齐。`
           : open
             ? `还有 ${open} 人次未签退，请核对离开时间。`
-            : '上次封场时还有人没签退，请核对后再试。',
+            : '上次锁定考勤时还有人没签退，请核对后再试。',
         action: canUnlock ? unlockAction : attendanceAction,
       };
     if (!sealed) {
@@ -956,10 +956,10 @@ export function CloseoutFlow({
         step: 1,
         message:
           reopened || sealStale
-            ? '请重新核对考勤，封场后会重新生成草稿，原人工调整需要复核。'
-            : '请核对签到和签退，封场后考勤会锁定。',
+            ? '请重新核对考勤，锁定考勤后会重新生成草稿，原人工调整需要复核。'
+            : '请核对签到和签退，确认锁定后将不能直接修改考勤。',
         action: {
-          label: sealEvidence.preparing ? '正在保存考勤…' : '确认考勤无误，封场并生成结算',
+          label: sealEvidence.preparing ? '正在保存考勤…' : '确认锁定考勤并生成结算',
           run: () => {
             if (seal) sealAndGenerate();
             else void reviewSeal();
@@ -972,7 +972,7 @@ export function CloseoutFlow({
     if (!draft)
       return {
         step: 2,
-        message: '考勤已封场，结算草稿还没生成，不用再封场。',
+        message: '考勤已锁定，结算草稿还没生成，不用再锁定考勤。',
         action: { label: '重试生成结算草稿', run: generateDraft, disabled: workbench.isFetching },
       };
     if (pending) return { step: 2, message: `还有 ${pending} 人次需要你确认结果。`, action: resultsAction };
@@ -1027,7 +1027,7 @@ export function CloseoutFlow({
   };
   const guide = next();
   const gateAction = (code: string) => {
-    if (code === 'closure_already_active') return { label: '核对关账状态', run: retry };
+    if (code === 'closure_already_active') return { label: '核对结算状态', run: retry };
     if (code === 'participation_unresolved')
       return { label: '去核对报名', run: () => navigate(`${base}/registrations`) };
     if (code === 'ledger_incomplete')
@@ -1039,7 +1039,7 @@ export function CloseoutFlow({
   const gapAction = (code: string) => {
     if (code === 'manual_review_pending')
       return { label: '离线复核', run: () => navigate(`${base}/onsite?tab=review`) };
-    if (code === 'evidence_seal_stale') return { label: '去重新封场', run: () => jump('closeout-guide') };
+    if (code === 'evidence_seal_stale') return { label: '去重新锁定考勤', run: () => jump('closeout-guide') };
     if (code === 'open_segment' || code === 'onsite_times_missing')
       return canUnlock
         ? { ...unlockAction, label: '去解锁' }
@@ -1084,8 +1084,8 @@ export function CloseoutFlow({
       {policy.error != null && policy.allocationFailed && !policy.target && (
         <p className="text-sm text-warn-ink" role="alert">
           {policy.progress
-            ? `已确认 ${policy.progress.done} / ${policy.progress.total} 条服务段认定成功。请核对剩余服务段后再继续。`
-            : '无法读齐服务段，本次未开始认定。'}
+            ? `已确认 ${policy.progress.done} / ${policy.progress.total} 条出勤时段认定成功。请核对剩余出勤时段后再继续。`
+            : '无法读齐出勤时段，本次未开始认定。'}
         </p>
       )}
       {policy.writing && policy.progress && (
@@ -1118,7 +1118,7 @@ export function CloseoutFlow({
       <ConfirmDialog
         open={currentUnlock && !workbench.isError}
         title="确认解锁考勤"
-        description="当前封场凭证会失效，操作会留记录。补录或更正后，请重新封场并生成结算。原草稿中的人工调整需要重新核对。"
+        description="当前锁定考勤记录会失效，操作会留记录。补录或更正后，请重新锁定考勤并生成结算。原草稿中的人工调整需要重新核对。"
         confirmLabel="确认解锁"
         danger
         loading={unlock.isPending || workbench.isFetching}
@@ -1239,7 +1239,7 @@ export function CloseoutFlow({
                               : gap.gapCode === 'pending_result' && (!sealed || draftStale)
                                 ? sealed
                                   ? '请重新生成草稿，再逐人认定。'
-                                  : '请先核对考勤，重新封场并生成草稿，再逐人认定。'
+                                  : '请先核对考勤，重新锁定考勤并生成草稿，再逐人认定。'
                                 : SETTLEMENT_GAP_NEXT[gap.gapCode]}
                         </p>
                       </div>
@@ -1338,7 +1338,7 @@ export function CloseoutFlow({
                 title="逐人结果"
                 hint={
                   selected
-                    ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} v${selected.version}${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
+                    ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} 第 ${selected.version} 版${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
                     : '生成草稿后在这里逐人认定'
                 }
               >
@@ -1409,7 +1409,7 @@ export function CloseoutFlow({
                             ? '换个筛选条件或清空搜索词再试。'
                             : sealed
                               ? '生成草稿后可以逐人认定结算结果。'
-                              : '先封场并生成草稿，再逐人认定结算结果。'
+                              : '先锁定考勤并生成草稿，再逐人认定结算结果。'
                         }
                         className="py-8"
                       />

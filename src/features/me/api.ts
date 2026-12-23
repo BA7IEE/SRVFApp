@@ -147,5 +147,5 @@ export const TEAM_JOIN_ORGANIZATIONS: readonly { id: string; name: string }[] = 
 
 /** 目录里查不到时原样回显 id，不吞掉信息。 */
 export function organizationName(id: string): string {
-  return TEAM_JOIN_ORGANIZATIONS.find((organization) => organization.id === id)?.name ?? id;
+  return TEAM_JOIN_ORGANIZATIONS.find((organization) => organization.id === id)?.name ?? '组织名称暂不可用';
 }

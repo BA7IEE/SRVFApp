@@ -97,8 +97,8 @@ function response(activityId: string, sourceSegmentId: 'a' | 'b', manual: boolea
 }
 
 function open(revision: number) {
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(`已认定 r${revision}`) }));
-  return within(screen.getByRole('dialog', { name: '冻结的时长认定明细' }));
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`已认定 · 第 ${revision} 次`) }));
+  return within(screen.getByRole('dialog', { name: '已锁定的时长认定明细' }));
 }
 
 afterEach(() => {
@@ -120,10 +120,10 @@ it('按需读取选定版本，展示手工原因、跨日分类时段，并保�
   expect(sheet.getByText('共 1 份')).toBeInTheDocument();
   fireEvent.click(sheet.getByRole('button', { name: '调整认定' }));
   expect(screen.getByRole('dialog', { name: '时长认定' })).toBeInTheDocument();
-  expect(screen.getByText('原认定凭证 1')).toBeVisible();
+  expect(screen.getByText('原证明照片 1')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '取消' }));
-  fireEvent.click(screen.getByRole('button', { name: /身份 c/ }));
-  expect(screen.queryByText('原认定凭证 1')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /队员信息暂不可用.*待认定/ }));
+  expect(screen.queryByText('原证明照片 1')).toBeNull();
 });
 
 it('显示自动认定原因及无分类时段空态', async () => {
@@ -131,7 +131,7 @@ it('显示自动认定原因及无分类时段空态', async () => {
   mount();
   const sheet = open(2);
   expect(await sheet.findByText('按政策自动认定')).toBeInTheDocument();
-  expect(sheet.getByText('按当时的时长政策计算')).toBeInTheDocument();
+  expect(sheet.getByText('按当时的时长规则计算')).toBeInTheDocument();
   expect(sheet.getByText('这一版没有分类时段')).toBeInTheDocument();
 });
 
@@ -151,8 +151,8 @@ it('拒绝详情读取时隐藏明细、重试和编辑入口', async () => {
 it('无法读取管理服务段时不调用明细接口', () => {
   state.sourcesDenied = true;
   mount();
-  expect(screen.getByText('服务段加载失败')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /已认定 r/ })).not.toBeInTheDocument();
+  expect(screen.getByText('出勤时段加载失败')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /已认定 · 第/ })).not.toBeInTheDocument();
   expect(readAllocation).not.toHaveBeenCalled();
 });
 
@@ -171,7 +171,7 @@ it('临时失败重试仍读取原活动与原版本', async () => {
 
 it('未认定的服务段直接编辑，不读取认定明细', () => {
   mount();
-  fireEvent.click(screen.getByRole('button', { name: /身份 c/ }));
+  fireEvent.click(screen.getByRole('button', { name: /队员信息暂不可用.*待认定/ }));
   expect(screen.getByRole('dialog', { name: '时长认定' })).toBeInTheDocument();
   expect(readAllocation).not.toHaveBeenCalled();
 });

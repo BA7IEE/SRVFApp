@@ -1263,24 +1263,24 @@ describe('页面渲染', () => {
     await login('chenlan');
     const act04 = renderPage(SettlementPage, 'settlement', 'act-04');
     expect(await screen.findByText('第 1 / 5 步')).toBeVisible();
-    expect(within(screen.getByRole('region',{name:'活动收尾'})).getByRole('button', { name: /去核对考勤|确认考勤无误/ })).toBeVisible();
+    expect(within(screen.getByRole('region',{name:'活动收尾'})).getByRole('button', { name: /去核对考勤|确认锁定考勤/ })).toBeVisible();
     act04.unmount();
 
     const act05 = renderPage(SettlementPage, 'settlement', 'act-05');
     expect(await screen.findByText(/正在等终审/)).toBeVisible();
     fireEvent.click(screen.getByText('查看结算版本'));
-    expect(screen.getByRole('button', { name: /^草稿 v1(?:\s|$)/ })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /^送审 v2(?:\s|$)/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^草稿 第 1 版(?:\s|$)/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^送审 第 2 版(?:\s|$)/ })).toBeEnabled();
     const participantResults = screen.getByRole('heading', { name: '逐人结果' }).closest('section');
     if (!participantResults) throw new Error('缺少逐人结果区');
     // act-05 已过一审，逐人结果应来自送审版。旧草稿仍可在上方查看。
-    expect(within(participantResults).getByText(/^送审版 v2(?:，共 .+ 人次)?$/)).toBeInTheDocument();
-    expect(within(participantResults).queryByText(/^草稿 v1(?:，共 .+ 人次)?$/)).not.toBeInTheDocument();
+    expect(within(participantResults).getByText(/^送审版 第 2 版(?:，共 .+ 人次)?$/)).toBeInTheDocument();
+    expect(within(participantResults).queryByText(/^草稿 第 1 版(?:，共 .+ 人次)?$/)).not.toBeInTheDocument();
     act05.unmount();
 
     renderPage(SettlementPage, 'settlement', 'act-06');
     expect(await screen.findByText(/有时长更正正在处理/)).toBeVisible();
-    expect(screen.getAllByText('关账第 1 版').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('第 1 次完成结算').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: '去处理更正申请' })).toBeInTheDocument();
   });
 
@@ -1305,7 +1305,7 @@ describe('页面渲染', () => {
     act05.unmount();
 
     const beforeDraft = renderPage(TimeSettlementPage, 'time-settlement', 'act-04');
-    expect(await screen.findByText('还没有分类时长修订')).toBeVisible();
+    expect(await screen.findByText('暂时没有分类时长记录')).toBeVisible();
     expect(screen.getByText(/先在「活动收尾」生成草稿/)).toBeVisible();
     beforeDraft.unmount();
 
@@ -1327,10 +1327,10 @@ describe('页面渲染', () => {
     const dialog = within(await screen.findByRole('dialog', {name:'时长认定'}));
     expect(dialog.getByRole('button',{name:'按政策自动认定'})).toBeEnabled();
     expect(dialog.getByRole('button',{name:'保存手工认定'})).toBeInTheDocument();
-    expect(await screen.findByText(/可能是签到时没有有效时长政策/)).toBeInTheDocument();
+    expect(await screen.findByText(/可能是签到时没有有效时长规则/)).toBeInTheDocument();
     expect(await screen.findByText(/请核对本段是否要求手工认定/)).toBeVisible();
-    expect(screen.queryByText(/请打开待认定的服务段/)).toBeNull();
-    expect(screen.queryByText('全部服务段已自动认定')).not.toBeInTheDocument();
+    expect(screen.queryByText(/请打开待认定的出勤时段/)).toBeNull();
+    expect(screen.queryByText('全部出勤时段已自动认定')).not.toBeInTheDocument();
     allocate.mockRestore();
   });
 
@@ -1412,7 +1412,7 @@ describe('页面走通整条流程', () => {
     try {
       const denied = renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
       expect(await screen.findByText('没有权限读取结算状态')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /更正申请 · tc-06-002/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /更正进度 · 第 1 项/ })).not.toBeInTheDocument();
       expect(applications).not.toHaveBeenCalled();
       expect(jobs).not.toHaveBeenCalled();
       expect(detail).not.toHaveBeenCalled();
@@ -1420,7 +1420,7 @@ describe('页面走通整条流程', () => {
       denied.unmount();
 
       renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
-      fireEvent.click(await screen.findByRole('button', { name: /更正申请 · tc-06-002/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /更正进度 · 第 1 项/ }));
       const restored = await screen.findByRole('dialog', { name: '后台更正进度' });
       expect(await within(restored).findByText('后台生效任务')).toBeInTheDocument();
       expect(detail).toHaveBeenCalledWith('act-06', 'tc-06-002', originalJobId);
@@ -1470,7 +1470,7 @@ it.each([false, true])('追加更正任务分页保留已加载行，暂时失�
     });
   try {
     renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
-    const first = await screen.findByRole('button', { name: /更正申请 · review-1/ });
+    const first = await screen.findByRole('button', { name: /更正进度 · 第 1 项/ });
     fireEvent.click(screen.getAllByRole('button', { name: '加载更多' })[0]!);
     if (fails) {
       const error = await screen.findByText('更多更正任务加载失败');
@@ -1479,7 +1479,7 @@ it.each([false, true])('追加更正任务分页保留已加载行，暂时失�
       expect(retry).toBeTruthy();
       fireEvent.click(retry!);
     }
-    await screen.findByRole('button', { name: /更正申请 · review-2/ });
+    await screen.findByRole('button', { name: /更正进度 · 第 2 项/ });
     expect(list.mock.calls.map(([, query]) => query?.page)).toEqual(fails ? [1, 2, 2] : [1, 2]);
     expect(list).toHaveBeenCalledWith('act-06', { page: 2 });
     expect(first).toBeInTheDocument();

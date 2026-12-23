@@ -29,11 +29,11 @@ const STATUS_MESSAGES: Record<
   Exclude<AppActivityMetricCandidateDirectoryDto['calculationStatus'], 'ready'>,
   string
 > = {
-  not_required: '本活动不要求填报指标，无需计算候选。',
-  unconfigured: '尚未设置成果指标。请在活动设置中选择必填指标集。',
-  set_unavailable: '所选指标集已不可用于计算，请联系后台管理员核对指标集及指标是否有效。',
-  no_rules: '此指标集没有可用的系统规则，请联系后台管理员为指标配置计算规则。',
-  read_only: '当前活动状态或权限仅允许查看已保存的候选。',
+  not_required: '本活动不要求填报统计项目，无需试算。',
+  unconfigured: '尚未设置成果统计项目。请在活动设置中选择必填成果统计项目。',
+  set_unavailable: '所选成果统计项目已不可用于计算，请联系后台管理员核对各项设置是否有效。',
+  no_rules: '此成果统计项目没有可用的系统规则，请联系后台管理员为统计项目配置计算规则。',
+  read_only: '当前活动状态或权限仅允许查看已保存的试算结果。',
 };
 
 export function MetricCandidatesSection({ activityId, isDraft }: { activityId: string; isDraft: boolean }) {
@@ -82,7 +82,7 @@ export function MetricCandidatesSection({ activityId, isDraft }: { activityId: s
       api.app
         .AppManagedActivityMetricCandidatesControllerCalculate(activityId, body)
         .then(({ data }) => data),
-    successMessage: '指标候选已保存，未确认成果',
+    successMessage: '已保存试算结果，尚未确认成果',
     onSuccess: (result) => {
       setUnconfirmed(undefined);
       operation.rotate();
@@ -115,7 +115,7 @@ export function MetricCandidatesSection({ activityId, isDraft }: { activityId: s
     data.latestOutcomeRevision < 2147483647;
 
   return (
-    <Section title="系统指标候选">
+    <Section title="系统试算结果">
       <Card className="space-y-4">
         {directory.isError ? (
           <ErrorState error={directory.error} onRetry={() => void directory.refetch()} />
@@ -123,7 +123,7 @@ export function MetricCandidatesSection({ activityId, isDraft }: { activityId: s
           <Skeleton className="h-16" />
         ) : (
           <div className="space-y-2">
-            {data.candidates.length === 0 && <p className="text-sm text-ink-2">尚无已保存的候选。</p>}
+            {data.candidates.length === 0 && <p className="text-sm text-ink-2">尚无已保存的试算结果。</p>}
             {data.candidates.map((candidate) => (
               <Button
                 key={candidate.candidateId}
@@ -157,8 +157,8 @@ export function MetricCandidatesSection({ activityId, isDraft }: { activityId: s
                 <p>
                   第 {detail.data.revision} 版 · {fmtDateTime(detail.data.createdAt)}
                 </p>
-                <StatusBadge tone={FRESHNESS[detail.data.freshness].tone}>
-                  {FRESHNESS[detail.data.freshness].label}
+                <StatusBadge tone={FRESHNESS[detail.data.freshness]?.tone ?? 'neutral'}>
+                  {FRESHNESS[detail.data.freshness]?.label ?? '状态待确认'}
                 </StatusBadge>
                 {detail.data.values.map((value) => (
                   <p key={value.metricDefinitionId}>
@@ -172,7 +172,7 @@ export function MetricCandidatesSection({ activityId, isDraft }: { activityId: s
           ))}
         {unconfirmed ? (
           <div className="space-y-2 border-t border-hairline pt-3">
-            <p role="status">未收到保存结果。可先查看候选列表；重试会沿用原请求，不会重复生成。</p>
+            <p role="status">未收到保存结果。可先查看试算结果列表；再次提交会核对上次的结果，不会重复生成。</p>
             <Button
               variant="secondary"
               loading={calculate.isPending}
@@ -208,7 +208,7 @@ export function MetricCandidatesSection({ activityId, isDraft }: { activityId: s
               }}
             >
               <fieldset disabled={calculate.isPending} className="space-y-2">
-                <legend className="text-sm font-semibold">选择要计算的指标</legend>
+                <legend className="text-sm font-semibold">选择要计算的统计项目</legend>
                 {rules.map((rule) => (
                   <label key={rule.bindingId} className="flex min-h-11 items-center gap-2 text-sm">
                     <input
@@ -232,14 +232,14 @@ export function MetricCandidatesSection({ activityId, isDraft }: { activityId: s
                 disabled={!canCalculate}
                 loading={calculate.isPending}
               >
-                计算并保存候选
+                计算并保存试算结果
               </Button>
             </form>
           ) : (
             <div className="space-y-2 border-t border-hairline pt-3">
               <p className="text-sm text-ink-2">
                 {data.calculationStatus === 'unconfigured' && !isDraft
-                  ? '本活动未配置成果指标，离开草稿后不能在此补配。请联系后台管理员核对活动配置。'
+                  ? '本活动未配置成果统计项目，离开草稿后不能在此补配。请联系后台管理员核对活动配置。'
                   : STATUS_MESSAGES[data.calculationStatus]}
               </p>
               {data.calculationStatus === 'unconfigured' && isDraft && (
