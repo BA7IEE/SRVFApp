@@ -14,7 +14,7 @@ import { withSignal } from '@/api/transport';
 import { useAppMutation, useInfiniteList } from '@/lib/query';
 
 /**
- * 账本域的查询键与 hooks：参与汇总、账本分录、时长证明、证书、自购保险。
+ * 时长与贡献明细等页面的查询键与 hooks，涵盖参与汇总、明细记录、时长证明、证书、自购保险。
  * 参与汇总沿用共享键 qk.participationSummary（首页也在读），其余键以 ['ledger', ...] 开头。
  */
 export const ledgerKeys = {
@@ -23,7 +23,7 @@ export const ledgerKeys = {
   proof: (dateFrom: string, dateTo: string) => ['ledger', 'proof', dateFrom, dateTo] as const,
   certificates: (certStatusCode: string) => ['ledger', 'certificates', certStatusCode] as const,
   insurances: () => ['ledger', 'insurances'] as const,
-  /** 活动 id → 活动名称（账本分录与证明分项只带活动 id）。 */
+  /** 活动 id → 活动名称（明细记录与证明分项只带活动 id）。 */
   activityTitles: () => ['ledger', 'activity-titles'] as const,
 };
 
@@ -47,7 +47,7 @@ export function useLedgerEntry(activityId: string, entryKey: string) {
   });
 }
 
-/** 后端分页上限 100；账本分录一次取满，减少来回。 */
+/** 明细记录按后端上限每页取 100 条，减少请求次数。 */
 const LEDGER_PAGE_SIZE = 100;
 const PROOF_PAGE_SIZE = 50;
 const LIST_PAGE_SIZE = 50;
@@ -74,7 +74,7 @@ export function useParticipationSummary(retry?: false) {
 }
 
 /**
- * 已生效的账本分录。
+ * 已生效的时长与贡献明细。
  *
  * 后端只按账本日升序分页（没有倒序与日期过滤），所以这里先取第 1 页拿到 total；
  * 有多页时，下一页直接跳到最新一页，再逐页往回翻。展示时由调用方按账本日倒序排列。
@@ -168,7 +168,7 @@ export function useInsurances() {
   );
 }
 
-/** 活动名称只作展示；取不到时不阻塞账本。报名记录可能超过一页。 */
+/** 活动名称只作展示；取不到时不阻塞明细展示。报名记录可能超过一页。 */
 export function useActivityTitles() {
   return useQuery({
     queryKey: ledgerKeys.activityTitles(),

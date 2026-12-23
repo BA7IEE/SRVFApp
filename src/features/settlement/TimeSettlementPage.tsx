@@ -65,7 +65,7 @@ function categorySegments(seconds: Record<string, number>): BarSegment[] {
   }));
 }
 
-/** 修订详情：分类记录、时长来源、时长账本、时长对照、更正账本。 */
+/** 修订详情含分类记录、来源、入账记录、时长对照和更正明细。 */
 function RevisionDetail({
   activityId,
   timeRevisionId,

@@ -3,7 +3,7 @@ import { hash } from '../kit';
 import type { MockDb, MockLedgerEntry, MockTimeProofItem } from '../types';
 
 /**
- * 我的参与账本 + 时长证明的唯一推导入口。
+ * 时长与贡献明细和时长证明的唯一推导入口。
  *
  * 账本不是独立的事实：它由「已入账的结算版本」和「已提交的更正账本」推导。
  * 结算 / 时长域的 handler 在入账或更正提交后调用 rebuildLedger(db)；

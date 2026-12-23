@@ -133,7 +133,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* 账本横线：每行一条发丝线，行高固定 */
+  /* 明细记录分隔线：每行一条发丝线，行高固定 */
   .ledger-rule {
     background-image: linear-gradient(to bottom, transparent calc(100% - 1px), var(--hairline) 0);
   }

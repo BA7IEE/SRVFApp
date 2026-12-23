@@ -3,7 +3,7 @@ import { rebuildLedger } from '../domain/ledger';
 import type { MockCertificate, MockContent, MockDb, MockInsurance, MockNotification } from '../types';
 
 /**
- * 队员端「账本 / 证明 / 证书保险 / 通知内容」的演示数据：证书、自购保险、通知、内容。
+ * 队员端「时长与贡献明细 / 证明 / 证书保险 / 通知内容」的演示数据：证书、自购保险、通知、内容。
  *
  * 账本分录与时长证明不手写：末尾调用 rebuildLedger(db)，由结算与时长域的数据推导。
  * 人员与活动来自 seed/base.ts，这里只引用他们的 id。
