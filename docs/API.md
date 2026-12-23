@@ -41,7 +41,7 @@
 
 ## 鉴权与会话
 
-- 会话状态在 `src/auth/session`（zustand）：`booting / anonymous / authenticated`，以及 `me`、`capabilities`。
+- 会话状态在 `src/auth/session.ts`（zustand）：`booting / anonymous / authenticated`，以及 `me`、`capabilities`。
 - access token 只在内存（`authBridge`）。token 模式下 refresh token 存在 localStorage `srvf.auth.token`；**access 与续登凭证不写 URL、不写日志**。
 - 刷新是单飞的，并且跨标签页用 Web Lock（`srvf.auth`）互斥；标签页之间用 BroadcastChannel 同步登录 / 登出。
 - 传输层只在 `401 + code 40100` 时刷新一次并重放；登录、刷新、绑定、找回密码等端点的 401 不触发刷新。

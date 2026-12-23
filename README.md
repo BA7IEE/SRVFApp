@@ -1,11 +1,11 @@
 # SRVF 队员端
 
-> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/fix/team198-review-and-feedback/docs/stage1/PROGRESS.md)列明本轮联测程序与 B198 原始提交。原手测环境保留用于对照。联测使用独立合成库，不沿用旧测试二维码。
+> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)列出三仓主线、历史联测版本和延期项。联测使用独立合成库，不沿用旧测试二维码。
 
 深圳公益救援队数字化平台 · 队员移动端（H5 / PWA）。React 19 + Vite 8 + Tailwind CSS 4 + TanStack Query 5。
 
 - 接入后端 App 与 Auth API。方法签名见 [App 生成客户端](src/api/generated/app/client.ts)和 [Auth 生成客户端](src/api/generated/auth/client.ts)。
-- 含活动收尾、分类时长明细、时长更正、我的参与账本与时长证明。
+- 含活动收尾、分类时长明细、时长更正、时长与贡献明细与时长证明。
 - 内置 Mock 后端（浏览器内运行、localStorage 持久化），演示构建允许切换；真实数据构建锁定数据源、会话方式与 API 地址。
 
 ## 活动收尾
@@ -32,7 +32,7 @@ pnpm dev        # http://127.0.0.1:5173，默认使用内置演示数据
 | 账号 | 身份 | 用途 |
 | --- | --- | --- |
 | `chenlan` | 陈岚 · 活动负责人 · 5 级正式队员 | 管理活动、考勤、结算 |
-| `linhai` | 林海 · 3 级正式队员 · 协办 | 报名、签到、账本 |
+| `linhai` | 林海 · 3 级正式队员 · 协办 | 报名、签到、查看时长与贡献明细 |
 | `zhoumo` | 周沫 · 志愿者（非正式队员） | 只看得到受邀活动 |
 | `admin` | 系统管理员 · 无队员身份 | 验证队员端准入拦截 |
 
@@ -44,7 +44,7 @@ pnpm dev        # http://127.0.0.1:5173，默认使用内置演示数据
 
 ## 检查与预览
 
-`pnpm check` 执行契约校验、类型检查、ESLint、测试和生产构建，与 [GitHub CI](.github/workflows/check.yml)使用同一入口。运行 `pnpm build` 后，可用 `pnpm preview` 在本机 4173 端口预览生产构建。其他命令见 [package.json](package.json)。
+`pnpm check` 依次执行契约校验、ESLint、测试和构建（含一次类型检查），与 [GitHub CI](.github/workflows/check.yml)使用同一入口。运行 `pnpm build` 后，可用 `pnpm preview` 在本机 4173 端口预览生产构建。其他命令见 [package.json](package.json)。
 
 ## 目录
 
@@ -69,6 +69,6 @@ tests/mock     Mock 行为测试
 ## 说明
 
 - 仓库地址：<https://github.com/BA7IEE/SRVFApp>（公开）。
-- `.npmrc` 把 pnpm store 指向 `/Volumes/WorkSSD/Development/Stores/pnpm`（本机配置，不提交；模板见 `.npmrc.example`）。
-- 后端参考副本（只读，维护者本机）：`/Volumes/WorkSSD/Development/Scratch/srvf-nest-api-reference-20261206/`，接口语义以 `srvf-nest-api` 源码为准。
+- 需要指定 pnpm store 时，按 [`.npmrc.example`](.npmrc.example) 配置本机 `.npmrc`，不要提交。
+- 接口语义以 [契约锁](scripts/contract-digest/lock.json) 对应的后端源码为准。三仓并排检出时，在 `../srvf-nest-api/` 核对实现。
 - PWA 只预缓存应用外壳与静态资源；接口响应永不进 Cache Storage（队员资料与结算数据不应留在共享设备上）。

@@ -30,7 +30,7 @@ import type {
  *   三张更正申请：已生效（tc-06-001）、待审核（tc-06-002）、已退回（tc-06-003）。
  *
  * 桶、桶来源与时长账本分录全部由 handler 的同一套纯函数推导，不手写。
- * 末尾调用 rebuildLedger(db)，让队员端账本与时长证明与结算 / 更正事实一致。
+ * 末尾调用 rebuildLedger(db)，让队员的时长与贡献明细、时长证明和结算及更正记录一致。
  */
 
 const at = (day: number, hour: number, minute = 0) =>

@@ -10,7 +10,7 @@ import { fail, pageOf, qNum, qStr, requireMember, route, type RouteDef } from '.
 import type { MockDb, MockTimeProofItem } from '../types';
 
 /**
- * 我的参与账本 + 时长证明。
+ * 时长与贡献明细、时长证明。
  *
  * 账本与证明都由 domain/ledger.ts 从「已入账的结算版本」和「已提交的更正账本」推导，
  * 这里只读 db.ledger / db.timeProof（读前调用一次 rebuildLedger，幂等）。

@@ -57,7 +57,7 @@ import { toast } from '@/ui/Toast';
 /**
  * 结算域（活动收尾 / 分类时长明细 / 时长更正）的查询键、读 hook 与写命令。
  * 键统一以 ['settlement', activityId, ...] 开头；活动详情复用管理端总览域的键，缓存互通。
- * 写命令成功后刷新本域；影响账本与活动闭环的命令再刷新对应域。
+ * 写命令成功后刷新本域；影响时长与贡献明细和活动闭环的命令再刷新对应域。
  */
 
 export const settlementKeys = {
@@ -439,7 +439,7 @@ export function useInvalidateSettlement() {
   return useCallback(() => queryClient.invalidateQueries({ queryKey: settlementKeys.all }), [queryClient]);
 }
 
-/** 结算结论变了（送审、入账、更正生效）之后，队员端账本与活动闭环也要跟着刷新。 */
+/** 结算结论变了（送审、入账、更正生效）之后，队员端的时长与贡献明细和活动闭环也要跟着刷新。 */
 export function useInvalidateFacts(activityId: string | undefined) {
   const queryClient = useQueryClient();
   return useCallback(() => {

@@ -43,6 +43,8 @@ src/mock
 
 ## 跨域契约
 
+队员看到的页面标题是「时长与贡献明细」，底部导航为「时长」，列表为「明细记录」。下文的「账本」指 Mock 内部的 `ledger` 数据模型。
+
 - **账本与时长证明**（`domain/ledger.ts`）：账本不是独立的事实，而是由「已入账的结算版本」和「已提交的更正账本」推导。结算入账、时长提交、更正提交之后调用 `rebuildLedger(db)`；账本域只读 `db.ledger / db.timeProof`，并用 `inFlightTotals(db, memberId)`、`proofSetHash(db, memberId, from, to)`。分录类型是后端四值闭集：`service_credit / contribution_credit / service_reversal / contribution_reversal`。
 - **打卡**（`domain/punch.ts`）：`recordPunch` 是打卡事件的唯一写入入口；`buildSegments`（`domain/segments.ts`）是服务时段的唯一推导。成员自助、工作人员扫码、代签、批量、离线上传都走它们。
 - **资格与保险**（`domain/qualification.ts`）：报名校验与管理端审核共用。

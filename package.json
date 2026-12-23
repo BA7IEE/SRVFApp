@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "node scripts/stage-vditor-assets.mjs && vite --host 127.0.0.1",
     "dev:real": "node scripts/stage-vditor-assets.mjs && vite --mode real --host 127.0.0.1",
-    "build": "node scripts/stage-vditor-assets.mjs && tsc --noEmit && vite build",
+    "build": "node scripts/stage-vditor-assets.mjs && pnpm typecheck && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -22,7 +22,7 @@
     "test:watch": "vitest",
     "icons": "node scripts/gen-icons.mjs",
     "contract:check": "node scripts/contract-digest/check.mjs app",
-    "check": "pnpm contract:check && pnpm typecheck && pnpm lint && pnpm test && pnpm build"
+    "check": "pnpm contract:check && pnpm lint && pnpm test && pnpm build"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.5",

@@ -1,11 +1,11 @@
 # SRVFApp · Agent 约定
 
 SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到真实后端 `srvf-nest-api`。
-本文件适用于本仓的改动。首发范围及版本见[首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/fix/team198-review-and-feedback/docs/stage1/PROGRESS.md)。按任务范围查阅对应源码和文档。
+本文件适用于本仓的改动。首发范围及版本见[首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)。按任务范围查阅对应源码和文档。
 
 ## 0. 上位规则（不可覆盖）
 
-- `/Volumes/WorkSSD/AGENTS.md` 是存储安全底线：只在本仓库内工作；不在内置盘建替代项目；不把机器级缓存或配置放进项目；pnpm store 用 `/Volumes/WorkSSD/Development/Stores/pnpm`（模板见 [`.npmrc.example`](.npmrc.example)）。
+- 遵守工作盘根目录的 `AGENTS.md`。只在本仓内工作，不在内置盘建替代项目。机器级缓存和配置留在仓外，pnpm store 宜与项目同卷，参考 [`.npmrc.example`](.npmrc.example)。
 - 未经用户明确要求，不 `git init`、不 commit、不 push、不改 remote。合并、发布、部署、切流及操作生产数据库须经维护者明确授权。
 - README / AGENTS / 日志 / 种子数据里不写真实 token、密码、密钥、真实人员资料；演示数据一律虚构。
 - 以当前候选的后端契约与源码为准。历史参考检出只供只读追溯，不修改或运行。
@@ -17,9 +17,9 @@ SRVF 队员端 H5/PWA（React + Vite）。内置 Mock，可在运行时切换到
 
 ## 2. 真相来源（按优先级）
 
-1. `src/api/generated/app/types.ts`、`auth/types.ts`：DTO 字段、请求体、查询参数。**字段真相在这里，不手抄、不凭记忆。**
-2. `src/api/generated/app/client.ts`、`auth/client.ts`：方法名（`ControllerAction` 命名）与调用签名。
-3. 与契约锁和候选版本匹配的后端源码：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`repo/src/modules/**`，错误码在 `repo/src/common/exceptions/biz-code.constant.ts`。
+1. `src/api/generated/app/types.ts`、`src/api/generated/auth/types.ts`：DTO 字段、请求体、查询参数。**字段真相在这里，不手抄、不凭记忆。**
+2. `src/api/generated/app/client.ts`、`src/api/generated/auth/client.ts`：方法名（`ControllerAction` 命名）与调用签名。
+3. 与契约锁和候选版本匹配的后端源码：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`../srvf-nest-api/src/modules/**`，错误码在 `../srvf-nest-api/src/common/exceptions/biz-code.constant.ts`。
 4. `src/mock/types.ts` 是演示库的**内部记录**形状，不是 DTO；handler 负责投影成 DTO。
 
 前端和 Mock 依照目标版本的契约与后端行为实现。新增或调整后端字段、数据结构（schema）、权限（RBAC）、状态及流转须在后端确认并同步契约。缺少依据时标明缺口，避免自行推断实现。
