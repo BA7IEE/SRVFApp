@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { onlineManager } from '@tanstack/react-query';
+import { useSealAttendanceSummary } from '@/features/manage-people/onsite-api';
 import { requireConnection } from '@/features/manage-people/preparation-receipts';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Search } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
   List,
   ListRow,
   LoadMore,
+  Modal,
   Section,
   Segmented,
   Select,
@@ -393,12 +395,82 @@ function CloseGateSheet({
   );
 }
 
+function focusPreparation() {
+  const panel = document.getElementById('attendance-preparation');
+  panel?.focus();
+  panel?.scrollIntoView?.({ block: 'start' });
+}
+
+function SealConfirmation({
+  activityId,
+  canReadRoster,
+  onClose,
+  onPrepare,
+  onConfirm,
+}: {
+  activityId: string;
+  canReadRoster: boolean;
+  onClose: () => void;
+  onPrepare: () => void;
+  onConfirm: () => void;
+}) {
+  const summary = useSealAttendanceSummary(activityId, canReadRoster);
+  const checking = summary.isPending || summary.isFetching;
+  const missing = summary.data ?? [];
+  const total = missing.reduce((sum, session) => sum + session.count, 0);
+  return (
+    <Modal
+      open
+      title="确认封场"
+      onClose={onClose}
+      footer={
+        <div className="grid w-full gap-2">
+          <Button variant="secondary" autoFocus onClick={onPrepare}>去考勤整理</Button>
+          <Button variant="danger" disabled={canReadRoster && (checking || summary.isError)} onClick={onConfirm}>
+            已核对，确认封场
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-3">
+        {!canReadRoster ? (
+          <p>当前无法查看名单，请先与考勤负责人核对各场次的到离记录。</p>
+        ) : checking ? (
+          <p role="status">正在核对各场次名单…</p>
+        ) : summary.isError ? (
+          <p role="alert" className="text-danger">未能读全各场次名单，请返回考勤整理，核对后重试。</p>
+        ) : total > 0 ? (
+          <div className="space-y-1 rounded-control bg-warn-tint p-3 text-warn-ink" role="status">
+            <p className="font-medium">还有 {total} 人次已报名，但没有打卡或纸质到离记录。</p>
+            {missing.map(({ sessionId, name, count }) => (
+              <p key={sessionId} className="wrap-anywhere text-sm">{name} {count} 人</p>
+            ))}
+          </div>
+        ) : null}
+        <p className="text-balance">封场不可撤销，未录时间的队员后续只能记缺席或 0 时长，实际到场的请先按纸质表录入。</p>
+      </div>
+    </Modal>
+  );
+}
+
 export default function SettlementPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
   const workbench = useSettlementWorkbench(activityId);
   const sealIntent = useRef<symbol | null>(null);
+  const [sealReview, setSealReview] = useState<{
+    activityId: string;
+    identity: number;
+    updatedAt: number;
+  } | null>(null);
+  const [preparationRequest, setPreparationRequest] = useState<{ activityId: string } | null>(null);
   useEffect(() => {
-    const cancel = () => { sealIntent.current = null; };
+    if (preparationRequest?.activityId === activityId) focusPreparation();
+  }, [activityId, preparationRequest]);
+  useEffect(() => {
+    const cancel = () => {
+      sealIntent.current = null;
+      setSealReview(null);
+    };
     const stop = onlineManager.subscribe(online => { if (!online) cancel(); });
     window.addEventListener('offline', cancel);
     return () => {
@@ -480,6 +552,35 @@ export default function SettlementPage() {
   const editingItem = canDecide && editing && editing.draftId === draft?.id ? editing.item : null;
   const canSeal = status === 'not_started' || status === 'drafting';
   const sealed = !!seal && !sealStale;
+  const sealDisabled = missingTimes > 0 || workbench.isFetching || workbench.isError ||
+    sealEvidence.preparing || sealEvidence.awaitingCheck || sealEvidence.isPending;
+  const showPreparation = seal
+    ? sealEvidence.awaitingCheck
+    : data?.attendancePreparation || blockedByCheckouts || preparationRequest?.activityId === activityId;
+  const reviewIsCurrent = sealReview?.activityId === activityId &&
+    sealReview.identity === authBridge.getIdentityVersion() && sealReview.updatedAt === workbench.dataUpdatedAt;
+  const reviewSeal = async () => {
+    try {
+      requireConnection();
+    } catch {
+      toast.error('网络已断开，未封场。请联网后重新核对名单。');
+      return;
+    }
+    const identity = authBridge.getIdentityVersion();
+    let updatedAt = workbench.dataUpdatedAt;
+    if (!data?.attendancePreparation) {
+      // 提前打开的页面可能刚跨过截止时间。先让负责人查看新开放的整理区。
+      const intent = Symbol();
+      sealIntent.current = intent;
+      const result = await workbench.refetch();
+      if (identity !== authBridge.getIdentityVersion() || sealIntent.current !== intent) return;
+      sealIntent.current = null;
+      if (!result.isSuccess || result.data.seal || result.data.attendancePreparation ||
+          result.data.gaps.some(gap => gap.gapCode === 'onsite_times_missing')) return;
+      updatedAt = result.dataUpdatedAt;
+    }
+    setSealReview({ activityId, identity, updatedAt });
+  };
   const preparationFailed = gaps.some((gap) => gap.gapCode === 'posting_preparation_failed');
   const canRegenerate = editable && !!seal && !sealStale &&
     (draftStale || preparationFailed || blocking.some((gap) => gap.gapCode === 'missing_contribution_rule'));
@@ -675,7 +776,7 @@ export default function SettlementPage() {
           onRetry={() => void workbench.refetch()}
         />
       )}
-      {((!seal && (data?.attendancePreparation || blockedByCheckouts)) || (seal && sealEvidence.awaitingCheck)) && (
+      {showPreparation && (
         <fieldset className="min-w-0" disabled={sealEvidence.isPending || sealEvidence.preparing}>
           <AttendancePreparation
             key={activityId}
@@ -722,11 +823,7 @@ export default function SettlementPage() {
           {!seal && blockedByCheckouts && (
             <div className="space-y-2">
               <p role="alert" className="text-sm text-danger">上次封场时还有人没签退，请核对后再试。</p>
-              <Button variant="secondary" block onClick={() => {
-                const panel = document.getElementById('attendance-preparation');
-                panel?.focus();
-                panel?.scrollIntoView?.({ block: 'start' });
-              }}>去考勤整理</Button>
+              <Button variant="secondary" block onClick={focusPreparation}>去考勤整理</Button>
             </div>
           )}
           {!seal && data?.attendancePreparation && (
@@ -747,32 +844,12 @@ export default function SettlementPage() {
           {sealEvidence.awaitingCheck && (
             <p role="alert" className="text-sm text-danger">还有考勤没核实。请在「考勤整理」切换到对应场次，重新读取并核对名单后再封场。</p>
           )}
-          {(!seal || (canSeal && sealStale)) && (
+          {canSeal && !sealed && (
             <Button
               variant="primary"
               block
-              onClick={async () => {
-                if (!seal && !data?.attendancePreparation && canSeal) {
-                  // An already open page can cross the cutoff. Show the newly
-                  // available roster before allowing an irreversible seal.
-                  try {
-                    requireConnection();
-                  } catch {
-                    toast.error('网络已断开，未封场。请联网后重新核对名单。');
-                    return;
-                  }
-                  const intent = Symbol();
-                  const identity = authBridge.getIdentityVersion();
-                  sealIntent.current = intent;
-                  const result = await workbench.refetch();
-                  if (identity !== authBridge.getIdentityVersion() || sealIntent.current !== intent) return;
-                  sealIntent.current = null;
-                  if (!result.isSuccess || result.data.seal || result.data.attendancePreparation ||
-                      result.data.gaps.some(gap => gap.gapCode === 'onsite_times_missing')) return;
-                }
-                sealEvidence.mutate();
-              }}
-              disabled={missingTimes > 0 || workbench.isFetching || workbench.isError || sealEvidence.preparing || sealEvidence.awaitingCheck}
+              onClick={seal ? () => sealEvidence.mutate() : reviewSeal}
+              disabled={sealDisabled}
               loading={sealEvidence.isPending}
             >
               {sealEvidence.preparing ? '正在保存考勤…' : seal ? '重新封场' : '封场'}
@@ -1039,6 +1116,23 @@ export default function SettlementPage() {
         onClose={() => setEditing(null)}
         activityId={activityId}
       />
+
+      {!seal && canSeal && !sealDisabled && reviewIsCurrent && (
+        <SealConfirmation
+          activityId={activityId}
+          canReadRoster={!!data?.attendancePreparation?.canReadRoster}
+          onClose={() => setSealReview(null)}
+          onPrepare={() => {
+            setSealReview(null);
+            if (data?.attendancePreparation?.canReadRoster) sealEvidence.refreshPreparation();
+            setPreparationRequest({ activityId });
+          }}
+          onConfirm={() => {
+            setSealReview(null);
+            if (sealReview.identity === authBridge.getIdentityVersion()) sealEvidence.mutate();
+          }}
+        />
+      )}
 
       <ConfirmDialog
         open={confirm === 'regenerate' && canRegenerate}

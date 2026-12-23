@@ -117,6 +117,7 @@ vi.mock('@/features/settlement/api', () => ({
 vi.mock('@/features/manage-people/onsite-api', () => ({
   useIntentKey: () => ({ next: () => 'post-end-001', reset: vi.fn() }),
   isRosterAccessDenied: () => false,
+  useSealAttendanceSummary: () => ({ data: [] }),
   useOnsiteSessions: () => ({
     isError: state.sessionReadFailed,
     error: state.sessionReadFailed
@@ -609,6 +610,8 @@ it('提前打开的结算页在离线点击或查询中途断网后都不能自�
     expect(state.saveSeal).not.toHaveBeenCalled();
     state.recheck.mockResolvedValueOnce({isSuccess:true,data:{gaps:[]}});
     await act(async()=>{ fireEvent.click(seal); });
+    expect(state.saveSeal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '已核对，确认封场' }));
     expect(state.saveSeal).toHaveBeenCalledTimes(1);
   } finally {
     finish();

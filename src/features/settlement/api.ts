@@ -134,6 +134,8 @@ export function useSettlementWorkbench(activityId: string | undefined) {
         api.app.AppManagedActivitiesControllerSettlementWorkbench(activityId ?? ''),
       ).then((response) => response.data as AppSettlementWorkbenchResponseDto),
     enabled: !!activityId,
+    refetchOnWindowFocus: 'always',
+    staleTime: 0,
     refetchInterval: ({ state: { data } }) => {
       // Preparing a draft and committing its posting batch finish independently.
       // Stay on the current activity until the worker posts or returns it for review.
@@ -511,6 +513,14 @@ export function useSealEvidence(activityId: string | undefined) {
   return {
     ...command, preparing, awaitingCheck: receipts.pending.length > 0,
     pendingSessions: Array.from(new Set(receipts.pending.map(row => row.sessionId))),
+    refreshPreparation: () => {
+      // 首次读取尚未返回时，直接 refetch 会复用旧请求，可能漏掉其他设备的补录。
+      const id = activityId ?? '';
+      for (const queryKey of [onsiteKeys.sessions(id), [...onsiteKeys.activity(id), 'preparation']]) {
+        const active = { queryKey, type: 'active' as const };
+        void client.cancelQueries(active).then(() => client.refetchQueries(active));
+      }
+    },
   };
 }
 

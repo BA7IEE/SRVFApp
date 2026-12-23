@@ -93,32 +93,40 @@ function liveQrStatus(visible: boolean) {
   };
 }
 
+async function readOnsiteSessions(activityId: string, accountId: string, signal: AbortSignal) {
+  const identityVersion = authBridge.getIdentityVersion();
+  const sessions = new Map<string, AppManagedOnsiteSessionDto>();
+  let total: number | undefined;
+  for (let page = 1; ; page++) {
+    signal.throwIfAborted();
+    const { data } = await withSignal(signal, () =>
+      api.app.AppManagedActivityAttendancesControllerListOnsiteSessions(activityId, {
+        page,
+        pageSize: LOOKUP_PAGE_SIZE,
+      }),
+    );
+    signal.throwIfAborted();
+    if (identityVersion !== authBridge.getIdentityVersion() ||
+        accountId !== (useSession.getState().me?.userId ?? '')) {
+      throw new DOMException('登录身份已变化', 'AbortError');
+    }
+    const changed = '场次有变化，请重新加载后核对。';
+    total ??= data.total;
+    if (total !== data.total || data.page !== page) throw new Error(changed);
+    for (const session of data.items) {
+      if (sessions.has(session.sessionId)) throw new Error(changed);
+      sessions.set(session.sessionId, session);
+    }
+    if (sessions.size === total) return Array.from(sessions.values());
+    if (!data.items.length || sessions.size > total || page * data.pageSize >= total) throw new Error(changed);
+  }
+}
+
 export function useOnsiteSessions(activityId: string | undefined, watchingQr = false) {
   const accountId = useSession((state) => state.me?.userId ?? '');
   return useQuery({
     queryKey: [...onsiteKeys.sessions(activityId ?? ''), accountId],
-    queryFn: async ({ signal }) => {
-      const identityVersion = authBridge.getIdentityVersion();
-      const items: AppManagedOnsiteSessionDto[] = [];
-      for (let page = 1; ; page++) {
-        signal.throwIfAborted();
-        const { data } = await withSignal(signal, () =>
-          api.app.AppManagedActivityAttendancesControllerListOnsiteSessions(activityId ?? '', {
-            page,
-            pageSize: LOOKUP_PAGE_SIZE,
-          }),
-        );
-        signal.throwIfAborted();
-        if (
-          identityVersion !== authBridge.getIdentityVersion() ||
-          accountId !== (useSession.getState().me?.userId ?? '')
-        ) {
-          throw new DOMException('登录身份已变化', 'AbortError');
-        }
-        items.push(...data.items);
-        if (page * data.pageSize >= data.total || data.items.length === 0) return items;
-      }
-    },
+    queryFn: ({ signal }) => readOnsiteSessions(activityId ?? '', accountId, signal),
     gcTime: 0,
     ...liveQrStatus(watchingQr),
     enabled: !!activityId,
@@ -259,6 +267,28 @@ export function usePreparationRoster(activityId: string, sessionId: string) {
     staleTime: 0,
     enabled: !!sessionId && !!accountId,
     queryFn: ({ signal }) => readRoster(activityId, sessionId, accountId, signal, 1, true),
+  });
+}
+
+// 只在封场确认时逐场读全名单，弹窗只保留分场人数。
+export function useSealAttendanceSummary(activityId: string, canReadRoster: boolean) {
+  const accountId = useSession((state) => state.me?.userId ?? '');
+  return useQuery({
+    queryKey: [...onsiteKeys.activity(activityId), 'seal-summary', accountId],
+    enabled: canReadRoster && !!accountId,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const sessions = await readOnsiteSessions(activityId, accountId, signal);
+      const missing: { sessionId: string; name: string; count: number }[] = [];
+      for (const { sessionId, name } of sessions) {
+        const { items } = await readRoster(activityId, sessionId, accountId, signal, 1, true);
+        const count = items.filter((row) => row.state === 'not_checked_in' && !row.manualAttendance).length;
+        if (count) missing.push({ sessionId, name, count });
+      }
+      return missing;
+    },
   });
 }
 
