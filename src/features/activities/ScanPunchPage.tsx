@@ -863,8 +863,8 @@ export default function ScanPunchPage() {
         ) : mySessions.length === 0 ? (
           <EmptyState
             icon={<QrCode size={22} />}
-            title="你没有这个活动的参与身份"
-            description="报名通过后，才能在这里签到。"
+            title="你还没有通过这个活动的报名"
+            description="请返回活动详情查看报名情况。"
             action={
               <Button onClick={returnToActivity} variant="secondary">
                 返回活动详情

@@ -58,12 +58,24 @@ function mount() {
   );
 }
 
+it('队员扫码时摄像头不可用仍可用相册，不提供手动输入或粘贴提示', async () => {
+  state.probes = { a: ready, b: empty(noIdentity) };
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+  expect(screen.getByText(/当前浏览器不支持摄像头，请从相册选择二维码图片/)).toBeVisible();
+  expect(screen.getByLabelText('相册选图')).toHaveAttribute('accept', 'image/*');
+  expect(screen.queryByText(/手动输入/)).not.toBeInTheDocument();
+  expect(screen.queryByPlaceholderText('粘贴二维码内容')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '关闭扫码' }));
+  expect(screen.queryByLabelText('相册选图')).not.toBeInTheDocument();
+});
+
 describe('场次考勤状态读取失败', () => {
   it('一个场次无身份、另一个请求失败时允许重试，不误判没有身份', async () => {
     state.probes = { a: empty(noIdentity), b: empty(unavailable) };
     mount();
     expect(await screen.findByText('读取打卡状态失败')).toBeInTheDocument();
-    expect(screen.queryByText('你没有这个活动的参与身份')).not.toBeInTheDocument();
+    expect(screen.queryByText('你还没有通过这个活动的报名')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['activities', 'punch-state', 'test'] });
   });
@@ -134,7 +146,7 @@ describe('场次考勤状态读取失败', () => {
   it('所有场次均明确无身份时才显示无身份提示', async () => {
     state.probes = { a: empty(noIdentity), b: empty(noIdentity) };
     mount();
-    expect(await screen.findByText('你没有这个活动的参与身份')).toBeInTheDocument();
+    expect(await screen.findByText('你还没有通过这个活动的报名')).toBeInTheDocument();
     expect(screen.queryByText('读取打卡状态失败')).not.toBeInTheDocument();
   });
 });

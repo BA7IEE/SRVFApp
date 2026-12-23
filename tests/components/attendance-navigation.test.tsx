@@ -52,6 +52,7 @@ const state = vi.hoisted(() => {
     activityLoading: false,
     openSegment: false,
     listStatus: 'published',
+    feedback: vi.fn(),
     secondProbe: null as Partial<AppActivityPunchStateDto> | null,
   };
 });
@@ -72,7 +73,7 @@ vi.mock('@/features/activities/api', () => ({
   useMyActivity: () => ({ data: { statusCode: state.listStatus, title: state.registration?.activityTitle ?? '已排班活动', myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1' } }),
   useActivityPositions: () => ({ data: [] }),
   useRegistrationInsurance: () => ({ data: null }),
-  useActivityFeedback: () => ({ data: null }),
+  useActivityFeedback: state.feedback,
   useAcceptInvitation: () => ({ mutate: vi.fn() }),
   useDeclineInvitation: () => ({ mutate: vi.fn() }),
   usePunchState: (_activityId: string, sessionId: string) =>
@@ -98,6 +99,7 @@ afterEach(() => {
   state.activityLoading = false;
   state.openSegment = false;
   state.listStatus = 'published';
+  state.feedback.mockReset();
   state.secondProbe = null;
   state.activity.sessions.splice(1);
   state.probeUpdatedAt = 0;
@@ -121,6 +123,56 @@ function mount(start: string) {
   ]);
   render(<RouterProvider router={router} />);
 }
+
+describe('活动详情的评价入口', () => {
+  it('活动未完结时不读取评价，也不留空栏', () => {
+    mount('/activities/test');
+    expect(screen.getByRole('heading', { name: '签到与考勤' })).toBeVisible();
+    expect(state.feedback).not.toHaveBeenCalled();
+    expect(screen.queryByText(/收尾|活动评价/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [true, null, '评价这次活动'],
+    [true, 4, '修改评价'],
+    [false, 4, '查看评价'],
+    [false, null, null],
+  ] as const)('完结后按可提交 %s 和原评分 %s 展示操作', (canSubmit, rating, action) => {
+    state.listStatus = 'completed';
+    state.feedback.mockReturnValue({ data: {
+      canSubmit, feedback: rating === null ? null : { rating }, windowClosesAt: '2026-12-20T10:00:00Z',
+    } });
+    mount('/activities/test');
+    expect(state.feedback).toHaveBeenCalledWith('test');
+    if (!action) {
+      expect(screen.queryByText(/收尾|活动评价/)).not.toBeInTheDocument();
+      return;
+    }
+    expect(screen.getByRole('heading', { name: '活动评价' })).toBeVisible();
+    expect(screen.getByRole('link', { name: action })).toHaveAttribute('href', '#/my/activities/test/feedback');
+  });
+
+  it('公开详情已下线时仍能从本人记录查看已有评价', () => {
+    state.listStatus = 'completed';
+    state.activityMissing = true;
+    state.feedback.mockReturnValue({ data: {
+      canSubmit: false, feedback: { rating: 5 }, windowClosesAt: '2026-12-20T10:00:00Z',
+    } });
+    mount('/activities/test');
+    expect(screen.getByRole('heading', { name: '活动评价' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '查看评价' })).toHaveAttribute('href', '#/my/activities/test/feedback');
+  });
+
+  it('完结后读取评价失败时可以重试', () => {
+    state.listStatus = 'completed';
+    const refetch = vi.fn();
+    state.feedback.mockReturnValue({ isError: true, error: new Error('网络连接失败'), refetch });
+    mount('/activities/test');
+    expect(screen.getByText('暂时无法查看评价')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+});
 
 describe('本人场次结果与考勤入口', () => {
   it('取消整场之后历史报名仍通过，但不显示按时钟推测的阶段', async () => {
@@ -290,7 +342,7 @@ describe('考勤页面返回', () => {
     fireEvent.click(screen.getByRole('link', { name: '进入活动详情' }));
     await screen.findByRole('heading', { name: '活动详情' });
     fireEvent.click(screen.getByRole('link', { name: '扫码考勤' }));
-    await screen.findByText('你没有这个活动的参与身份');
+    await screen.findByText('你还没有通过这个活动的报名');
     fireEvent.click(screen.getByRole('button', { name: '返回活动详情' }));
     await screen.findByRole('heading', { name: '活动详情' });
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
@@ -302,7 +354,7 @@ describe('考勤页面返回', () => {
   it('无参与身份时直接打开扫码页，空态返回替换当前历史项', async () => {
     state.noIdentity = true;
     mount('/activities/test/scan');
-    await screen.findByText('你没有这个活动的参与身份');
+    await screen.findByText('你还没有通过这个活动的报名');
     fireEvent.click(screen.getByRole('button', { name: '返回活动详情' }));
     await screen.findByRole('heading', { name: '活动详情' });
     expect(window.location.hash).toBe('#/activities/test');

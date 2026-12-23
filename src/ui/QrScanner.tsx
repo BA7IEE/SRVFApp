@@ -5,46 +5,35 @@ import { ImageUp, Keyboard, X } from 'lucide-react';
 import { Button, IconButton } from './Button';
 import { Input } from './Field';
 
-const NO_CAMERA = '当前浏览器不支持摄像头，请改用相册或手动输入';
+const NO_CAMERA = '当前浏览器不支持摄像头，请从相册选择二维码图片';
 
-/**
- * 扫码器：摄像头实时识别 + 相册图片识别 + 手动输入。
- * 识别结果原样交给 onResult，由业务层判断它是什么码。
- * demo：业务层传入的「演示」入口（仅 Mock 数据源时使用）。
- */
-export function QrScanner({
-  open,
-  onClose,
-  onResult,
-  title = '扫描二维码',
-  hint,
-  demo,
-}: {
+interface QrScannerProps {
   open: boolean;
   onClose: () => void;
   onResult: (text: string) => void;
   title?: string;
   hint?: ReactNode;
+  /** 仅由具备现场考勤管理权限的工作人员入口开启。 */
+  allowManual?: boolean;
+  /** 业务层传入的演示入口，仅用于 Mock 数据。 */
   demo?: ReactNode;
-}) {
+}
+
+/** 识别结果原样交给 onResult，由业务层判断它是什么码。 */
+export function QrScanner({ open, ...props }: QrScannerProps) {
   if (!open) return null;
   // 每次打开都重新挂载，状态自然回到初始值。
-  return createPortal(<ScannerScreen onClose={onClose} onResult={onResult} title={title} hint={hint} demo={demo} />, document.body);
+  return createPortal(<ScannerScreen {...props} />, document.body);
 }
 
 function ScannerScreen({
   onClose,
   onResult,
-  title,
+  title = '扫描二维码',
   hint,
+  allowManual = false,
   demo,
-}: {
-  onClose: () => void;
-  onResult: (text: string) => void;
-  title: string;
-  hint?: ReactNode;
-  demo?: ReactNode;
-}) {
+}: Omit<QrScannerProps, 'open'>) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const doneRef = useRef(false);
   const supported = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
@@ -112,7 +101,7 @@ function ScannerScreen({
         if (cancelled) return;
         setStatus('error');
         const denied = reason instanceof DOMException && reason.name === 'NotAllowedError';
-        setError(denied ? '摄像头权限被拒绝，请在浏览器设置中允许后重试' : '无法打开摄像头，请改用相册或手动输入');
+        setError(denied ? '摄像头权限被拒绝，请在浏览器设置中允许后重试' : '无法打开摄像头，请从相册选择二维码图片');
       });
 
     return () => {
@@ -177,7 +166,7 @@ function ScannerScreen({
         {error && status === 'scanning' && <p className="text-center text-sm text-[#ff8c9b]">{error}</p>}
         {hint && <div className="text-center text-xs text-white/60">{hint}</div>}
 
-        {manualOpen ? (
+        {allowManual && manualOpen ? (
           <div className="flex gap-2">
             <Input
               value={manual}
@@ -191,20 +180,22 @@ function ScannerScreen({
             </Button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid auto-cols-fr grid-flow-col gap-2">
             <label className="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-control bg-white/12 text-sm font-medium text-white active:bg-white/20">
               <ImageUp size={17} />
               相册选图
               <input type="file" accept="image/*" className="sr-only" onChange={decodeFile} />
             </label>
-            <button
-              type="button"
-              onClick={() => setManualOpen(true)}
-              className="flex h-11 items-center justify-center gap-2 rounded-control bg-white/12 text-sm font-medium text-white active:bg-white/20"
-            >
-              <Keyboard size={17} />
-              手动输入
-            </button>
+            {allowManual && (
+              <button
+                type="button"
+                onClick={() => setManualOpen(true)}
+                className="flex h-11 items-center justify-center gap-2 rounded-control bg-white/12 text-sm font-medium text-white active:bg-white/20"
+              >
+                <Keyboard size={17} />
+                手动输入
+              </button>
+            )}
           </div>
         )}
         {demo && <div className="border-t border-white/15 pt-3">{demo}</div>}

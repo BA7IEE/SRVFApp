@@ -1,5 +1,7 @@
 # SRVFApp · Agent 约定
 
+做业务功能或修 Bug 前，先查父目录的[跨仓活地图](../_cross-repo/README.md)。
+
 SRVF 队员端 H5/PWA（React + Vite）。本地开发可在 Mock 和真实后端 `srvf-nest-api` 之间切换。以 `VITE_DATA_SOURCE=real` 构建时锁定真实数据源。
 本文件适用于本仓的改动。首发范围及版本见[首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)。按任务范围查阅对应源码和文档。
 
@@ -11,7 +13,7 @@ SRVF 队员端 H5/PWA（React + Vite）。本地开发可在 Mock 和真实后�
 
 ## 已拍板现状
 
-- 三仓首发已上线。活动报名不设贡献分门槛。E4、短信、企微保持关闭。
+- 三仓首发已上线。活动报名不设贡献分门槛。E4 保持关闭；短信与企微已在生产开启可用。
 - 旧考勤与 `SRVFMobileWeb` 已退役。协作规则以 `AGENTS.md` 为准，不使用 `.cursorignore`。
 - 后端契约变更合入 `main` 后，手机端再同步契约摘要和生成客户端，运行 `pnpm contract:check`。
 

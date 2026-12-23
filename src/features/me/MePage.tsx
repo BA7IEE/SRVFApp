@@ -128,7 +128,7 @@ export default function MePage() {
           <ListRow
             to="/notifications"
             title="通知"
-            subtitle="站内信与未读提醒"
+            subtitle="活动提醒和通知"
             leading={
               <span className="flex size-9 items-center justify-center rounded-[10px] bg-surface-2 text-ink">
                 <Bell size={18} />

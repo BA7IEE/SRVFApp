@@ -126,7 +126,7 @@ export default function ResetPasswordPage() {
                     disabled={busy || cooldown > 0 || !phoneValid}
                     onClick={sendCode}
                   >
-                    {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+                    {cooldown > 0 ? `${cooldown} 秒` : '获取验证码'}
                   </Button>
                 </div>
               </Field>

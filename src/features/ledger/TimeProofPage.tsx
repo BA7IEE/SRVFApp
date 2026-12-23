@@ -6,7 +6,7 @@ import type {
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
 import { cn } from '@/lib/cn';
-import { bj, fmtDate, fmtDateTime, fmtDecimal, fmtDuration, fmtNumber, shortId } from '@/lib/format';
+import { bj, fmtDate, fmtDateTime, fmtDecimal, fmtDuration, fmtNumber } from '@/lib/format';
 import { useCopyToClipboard } from '@/lib/hooks';
 import { SOURCE_CATEGORY, TIME_CATEGORY_COLOR, TIME_CATEGORY_ORDER, labelOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
@@ -72,11 +72,11 @@ function rangeError(from: string, to: string): string | undefined {
   return undefined;
 }
 
-/** 文字版证明：给队员复制后发给别人核对。 */
+/** 只复制时长明细的文字汇总，供队员核对。 */
 function proofText(proof: AppParticipationTimeProofResponseDto, name: string, memberNo: string): string {
   const hours = (seconds: number) => fmtDecimal(seconds / 3600);
   return [
-    '深圳公益救援队 · 参与时长汇总',
+    '深圳公益救援队 · 时长明细（汇总）',
     `队员：${name || '—'}${memberNo ? `（${memberNo}）` : ''}`,
     `范围：${proof.dateFrom} 至 ${proof.dateTo}`,
     `可计入服务时长：${hours(proof.eligibleServiceSeconds)} 小时`,
@@ -318,17 +318,6 @@ export default function TimeProofPage() {
             <p>未分类结算按「常规认定服务」计入。分类结算区分志愿服务、培训、组织和不计分时长。</p>
             <p>服务时长合计为常规认定服务与志愿服务之和。培训、组织与不计分时长单独列示。</p>
             <p>更正时扣回的时长显示为负数，合计时会自动扣减。</p>
-            <details>
-              <summary className="cursor-pointer py-3">核对用技术信息</summary>
-              <div className="space-y-2 wrap-anywhere">
-                <p>数据摘要：{shortId(summary.proofSetHash, 8, 6)}</p>
-                <p>数据版本：第 {summary.proofVersion} 版</p>
-                <p>启用记录：{summary.cutoverReceiptId}</p>
-                <Button variant="secondary" block onClick={() => void copyText(summary.proofSetHash)}>
-                  复制完整摘要
-                </Button>
-              </div>
-            </details>
           </Card>
         </Section>
       )}

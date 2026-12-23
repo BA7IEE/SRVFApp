@@ -62,25 +62,28 @@ function DetailSkeleton() {
   );
 }
 
-function FeedbackEntry({
-  activityId,
-  canSubmit,
-  windowClosesAt,
-  rating,
-  eligibilityCorrected,
-  now,
-}: {
-  activityId: string;
-  canSubmit: boolean;
-  windowClosesAt: string;
-  rating: number | null;
-  eligibilityCorrected: boolean;
-  now: Date;
-}) {
+function FeedbackEntry({ activityId, now }: { activityId: string; now: Date }) {
+  const feedback = useActivityFeedback(activityId);
+  if (!feedback.data) {
+    return (
+      <Section title="活动评价">
+        <Card>
+          {feedback.isError ? (
+            <ErrorState title="暂时无法查看评价" error={feedback.error} onRetry={() => void feedback.refetch()} />
+          ) : (
+            <p className="text-sm text-ink-2">正在查看评价…</p>
+          )}
+        </Card>
+      </Section>
+    );
+  }
+  const { canSubmit, windowClosesAt, feedback: existing } = feedback.data;
+  if (!canSubmit && !existing) return null;
+  const rating = existing?.rating ?? null;
   const windowClosed = !canSubmit && Date.parse(windowClosesAt) < now.getTime();
   const action = canSubmit ? (rating !== null ? '修改评价' : '评价这次活动') : '查看评价';
   return (
-    <Section title="收尾">
+    <Section title="活动评价">
       <Card>
         <p className="text-sm text-ink-2">
           {windowClosed
@@ -88,7 +91,7 @@ function FeedbackEntry({
             : `评价窗口开放到 ${fmtDateTime(windowClosesAt)}。`}
           {rating !== null && ` 你给出的评分是 ${rating} 分。`}
         </p>
-        {eligibilityCorrected && (
+        {existing?.eligibilityCorrected && (
           <p className="mt-2 text-sm text-ink-2">结算更正后，你已不具备评价资格。</p>
         )}
         <ButtonLink to={`/my/activities/${activityId}/feedback`} variant="secondary" block className="mt-3">
@@ -111,7 +114,6 @@ export default function ActivityDetailPage() {
   const activity = detail.data;
   const activityBody = markdownBody(activity?.content);
   const insurance = useRegistrationInsurance(activityId, !!activity?.requiresInsurance);
-  const feedback = useActivityFeedback(activityId, mine.data?.statusCode === 'completed');
   const accept = useAcceptInvitation();
   const decline = useDeclineInvitation();
   const acceptKey = useOperationKey();
@@ -119,7 +121,9 @@ export default function ActivityDetailPage() {
   const [declining, setDeclining] = useState<AppActivityDetailInvitationDto | null>(null);
 
   const myStatus = mine.data?.myRegistrationStatusCode;
-  const existingFeedback = feedback.data?.feedback ?? null;
+  const feedbackEntry = mine.data?.statusCode === 'completed'
+    ? <FeedbackEntry activityId={activityId} now={now} />
+    : null;
   const pendingInvitations = (activity?.myInvitations ?? []).filter(
     (invitation) => invitation.status === 'pending' && Date.parse(invitation.expiresAt) > now.getTime(),
   );
@@ -207,16 +211,7 @@ export default function ActivityDetailPage() {
                 </ButtonLink>
               </Card>
             </Section>
-            {!cancelled && feedback.data && (feedback.data.canSubmit || existingFeedback) && (
-              <FeedbackEntry
-                activityId={activityId}
-                canSubmit={feedback.data.canSubmit}
-                windowClosesAt={feedback.data.windowClosesAt}
-                rating={existingFeedback?.rating ?? null}
-                eligibilityCorrected={existingFeedback?.eligibilityCorrected ?? false}
-                now={now}
-              />
-            )}
+            {feedbackEntry}
           </div>
         </div>
       );
@@ -496,26 +491,7 @@ export default function ActivityDetailPage() {
           )}
         </Section>
 
-        {feedback.data && (feedback.data.canSubmit || existingFeedback) ? (
-          <FeedbackEntry
-            activityId={activityId}
-            canSubmit={feedback.data.canSubmit}
-            windowClosesAt={feedback.data.windowClosesAt}
-            rating={existingFeedback?.rating ?? null}
-            eligibilityCorrected={existingFeedback?.eligibilityCorrected ?? false}
-            now={now}
-          />
-        ) : (
-          <Section title="收尾">
-            <Card>
-              {feedback.isError ? (
-                <ErrorState title="暂时无法查看评价" error={feedback.error} onRetry={() => void feedback.refetch()} />
-              ) : (
-                <p className="text-sm text-ink-2">{feedback.isFetching ? '正在查看评价…' : '有可以填写的活动评价时，会显示在这里。'}</p>
-              )}
-            </Card>
-          </Section>
-        )}
+        {feedbackEntry}
       </div>
 
       <ConfirmDialog
