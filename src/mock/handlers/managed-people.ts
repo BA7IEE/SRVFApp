@@ -179,9 +179,10 @@ function assertQualification(
   activity: MockActivity,
   targets: { sessionId: string | null; positionId: string | null }[],
 ): void {
-  for (const target of targets) {
+  for (const target of targets.length ? targets : [{}]) {
     const qualification = evaluateQualification(db, member, activity, target);
     if (qualification.resultCode === 'fail') {
+      if (qualification.profileRequirementMessage) throw fail.conflict(qualification.profileRequirementMessage, 21034);
       const blocked = qualification.unmetRules.find((rule) => rule.resultCode === 'fail');
       throw fail.conflict(blocked?.message ?? '报名者未满足活动资格条件', 21040);
     }
@@ -196,7 +197,7 @@ function assertInsurance(db: MockDb, memberId: string, activity: MockActivity): 
 
 function assertGender(requirement: string | null, member: MockMember): void {
   if (requirement && requirement !== 'any' && requirement !== member.gender) {
-    throw fail.conflict('报名者性别不符合活动要求', 21034);
+    throw fail.conflict(member.gender ? '报名者性别不符合活动要求' : '本活动有性别要求，请先补充性别资料。', 21034);
   }
 }
 

@@ -1,4 +1,4 @@
-import { isApiError, errorMessage, isResultUnknown } from '@/api/errors';
+import { isApiError, errorMessage, isResultUnknown, missingRegistrationProfileMessage } from '@/api/errors';
 
 export type RegistrationErrorSection = 'page' | 'form' | 'preferences' | 'files' | 'insurance';
 
@@ -57,6 +57,8 @@ export function describeRegistrationError(error: unknown): RegistrationErrorInfo
         : '请检查网络后重试。',
     };
   }
+  const missing = missingRegistrationProfileMessage(error);
+  if (missing) return { section: 'page', message: missing, next: '请联系管理员补录个人档案后再报名。' };
   const known = NEXT_STEPS[error.code];
   if (known) return { ...known, message: errorMessage(error) };
   if (error.isRetryable) return { section: 'page', message: errorMessage(error), next: '请稍后重试。' };

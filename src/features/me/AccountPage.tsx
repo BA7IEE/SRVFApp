@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Building2, KeyRound, MessageCircle, Smartphone, Trash2 } from 'lucide-react';
+import { Building2, KeyRound, MessageCircle, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage, isApiError } from '@/api/errors';
 import type { AccountAvatarDto } from '@/api/generated/app/types';
@@ -720,6 +720,12 @@ export default function AccountPage() {
                     : maskedPhone && (account.data.phoneVerified ? '已验证' : '未验证')
                 }
                 onClick={() => setSheet('phone')}
+              />
+              <ListRow
+                title="核验管理员协助换号"
+                subtitle="已申请协助换号？由本人验证新号码"
+                leading={<ShieldCheck size={18} className="text-ink-2" />}
+                onClick={() => navigate('/phone-change', { state: { fromAccount: true } })}
               />
               <ListRow
                 title="微信"

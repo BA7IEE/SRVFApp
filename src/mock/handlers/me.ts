@@ -208,7 +208,7 @@ export const meRoutes: RouteDef[] = [
       realName: member.realName,
       memberLabel: memberLabel(ctx.db, member),
       memberStatus: member.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE',
-      hasMemberProfile: true,
+      hasMemberProfile: member.hasMemberProfile ?? (member.birthDate != null || member.gender != null),
     };
   }),
 
@@ -232,7 +232,7 @@ export const meRoutes: RouteDef[] = [
       realName: member.realName,
       memberLabel: memberLabel(ctx.db, member),
       memberStatus: member.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE',
-      hasMemberProfile: true,
+      hasMemberProfile: member.hasMemberProfile ?? (member.birthDate != null || member.gender != null),
     };
   }),
 

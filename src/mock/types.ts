@@ -55,12 +55,13 @@ export interface MockMember {
   memberNo: string;
   realName: string;
   nickname: string | null;
-  gender: 'male' | 'female';
+  hasMemberProfile?: boolean;
+  gender: 'male' | 'female' | null;
   gradeCode: string | null;
   status: 'ACTIVE' | 'INACTIVE';
   organizationIds: string[];
   primaryOrganizationId: string;
-  birthDate: string;
+  birthDate: string | null;
   joinedAt: string;
 }
 

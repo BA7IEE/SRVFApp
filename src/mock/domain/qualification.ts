@@ -28,7 +28,7 @@ function ruleMet(db: MockDb, member: MockMember, activity: MockActivity, rule: M
     case 'grade':
       return rule.operator === 'in' ? (rule.codes ?? []).includes(member.gradeCode ?? 'volunteer') : true;
     case 'gender':
-      return rule.operator === 'in' ? (rule.codes ?? []).includes(member.gender) : true;
+      return !!member.gender && (rule.operator !== 'in' || (rule.codes ?? []).includes(member.gender));
     case 'organization':
       return member.organizationIds.some((id) => {
         const visited = new Set<string>();
@@ -54,7 +54,10 @@ function ruleMet(db: MockDb, member: MockMember, activity: MockActivity, rule: M
     case 'insurance':
       return rule.operator === 'covers_activity' ? hasValidInsurance(db, member.id, activity) : true;
     case 'age': {
-      const years = Math.floor((Date.now() - Date.parse(member.birthDate)) / (365.25 * 24 * 3600 * 1000));
+      if (!member.birthDate || !Number.isFinite(Date.parse(member.birthDate))) return false;
+      const birth = member.birthDate.length === 10 ? member.birthDate : beijingDay(member.birthDate);
+      const start = beijingDay(activity.startAt);
+      const years = Number(start.slice(0, 4)) - Number(birth.slice(0, 4)) - Number(start.slice(5) < birth.slice(5));
       if (rule.minYears != null && years < rule.minYears) return false;
       if (rule.maxYears != null && years > rule.maxYears) return false;
       return true;
@@ -86,12 +89,19 @@ export function evaluateQualification(
     if (!matches) continue;
     for (const rule of set.rules) {
       if (ruleMet(db, member, activity, rule)) continue;
+      const missing = rule.enforcementCode !== 'block'
+        ? undefined
+        : rule.ruleTypeCode === 'age' && !member.birthDate
+          ? '本活动有年龄要求，请先补充出生日期。'
+          : rule.ruleTypeCode === 'gender' && !member.gender
+            ? '本活动有性别要求，请先补充性别资料。'
+            : undefined;
       unmet.push({
         ruleId: `${activity.id}-r${setIndex}-${rule.sortOrder}`,
         enforcementCode: rule.enforcementCode,
         resultCode: rule.enforcementCode === 'block' ? 'fail' : 'warn',
         message:
-          rule.message ??
+          missing ?? rule.message ??
           (rule.ruleTypeCode === 'grade'
             ? rule.enforcementCode === 'warn'
               ? '队员等级与建议不符。这项提醒不影响报名。'
@@ -100,6 +110,19 @@ export function evaluateQualification(
         warnScore: rule.warnScore,
       });
     }
+  }
+  const position = scope.positionId
+    ? db.positions.find((row) => row.id === scope.positionId && row.activityId === activity.id && !row.deletedAt)
+    : undefined;
+  const genderBlocked = [activity.genderRequirementCode, position?.genderRequirementCode].some(
+    (code) => code && code !== 'any' && code !== member.gender,
+  );
+  if (genderBlocked) {
+    return {
+      resultCode: 'fail',
+      profileRequirementMessage: member.gender ? '报名者性别不符合活动要求' : '本活动有性别要求，请先补充性别资料。',
+      unmetRules: unmet,
+    };
   }
   const resultCode = unmet.some((rule) => rule.resultCode === 'fail')
     ? 'fail'

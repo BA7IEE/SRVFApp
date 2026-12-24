@@ -315,7 +315,12 @@ export default function LoginPage() {
           <Button variant="secondary" block onClick={() => void loginWecom()} disabled={busy}>
             企业微信登录
           </Button>
-          <Link to="/forgot-password" state={{ from }} className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-navy">
+        </div>
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 text-sm font-medium text-navy">
+          <Link to="/phone-change" className="inline-flex min-h-11 items-center">
+            核验管理员协助换号
+          </Link>
+          <Link to="/forgot-password" state={{ from }} className="inline-flex min-h-11 items-center">
             忘记密码
           </Link>
         </div>

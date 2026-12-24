@@ -31,6 +31,7 @@ const memberRoutes: RouteObject[] = [
 
   { path: 'ledger', ...lazy(() => import('@/features/ledger/LedgerPage')) },
   { path: 'ledger/proof', ...lazy(() => import('@/features/ledger/TimeProofPage')) },
+  { path: 'my/group-rosters', ...lazy(() => import('@/features/me/GroupRosterPage')) },
   { path: 'my/certificates', ...lazy(() => import('@/features/ledger/CertificatesPage')) },
   { path: 'my/insurances', ...lazy(() => import('@/features/ledger/InsurancesPage')) },
 
@@ -93,6 +94,7 @@ const entries: RouteObject[] = [
     hydrateFallbackElement: <BootScreen />,
     ...lazy(() => import('@/features/auth/LoginPage')),
   },
+  { path: '/phone-change', ...lazy(() => import('@/features/auth/VerifyPhoneChangePage')) },
   { path: '/forgot-password', ...lazy(() => import('@/features/auth/ResetPasswordPage')) },
   { path: '/auth/wecom/callback', ...lazy(() => import('@/features/auth/WecomCallbackPage')) },
   { path: '/auth/bind', ...lazy(() => import('@/features/auth/BindPage')) },
