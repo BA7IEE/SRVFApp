@@ -55,15 +55,23 @@ test('入账后单人改分，从提交、终审到入账都保留前次更正�
   const clock = db.timeSettlement['act-06'];
   const base = db.timeCorrections.find((r) => r.requestId === 'tc-06-002')!.baseSettlementVersionId;
   const before = structuredClone(settlement.items[base]);
-  const prior = before.find((item) => item.resultCode === 'present' &&
-    !db.timeCorrections.some((r) => r.participationIdentityId === item.identityId))!;
+  // 演示队员 m-05 之前从 10 小时更正为 9 小时。手机取入账明细，后台保留原始结果。
+  const prior = before.find((item) => item.memberId === 'm-05')!;
+  const readItem = async () => {
+    const response = await call('GET', '/api/app/v1/my/managed-activities/act-06/settlement/items');
+    const { items } = response.data as { items: typeof before };
+    return items.find((item) => item.identityId === prior.identityId)!;
+  };
+  const displayed = await readItem();
+  expect(prior.recognizedServiceHours).toBe(10);
+  expect(displayed.recognizedServiceHours).toBe(9);
   const reason = '现场补记贡献分';
   const score = prior.recognizedContributionPoints === 3.25 ? '3.50' : '3.25';
   const row = pointsResult(prior.identityId, {
-    serviceHours: prior.recognizedServiceHours!.toFixed(2),
-    points: prior.recognizedContributionPoints!,
-    lateFlag: prior.lateFlag!,
-    earlyLeaveFlag: prior.earlyLeaveFlag!,
+    serviceHours: displayed.recognizedServiceHours!.toFixed(2),
+    points: displayed.recognizedContributionPoints!,
+    lateFlag: displayed.lateFlag!,
+    earlyLeaveFlag: displayed.earlyLeaveFlag!,
   }, score, reason);
   const report = clock.correctionLedgers[base];
   const credits = (version: string) => clock.correctionLedgers[version].manifestEntries!
@@ -105,4 +113,7 @@ test('入账后单人改分，从提交、终审到入账都保留前次更正�
       ? { ...item, recognizedContributionPoints: Number(score), adjustmentReason: reason }
       : item));
   expect(credits(application.settlementVersionId)).toEqual(items);
+  expect(await readItem()).toMatchObject({
+    recognizedServiceHours: 9, recognizedContributionPoints: Number(score), resultCode: 'present',
+  });
 });
