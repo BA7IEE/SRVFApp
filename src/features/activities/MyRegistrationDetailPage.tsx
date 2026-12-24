@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useSettings } from '@/api/settings';
 import { RegistrationAttachments } from './RegistrationAttachments';
-import { isApiError, isSelfCancelClosed, SELF_CANCEL_CLOSED } from '@/api/errors';
+import { errorMessage, isApiError, isSelfCancelConflict, SELF_CANCEL_CLOSED } from '@/api/errors';
 import { fmtDateTime, fmtRange } from '@/lib/format';
 import { asText } from '@/lib/nullable';
 import { REGISTRATION_STATUS, activityStopLabel, labelOf, toneOf } from '@/lib/labels';
@@ -125,9 +125,10 @@ export default function MyRegistrationDetailPage() {
   const canReapply = !stopLabel && REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
   const activeRegistration = CANCELLABLE.includes(status);
   const started = now >= start || activity?.phase === 'ongoing' || activity?.phase === 'ended' ||
-    own?.statusCode === 'terminated' || own?.statusCode === 'completed' ||
-    (cancel.variables?.registrationId === record.id && isSelfCancelClosed(cancel.error));
-  const canCancel = activeRegistration && !started && Number.isFinite(start) && !detail.isPending && !mine.isPending;
+    own?.statusCode === 'terminated' || own?.statusCode === 'completed';
+  // 候补结单也可能返回 21030。回读前或仍读到旧状态时，不可再次提交这笔退报。
+  const conflict = cancel.variables?.registrationId === record.id && isSelfCancelConflict(cancel.error);
+  const canCancel = activeRegistration && !conflict && !started && Number.isFinite(start) && !detail.isPending && !mine.isPending;
   const beforeStart = () => {
     const current = Date.now();
     if (canCancel && current < start) return true;
@@ -241,7 +242,8 @@ export default function MyRegistrationDetailPage() {
             />
             {activeRegistration && !canCancel && (
               <p role="status" className="mt-3 text-sm text-ink-2">
-                {started ? SELF_CANCEL_CLOSED
+                {conflict ? errorMessage(cancel.error)
+                  : started ? SELF_CANCEL_CLOSED
                   : detail.isPending || mine.isPending ? '正在核对活动开始时间…'
                   : '暂时无法确认活动开始时间，不能自行取消报名。请刷新后重试，或联系活动负责人。'}
               </p>
@@ -297,7 +299,9 @@ export default function MyRegistrationDetailPage() {
             { registrationId: record.id, cancelReason: reason.trim() || undefined },
             {
               onError: (error) => {
-                if (isSelfCancelClosed(error)) setConfirming('');
+                if (!isSelfCancelConflict(error)) return;
+                setConfirming('');
+                void registration.refetch();
               },
               onSuccess: () => {
                 setConfirming('');

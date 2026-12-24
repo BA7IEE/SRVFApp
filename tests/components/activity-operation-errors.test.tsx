@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
-import { ApiError, errorMessage } from '@/api/errors';
+import { ApiError, errorMessage, isSelfCancelConflict } from '@/api/errors';
 import { useSettings } from '@/api/settings';
 import MyRegistrationDetailPage from '@/features/activities/MyRegistrationDetailPage';
 import { toast } from '@/ui/Toast';
@@ -24,18 +24,31 @@ afterEach(() => {
   useSettings.setState({ source: 'mock' });
 });
 
-it('设备时间偏慢时，以实际退报请求收到的开场拒绝为准，关闭弹窗并停止再次提交', async () => {
+const staleStatus = '报名记录当前状态不允许此操作';
+const statusChanged = '报名状态已变化，请核对报名结果';
+it.each([
+  ['明确开场拒绝', closed, 'pass', closed],
+  ['候补过期', staleStatus, 'reject', '报名未通过。'],
+  ['仍读到旧状态', staleStatus, 'waitlisted', statusChanged],
+  ['回读失败', staleStatus, 'error', '加载失败'],
+] as const)('设备时间偏慢时，退报冲突后关闭弹窗并重新核对报名，不能继续提交（%s）', async (_, message, after, feedback) => {
+  let reads = 0;
   useSettings.setState({ source: 'real', baseUrl: '' });
   const request = vi.fn(async (input: string, init: RequestInit) => {
     const path = new URL(input).pathname;
     if (init.method === 'PATCH') {
-      return Response.json({ code: 21030, message: closed, data: null }, { status: 409 });
+      return Response.json({ code: 21030, message, data: null }, { status: 409 });
+    }
+    if (path.endsWith('/my/registrations/r')) {
+      reads++;
+      if (reads > 1 && after === 'error') throw new Error('offline');
     }
     const activity = { activityId: 'a', phase: 'upcoming', statusCode: 'published', title: '测试',
       startAt: '2099-12-23T05:00:00Z', endAt: '2099-12-23T08:00:00Z', sessions: [] };
     const data = path.endsWith('/my/activities') ? { total: 1, items: [activity], page: 1, pageSize: 20 }
       : path.endsWith('/activities/a') ? activity : path.endsWith('/attachments') ? []
-      : { id: 'r', activityId: 'a', statusCode: 'pass', registeredAt: '2026-12-01T08:00:00Z', sessionResults: [] };
+      : { id: 'r', activityId: 'a', statusCode: reads > 1 ? after : message === closed ? 'pass' : 'waitlisted',
+        registeredAt: '2026-12-01T08:00:00Z', sessionResults: [] };
     return Response.json({ code: 0, message: 'ok', data });
   });
   vi.stubGlobal('fetch', request);
@@ -49,13 +62,25 @@ it('设备时间偏慢时，以实际退报请求收到的开场拒绝为准，�
   );
   fireEvent.click(await screen.findByRole('button', { name: '取消报名' }));
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消报名' }));
-  await waitFor(() => expect(errors).toHaveBeenCalledWith(closed, undefined));
-  expect(await screen.findByText(closed)).toBeVisible();
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(message === closed ? closed : statusChanged, undefined));
+  await waitFor(() => expect(reads).toBe(2));
+  expect(await screen.findByText(feedback)).toBeVisible();
+  if (message !== closed) expect(screen.queryByText(closed)).toBeNull();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button', { name: '取消报名' })).toBeNull();
   const writes = request.mock.calls.filter(([, init]) => init.method === 'PATCH');
   expect(writes).toHaveLength(1);
   expect(new URL(writes[0][0]).pathname).toBe(cancel);
+});
+
+it.each([
+  ['PATCH', cancel, 0, -1],
+  ['PATCH', cancel, 409, 21033],
+  ['PATCH', cancel, 403, 21030],
+  ['POST', onsite, 409, 21030],
+  ['PATCH', '/api/app/v1/my/managed-activities/a/registrations/r/cancel', 409, 21030],
+] as const)('结果未知、权限和其他业务不按本人退报状态冲突处理（%s %s %i %i）', (method, path, status, code) => {
+  expect(isSelfCancelConflict(new ApiError({ method, path, status, code, message: closed }))).toBe(false);
 });
 
 it.each([

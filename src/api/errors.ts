@@ -421,10 +421,9 @@ const H5_ORIGIN_PATH = /^\/api\/auth\/v1\/h5\//;
 // 同一码用于多种操作。只认可候选 API 在对应路径上返回的固定理由，不透传人名或表单内容。
 export const SELF_CANCEL_CLOSED = '活动已开始，不能自行取消报名。如需请假或安排替补，请联系活动负责人。';
 
-export function isSelfCancelClosed(error: unknown) {
+export function isSelfCancelConflict(error: unknown) {
   return isApiError(error) && error.status === 409 && error.code === 21030 &&
-    error.method === 'PATCH' && /^\/api\/app\/v1\/my\/registrations\/[^/]+\/cancel$/.test(error.path) &&
-    error.message === SELF_CANCEL_CLOSED;
+    error.method === 'PATCH' && /^\/api\/app\/v1\/my\/registrations\/[^/]+\/cancel$/.test(error.path);
 }
 
 export function isMissingOnsiteTimes(error: unknown) {
@@ -474,7 +473,8 @@ const ATTENDANCE_REASONS: Record<number, string[]> = {
 };
 
 function activityOperationMessage(error: ApiError): string | undefined {
-  if (isSelfCancelClosed(error) || isMissingOnsiteTimes(error)) return error.message;
+  if (isSelfCancelConflict(error) && error.message === SELF_CANCEL_CLOSED) return SELF_CANCEL_CLOSED;
+  if (isMissingOnsiteTimes(error)) return error.message;
   const { method, path, status, code, message } = error;
   if (method !== 'POST' || typeof code !== 'number' || status !== (code === 40000 ? 400 : 409)) return;
   const onsite = /^\/api\/app\/v1\/my\/managed-activities\/[^/]+\/onsite-participations$/.test(path);
