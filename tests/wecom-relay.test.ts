@@ -8,6 +8,7 @@ const runRelay = new Function('window', 'URLSearchParams', relay) as (window: un
 const state = 'a'.repeat(64);
 
 function relayFor(search: string, saved: unknown, blocked = false, historyBlocked = false) {
+  const status = { textContent: '' };
   const replace = vi.fn();
   const replaceState = vi.fn(() => {
     if (historyBlocked) throw new Error('history blocked');
@@ -15,12 +16,13 @@ function relayFor(search: string, saved: unknown, blocked = false, historyBlocke
   runRelay({
     location: { search, pathname: '/auth/wecom/callback', replace },
     history: { replaceState },
+    document: { getElementById: (id: string) => id === 'relay-status' ? status : null },
     sessionStorage: { getItem: () => {
       if (blocked) throw new Error('storage blocked');
       return saved === undefined ? null : JSON.stringify(saved);
     } },
   }, URLSearchParams);
-  return { replace, replaceState };
+  return { replace, replaceState, status };
 }
 
 describe('企业微信回调中转', () => {
@@ -44,13 +46,19 @@ describe('企业微信回调中转', () => {
     },
   );
 
-  it('历史记录不可写或明确拒绝授权时只返回无票据重试页', () => {
+  it('历史持续不可写时先无参重进桥页，再显示静态提示，不循环或引导到路由', () => {
     const query = '?client=srvf-app&code=one&state=' + state;
-    const intent = { intent: 'login', state };
-    for (const result of [
-      relayFor(query, intent, false, true),
-      relayFor(query + '&error=access_denied', intent),
-    ]) expect(result.replace).toHaveBeenCalledWith('/#/wecom-return?');
+    const first = relayFor(query, { intent: 'login', state }, false, true);
+    expect(first.replace).toHaveBeenCalledExactlyOnceWith('/auth/wecom/callback');
+    const retry = relayFor('', undefined, true, true);
+    expect(retry.replace).not.toHaveBeenCalled();
+    expect(retry.status.textContent).toContain('重新发起授权或扫码');
+    expect(retry.status.textContent).not.toContain(state);
+  });
+
+  it('明确拒绝授权时不转交混入的票据', () => {
+    const query = '?client=srvf-app&code=one&state=' + state + '&error=access_denied';
+    expect(relayFor(query, { intent: 'login', state }).replace).toHaveBeenCalledWith('/#/wecom-return?');
   });
 
   it('非法或重复 client 不能借用同页的旧授权意图', () => {

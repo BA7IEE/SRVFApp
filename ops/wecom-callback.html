@@ -8,17 +8,23 @@
     <title>正在返回队员端</title>
   </head>
   <body>
-    <p>正在返回队员端，请稍候…</p>
+    <p id="relay-status">正在返回队员端，请稍候…</p>
     <noscript>请启用 JavaScript 后重新发起企业微信登录。</noscript>
     <script>
       // 只在本页处理回调参数。账号、状态和一次性授权仍由队员端与 API 校验。
       (() => {
-        let params = new URLSearchParams(window.location.search);
+        const params = new URLSearchParams(window.location.search);
         try {
           window.history.replaceState(null, '', window.location.pathname);
         } catch {
-          // 若无法先清空回调地址，只用 replace 跳往无票据的重试入口。
-          params = new URLSearchParams();
+          // 先移除带参历史项。持续禁用 History API 时停在静态提示，避免路由启动失败。
+          if (window.location.search) {
+            window.location.replace('/auth/wecom/callback');
+          } else {
+            window.document.getElementById('relay-status').textContent =
+              '当前窗口无法安全返回队员端。请关闭此页，在允许使用浏览历史的窗口重新发起授权或扫码。';
+          }
+          return;
         }
         const clients = params.getAll('client');
         const states = params.getAll('state');
