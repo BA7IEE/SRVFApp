@@ -17,7 +17,7 @@ import { useReadRemainingPages } from './correction-snapshot';
 import { AttendancePreparation } from './AttendancePreparation';
 import { BatchDecision } from './BatchDecision';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
-import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
+import { errorMessage, isApiError, isMissingOnsiteTimes, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
 import { fmtDecimal, fmtHoursFromSeconds } from '@/lib/format';
 import { useDebouncedValue } from '@/lib/hooks';
@@ -907,6 +907,9 @@ export function CloseoutFlow({
       };
     if (sealEvidence.awaitingCheck)
       return { step: 1, message: '还有考勤没核实，请重新读取对应场次的名单。', action: attendanceAction };
+    // 另一位负责人刚补录人员时，封场也会返回 20042；这里应去补到离时间。
+    if (sealEvidence.isError && isMissingOnsiteTimes(sealEvidence.error))
+      return { step: 1, message: errorMessage(sealEvidence.error), action: attendanceAction };
     if (manual)
       return {
         step: 1,

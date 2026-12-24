@@ -107,6 +107,10 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
   const [failure, setFailure] = useState('');
   const duplicate = pending?.kind === 'duplicate';
   const uncertain = pending?.kind === 'unknown';
+  // 结果未知时只重试原操作。新登记和重名确认须能核对当前邀请人。
+  const inviterMissing = !uncertain && !!invitedByMemberId &&
+    !members.data.some((member) => member.id === invitedByMemberId);
+  const invalid = !name.trim() || !sessionId || (duplicate && !verified) || inviterMissing;
   const close = () => {
     if (!sending.current) onClose(pending ? 'refresh' : undefined);
   };
@@ -117,7 +121,7 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
     setVerified(false);
   };
   const submit = async () => {
-    if (sending.current || !name.trim() || !sessionId || (duplicate && !verified)) return;
+    if (sending.current || invalid) return;
     if (identity !== authBridge.getIdentityVersion()) return onClose();
     sending.current = true;
     setFailure('');
@@ -167,7 +171,7 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
             block
             onClick={() => void submit()}
             loading={create.isPending}
-            disabled={!name.trim() || !sessionId || (duplicate && !verified)}
+            disabled={invalid}
           >
             {uncertain ? '重试本次登记' : duplicate ? '继续登记' : '登记访客'}
           </Button>
@@ -187,6 +191,7 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
           <p className="break-words text-sm text-ink-2">
             {sessions.find((session) => session.sessionId === sessionId)?.name || '已选场次'}
           </p>
+          {inviterMissing && <p role="alert">邀请人已不在名单中，请返回修改后重新选择或不指定。</p>}
           {duplicate && (
             <label className="flex min-h-12 items-center gap-2">
               <input

@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { ApiError } from '@/api/errors';
+import { managePeopleKeys } from '@/features/manage-people/api';
 import GuestsPage from '@/features/manage-people/GuestsPage';
 import { OnsiteForm } from '@/features/manage-people/OnsiteForm';
 
@@ -189,6 +190,49 @@ it('访客邀请人选填，同样可以按姓名跨页选择', async () => {
     ),
   );
   expect(members).toHaveBeenCalledTimes(2);
+});
+
+it('访客重名返回修改时仍显示第 105 位邀请人，再次提交与选择一致', async () => {
+  const { visit, members } = setup('guests');
+  visit.mockRejectedValueOnce(new ApiError({ status: 409, code: 21042, message: '访客重名' }));
+  fireEvent.click((await screen.findAllByRole('button', { name: '登记访客' }))[0]);
+  const dialog = within(await screen.findByRole('dialog', { name: '登记访客' }));
+  change(dialog.getByLabelText(/访客姓名/), '重名访客');
+  change(dialog.getByRole('searchbox'), '林小雨');
+  fireEvent.click(await dialog.findByRole('button', { name: '继续查找' }));
+  await dialog.findByRole('option', { name: /林小雨/ });
+  change(dialog.getByRole('combobox', { name: '邀请人' }), 'internal-105');
+  fireEvent.click(dialog.getByRole('button', { name: '登记访客' }));
+  fireEvent.click(await screen.findByRole('button', { name: '返回修改' }));
+  const edit = within(await screen.findByRole('dialog', { name: '登记访客' }));
+  expect(edit.getByRole('combobox', { name: '邀请人' })).toHaveDisplayValue(/林小雨/);
+  change(edit.getByLabelText(/访客姓名/), '修改后访客');
+  fireEvent.click(edit.getByRole('button', { name: '登记访客' }));
+  await waitFor(() => expect(visit).toHaveBeenNthCalledWith(2, 'a1',
+    expect.objectContaining({ name: '修改后访客', invitedByMemberId: 'internal-105' })));
+  expect(members).toHaveBeenCalledTimes(2);
+});
+
+it('刷新后旧邀请人不在名单时，须主动改选或清空才可登记', async () => {
+  const { visit, members } = setup('guests');
+  fireEvent.click((await screen.findAllByRole('button', { name: '登记访客' }))[0]);
+  const dialog = within(await screen.findByRole('dialog', { name: '登记访客' }));
+  change(dialog.getByLabelText(/访客姓名/), '合成访客');
+  await dialog.findByRole('option', { name: /SZ0001/ });
+  const select = dialog.getByRole('combobox', { name: '邀请人' });
+  const save = dialog.getByRole('button', { name: '登记访客' });
+  change(select, 'internal-1');
+  members.mockResolvedValueOnce(onePage([]));
+  await act(async () => { await client.refetchQueries({ queryKey: managePeopleKeys.memberOptions('a1') }); });
+  await waitFor(() => expect(save).toBeDisabled());
+  expect(select).toHaveDisplayValue(/请重新选择/);
+  fireEvent.click(save);
+  expect(visit).not.toHaveBeenCalled();
+  expect(select).toBeEnabled();
+  change(select, '');
+  fireEvent.click(save);
+  await waitFor(() => expect(visit).toHaveBeenCalledExactlyOnceWith(
+    'a1', expect.objectContaining({ invitedByMemberId: null })));
 });
 
 it('邀请名单未查到姓名时不给出内部编号，补查下一页后再确认撤回对象', async () => {

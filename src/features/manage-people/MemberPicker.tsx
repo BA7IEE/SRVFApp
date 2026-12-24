@@ -31,7 +31,11 @@ export function MemberPicker({
   const matches = term
     ? members.data.filter((member) => normalize(member.label).includes(term))
     : members.data;
-  const start = offset < matches.length ? offset : 0;
+  // 从重名确认返回、名单刷新换页时，选择器必须仍显示将要提交的人。
+  const selectedIndex = value ? matches.findIndex((member) => member.id === value) : -1;
+  const start = selectedIndex >= 0
+    ? Math.floor(selectedIndex / VISIBLE_COUNT) * VISIBLE_COUNT
+    : offset < matches.length ? offset : 0;
   const visible = matches.slice(start, start + VISIBLE_COUNT);
   const end = start + visible.length;
   const failed = members.isError && !members.isFetchNextPageError;
@@ -64,10 +68,15 @@ export function MemberPicker({
         <Select
           id={id}
           value={value}
-          disabled={failed || members.isFetchingNextPage || !visible.length}
+          disabled={failed || members.isFetchingNextPage || (!visible.length && !value)}
           onChange={(event) => onChange(event.target.value)}
         >
           <option value="">{optional ? '不指定' : '选择队员'}</option>
+          {value && selectedIndex < 0 && (
+            <option value={value} disabled>
+              {members.data.find((member) => member.id === value)?.label ?? '上次选择已失效，请重新选择'}
+            </option>
+          )}
           {visible.map((member) => (
             <option key={member.id} value={member.id}>
               {member.label}

@@ -726,7 +726,7 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
       isOwner(activity, member.id) && !attendanceFinal(db, activity.id),
     attendancePreparation: prepare ? {
       canReadRoster: canManageAttendance(db, activity, member.id),
-      canAddOnsiteParticipation: acceptsWalkIns(db, activity) && canManageRegistrations(db, activity, member.id),
+      canAddOnsiteParticipation: acceptsWalkIns(db, activity, ctx.now) && canManageRegistrations(db, activity, member.id),
     } : undefined,
     canEditDraftItems: run?.statusCode === 'drafting' && !!seal && isOwner(activity, member.id) &&
       !gaps.some(gap => gap.gapCode === 'draft_version_stale' || gap.gapCode === 'draft_missing'),
@@ -792,7 +792,7 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
   const openSegmentCount = openSegmentsOf(db, activity.id).length;
   if (openSegmentCount > 0) throw fail.conflict('仍有未闭合的服务段，不可封场', CODE.sealOpenSegmentExists);
   if (missingWalkInTimes(db, activity) > 0)
-    throw fail.conflict('请先在「考勤整理」按纸质表录入补录人员的到离时间', CODE.sealManualReviewPending);
+    throw fail.conflict('还有结束后补录的到场队员没填到离时间。请先在「考勤整理」按纸质表核实并录入。', CODE.sealManualReviewPending);
 
   const manualReviewPendingCount = pendingManualReviewCount(db, activity.id);
   if (manualReviewPendingCount > 0)

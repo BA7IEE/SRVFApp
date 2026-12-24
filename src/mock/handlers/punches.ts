@@ -1,4 +1,4 @@
-import { checkoutDeadline } from '../domain/attendance-preparation';
+import { checkoutDeadline, sessionPeriod } from '../domain/attendance-preparation';
 import QRCode from 'qrcode';
 import type { AppActivityPunchReceiptDto, AppActivityPunchStateDto } from '@/api/generated/app/types';
 import { decodeTokenPayload, fail, findActivity, hash, mockToken, rawRoute, requireMember, requiredString, route, type RawRouteDef, type RouteContext, type RouteDef } from '../kit';
@@ -125,15 +125,15 @@ export const punchRoutes: RouteDef[] = [
       .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt))
       .at(-1);
     const action = open ? 'check_out' : 'check_in';
-    const opens = action === 'check_in' ? session.checkInOpenAt : new Date(Math.max(Date.parse(session.checkOutOpenAt), Date.parse(checkOutAllowedAt(open!.checkInAt)))).toISOString();
-    const closes = action === 'check_in' ? session.checkInCloseAt :
-      (session.terminationCheckOutDeadline ? checkoutDeadline(activity, session) : session.checkOutCloseAt);
+    const { startAt, endAt } = sessionPeriod(activity, session);
+    const opens = action === 'check_in' ? startAt : new Date(Math.max(Date.parse(startAt), Date.parse(checkOutAllowedAt(open!.checkInAt)))).toISOString();
+    const closes = action === 'check_in' ? endAt : checkoutDeadline(activity, session);
     const now = ctx.now.getTime();
     const unavailable = activity.statusCode === 'terminated' && action === 'check_in' ? 'activity_unavailable' : session.statusCode !== 'scheduled' ? 'session_unavailable' : Date.parse(opens) > Date.parse(closes) ? 'no_valid_window' : null;
     const before = now < Date.parse(opens);
     const after = now > Date.parse(closes);
     return {
-      actionAvailability: { action, opensAt: opens, closesAt: closes, status: unavailable ? 'unavailable' : before ? 'not_started' : after ? 'closed' : 'open', reason: unavailable ?? (before ? (action === 'check_out' && Date.parse(opens) > Date.parse(session.checkOutOpenAt) ? 'minimum_duration' : 'before_window') : after ? 'window_closed' : null) },
+      actionAvailability: { action, opensAt: opens, closesAt: closes, status: unavailable ? 'unavailable' : before ? 'not_started' : after ? 'closed' : 'open', reason: unavailable ?? (before ? (action === 'check_out' && Date.parse(opens) > Date.parse(startAt) ? 'minimum_duration' : 'before_window') : after ? 'window_closed' : null) },
       // 演示写入只实现了场次级定位策略，投影与演示写入保持一致。
       locationRequired: session.locationRequired,
       attendanceStatus: open ? 'present' : !last ? 'not_checked_in' : last.status === 'closed_zero' ? 'early_departed' : 'checked_out',

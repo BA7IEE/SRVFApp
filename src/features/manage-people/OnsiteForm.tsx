@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { fmtRange } from '@/lib/format';
 import { useOperationKey } from '@/lib/operation-key';
 import { MemberPicker } from './MemberPicker';
 import { errorMessage, isApiError } from '@/api/errors';
@@ -67,7 +68,7 @@ export function OnsiteForm({
     <Card>
       <CardHeader
         title="补录到场队员"
-        subtitle="只加确实到场、还没被录取的人。已在名单里的队员不用再加。补录会占用名额，不会代人打卡。"
+        subtitle="只加确实到场、还不在本场次名单中的队员。补录会占用名额，不会代人打卡。"
       />
       <fieldset className="mt-3 min-w-0 space-y-3" disabled={onsite.isPending}>
         <MemberPicker
@@ -81,7 +82,7 @@ export function OnsiteForm({
             operationKey.rotate();
           }}
         />
-        <Field label="场次" htmlFor="onsite-session" required>
+        <Field label="场次" htmlFor="onsite-session" required hint="有报名表时，未填表队员须在本场次结束后补录">
           <Select
             id="onsite-session"
             value={sessionId}
@@ -95,7 +96,7 @@ export function OnsiteForm({
             <option value="">选择场次</option>
             {sessions.map((session) => (
               <option key={session.sessionId} value={session.sessionId}>
-                {session.name}
+                {session.name}{session.startAt && session.endAt && ' · ' + fmtRange(session.startAt, session.endAt)}
               </option>
             ))}
           </Select>
@@ -186,7 +187,7 @@ export function OnsiteForm({
       )}
       {onsite.isSuccess && (
         <p role="status" className="mt-3 text-sm text-ok">
-          已把 {lastName} 加入名单。活动结束后，没打卡的人请先到「考勤整理」按纸质表录入实际到离时间，再锁定考勤。
+          已把 {lastName} 加入名单。本场签退截止后，没打卡的人请先到「考勤整理」按纸质表录入实际到离时间，再锁定考勤。
         </p>
       )}
     </Card>

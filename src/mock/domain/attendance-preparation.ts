@@ -18,9 +18,27 @@ export function attendanceFinal(db: MockDb, id: string) {
   );
 }
 
+// 对齐候选 API：普通打卡以场次与活动的交集为准，结束时刻仍允许现场打卡。
+export function sessionPeriod(activity: MockActivity, session: MockSession) {
+  return {
+    startAt: Date.parse(session.startAt) > Date.parse(activity.startAt) ? session.startAt : activity.startAt,
+    endAt: Date.parse(session.endAt) < Date.parse(activity.endAt) ? session.endAt : activity.endAt,
+  };
+}
+
+export function onsiteTiming(activity: MockActivity, session: MockSession, now: Date) {
+  const { startAt, endAt } = sessionPeriod(activity, session);
+  if (Date.parse(endAt) <= Date.parse(startAt)) return 'invalid_period';
+  if (activity.statusCode === 'terminated') {
+    return !activity.terminatedAt || Date.parse(activity.terminatedAt) < Date.parse(startAt) ? 'not_held' : 'post_end';
+  }
+  return now.getTime() > Date.parse(endAt) ? 'post_end' : 'live';
+}
+
 export function checkoutDeadline(activity: MockActivity, session: MockSession) {
   const deadline = session.terminationCheckOutDeadline;
-  return deadline && Date.parse(deadline) < Date.parse(activity.endAt) ? deadline : activity.endAt;
+  const { endAt } = sessionPeriod(activity, session);
+  return deadline && Date.parse(deadline) < Date.parse(endAt) ? deadline : endAt;
 }
 
 export function paperCheckInDeadline(activity: MockActivity, session: MockSession) {
@@ -30,11 +48,14 @@ export function paperCheckInDeadline(activity: MockActivity, session: MockSessio
     : deadline;
 }
 
-export function acceptsWalkIns(db: MockDb, activity: MockActivity) {
+export function acceptsWalkIns(db: MockDb, activity: MockActivity, now: Date) {
   return (
     ['published', 'terminated'].includes(activity.statusCode) &&
     !attendanceFrozen(db, activity.id) &&
-    !db.registrationForms[activity.id]?.fields.length &&
-    db.sessions.some((s) => s.activityId === activity.id && !s.deletedAt && s.statusCode === 'scheduled')
+    db.sessions.some((s) => {
+      if (s.activityId !== activity.id || s.deletedAt || s.statusCode !== 'scheduled') return false;
+      const timing = onsiteTiming(activity, s, now);
+      return timing === 'post_end' || (timing === 'live' && !db.registrationForms[activity.id]?.fields.length);
+    })
   );
 }

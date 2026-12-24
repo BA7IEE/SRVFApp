@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useSettings } from '@/api/settings';
 import { RegistrationAttachments } from './RegistrationAttachments';
-import { isApiError } from '@/api/errors';
+import { isApiError, isSelfCancelClosed, SELF_CANCEL_CLOSED } from '@/api/errors';
 import { fmtDateTime, fmtRange } from '@/lib/format';
 import { asText } from '@/lib/nullable';
 import { REGISTRATION_STATUS, activityStopLabel, labelOf, toneOf } from '@/lib/labels';
@@ -27,7 +27,7 @@ const REAPPLY = ['cancelled', 'reject'];
 const STATUS_NOTE: Record<string, string> = {
   pending: '报名已提交，等待负责人审核。',
   pass: '报名已通过，录取以各场次结果为准。',
-  waitlisted: '名额已满，你在候补队列中，有空位时会按顺序递补。',
+  waitlisted: '名额已满，你在候补队列中。活动开始后不再自动递补。',
   reject: '报名未通过。',
   cancelled: '报名已取消。',
 };
@@ -57,8 +57,26 @@ export default function MyRegistrationDetailPage() {
   const activityUnavailable = isApiError(detail.error) && detail.error.isNotFound;
   const terminated = useTerminatedCheckout(activityId, activityUnavailable);
   const cancel = useCancelMyRegistration();
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirming, setConfirming] = useState('');
   const [reason, setReason] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+
+  // 报名详情没有活动时间。公开详情下架时，仍可从本人活动记录核对。
+  const activity = detail.isError ? undefined : detail.data;
+  const own = mine.isError ? undefined : mine.data;
+  const start = Date.parse(activity?.startAt ?? own?.startAt ?? '');
+  useEffect(() => {
+    if (!Number.isFinite(start) || now >= start) return;
+    const check = () => setNow(Date.now());
+    const timer = window.setTimeout(check, Math.min(start - Date.now(), 2_000_000_000));
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [start, now]);
 
   if (
     registration.isPending ||
@@ -92,7 +110,6 @@ export default function MyRegistrationDetailPage() {
 
   const record = registration.data;
   const status = record.statusCode;
-  const activity = detail.data;
   const canFinishCheckout = activityUnavailable && terminated.isSuccess && !terminated.isFetching && !terminated.isError && terminated.data.sessions.length > 0;
   const sessionsById = new Map(activity?.sessions?.map((session) => [session.id, session]));
   const cancelled = mine.data?.statusCode === 'cancelled';
@@ -104,9 +121,20 @@ export default function MyRegistrationDetailPage() {
     canFinishCheckout || sessionResults.some((result) => result.statusCode === 'allocated')
   );
   const viewLedger = (activityUnavailable || mine.data?.statusCode === 'terminated') && !canFinishCheckout;
-  const activityInfo = activity ?? mine.data;
+  const activityInfo = activity ?? own;
   const canReapply = !stopLabel && REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
-  const canCancel = CANCELLABLE.includes(status);
+  const activeRegistration = CANCELLABLE.includes(status);
+  const started = now >= start || activity?.phase === 'ongoing' || activity?.phase === 'ended' ||
+    own?.statusCode === 'terminated' || own?.statusCode === 'completed' ||
+    (cancel.variables?.registrationId === record.id && isSelfCancelClosed(cancel.error));
+  const canCancel = activeRegistration && !started && Number.isFinite(start) && !detail.isPending && !mine.isPending;
+  const beforeStart = () => {
+    const current = Date.now();
+    if (canCancel && current < start) return true;
+    setConfirming('');
+    setNow(current);
+    return false;
+  };
   const reviewNote = asText(record.reviewNote);
   const cancelReason = asText(record.cancelReason);
 
@@ -127,7 +155,7 @@ export default function MyRegistrationDetailPage() {
               </StatusBadge>
             </div>
             <p className="mt-2 text-sm text-ink-2">{stopLabel ?? STATUS_NOTE[status] ?? ''}</p>
-            {!stopLabel && status === 'waitlisted' && record.waitlistPosition != null && (
+            {!stopLabel && canCancel && status === 'waitlisted' && record.waitlistPosition != null && (
               <p className="mt-1 text-sm text-ink-2">当前候补第 {record.waitlistPosition} 位。</p>
             )}
             {activityInfo && (
@@ -211,6 +239,13 @@ export default function MyRegistrationDetailPage() {
                 ...(cancelReason ? [{ label: '取消原因', value: cancelReason }] : []),
               ]}
             />
+            {activeRegistration && !canCancel && (
+              <p role="status" className="mt-3 text-sm text-ink-2">
+                {started ? SELF_CANCEL_CLOSED
+                  : detail.isPending || mine.isPending ? '正在核对活动开始时间…'
+                  : '暂时无法确认活动开始时间，不能自行取消报名。请刷新后重试，或联系活动负责人。'}
+              </p>
+            )}
             <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
               {!checkingActivity && !activityUnavailable && !stopLabel && (
                 <ButtonLink to={`/activities/${record.activityId}`} variant="secondary" block>
@@ -218,7 +253,9 @@ export default function MyRegistrationDetailPage() {
                 </ButtonLink>
               )}
               {canCancel && (
-                <Button variant="danger" block onClick={() => setConfirmOpen(true)}>
+                <Button variant="danger" block onClick={() => {
+                  if (beforeStart()) setConfirming(record.id);
+                }}>
                   取消报名
                 </Button>
               )}
@@ -228,18 +265,16 @@ export default function MyRegistrationDetailPage() {
       </div>
 
       <ConfirmDialog
-        open={confirmOpen}
+        open={canCancel && confirming === record.id}
         title="取消这次报名？"
         description={
           <div className="space-y-3">
             <p>
               {cancelled
                 ? '整场活动已取消，无须另行取消报名。继续将撤销这条报名并释放所占名额，无法重新报名。'
-                : mine.data?.statusCode === 'terminated'
-                  ? '活动已提前终止。已有考勤记录的报名不能取消。其他报名取消后无法重新报名。'
-                  : status === 'pass'
-                    ? '已有考勤记录的报名不能取消。取消成功后名额会释放，能否重新报名以当时的报名条件为准。'
-                    : '取消后这条报名会保留为已取消状态。'}
+                : status === 'pass'
+                  ? '已有考勤记录的报名不能取消。取消成功后名额会释放，能否重新报名以当时的报名条件为准。'
+                  : '取消后这条报名会保留为已取消状态。'}
             </p>
             <Textarea
               value={reason}
@@ -255,13 +290,17 @@ export default function MyRegistrationDetailPage() {
         cancelLabel="保留报名"
         danger
         loading={cancel.isPending}
-        onCancel={() => setConfirmOpen(false)}
+        onCancel={() => setConfirming('')}
         onConfirm={() => {
+          if (cancel.isPending || !beforeStart()) return;
           cancel.mutate(
             { registrationId: record.id, cancelReason: reason.trim() || undefined },
             {
+              onError: (error) => {
+                if (isSelfCancelClosed(error)) setConfirming('');
+              },
               onSuccess: () => {
-                setConfirmOpen(false);
+                setConfirming('');
                 setReason('');
               },
             },

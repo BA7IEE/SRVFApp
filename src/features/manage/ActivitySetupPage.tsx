@@ -1139,7 +1139,7 @@ function StructureTab({
 
       <Section
         title="场次"
-        hint="签到和签退使用活动起止时间，各场次可单独设置定位"
+        hint="签到和签退按各场次的起止时间开放，定位可分场设置"
         action={
           canEdit && (
             <Button

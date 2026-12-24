@@ -362,7 +362,7 @@ export function PunchCorrectionPanel({
             if (!busy) setSelected('');
           }}
           title={`更正 · ${event.memberLabel}`}
-          description={`${EVENT[event.eventType]} · ${fmtDateTime(event.occurredAt)}。${ended ? '活动已结束，错误记录可作废后补录。' : '替代使用服务器当前时间，不能指定时间。'}`}
+          description={`${EVENT[event.eventType]} · ${fmtDateTime(event.occurredAt)}。${ended ? '当前不在本场次打卡时间内，错误记录可作废后核对。' : '替代使用服务器当前时间，不能指定时间。'}`}
           footer={
             <div className="flex gap-2">
               {!ended && <Button
@@ -401,7 +401,7 @@ export function PunchCorrectionPanel({
         </Sheet>
       )}
       <ConfirmDialog
-        open={!!confirm && !!event}
+        open={!!confirm && !!event && !(ended && confirm === 'replace')}
         title={confirm ? `确认${ACTION[confirm]}原始事件` : '确认更正'}
         description={
           event && confirm

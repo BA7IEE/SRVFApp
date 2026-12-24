@@ -1,4 +1,4 @@
-import { attendanceFrozen } from '../domain/attendance-preparation';
+import { attendanceFinal, attendanceFrozen, onsiteTiming } from '../domain/attendance-preparation';
 import type {
   AppActivityAllocationBatchDto,
   AppActivityAllocationCandidateDto,
@@ -133,9 +133,10 @@ function hasRoom(
   session: MockSession,
   position: MockPosition | null,
   passBased: boolean,
+  alreadyCounted = false,
 ): boolean {
   const activityCount = passBased ? passCount(db, activity.id) : placedMemberCount(db, activity.id);
-  if (activity.capacity !== null && activityCount >= activity.capacity) return false;
+  if (!alreadyCounted && activity.capacity !== null && activityCount >= activity.capacity) return false;
   if (session.capacity !== null && sessionOccupancy(db, session.id) >= session.capacity) return false;
   if (position && position.capacity !== null && positionOccupancy(db, position.id) >= position.capacity)
     return false;
@@ -492,7 +493,8 @@ function cancelRegistration(
   registration.revision += 1;
   registration.revisionId = `${registration.id}-r${registration.revision}`;
   cancelParticipations(ctx.db, registration.id);
-  if (wasPass) promoteAfterCancellation(ctx, activity, registration);
+  if (wasPass && activity.statusCode === 'published' && ctx.now.getTime() < Date.parse(activity.startAt))
+    promoteAfterCancellation(ctx, activity, registration);
 }
 
 function reopenRegistration(ctx: RouteContext, registration: MockRegistration): void {
@@ -1352,10 +1354,10 @@ export const managedPeopleRoutes: RouteDef[] = [
       () => {
         const db = ctx.db;
         if (!['published', 'terminated'].includes(activity.statusCode))
-          throw fail.conflict('活动未发布，不可报名、审批或提交考勤', 20126);
-        if (attendanceFrozen(db, activity.id)) {
-          throw fail.conflict('活动已封场或结算已送审，不能再补录', 21030);
-        }
+          throw fail.conflict(activity.statusCode === 'completed' ? '活动已完结，不能再补录到场队员。'
+            : activity.statusCode === 'cancelled' ? '活动已取消，不能再补录到场队员。' : '活动尚未发布，不能补录到场队员。', 20126);
+        if (attendanceFinal(db, activity.id)) throw fail.conflict('结算已送审、入账或关账，不能再补录到场队员。', 21030);
+        if (attendanceFrozen(db, activity.id)) throw fail.conflict('考勤已锁定，不能再补录到场队员。请联系活动负责人核对。', 21030);
         const session = db.sessions.find(
           (candidate) =>
             candidate.id === sessionId &&
@@ -1363,20 +1365,22 @@ export const managedPeopleRoutes: RouteDef[] = [
             !candidate.deletedAt &&
             candidate.statusCode === 'scheduled',
         );
-        if (!session) throw fail.badRequest('所选场次无效');
+        if (!session) throw fail.badRequest('所选场次不存在或已取消，请刷新后重新选择。');
+        const timing = onsiteTiming(activity, session, ctx.now);
+        if (timing === 'invalid_period') throw fail.badRequest('本场次时间与活动时间不重叠，请先核对活动和场次的起止时间。');
+        if (timing === 'not_held') throw fail.conflict('无法确认本场次在活动中止前已开始，不能补录。请核对场次和中止时间。', 21030);
         const livePositions = activePositions(db, activity.id, session.id);
         if (livePositions.length > 0 && !positionId) throw fail.conflict('该活动报名必须选择活动岗位', 21035);
         const position = positionId
           ? (livePositions.find((candidate) => candidate.id === positionId) ?? null)
           : null;
-        if (positionId && !position) throw fail.badRequest('所选岗位无效');
-        // 报名表尚未接通现场链：有题目就 fail-closed。
-        if (db.registrationForms[activity.id]?.fields.length)
-          throw fail.conflict('活动现场临时参加条件暂无法安全判定', 21039);
+        if (positionId && !position) throw fail.badRequest('所选岗位不属于本场次或已删除，请重新选择。');
+        if (timing === 'live' && db.registrationForms[activity.id]?.fields.length)
+          throw fail.conflict('这场活动有报名表，请让队员本人填写。已到场但未报名的队员，可在本场次结束后补录。', 21039);
 
         const member = findMember(db, memberId);
         if (!member) throw fail.notFound('队员不存在', 15001);
-        if (member.status !== 'ACTIVE') throw fail.conflict('队员状态非活跃，不能挂部门', 17030);
+        if (member.status !== 'ACTIVE') throw fail.conflict('这位队员已停用，不能补录。请先核对队员状态。', 17030);
         assertGender(activity.genderRequirementCode, member);
         if (position) assertGender(position.genderRequirementCode, member);
         assertQualification(db, member, activity, [{ sessionId, positionId }]);
@@ -1390,19 +1394,13 @@ export const managedPeopleRoutes: RouteDef[] = [
               !registration.deletedAt,
           )
           .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
-        if (header && header.statusCode === 'pass') throw STATUS_INVALID();
-        if (
-          db.participations.some(
-            (participation) =>
-              participation.activityId === activity.id &&
-              participation.sessionId === sessionId &&
-              participation.memberId === memberId &&
-              participation.statusCode === 'active',
-          )
-        ) {
-          throw STATUS_INVALID();
-        }
-        if (!hasRoom(db, activity, session, position, false)) throw fail.conflict('活动名额已满', 21032);
+        const active = db.participations.filter((p) =>
+          p.activityId === activity.id && p.memberId === memberId && p.statusCode === 'active');
+        if (active.some((p) => p.sessionId === sessionId))
+          throw fail.conflict('这位队员已在本场次的参加名单中，无需重复补录。', 21030);
+        if (header?.statusCode === 'pass' && !active.length) throw STATUS_INVALID();
+        // 同一人跨场次只占一个活动名额，本场和岗位容量仍需检查。
+        if (!hasRoom(db, activity, session, position, false, !!active.length)) throw fail.conflict('活动名额已满', 21032);
 
         const now = ctx.now.toISOString();
         let registration = header;
@@ -1434,6 +1432,14 @@ export const managedPeopleRoutes: RouteDef[] = [
           };
           db.registrations.push(registration);
         } else {
+          // 仅保留其他有效场次共用的原答卷。补录不继承已取消或拒绝的表单。
+          const keepForm = active.length > 0 ||
+            (['pending', 'waitlisted'].includes(registration.statusCode) &&
+              registration.preferences.some((item) => item.sessionId !== sessionId));
+          if (!keepForm) {
+            registration.formVersion = null;
+            registration.answers = [];
+          }
           registration.statusCode = 'pass';
           registration.waitlistPosition = null;
           registration.reviewedAt = now;
@@ -1448,7 +1454,7 @@ export const managedPeopleRoutes: RouteDef[] = [
           registration.updatedAt = now;
         }
         const participation = createParticipation(db, registration, session, position, now);
-        participation.requiresAttendanceTimes = activity.statusCode === 'terminated' || ctx.now.getTime() > Date.parse(activity.endAt);
+        participation.requiresAttendanceTimes = timing === 'post_end';
         const receipt: AppManagedActivityOnsiteParticipationReceiptDto = {
           registrationId: registration.id,
           registrationRevisionId: registration.revisionId,

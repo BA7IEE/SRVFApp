@@ -447,6 +447,21 @@ it('从详情去核对退回的结果只对当次有效，再被退回要再次�
   expect(ops.submit).not.toHaveBeenCalled();
 });
 
+it('其他人刚补录队员导致锁定失败时，去核对到离时间，不能误导为离线打卡', async () => {
+  const ops = workflow();
+  const message = '还有结束后补录的到场队员没填到离时间。请先在「考勤整理」按纸质表核实并录入。';
+  ops.seal.mockRejectedValueOnce(new ApiError({
+    code: 20042, status: 409, method: 'POST', message,
+    path: '/api/app/v1/my/managed-activities/' + id + '/evidence-seals',
+  }));
+  mount();
+  await click(sealLabel);
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.getByRole('button', { name: '去核对考勤' })).toBeEnabled();
+  expect(screen.queryByRole('link', { name: '去复核考勤' })).toBeNull();
+  expect(ops.generate).not.toHaveBeenCalled();
+});
+
 it('收到离线考勤复核提示后直接去复核，不会继续生成草稿', async () => {
   const ops = workflow();
   ops.seal.mockRejectedValueOnce(

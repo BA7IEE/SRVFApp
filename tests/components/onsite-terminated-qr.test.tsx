@@ -44,11 +44,15 @@ function showQr({
   deadline,
   validUntil = old,
   existing = true,
+  opens = start,
+  closes = old,
 }: {
   state: string;
   deadline?: string | null;
   validUntil?: string;
   existing?: boolean;
+  opens?: string;
+  closes?: string;
 }) {
   useSettings.setState({ source: 'real' });
   useSession.setState({ status: 'authenticated', me: { userId: 'actor' } as never });
@@ -56,7 +60,10 @@ function showQr({
     .mockResolvedValue(success({ activity: { title: '合成活动', statusCode: state } }) as never);
   vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListOnsiteSessions')
     .mockResolvedValue(success({
-      items: [{ ...session, activityStatusCode: state, terminationCheckOutDeadline: deadline }],
+      items: [{
+        ...session, activityStatusCode: state, terminationCheckOutDeadline: deadline,
+        checkInOpenAt: opens, checkOutOpenAt: opens, checkInCloseAt: closes, checkOutCloseAt: closes,
+      }],
       total: 1,
       page: 1,
       pageSize: 100,
@@ -392,3 +399,27 @@ it('真正的签发回执丢失仍提示先核实，不自动重发', async () =
   expect(issue).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('img', { name: '二维码' })).not.toBeInTheDocument();
 });
+
+it('同一活动的前场已结束时，旧码即使有效期更长也不再展示或提供工作人员扫码', async () => {
+  const svg = showQr({ state: 'published', closes: '2026-12-12T01:09:59+08:00' });
+  expect(await screen.findByText(/工作人员扫码已结束/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '扫队员二维码' })).toBeNull();
+  expect(screen.queryByRole('img', { name: '二维码' })).toBeNull();
+  expect(screen.queryByText(/第 1 版 · 有效.*02:35/)).toBeNull();
+  expect(svg).not.toHaveBeenCalled();
+});
+
+it('后场开始前可以预先签发，旧码显示时间收窄至本场，工作人员还不能扫码', async () => {
+  showQr({ state: 'published', opens: '2026-12-12T01:20:00+08:00', closes: current });
+  expect(await screen.findAllByText(/第 1 版 · 有效 12月12日 01:20–01:38/)).toHaveLength(2);
+  expect(screen.getByText(/本场次尚未开始/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '扫队员二维码' })).toBeNull();
+  expect(screen.getAllByRole('button', { name: '重新签发' })).toHaveLength(2);
+});
+
+it.each([{ opens: '2026-12-12T01:10:00+08:00' }, { closes: '2026-12-12T01:10:00+08:00' }])(
+  '本场次起止时刻工作人员仍可扫码 %o', async (boundary) => {
+    showQr({ state: 'published', ...boundary });
+    expect(await screen.findByRole('button', { name: '扫队员二维码' })).toBeEnabled();
+  },
+);

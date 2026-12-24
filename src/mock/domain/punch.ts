@@ -2,7 +2,7 @@ import type { AppActivityPunchReceiptDto } from '@/api/generated/app/types';
 import { fail } from '../kit';
 import type { MockActivity, MockDb, MockParticipation, MockPunchEvent, MockSession } from '../types';
 import { openSegmentOf, sessionWindows } from './segments';
-import { checkoutDeadline } from './attendance-preparation';
+import { checkoutDeadline, sessionPeriod } from './attendance-preparation';
 
 /**
  * 现场事件写入的唯一入口：本人打卡与负责人现场处理（staff scan / proxy / bulk / 早退闭合）
@@ -179,15 +179,16 @@ export function isSamePunchRequest(
   );
 }
 
-/** 活动时段校验。 */
+/** 分场次校验打卡时段。 */
 export function assertPunchWindow(activity: MockActivity, action: PunchAction, now: Date, session: MockSession): void {
-  const windows = sessionWindows(activity, now);
+  const period = sessionPeriod(activity, session);
+  const windows = sessionWindows(period, now);
   if (action === 'check_in' && !windows.checkInOpen) {
-    throw fail.conflict(`不在签到时间内（${clock(activity.startAt)}–${clock(activity.endAt)}）`, 22089);
+    throw fail.conflict(`不在签到时间内（${clock(period.startAt)}–${clock(period.endAt)}）`, 22089);
   }
   const until = checkoutDeadline(activity, session);
   if (action === 'check_out' && (!windows.checkOutOpen || now.getTime() > Date.parse(until))) {
-    throw fail.conflict(`不在签退时间内（${clock(activity.startAt)}–${clock(until)}）`, 22089);
+    throw fail.conflict(`不在签退时间内（${clock(period.startAt)}–${clock(until)}）`, 22089);
   }
 }
 

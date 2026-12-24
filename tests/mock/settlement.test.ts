@@ -445,9 +445,13 @@ describe('考勤整理与批量认定', () => {
     expect(unfinished).toHaveLength(1);
     const complete = (items: typeof unfinished) => call('POST',`${other}/post-end-checkouts`,
       {operationKey:'other-session-seal',items,reason:'确认另一场次离场'});
-    // 上午忘记签退，默认补到当天 17:30 会覆盖本人下午已有的记录。
+    // 两场时间重合时仍要拒绝覆盖下午的出勤。正常时间下，忘记签退只补到本场截止。
+    const morning = getDb().sessions.find(s => s.id === 's-04a')!;
+    morning.endAt = at(-2,17,30);
     await expect(complete(unfinished)).rejects.toThrow(/重叠/);
-    await complete(unfinished.map(row => ({...row,checkOutAt:at(-2,12,0)})));
+    morning.endAt = at(-2,12,0);
+    await expect(complete(unfinished.map(row => ({...row,checkOutAt:at(-2,17,30)})))).rejects.toBeTruthy();
+    expect((await complete(unfinished)).data).toMatchObject({ items: [{ occurredAt: morning.endAt }] });
     await call('POST',`${activity}/evidence-seals`);
     const checkout=(receipt.data as {items:{eventId:string}[]}).items[0].eventId;
     await expect(call('POST',`${activity}/onsite/punch-events/${checkout}/void`, {
