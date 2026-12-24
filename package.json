@@ -13,6 +13,7 @@
     "dev": "node scripts/stage-vditor-assets.mjs && vite --host 127.0.0.1",
     "dev:real": "node scripts/stage-vditor-assets.mjs && vite --mode real --host 127.0.0.1",
     "build": "node scripts/stage-vditor-assets.mjs && pnpm typecheck && vite build",
+    "build:root": "node scripts/build-root.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

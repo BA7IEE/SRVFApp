@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => {
     throw new Error('VITE_APP_BASE 必须是以 / 开头和结尾的站内路径');
   }
 
+  const rootHash = base === '/' && env.VITE_HASH_ROUTER === 'true';
   return {
     base,
     plugins: [
@@ -30,6 +31,8 @@ export default defineConfig(({ mode }) => {
           short_name: 'SRVF',
           description: '深圳公益救援队数字化平台 · 队员移动端',
           lang: 'zh-CN',
+          // 旧版未声明 id，安装时由 start_url 推导。保留安装身份，只迁移启动地址。
+          ...(rootHash ? { id: '/h5/srvfapp/' } : {}),
           start_url: base,
           scope: base,
           display: 'standalone',
@@ -54,8 +57,14 @@ export default defineConfig(({ mode }) => {
           globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
           globIgnores: ['**/static/vditor-*/**'],
           navigateFallback: `${base}index.html`,
+          // 根路径的 HashRouter 只接管入口，企微回调、历史链接和地图请求必须到网关。
+          ...(rootHash
+            ? { navigateFallbackAllowlist: [/^\/(?:index\.html)?(?:\?.*)?$/] }
+            : {}),
           navigateFallbackDenylist: [/^\/api\//],
-          cleanupOutdatedCaches: true,
+          // Workbox 按缓存名是否包含 scope 清理。根作用域会误中子应用。
+          // 同一版本缓存中的过期条目仍由 precache 的 activate 正常更新。
+          cleanupOutdatedCaches: !rootHash,
           clientsClaim: true,
           skipWaiting: true,
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,

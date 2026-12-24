@@ -37,7 +37,7 @@ import { PunchReceiptCard } from './components/PunchReceiptCard';
 import { punchAvailability } from './punch-availability';
 import { describePunchError, type PunchErrorInfo } from './components/punch-errors';
 import { activityListReturnPath } from './navigation';
-import { clearDirectScan, consumeDirectScan, peekDirectScan, type DirectScan } from './direct-scan';
+import { clearDirectScan, consumeDirectScan, normalizeScannedLink, peekDirectScan, type DirectScan } from './direct-scan';
 
 interface ProbeResult {
   pending: boolean;
@@ -394,7 +394,7 @@ function PunchPanel({
       setFailure({ message: '登录状态已变化', next: '请重新扫码。' });
       return;
     }
-    setIntent({ token: text, key: createOperationKey(), action, identityVersion: attempt.identityVersion });
+    setIntent({ token: normalizeScannedLink(text), key: createOperationKey(), action, identityVersion: attempt.identityVersion });
     setFailure(null);
     setReceipt(session.id, null);
   };

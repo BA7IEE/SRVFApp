@@ -25,32 +25,47 @@ describe('企业微信回调中转', () => {
   it.each([
     ['?client=srvf-app&code=one&state=' + state + '&next=%2Fold', 'code=one&state=' + state],
     ['?client=srvf-app', ''],
-    ['?client=srvf-app&code=one&state=x&state=y', 'code=one&state=x&state=y'],
+    ['?client=srvf-app&code=one&state=x&state=y', ''],
+    ['?client=srvf-app&code=one&code=two&state=' + state, ''],
+    ['?client=srvf-app&error=cancel&state=' + state, ''],
+    ['?client=srvf-app&code=' + 'x'.repeat(513) + '&state=' + state, ''],
   ])('routes the fixed App client without reading browser intent (%s)', (query, fragment) => {
     const result = relayFor(query, undefined, true);
     expect(result.replaceState).toHaveBeenCalledWith(null, '', '/auth/wecom/callback');
-    expect(result.replace).toHaveBeenCalledWith('/h5/srvfapp/#/wecom-return?' + fragment);
+    expect(result.replace).toHaveBeenCalledWith('/#/wecom-return?' + fragment);
   });
 
   it.each(['?client=https%3A%2F%2Fexample.org', '?client=srvf-app&client=legacy'])(
-    'keeps the legacy fallback for unknown or ambiguous clients (%s)',
+    'drops parameters for unknown or ambiguous clients (%s)',
     (query) => {
-      expect(relayFor(query, undefined).replace).toHaveBeenCalledWith('/h5/#/wecom-return' + query);
+      expect(relayFor(query, undefined).replace).toHaveBeenCalledWith('/#/wecom-return?');
     },
   );
+
+  it('非法或重复 client 不能借用同页的旧授权意图', () => {
+    for (const query of ['client=unknown', 'client=srvf-app&client=srvf-app']) {
+      const result = relayFor('?' + query + '&code=one&state=' + state, { intent: 'login', state });
+      expect(result.replace).toHaveBeenCalledWith('/#/wecom-return?');
+    }
+  });
+
+  it.each(['login', 'bind', 'bind-self'])('无客户端标记的 %s 只转交必要参数', (intent) => {
+    const result = relayFor('?next=https%3A%2F%2Finvalid.test&code=one&state=' + state, { intent, state });
+    expect(result.replace).toHaveBeenCalledWith('/#/wecom-return?code=one&state=' + state);
+  });
 
   it('仅当前页签 state 一致时进入新端，并先清除地址中的授权参数', () => {
     const result = relayFor(`?code=one&state=${state}`, { intent: 'login', state });
     expect(result.replaceState).toHaveBeenCalledWith(null, '', '/auth/wecom/callback');
-    expect(result.replace).toHaveBeenCalledWith(`/h5/srvfapp/#/wecom-return?code=one&state=${state}`);
+    expect(result.replace).toHaveBeenCalledWith(`/#/wecom-return?code=one&state=${state}`);
   });
 
-  it('旧端授权、state 不匹配和重复参数均回原入口', () => {
+  it('缺少原窗口、state 不匹配和重复参数均提示重新发起', () => {
     for (const search of [`?code=one&state=${state}`, `?code=one&state=${state}&state=${state}`]) {
       const result = relayFor(search, { intent: 'login', state: 'b'.repeat(64) });
-      expect(result.replace).toHaveBeenCalledWith('/h5/#/wecom-return' + search);
+      expect(result.replace).toHaveBeenCalledWith('/#/wecom-return?');
     }
     expect(relayFor(`?code=one&state=${state}`, undefined).replace)
-      .toHaveBeenCalledWith(`/h5/#/wecom-return?code=one&state=${state}`);
+      .toHaveBeenCalledWith('/#/wecom-return?');
   });
 });
