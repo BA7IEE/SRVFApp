@@ -34,7 +34,9 @@ export function QualificationNotice({
           parent.message === rule.message,
       ),
   );
-  if (!remaining.length && qualification.unmetRules.length) return null;
+  const profileHint = qualification.profileRequirementMessage;
+  const ownHint = profileHint !== inherited?.profileRequirementMessage ? profileHint : undefined;
+  if (!remaining.length && !ownHint && (profileHint || qualification.unmetRules.length)) return null;
   if (qualification.resultCode === 'pass')
     return <NoticeGroup kind="pass" messages={[]} className={className} />;
   const blockers = remaining.filter((rule) => rule.resultCode === 'fail');
@@ -42,13 +44,18 @@ export function QualificationNotice({
   const messages = (rules: typeof remaining, fallback: string) => [
     ...new Set(rules.length ? rules.map((rule) => rule.message?.trim() || fallback) : [fallback]),
   ];
+  const blockingMessages = [
+    ...new Set([
+      ...(ownHint ? [ownHint] : []),
+      ...(blockers.length || (!profileHint && !qualification.unmetRules.length)
+        ? messages(blockers, '你未满足一项必备条件，请核对报名要求或联系活动负责人。')
+        : []),
+    ]),
+  ];
   return (
     <div className={cn('space-y-2', className)}>
-      {(blockers.length > 0 || (qualification.resultCode === 'fail' && !qualification.unmetRules.length)) && (
-        <NoticeGroup
-          kind="fail"
-          messages={messages(blockers, '你未满足一项必备条件，请核对报名要求或联系活动负责人。')}
-        />
+      {qualification.resultCode === 'fail' && blockingMessages.length > 0 && (
+        <NoticeGroup kind="fail" messages={blockingMessages} />
       )}
       {(warnings.length > 0 || (qualification.resultCode === 'warn' && !qualification.unmetRules.length)) && (
         <NoticeGroup kind="warn" messages={messages(warnings, '请留意报名要求，这项提醒不影响报名。')} />

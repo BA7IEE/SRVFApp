@@ -187,7 +187,7 @@ function toDetailPosition(
     description: toNullable(position.description),
     equipmentNotes: toNullable(position.equipmentNotes),
     sortOrder: position.sortOrder,
-    qualification: evaluateQualification(db, member, activity, { positionId: position.id }),
+    qualification: evaluateQualification(db, member, activity, { sessionId: position.sessionId, positionId: position.id }),
   };
 }
 

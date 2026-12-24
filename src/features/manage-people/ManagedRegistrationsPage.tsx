@@ -62,7 +62,7 @@ function isKnownRejection(error: unknown, activityId: string, registrationId: st
   if (error.status === 404) return error.code === 20001 || error.code === 21001 || (action === 'approve' && error.code === 15001);
   if (error.status !== 409) return false;
   if (error.code === 21030) return true;
-  if (action === 'approve') return [20124, 20126, 17030, 26030, 21038, 21040, 21041, 21032].includes(error.code);
+  if (action === 'approve') return [20124, 20126, 17030, 26030, 21034, 21035, 21038, 21040, 21041, 21032].includes(error.code);
   return action === 'cancel' && error.code === 21033;
 }
 

@@ -472,7 +472,20 @@ const ATTENDANCE_REASONS: Record<number, string[]> = {
   ],
 };
 
+/** 只在对应报名入口接受这两句固定提示，不能把未知接口文案或个人信息透传给页面。 */
+export function missingRegistrationProfileMessage(error: ApiError): string | undefined {
+  const { method, path, status, code, message } = error;
+  if (status !== 409) return;
+  const submit = method === 'POST' && /^\/api\/app\/v1\/(?:activities\/[^/]+\/registrations|my\/registrations|my\/activity-invitations\/[^/]+\/accept|my\/managed-activities\/[^/]+\/onsite-participations)$/.test(path);
+  const approve = method === 'PATCH' && /^\/api\/app\/v1\/my\/managed-activities\/[^/]+\/registrations\/[^/]+\/approve$/.test(path);
+  if (!submit && !approve) return;
+  if ((code === 21034 || code === 21040) && message === '本活动有性别要求，请先补充性别资料。') return message;
+  if (code === 21040 && message === '本活动有年龄要求，请先补充出生日期。') return message;
+}
+
 function activityOperationMessage(error: ApiError): string | undefined {
+  const missing = missingRegistrationProfileMessage(error);
+  if (missing) return missing;
   if (isSelfCancelConflict(error) && error.message === SELF_CANCEL_CLOSED) return SELF_CANCEL_CLOSED;
   if (isMissingOnsiteTimes(error)) return error.message;
   const { method, path, status, code, message } = error;

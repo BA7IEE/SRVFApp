@@ -114,8 +114,8 @@ export default function ProfilePage() {
               />
               <p className="mt-3 border-t border-hairline pt-3 text-sm text-ink-2">
                 {profile.data.hasMemberProfile
-                  ? '姓名、编号与部门由管理员维护，需要修改请联系管理员。'
-                  : '还没有建立队员档案，姓名、编号与部门由管理员维护。'}
+                  ? '如需补充或更正档案资料，请联系管理员。'
+                  : '如需建立个人档案，请联系管理员。没有档案也可以报名无相关资料要求的活动。'}
               </p>
             </Card>
           </Section>

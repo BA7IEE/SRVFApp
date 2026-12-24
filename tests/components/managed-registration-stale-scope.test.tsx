@@ -469,18 +469,20 @@ const rejectionHints: Record<number, string> = {
   21001: '没有找到这条报名，请刷新后核对',
   21032: '名额已满',
   21033: '已有考勤记录，不能取消报名',
+  21034: '不符合本次活动的性别要求',
+  21035: '请先选好场次和岗位',
   21038: '请从活动详情页报名',
   21040: '尚未满足报名条件',
   21041: '暂时无法确认参加资格，请联系活动负责人核对',
   26030: '现有保险未覆盖活动日期',
 };
-test.each([[21032, '活动名额已满'], [21041, '资格规则配置无法安全判定']])('明确的通过报名拒绝 %s 提示原因后可继续处理另一人', async (code, message) => {
+test.each([[21032, '活动名额已满'], [21041, '资格规则配置无法安全判定'], [21034, '本活动有性别要求，请先补充性别资料。'], [21040, '本活动有年龄要求，请先补充出生日期。']] as const)('明确的通过报名拒绝 %s 提示原因后可继续处理另一人', async (code, message) => {
   fixture.extra = true;
   fixture.approve.mockRejectedValue(new ApiError({ status: 409, code, message, method: 'PATCH',
     path: '/api/app/v1/my/managed-activities/a/registrations/reg-a/approve', data: { code, message } }));
   const errors = vi.spyOn(toast, 'error').mockImplementation(() => undefined);
   setup(); await screen.findByRole('button', { name: /甲队员/ }); openApprove('甲队员');
-  await waitFor(() => expect(errors).toHaveBeenCalledWith(rejectionHints[code]));
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(code === 21034 || code === 21040 ? message : rejectionHints[code]));
   fireEvent.click(within(screen.getByRole('dialog', { name: '通过报名' })).getByRole('button', { name: '返回' }));
   expect(screen.queryByText(/请联系管理员核实这次操作已结束/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /第二队员/ }));
@@ -575,7 +577,7 @@ test('离开活动后收到明确名额拒绝，返回原活动可看到真实�
 
 const confirmedRejections = [
   ...(['approve', 'reject', 'cancel', 'reopen'] as const).flatMap((action) => [[action, 404, 20001], [action, 404, 21001]] as const),
-  ...([20124, 20126, 17030, 26030, 21038, 21040, 21041, 21032] as const).map((code) => ['approve', 409, code] as const),
+  ...([20124, 20126, 17030, 26030, 21034, 21035, 21038, 21040, 21041, 21032] as const).map((code) => ['approve', 409, code] as const),
   ['approve', 404, 15001] as const,
   ['cancel', 409, 21033] as const,
 ];

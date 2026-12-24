@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   UserCog,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { ManagementRefresh } from '@/features/manage/ManagementRefresh';
 import { useCapabilities, useMe } from '@/auth/session';
@@ -21,6 +22,7 @@ import { asText } from '@/lib/nullable';
 import { MEMBER_GRADE, MEMBER_STATUS, labelOf, toneOf } from '@/lib/labels';
 import { Avatar, Card, List, ListRow, PageHeader, Section, Skeleton, StatusBadge } from '@/ui';
 import { useMyAvatar } from './api';
+import { useRosterChoices } from './roster-api';
 
 /** 分组入口：图标 + 名称 + 目标路由。 */
 const PARTICIPATION_ENTRIES = [
@@ -96,6 +98,7 @@ function IdentityCard() {
 
 export default function MePage() {
   const capabilities = useCapabilities();
+  const roster = useRosterChoices('entry');
   const unread = useUnreadCount();
   const source = useSettings((settings) => settings.source);
 
@@ -107,6 +110,18 @@ export default function MePage() {
 
       <Section title="我的参与">
         <List>
+          {roster.groups.length > 0 && (
+            <ListRow
+              to="/my/group-rosters"
+              title="本组名册"
+              subtitle="按姓名或编号查找组内成员"
+              leading={
+                <span className="flex size-9 items-center justify-center rounded-[10px] bg-surface-2 text-ink">
+                  <Users size={18} />
+                </span>
+              }
+            />
+          )}
           {PARTICIPATION_ENTRIES.map((entry) => (
             <ListRow
               key={entry.to}
