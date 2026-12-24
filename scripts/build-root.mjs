@@ -6,11 +6,15 @@ const key = process.env.VITE_AMAP_WEB_KEY;
 if (!key || !/^[A-Za-z0-9_-]{12,128}$/.test(key)) {
   throw new Error('请通过受控构建环境提供地图浏览器配置');
 }
-const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('VITE_')));
+// 订阅模板是部署侧已有的公开输入，不能随入口切换丢失或自行补值。
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+  !name.startsWith('VITE_') || name === 'VITE_WECHAT_SUBSCRIBE_TEMPLATES',
+));
 const build = spawnSync('pnpm', ['build'], {
   stdio: 'inherit',
   env: {
     ...env,
+    NODE_ENV: 'production',
     VITE_APP_BASE: '/',
     VITE_HASH_ROUTER: 'true',
     VITE_DATA_SOURCE: 'real',

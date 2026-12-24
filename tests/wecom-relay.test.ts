@@ -7,9 +7,11 @@ if (!relay) throw new Error('缺少独立回调脚本');
 const runRelay = new Function('window', 'URLSearchParams', relay) as (window: unknown, params: typeof URLSearchParams) => void;
 const state = 'a'.repeat(64);
 
-function relayFor(search: string, saved: unknown, blocked = false) {
+function relayFor(search: string, saved: unknown, blocked = false, historyBlocked = false) {
   const replace = vi.fn();
-  const replaceState = vi.fn();
+  const replaceState = vi.fn(() => {
+    if (historyBlocked) throw new Error('history blocked');
+  });
   runRelay({
     location: { search, pathname: '/auth/wecom/callback', replace },
     history: { replaceState },
@@ -41,6 +43,15 @@ describe('企业微信回调中转', () => {
       expect(relayFor(query, undefined).replace).toHaveBeenCalledWith('/#/wecom-return?');
     },
   );
+
+  it('历史记录不可写或明确拒绝授权时只返回无票据重试页', () => {
+    const query = '?client=srvf-app&code=one&state=' + state;
+    const intent = { intent: 'login', state };
+    for (const result of [
+      relayFor(query, intent, false, true),
+      relayFor(query + '&error=access_denied', intent),
+    ]) expect(result.replace).toHaveBeenCalledWith('/#/wecom-return?');
+  });
 
   it('非法或重复 client 不能借用同页的旧授权意图', () => {
     for (const query of ['client=unknown', 'client=srvf-app&client=srvf-app']) {

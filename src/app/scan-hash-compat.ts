@@ -6,8 +6,8 @@ export function normalizeEncodedScanHash(hash: string): string | null {
 
 /** 在 HashRouter 读取地址前原位修复，避免凭证进入额外的历史记录。 */
 export function restoreEncodedScanHash(base: string): void {
-  // 直接打开预缓存的根 index.html 时也使用同一入口，保留业务片段。
-  const rootIndex = base === '/' && window.location.pathname === '/index.html';
+  // Workbox 默认也会用 index.html 响应 /index。两个入口都保留业务片段。
+  const rootIndex = base === '/' && ['/index', '/index.html'].includes(window.location.pathname);
   if (!rootIndex && window.location.pathname !== base) return;
   const hash = normalizeEncodedScanHash(window.location.hash);
   if (!rootIndex && !hash) return;

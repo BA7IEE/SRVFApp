@@ -28,10 +28,12 @@ describe('根路径的扫码与企微回跳', () => {
     ['#/activities/123/register?from=share', '#/activities/123/register?from=share'],
     ['#/attendance/scan%2523' + marker, '#/attendance/scan#' + marker],
   ])('直接打开根 index.html 时保留业务路径和扫码片段 %s', (original, restored) => {
-    history.replaceState({ keep: 1 }, '', '/index.html?from=chat' + original);
-    restoreEncodedScanHash('/');
-    expect(location.pathname + location.search + location.hash).toBe('/' + restored);
-    expect(history.state).toEqual({ keep: 1 });
+    for (const path of ['/index', '/index.html']) {
+      history.replaceState({ keep: 1 }, '', path + '?from=chat' + original);
+      restoreEncodedScanHash('/');
+      expect(location.pathname + location.search + location.hash).toBe('/' + restored);
+      expect(history.state).toEqual({ keep: 1 });
+    }
   });
 
   it.each(['login', 'bind', 'bind-self'])('授权意图 %s 匹配时清理地址并只消费一次', (intent) => {

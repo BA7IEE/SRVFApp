@@ -23,7 +23,12 @@ def fixture(folder, base):
     write(folder / "manifest.webmanifest", json.dumps(manifest))
     write(folder / "index.html", f'<script src="{base}assets/index-12341234.js"></script>')
     write(folder / "assets/index-12341234.js", "fixture")
-    write(folder / "sw.js", 'load("workbox-abcdef");precache([{url:"index.html"}])')
+    allow = r"allowlist:[/^\/(?:index\.html)?(?:\?.*)?$/]," if base == "/" else ""
+    write(folder / "sw.js", 'define(["./workbox-abcdef"],function(w){'
+          'w.precacheAndRoute([{url:"index.html"},{url:"manifest.webmanifest"},'
+          '{url:"assets/index-12341234.js"}]);'
+          'new w.NavigationRoute(w.createHandlerBoundToURL("' + base + 'index.html"),{'
+          + allow + r'denylist:[/^\/api\//]})})')
     write(folder / "workbox-abcdef.js", "fixture")
 
 
@@ -62,10 +67,13 @@ class ReleaseTest(unittest.TestCase):
         for name, mode in modes.items():
             other = modes["root" if name == "rollback" else "rollback"]
             args = ["--mode", name, "--sha256", sha, "--landing", mode["landing"]]
-            for key in ("gateway", "callback", "bridge"):
+            for key in ("static", "gateway", "callback", "bridge"):
                 args += ["--active-" + key, self.controls / mode[key]]
             self.assertEqual(self.invoke(*args), "verified " + name)
-            for key, wrong in [("sha256", "0" * 64), ("landing", other["landing"])] + [
+            for key, wrong in [
+                ("sha256", "0" * 64), ("landing", other["landing"]),
+                ("active-static", self.controls / mode["gateway"]),
+            ] + [
                 ("active-" + k, self.controls / other[k]) for k in ("gateway", "callback", "bridge")
             ]:
                 bad = args.copy()
@@ -73,6 +81,32 @@ class ReleaseTest(unittest.TestCase):
                 self.invoke(*bad, ok=False)
         write(self.controls / "retire-scope.js", "changed")
         self.invoke(*args, ok=False)
+
+    def test_before_seal_reject_missing_entry_links(self):
+        entry = self.root / "index.html"
+        original = entry.read_text()
+        for link in ["<img src='/icons/missing.png'>", '<img src = "/icons/missing.png">',
+                     '<link href=/missing.css>', '<base href="/">']:
+            write(entry, original + link)
+            self.invoke(ok=False)
+            self.assertFalse(self.controls.exists())
+
+    def test_before_seal_reject_mismatched_service_worker(self):
+        for folder, base, other in [(self.root, "/", LEGACY), (self.old, LEGACY, "/")]:
+            worker = folder / "sw.js"
+            original = worker.read_text()
+            for before, after in [
+                (base + "index.html", other + "index.html"), ("workbox-abcdef", "workbox-123456"),
+                ("assets/index-12341234.js", "missing.js"), ("denylist", "omitted"),
+            ]:
+                self.assertIn(before, original)
+                write(worker, original.replace(before, after))
+                self.invoke(ok=False)
+                self.assertFalse(self.controls.exists())
+            write(worker, original)
+        worker = self.root / "sw.js"
+        write(worker, worker.read_text().replace("allowlist", "disabled"))
+        self.invoke(ok=False)
 
     def test_refuse_unrelated_files_and_collisions(self):
         for name in [".env", "admin/index.html", "static/vditor-3.11.2/extra.sql", "assets/x.js.map"]:

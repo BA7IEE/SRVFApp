@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 OPS = Path(__file__).resolve().parent
@@ -41,22 +42,55 @@ def inventory(folder, *, history=False):
     return result
 
 
+class Entry(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls = []
+        self.scripts = []
+
+    def handle_starttag(self, tag, attrs):
+        require(tag != "base", "入口不能修改 URL 基准")
+        for key, value in attrs:
+            if key in {"href", "src"}:
+                require(value, "入口引用为空")
+                self.urls.append(value)
+                if key == "src" and tag == "script":
+                    self.scripts.append(value)
+
+
+def verify_worker(sw, base, files):
+    # 与锁定的 generateSW 格式配套。升级 Workbox 需重新核对生成规则。
+    bundles = re.findall(r'define\(\["\./(workbox-[a-f0-9]+)"\]', sw)
+    require(len(bundles) == 1 and bundles[0] + ".js" in files, "Workbox 引用不匹配")
+    required = {key for key in files if not key.startswith("static/")} - {"sw.js", bundles[0] + ".js"}
+    urls = set(re.findall(r'url:"([^"]+)"', sw))
+    require(urls == required and "index.html" in urls, "预缓存与应用外壳不一致")
+    require(re.findall(r'createHandlerBoundToURL\("([^"]+)"\)', sw) == [base + "index.html"],
+            "SW 导航入口与作用域不符")
+    deny = r"denylist:[/^\/api\//]"
+    allow = r"allowlist:[/^\/(?:index\.html)?(?:\?.*)?$/],"
+    policy = "{" + (allow if base == "/" else "") + deny + "}"
+    require(sw.count(".NavigationRoute(") == 1 and
+            'createHandlerBoundToURL("' + base + 'index.html"),' + policy in sw,
+            "SW 离线导航范围不符")
+    if base == "/":
+        require("cleanupOutdatedCaches(" not in sw, "根 SW 不得清理其他作用域的缓存")
+
+
 def application(folder, base):
     files = inventory(folder)
     require({"index.html", "manifest.webmanifest", "sw.js"} <= files.keys(), "缺少入口文件")
     manifest = json.loads((folder / "manifest.webmanifest").read_bytes())
     require(manifest["start_url"] == manifest["scope"] == base, "清单启动地址或作用域不符")
     require(manifest.get("id", base) == LEGACY, "安装身份变化")
-    html = (folder / "index.html").read_text(encoding="utf-8")
-    assets = re.findall(r'(?:src|href)="([^"]+)"', html)
-    require(any(p.startswith(base + "assets/") and p.endswith(".js") for p in assets), "缺少主脚本")
-    for url in assets + [icon["src"] for icon in manifest["icons"]]:
+    entry = Entry()
+    entry.feed((folder / "index.html").read_text(encoding="utf-8"))
+    entry.close()
+    require(any(p.startswith(base + "assets/") and p.endswith(".js") for p in entry.scripts), "缺少主脚本")
+    for url in entry.urls + [icon["src"] for icon in manifest["icons"]]:
         require(url.startswith(base) and url[len(base):] in files, "入口引用越界或缺失")
     sw = (folder / "sw.js").read_text(encoding="utf-8")
-    urls = set(re.findall(r'url:"([^"]+)"', sw))
-    require("index.html" in urls and urls <= files.keys(), "预缓存越界或缺文件")
-    require(all(not key.startswith("static/") for key in urls), "编辑器不应进入预缓存")
-    require(any(name.startswith("workbox-") and name[:-3] in sw for name in files), "缺少 Workbox")
+    verify_worker(sw, base, files)
     return files
 
 
@@ -111,6 +145,7 @@ def describe(args):
         "modes": {name: {
             "entry": base, "landing": args.origin + base + "#/attendance/scan",
             "activeWorker": base + "sw.js", "retireWorker": (LEGACY if base == "/" else "/") + "sw.js",
+            "static": "h5-static.nginx.conf",
             "gateway": name + "-entry.nginx.conf",
             "bridge": ("rollback-" if name == "rollback" else "") + "wecom-callback.html",
             "callback": ("rollback-" if name == "rollback" else "") + "wecom-callback.nginx.conf",
@@ -126,12 +161,12 @@ def main():
     parser.add_argument("--mode", choices=ROUTES)
     parser.add_argument("--landing")
     parser.add_argument("--sha256")
-    for key in ("gateway", "callback", "bridge"):
+    selected = ("static", "gateway", "callback", "bridge")
+    for key in selected:
         parser.add_argument("--active-" + key, type=Path)
     args = parser.parse_args()
     require(re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?", args.origin), "必须提供 HTTPS 来源")
-    active = {"gateway": args.active_gateway, "callback": args.active_callback,
-              "bridge": args.active_bridge}
+    active = {key: getattr(args, "active_" + key) for key in selected}
     if args.mode:
         data = describe(args)
         require(args.sha256 and digest(args.manifest) == args.sha256, "清单摘要不符")

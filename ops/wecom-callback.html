@@ -13,12 +13,17 @@
     <script>
       // 只在本页处理回调参数。账号、状态和一次性授权仍由队员端与 API 校验。
       (() => {
-        const params = new URLSearchParams(window.location.search);
-        window.history.replaceState(null, '', window.location.pathname);
+        let params = new URLSearchParams(window.location.search);
+        try {
+          window.history.replaceState(null, '', window.location.pathname);
+        } catch {
+          // 若无法先清空回调地址，只用 replace 跳往无票据的重试入口。
+          params = new URLSearchParams();
+        }
         const clients = params.getAll('client');
         const states = params.getAll('state');
         const codes = params.getAll('code');
-        const valid = states.length === 1 && codes.length === 1 &&
+        const valid = !params.has('error') && states.length === 1 && codes.length === 1 &&
           codes[0] && codes[0].length <= 512 && /^[0-9a-f]{64}$/i.test(states[0]);
         let forward = valid && clients.length === 1 && clients[0] === 'srvf-app';
 

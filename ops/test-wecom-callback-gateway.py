@@ -86,7 +86,8 @@ http {{
         else:
             raise RuntimeError("Nginx failed to start")
 
-        for entry in ("/", LEGACY, LEGACY[:-1], LEGACY + "index.html", "/index.html"):
+        for entry in ("/", LEGACY, LEGACY[:-1], LEGACY + "index", LEGACY + "index.html",
+                      "/index", "/index.html"):
             status, headers, body = request(entry + "?from=chat")
             assert headers["Cache-Control"] == "no-store"
             if entry == active or (mode == "root" and entry == "/index.html"):
