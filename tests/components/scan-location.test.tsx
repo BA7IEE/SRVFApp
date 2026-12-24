@@ -187,11 +187,25 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('权威窗口与扫码', () => {
   const page = () => <MemoryRouter initialEntries={['/activities/test/scan']}><Routes><Route path="/activities/:activityId/scan" element={<ScanPunchPage />} /></Routes></MemoryRouter>;
   const availability = (status: string, opensAt = '2026-12-06T07:00:00Z', closesAt = '2026-12-06T10:00:00Z') => ({ action: 'check_in', status, opensAt, closesAt, reason: status === 'open' ? null : 'window_closed' });
+  it('页内扫码接收旧入口时只重建同源地址，仍按原场次提交一次', async () => {
+    vi.stubEnv('BASE_URL', '/');
+    vi.stubEnv('VITE_HASH_ROUTER', 'true');
+    const fragment = 'v2.cmx1234567890123456789012.abcdef.' + 'A'.repeat(22);
+    render(page());
+    fireEvent.click(await screen.findByRole('button', { name: '扫码签到' }));
+    act(() => testState.getScanCallback()?.(location.origin + '/h5/srvfapp/#/attendance/scan%23' + fragment));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledOnce());
+    expect(testState.mutate.mock.calls[0]?.[0]).toMatchObject({
+      qrToken: location.origin + '/#/attendance/scan#' + fragment,
+    });
+  });
+
   it('已签退且签到窗口关闭，改为查看记录，也不发打卡请求', async () => {
     Object.assign(testState.probe.data, { attendanceStatus: 'checked_out', isPresent: false, nextAllowedAction: 'check_in' });
     testState.setAvailability(availability('closed', undefined, '2026-12-06T07:59:00Z'));

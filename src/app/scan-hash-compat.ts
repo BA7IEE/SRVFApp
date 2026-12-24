@@ -6,11 +6,14 @@ export function normalizeEncodedScanHash(hash: string): string | null {
 
 /** 在 HashRouter 读取地址前原位修复，避免凭证进入额外的历史记录。 */
 export function restoreEncodedScanHash(base: string): void {
-  if (window.location.pathname !== base) return;
+  // Workbox 默认也会用 index.html 响应 /index。两个入口都保留业务片段。
+  const rootIndex = base === '/' && ['/index', '/index.html'].includes(window.location.pathname);
+  if (!rootIndex && window.location.pathname !== base) return;
   const hash = normalizeEncodedScanHash(window.location.hash);
-  if (!hash) return;
+  if (!rootIndex && !hash) return;
   try {
-    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}${hash}`);
+    const search = rootIndex ? '' : window.location.search;
+    window.history.replaceState(window.history.state, '', base + search + (hash ?? window.location.hash));
   } catch {
     // 浏览器不允许修改地址时保留原页面，不打印或外传引用。
   }

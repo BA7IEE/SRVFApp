@@ -42,6 +42,10 @@ pnpm dev        # http://127.0.0.1:5173，默认使用内置演示数据
 
 会话选择以[设置实现](src/api/settings.ts)为准。仓内示例及本地 real 配置显式选择 token；未指定 token 时使用 h5 同源 HTTPS 会话。两种模式的凭据与企微绑定流程见[接口说明](docs/API.md)，网关接线见[企微回调手册](ops/wecom-callback-release.md)。
 
+## 正式 H5 根入口
+
+根路径候选以 `https://app.srvf.team/` 为入口，保留 Hash 路由。用已核准的地图浏览器配置运行 `pnpm build:root`。新旧静态目录、企微回调、扫码地址、Service Worker 和回退制品必须成套校验，详见[根路径发布与回退手册](ops/wecom-callback-release.md)。本地开发和通用构建命令保持原用法。
+
 ## 检查与预览
 
 `pnpm check` 依次执行契约校验、ESLint、测试和构建（含一次类型检查），与 [GitHub CI](.github/workflows/check.yml)使用同一入口。运行 `pnpm build` 后，可用 `pnpm preview` 在本机 4173 端口预览生产构建。其他命令见 [package.json](package.json)。

@@ -22,3 +22,15 @@ export function shortScanUrl(hash: string, origin = window.location.origin): str
   const base = new URL(import.meta.env.BASE_URL, origin).href;
   return `${base}${import.meta.env.VITE_HASH_ROUTER === 'true' ? '#/' : ''}attendance/scan${hash}`;
 }
+
+/** 页内相机和选图不经过网关。仅转换本站两个已知入口，原样保留签名片段。 */
+export function normalizeScannedLink(text: string, origin = window.location.origin): string {
+  if (import.meta.env.BASE_URL !== '/' || import.meta.env.VITE_HASH_ROUTER !== 'true') return text;
+  for (const base of ['/', '/h5/srvfapp/']) {
+    const prefix = origin + base + '#/attendance/scan';
+    if (!text.startsWith(prefix)) continue;
+    const fragment = text.slice(prefix.length).replace(/^%(?:25)?23/, '#');
+    return shortScanUrl(fragment, origin) ?? text;
+  }
+  return text;
+}
