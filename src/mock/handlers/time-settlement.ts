@@ -750,22 +750,6 @@ export function copyBuckets(
   return bucketIdMap;
 }
 
-/** 正式时长账本分录（根清单）：认定秒数 > 0 的桶各一行；分录 id 跨修订稳定，更正按它引用。 */
-export function rootLedgerEntriesOf(
-  activityId: string,
-  buckets: readonly MockTimeBucket[],
-): MockTimeLedgerEntry[] {
-  return buckets
-    .filter((bucket) => bucket.recognizedSeconds > 0)
-    .map((bucket) => ({
-      id: `tle-${activityId}-${bucket.participationIdentityId}-${bucket.categoryCode}`,
-      bucketId: bucket.bucketId,
-      participationIdentityId: bucket.participationIdentityId,
-      categoryCode: bucket.categoryCode,
-      recognizedSeconds: bucket.recognizedSeconds,
-    }));
-}
-
 export function timeLedgerContentHash(manifestId: string, entries: readonly MockTimeLedgerEntry[]): string {
   return hash(
     'time-ledger-manifest-v1',

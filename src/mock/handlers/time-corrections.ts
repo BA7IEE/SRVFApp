@@ -487,7 +487,7 @@ function readSubmitInput(body: Record<string, unknown>) {
   }
   const changeSet = parseChangeSet(body.requestedChangeJson);
   const reason = body.reason;
-  if (typeof reason !== 'string' || reason.trim().length === 0 || reason.length > 2000)
+  if (typeof reason !== 'string' || reason.trim().length === 0 || reason.length > 1024)
     throw fail.badRequest('请填写更正原因');
   const attachmentIds = body.attachmentIds;
   if (
@@ -528,7 +528,15 @@ function createRequest(
     statusCode: 'pending',
     requestTypeCode: input.requestTypeCode,
     participationIdentityId: input.participationIdentityId,
-    requestedChangeJson: input.changeSet as unknown as Record<string, unknown>,
+    // 与后端 serializeHumanCorrectionRequest 一致，审批和生效时会再按十进制文本读取。
+    requestedChangeJson: {
+      ...input.changeSet,
+      results: input.changeSet.results.map((row) => ({
+        ...row,
+        recognizedServiceHours: row.recognizedServiceHours.toFixed(2),
+        recognizedContributionPoints: row.recognizedContributionPoints.toFixed(2),
+      })),
+    },
     reason: input.reason,
     attachmentIds: input.attachmentIds,
     submittedByUserId: ctx.user?.id ?? '',

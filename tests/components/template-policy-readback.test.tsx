@@ -57,7 +57,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-describe('活动设置显示真实生效政策和场次岗位', () => {
+describe('活动设置显示真实生效规则和场次岗位', () => {
   it('时长读取模板项与精确岗位覆盖，贡献采用 API 的最终解析，名称按各自真实标识关联', () => {
     reads.time.mockReturnValue({ data: { revision: 1, items: [
       { scope: activityScope, selection: inherit },
@@ -89,8 +89,8 @@ describe('活动设置显示真实生效政策和场次岗位', () => {
     } });
     renderPolicy();
     expect(screen.getByText('还没有选择时长规则')).toBeInTheDocument();
-    expect(screen.getByText('未生效：没有指定适用的政策')).toBeInTheDocument();
-    expect(screen.getByText('暂时无法核对这个范围的生效政策')).toBeInTheDocument();
+    expect(screen.getByText('还没有适用的规则')).toBeInTheDocument();
+    expect(screen.getByText('暂时无法核对这里生效的规则')).toBeInTheDocument();
     expect(screen.queryByText(/^生效：/)).not.toBeInTheDocument();
   });
 });
@@ -98,15 +98,15 @@ describe('活动设置显示真实生效政策和场次岗位', () => {
 it.each([
   ['时长', 0, '组织时长 · 2026-01-01 08:00 – 2070-01-01 08:00'],
   ['贡献', 1, '模板贡献 · 2027-01-01 00:00 起'],
-] as const)('%s政策的选项按北京时间标明完整年份，无截止不虚构结束日期', async (_, index, label) => {
+] as const)('%s规则的选项按北京时间标明完整年份，无截止不虚构结束日期', async (_, index, label) => {
   reads.time.mockReturnValue({ data: { revision: 1, items: [] } });
   reads.contribution.mockReturnValue({ data: { revision: 1, items: [], resolved: [] } });
   renderPolicy();
-  fireEvent.click(screen.getAllByRole('button', { name: '设置活动级政策' })[index]);
-  fireEvent.click(await screen.findByRole('radio', { name: /^指定政策/ }));
+  fireEvent.click(screen.getAllByRole('button', { name: '设置活动规则' })[index]);
+  fireEvent.click(await screen.findByRole('radio', { name: /^指定规则/ }));
   const option = screen.getByRole('option', { name: label }) as HTMLOptionElement;
   expect(option).toBeInTheDocument();
-  fireEvent.change(screen.getByRole('combobox', { name: /政策版本/ }), { target: { value: option.value } });
+  fireEvent.change(screen.getByRole('combobox', { name: /时长规则|贡献分规则/ }), { target: { value: option.value } });
   expect(screen.getByText('已选：' + label)).toBeVisible();
 });
 
@@ -123,8 +123,8 @@ it('取消岗位覆盖后不再返回本级行，时长仍继承场次、贡献�
   renderPolicy();
   expect(screen.getAllByText('生效：岗位时长（来源：场次 · 东站接力场）')).toHaveLength(2);
   expect(screen.getAllByText('生效：模板贡献（来源：活动）')).toHaveLength(2);
-  expect(screen.getAllByText('继承上级')).toHaveLength(3);
-  expect(screen.getAllByText('指定政策')).toHaveLength(2);
+  expect(screen.getAllByText('沿用默认规则')).toHaveLength(3);
+  expect(screen.getAllByText('指定规则')).toHaveLength(2);
   expect(screen.queryByText('未设置')).not.toBeInTheDocument();
   expect(screen.queryByText('还没有选择')).not.toBeInTheDocument();
 });
@@ -136,7 +136,7 @@ it('取消岗位覆盖但父级未生效或无法核实，未指定的岗位不�
   ], resolved: [{ scope: activityScope, pointer: contributionPointer, sourceLayerCode: 'activity' }] } });
   renderPolicy();
   expect(screen.getAllByText('未设置')).toHaveLength(3);
-  expect(screen.getAllByText('未生效：没有指定适用的政策')).toHaveLength(3);
-  expect(screen.getByText('暂时无法核对这个范围的生效政策')).toBeInTheDocument();
+  expect(screen.getAllByText('还没有适用的规则')).toHaveLength(3);
+  expect(screen.getByText('暂时无法核对这里生效的规则')).toBeInTheDocument();
   expect(screen.getAllByText('生效：模板贡献（来源：活动）')).toHaveLength(1);
 });

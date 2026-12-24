@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useOperationKey } from '@/lib/operation-key';
-import { errorMessage } from '@/api/errors';
+import { MemberPicker } from './MemberPicker';
+import { errorMessage, isApiError } from '@/api/errors';
 import { Button, Card, CardHeader, ErrorState, Field, Select, Skeleton, Textarea } from '@/ui';
 import {
   useCreateOnsiteParticipation,
@@ -47,7 +48,8 @@ export function OnsiteForm({
     setReason('');
     operationKey.rotate();
   };
-  if (sessionQuery.isError || memberQuery.isError) {
+  const denied = isApiError(memberQuery.error) && memberQuery.error.isForbidden;
+  if (sessionQuery.isError || denied || (memberQuery.isError && !memberQuery.isFetchNextPageError)) {
     return (
       <ErrorState
         title="暂时读不到场次或队员"
@@ -68,23 +70,17 @@ export function OnsiteForm({
         subtitle="只加确实到场、还没被录取的人。已在名单里的队员不用再加。补录会占用名额，不会代人打卡。"
       />
       <fieldset className="mt-3 min-w-0 space-y-3" disabled={onsite.isPending}>
-        <Field label="队员" htmlFor="onsite-member" required hint="可选本活动已录取的队员和承办组织成员">
-          <Select
-            id="onsite-member"
-            value={memberId}
-            onChange={(event) => {
-              setMemberId(event.target.value);
-              operationKey.rotate();
-            }}
-          >
-            <option value="">选择队员</option>
-            {members.map((member) => (
-              <option key={member.id} value={member.id}>
-                {member.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <MemberPicker
+          key={activityId}
+          id="onsite-member"
+          label="队员"
+          members={memberQuery}
+          value={memberId}
+          onChange={(id) => {
+            setMemberId(id);
+            operationKey.rotate();
+          }}
+        />
         <Field label="场次" htmlFor="onsite-session" required>
           <Select
             id="onsite-session"

@@ -93,7 +93,7 @@ const DAILY_PAGES = [
 ] as const;
 const OTHER_TOOLS = [
   { label: '活动成果', path: 'outcomes' },
-  { label: '时长更正', path: 'time-corrections' },
+  { label: '时长与贡献分更正', path: 'time-corrections' },
   { label: '分类时长明细', path: 'time-settlement' },
   { label: '访客与邀请', path: 'guests' },
   { label: '分配', path: 'allocation' },

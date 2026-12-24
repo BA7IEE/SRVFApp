@@ -356,6 +356,27 @@ describe('工作人员扫码与代签', () => {
     });
   });
 
+  it('要求定位时可无定位代签，仍拒绝不完整和越界坐标，重放不多记一次', async () => {
+    const path = `${ONSITE}/sessions/s-01a/proxy-punch`;
+    const body = {
+      actionCode: 'check_in',
+      eventKey: 'indoor-proxy',
+      participationIdentityId: identityOf('m-02'),
+      reason: '室内定位失败，已核对本人',
+    };
+    await expectCode(call('POST', path, { ...body, location: null }), 40000);
+    await expectCode(call('POST', path, { ...body, location: { longitude: null, latitude: null } }), 40000);
+    await expectCode(call('POST', path, { ...body, location: { accuracy: 9 } }), 22090);
+    await expectCode(call('POST', path, { ...body, location: { latitude: near.latitude } }), 22090);
+    await expectCode(call('POST', path, { ...body, location: far }), 22091);
+    const receipt = (await call('POST', path, body)).data as Receipt;
+    expect(receipt).toMatchObject({ geoVerified: false, distanceMeters: null });
+    expect((await call('POST', path, body)).data).toMatchObject({ eventId: receipt.eventId });
+    expect(getDb().punchEvents.filter((event) => event.eventKey === body.eventKey)).toEqual([
+      expect.objectContaining({ sourceCode: 'proxy', reason: body.reason, longitude: null, latitude: null, geoVerified: false }),
+    ]);
+  });
+
   it('代签必须写原因，事件来源记为 proxy', async () => {
     const body = {
       actionCode: 'check_in',

@@ -231,11 +231,15 @@ function useOnsiteLocation(session: AppManagedOnsiteSessionDto, required = sessi
 
 type OnsiteLocation = ReturnType<typeof useOnsiteLocation>;
 
-function LocationLine({ location }: { location: OnsiteLocation }) {
+const proxyLocationNotice = '当前未获取到定位，将以工作人员代签方式记录';
+
+function LocationLine({ location, missingNote }: { location: OnsiteLocation; missingNote?: string }) {
   return (
     <div className="mt-3 flex items-center gap-2 text-sm text-ink-2">
       <MapPin size={16} className="shrink-0 text-ink-3" aria-hidden />
-      <span className="min-w-0 flex-1">{location.note}</span>
+      <span role="status" className="min-w-0 flex-1">
+        {location.missing && missingNote ? missingNote : location.note}
+      </span>
       {location.canRequest && (
         <Button size="sm" variant="secondary" onClick={location.request}>
           获取定位
@@ -1191,7 +1195,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const afterWindow = firstPage?.canPostEndCheckout === true ||
     (localCutoff && fresh && proxyTargets.length === 0);
   const canEarly = !localCutoff && !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
-  const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
+  const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && proxyReason.trim().length <= 500;
   const canBulk = !afterWindow && ready && !!bulkReason.trim() && !bulkLocation.missing && (
     bulkMode === 'session-all' ? !demo.available && (!!roster.hasNextPage || bulkTargets.length > 0)
       : selected.length > 0 && selected.length <= 500
@@ -1332,7 +1336,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       actionCode: proxyAction,
       participationIdentityId: proxyId,
       reason,
-      location: proxyLocation.position,
+      ...(proxyLocation.position ? { location: proxyLocation.position } : {}),
     };
     const eventKey = proxyKey.next(payload);
     reserving.current = true;
@@ -1535,12 +1539,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             <Textarea
               id="proxy-reason"
               rows={2}
+              maxLength={500}
               value={proxyReason}
               onChange={(event) => setProxyReason(event.target.value)}
               placeholder="例如：队员手机没电，现场核对身份后代签"
             />
           </Field>
-          <LocationLine location={proxyLocation} />
+          <LocationLine location={proxyLocation} missingNote={proxyLocationNotice} />
           <Button
             className="mt-3"
             block
@@ -1682,7 +1687,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         title="确认代签"
         description={
           proxyAction
-            ? `为${proxyTarget?.memberLabel}${ACTION_LABEL[proxyAction]}，操作会记入记录。`
+            ? `为${proxyTarget?.memberLabel}${ACTION_LABEL[proxyAction]}。${proxyLocation.missing ? proxyLocationNotice : '本次操作将记入考勤记录'}。`
             : '该队员当前不可代签。'
         }
         confirmLabel="确认代签"

@@ -60,7 +60,7 @@ function prepare(
   return { ui, ledger, report, submit, workbench, requests };
 }
 async function submitFirstEdit(ui: ReturnType<typeof render>) {
-  const button = await ui.findByRole('button', { name: '发起更正' });
+  const button = await ui.findByRole('button', { name: '更正时长或出席' });
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(button);
   const sheet = within(ui.getByRole('dialog', { name: '发起时长更正' }));
@@ -127,7 +127,7 @@ test('review surfaces all differences against the complete effective report', as
     } },
   };
   const { ui } = prepare(rowSet, fullReport, 120, request);
-  fireEvent.click(await ui.findByText(/时长更正申请 · 第/));
+  fireEvent.click(await ui.findByText(/结算更正申请 · 第/));
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
   await detail.findAllByText(/当前 0.5 小时/);
   expect(detail.getByText('只更正第一人')).toBeVisible();
@@ -143,7 +143,7 @@ test.each(['error', 'drift'] as const)('incomplete or mixed-version pages block 
   const { ui, ledger, submit } = prepare(roots(101), [], 0, undefined, fault);
   await waitFor(() => expect(ledger).toHaveBeenCalledTimes(2));
   expect(await ui.findByText(/无法核对完整入账记录/)).toBeVisible();
-  expect(ui.getByRole('button', { name: '发起更正' })).toBeDisabled();
+  expect(ui.getByRole('button', { name: '更正时长或出席' })).toBeDisabled();
   expect(submit).not.toHaveBeenCalled();
 });
 
@@ -155,7 +155,7 @@ test('a denied workbench shows the permission failure without claiming that no v
   expect(alert.getByText('没有权限读取结算状态')).toBeDefined();
   expect(alert.queryByRole('button', { name: '重新加载' })).toBeNull();
   expect(ui.queryByText(noPostedVersionText)).toBeNull();
-  expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
+  expect(ui.queryByRole('button', { name: '更正时长或出席' })).toBeNull();
   expect(requests).not.toHaveBeenCalled();
   expect(ledger).not.toHaveBeenCalled();
   expect(report).not.toHaveBeenCalled();
@@ -173,7 +173,7 @@ test('a temporary workbench failure shows a retry and only a successful null ver
   fireEvent.click(alert.getByRole('button', { name: '重新加载' }));
   expect(await ui.findByText(noPostedVersionText)).toBeDefined();
   expect(ui.queryByRole('alert')).toBeNull();
-  expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
+  expect(ui.queryByRole('button', { name: '更正时长或出席' })).toBeNull();
   expect(workbench).toHaveBeenCalledTimes(2);
 });
 
@@ -190,9 +190,9 @@ test.each(['applied', 'pending'] as const)('an old correction baseline is shown 
   };
   const review = vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerReview');
   const { ui } = prepare([root], [], 0, request);
-  const create = await ui.findByRole('button', { name: '发起更正' });
+  const create = await ui.findByRole('button', { name: '更正时长或出席' });
   await waitFor(() => expect(create).toBeEnabled());
-  fireEvent.click(await ui.findByText(/时长更正申请 · 第/));
+  fireEvent.click(await ui.findByText(/结算更正申请 · 第/));
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
   expect(await detail.findByText('原申请说明')).toBeVisible();
   if (statusCode === 'applied') {

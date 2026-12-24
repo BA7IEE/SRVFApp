@@ -332,7 +332,9 @@ function writeManagedPunch(db: MockDb, input: ManagedPunchInput): AppActivityPun
       open ? at.getTime() : at.getTime() + 1,
     );
   }
-  const geo = evaluateGeo(activity, session, input.location);
+  const geo = input.sourceCode === 'proxy' && Object.keys(input.location).length === 0
+    ? { distanceMeters: null, geoVerified: false, lowAccuracy: false }
+    : evaluateGeo(activity, session, input.location);
   const event = recordPunch(db, {
     activity,
     session,
@@ -1430,16 +1432,25 @@ export const onsiteRoutes: RouteDef[] = [
     const { activity } = writable(ctx, ['published', 'terminated']);
     const session = sessionOf(ctx, activity);
     const participation = participationOf(ctx.db, activity.id, session.id, identityId);
+    // 可省略定位。显式 null 和不完整的坐标不能当作未定位放行。
+    const location = ctx.body.location;
+    if (location === null || (isRecord(location) &&
+      ['longitude', 'latitude', 'accuracy'].some((key) => location[key] === null))) throw biz.badRequest();
+    const position = ctx.db.positions.find((item) => item.id === participation.positionId);
     return writeManagedPunch(ctx.db, {
       activity,
-      session,
+      session: {
+        ...session,
+        locationRequired: position?.locationRequired ?? session.locationRequired,
+        radiusMeters: position?.radiusMeters ?? session.radiusMeters,
+      },
       participation,
       action,
       eventKey,
       sourceCode: 'proxy',
       reason,
       now: ctx.now,
-      location: locationOf(ctx.body.location),
+      location: locationOf(location),
       id: ctx.id('pe'),
     });
   }),

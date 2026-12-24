@@ -366,6 +366,22 @@ describe('批量审批', () => {
 });
 
 describe('邀请', () => {
+  it('补录和邀请的候选按编号分页，姓名和编号均可用于筛选', async () => {
+    await login('chenlan');
+    const list = async (page: number, pageSize: number) => {
+      const response = await call('GET', `${PREFIX}/act-01/registration-member-options`, undefined, { page, pageSize });
+      return (response.data as { items: { id: string; label: string }[] }).items;
+    };
+    const first = await list(1, 2);
+    expect(first).toHaveLength(2);
+    expect(await list(2, 1)).toEqual([first[1]]);
+    for (const item of first) {
+      const member = getDb().members.find((row) => row.id === item.id)!;
+      expect(item.label).toContain(`${member.memberNo} · ${member.realName}`);
+    }
+    expect(first[0].label < first[1].label).toBe(true);
+  });
+
   it('列表按创建时间倒序；过期的 pending 投影为 expired', async () => {
     await login('linhai');
     const list = (await call('GET', `${PREFIX}/act-13/invitations`, undefined, { pageSize: 50 })).data as {

@@ -65,6 +65,23 @@ function request(statusCode = 'pending') {
   };
 }
 
+const pointsReason = '按现场核实的任务补计贡献分';
+function pointsRequest(state = 'pending') {
+  const doc = request(state);
+  doc.requestTypeCode = 'points';
+  doc.reason = pointsReason;
+  doc.requestedChangeJson.results = [{
+    ...absence,
+    resultCode: 'present',
+    recognizedServiceHours: '1.25',
+    recognizedContributionPoints: '2.50',
+    adjustmentReason: pointsReason,
+  }];
+  doc.requestedChangeJson.timeCorrection.reason = pointsReason;
+  doc.requestedChangeJson.timeCorrection.items = corrected('');
+  return doc;
+}
+
 function segmentRequest(state = 'pending') {
   const doc = request(state);
   const checkInAt = '2026-12-01T01:00:00Z';
@@ -106,7 +123,7 @@ function setup(current?: ReturnType<typeof request> | ReturnType<typeof segmentR
   );
   vi.spyOn(mock, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(
     envelope({
-      run: { statusCode: 'closed' },
+      run: { statusCode: mode === 'posted' ? 'posted' : 'closed' },
       posted: { id: 'version-1' },
       ...(mode === 'native' ? { contributionProof: { regimeCode: 'policy_v1' } } : {}),
     }),
@@ -149,6 +166,7 @@ function setup(current?: ReturnType<typeof request> | ReturnType<typeof segmentR
     resultCode: mode === 'absent' ? 'absent' : 'present',
     lateFlag: i === 0,
     earlyLeaveFlag: false,
+    recognizedServiceHours: mode === 'missing-hours' ? null : 1.25,
     recognizedContributionPoints: 2,
   }));
   vi.spyOn(mock, 'AppManagedActivitiesControllerSettlementItems').mockImplementation(async (_id, q) => {
@@ -197,21 +215,27 @@ function setup(current?: ReturnType<typeof request> | ReturnType<typeof segmentR
   return { ui, submit, resubmit };
 }
 const open = async (ui: ReturnType<typeof render>) => {
-  const button = await ui.findByRole('button', { name: '发起更正' });
+  const button = await ui.findByRole('button', { name: '更正时长或出席' });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   return within(ui.getByRole('dialog', { name: '发起时长更正' }));
 };
 const tick = /改为缺席/;
+const openPoints = async (ui: ReturnType<typeof render>) => {
+  const button = await ui.findByRole('button', { name: '单独更正贡献分' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  return within(ui.getByRole('dialog', { name: '单独更正贡献分' }));
+};
 const openRequest = async (ui: ReturnType<typeof render>) => {
-  fireEvent.click(await ui.findByText(/时长更正申请 · 第/));
+  fireEvent.click(await ui.findByText(/结算更正申请 · 第/));
   return within(await ui.findByRole('dialog', { name: '更正申请' }));
 };
 
 test('M28 已按贡献政策入账时，在填写前说明需要逐段分摊，不再发起 V2 申请', async () => {
   const { ui, submit } = setup(undefined, 'native');
   expect(await ui.findByText(/更正需要核对原始打卡时段和分配记录/)).toBeVisible();
-  expect(ui.queryByRole('button', { name: '发起更正' })).toBeNull();
+  expect(ui.queryByRole('button', { name: '更正时长或出席' })).toBeNull();
   expect(ui.queryByText(/此处只支持修改分类时长|在这里发起更正/)).toBeNull();
   expect(submit).not.toHaveBeenCalled();
 });
@@ -233,6 +257,131 @@ test('M28 逐段更正不能只凭合计时长通过，保留退回核对能力'
   expect(detail.getByRole('button', { name: '通过' })).toBeDisabled();
   expect(detail.getByRole('button', { name: '退回' })).toBeEnabled();
 });
+
+test.each(['posted', 'closed'])('入账后只改一人一场的贡献分，保留出勤标记和所有分类的精确秒数 %s', async (mode) => {
+  const { ui, submit } = setup(undefined, mode);
+  const sheet = await openPoints(ui);
+  await sheet.findByRole('option', { name: '乙 · 上午' });
+  expect(sheet.queryByRole('option', { name: '整场活动' })).toBeNull();
+  const save = sheet.getByRole('button', { name: '提交更正申请' });
+  const target = sheet.getByLabelText(/更正目标/);
+  const reason = sheet.getByLabelText(/申请理由/);
+  expect(save).toBeDisabled();
+  fireEvent.change(target, { target: { value: slots[0] } });
+  expect(sheet.queryByRole('checkbox', { name: tick })).toBeNull();
+  expect(sheet.queryByLabelText(/认定时长/)).toBeNull();
+  const score = sheet.getByLabelText(/更正后的贡献分/);
+  expect(reason).toHaveAttribute('maxlength', '500');
+  fireEvent.change(reason, { target: { value: pointsReason } });
+  for (const invalid of ['', '-0.01', '999.01', '001', '2.005', '1e2', '.5', '2.00', 'NaN']) {
+    fireEvent.change(score, { target: { value: invalid } });
+    expect(save).toBeDisabled();
+  }
+  for (const valid of ['0', '999.00', '2.5']) {
+    fireEvent.change(score, { target: { value: valid } });
+    expect(save).toBeEnabled();
+  }
+  fireEvent.change(target, { target: { value: slots[1] } });
+  expect(score).toHaveValue('');
+  expect(reason).toHaveValue('');
+  expect(save).toBeDisabled();
+  fireEvent.change(target, { target: { value: slots[0] } });
+  fireEvent.change(score, { target: { value: '2.5' } });
+  expect(sheet.getByText(/认定贡献分从 2 分改为 2.5 分/)).toBeVisible();
+  fireEvent.change(reason, { target: { value: '  ' } });
+  expect(save).toBeDisabled();
+  fireEvent.change(reason, { target: { value: '  ' + pointsReason + '  ' } });
+  fireEvent.click(save);
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  const payload = submit.mock.calls[0][1];
+  expect(payload).toMatchObject({ requestTypeCode: 'points', participationIdentityId: slots[0], reason: pointsReason });
+  expect(payload.requestedChangeJson).toEqual(pointsRequest().requestedChangeJson);
+});
+
+test.each(['missing-hours', 'absent', 'page2', 'stale'])('原始入账数据不适合改分时不允许提交 %s', async (mode) => {
+  const { ui } = setup(undefined, mode);
+  const sheet = await openPoints(ui);
+  await sheet.findByText(/暂无可单独更正|到场结果还未核实/);
+  expect(sheet.queryByRole('option', { name: '甲 · 上午' })).toBeNull();
+  expect(sheet.getByRole('button', { name: '提交更正申请' })).toBeDisabled();
+});
+
+test('已退回的改分申请锁定队员和场次，可改为零分且不标缺席', async () => {
+  const { ui, resubmit } = setup(pointsRequest('returned'));
+  const detail = await openRequest(ui);
+  fireEvent.click(await detail.findByRole('button', { name: '重新提交' }));
+  const sheet = within(ui.getByRole('dialog', { name: '重新提交更正' }));
+  const score = await sheet.findByLabelText(/更正后的贡献分/);
+  expect(score).toHaveValue('2.50');
+  expect(sheet.queryByRole('combobox')).toBeNull();
+  expect(sheet.queryByRole('checkbox')).toBeNull();
+  fireEvent.change(score, { target: { value: '0' } });
+  fireEvent.click(sheet.getByRole('button', { name: '重新提交' }));
+  await waitFor(() => expect(resubmit).toHaveBeenCalledTimes(1));
+  const expected = pointsRequest();
+  expected.requestedChangeJson.results[0].recognizedContributionPoints = '0.00';
+  expect(resubmit.mock.calls[0][2]).toMatchObject({
+    requestTypeCode: 'points', participationIdentityId: slots[0], requestedChangeJson: expected.requestedChangeJson,
+  });
+});
+
+test('审核单人改分时可核对队员、场次和分数变化', async () => {
+  const { ui } = setup(pointsRequest());
+  const detail = await openRequest(ui);
+  expect(await detail.findByText(/认定贡献分从 2 分改为 2.5 分/)).toBeVisible();
+  expect(detail.getByText('甲 · 上午')).toBeVisible();
+  expect(detail.getByText(pointsReason)).toBeVisible();
+  expect(detail.getByRole('button', { name: '通过' })).toBeEnabled();
+});
+
+test.each(['native', 'flag', 'time', 'points', 'identity', 'other', 'duplicate', 'blank', 'empty', 'hash'])(
+  '改分申请混入其他变更、超出范围或无法核实时不得通过 %s', async (mode) => {
+    const doc = pointsRequest();
+    const row = doc.requestedChangeJson.results[0];
+    const time = doc.requestedChangeJson.timeCorrection;
+    if (mode === 'flag') row.lateFlag = false;
+    if (mode === 'time') row.recognizedServiceHours = '1.26';
+    if (mode === 'points') row.recognizedContributionPoints = '999.01';
+    if (mode === 'identity') doc.participationIdentityId = slots[1];
+    if (mode === 'other') time.items.at(-1)!.recognizedSeconds++;
+    if (mode === 'duplicate') doc.requestedChangeJson.results.push({ ...row });
+    if (mode === 'blank') row.adjustmentReason = '  ';
+    if (mode === 'empty') doc.requestedChangeJson.results = [];
+    if (mode === 'hash') time.baseTimeLedgerHash = 'a'.repeat(64);
+    const { ui } = setup(doc, mode);
+    const detail = await openRequest(ui);
+    expect(await detail.findByText(/暂不可通过/)).toBeVisible();
+    expect(detail.getByRole('button', { name: '通过' })).toBeDisabled();
+    expect(detail.getByRole('button', { name: '退回' })).toBeEnabled();
+  },
+);
+
+test.each(['ok', 'missing-label', 'mixed', 'time', 'empty-reason'])(
+  '独立终审人只读本申请的身份和完整时长，列出申请中的出勤标记，不读取负责人名单 %s',
+  async (mode) => {
+    const doc = { ...pointsRequest(), reviewTargetLabel: mode === 'missing-label' ? '' : '甲 · 上午场' };
+    const row = doc.requestedChangeJson.results[0];
+    row.recognizedServiceHours = mode === 'time' ? '1.25' : (2457 / 3600).toFixed(2);
+    if (mode === 'mixed') doc.requestedChangeJson.timeCorrection.items[0].recognizedSeconds++;
+    if (mode === 'empty-reason') doc.reason = '  ';
+    const { ui } = setup(doc, 'review-only');
+    const detail = await openRequest(ui);
+    if (mode === 'ok') {
+      expect(await detail.findByText(/甲 · 上午场/)).toBeVisible();
+      expect(detail.getByText(/申请改为 2.5 分，志愿服务 0.68 小时/)).toBeVisible();
+      expect(detail.getByText(/申请记录为到场、迟到、未早退/)).toBeVisible();
+      expect(detail.getByRole('button', { name: '通过' })).toBeEnabled();
+    } else {
+      expect(await detail.findByText(/暂不可通过/)).toBeVisible();
+      expect(detail.getByRole('button', { name: '通过' })).toBeDisabled();
+      expect(detail.getByRole('button', { name: '退回' })).toBeEnabled();
+    }
+    expect(ui.queryByRole('button', { name: '单独更正贡献分' })).toBeNull();
+    expect(api.app.AppManagedActivitiesControllerSettlementVersionDetail).not.toHaveBeenCalled();
+    expect(api.app.AppManagedActivitiesControllerSettlementItems).not.toHaveBeenCalled();
+    expect(api.app.AppManagedActivitiesControllerSettlementWorkbench).not.toHaveBeenCalled();
+  },
+);
 
 test('M35 负责人必须先选身份，明确确认后只更正该人该场，保留其他认定到秒', async () => {
   const { ui, submit } = setup();
@@ -331,9 +480,9 @@ test.each(['native', 'stale', 'page2', 'absent', 'wrong-target', 'wrong-amount',
 
 test('M35 无类型的列表不冒称分类时长，打开详情才能展示服务端结算结果类型', async () => {
   const { ui } = setup(request());
-  const item = await ui.findByRole('button', { name: /时长更正申请 · 第/ });
+  const item = await ui.findByRole('button', { name: /结算更正申请 · 第/ });
   expect(item).not.toHaveTextContent('分类时长');
-  expect(item).toHaveTextContent('时长更正申请 · 第');
+  expect(item).toHaveTextContent('结算更正申请 · 第');
   fireEvent.click(item);
   const detail = within(await ui.findByRole('dialog', { name: '更正申请' }));
   expect((await detail.findAllByText(/^结算结果$/)).length).toBe(2);

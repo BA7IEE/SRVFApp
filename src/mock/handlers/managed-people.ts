@@ -22,7 +22,6 @@ import {
   pageOf,
   qStr,
   requireMember,
-  memberSummary,
   route,
   withOperationKey,
   type RawRouteDef,
@@ -831,7 +830,8 @@ export const managedPeopleRoutes: RouteDef[] = [
       .filter((member) => member.status === 'ACTIVE' && (
         participants.has(member.id) || member.organizationIds.includes(activity.organizationId)
       ))
-      .map((member) => ({ id: member.id, label: memberSummary(ctx.db, member.id)?.label ?? member.realName }));
+      .sort((a, b) => compareText(a.memberNo, b.memberNo) || compareText(a.id, b.id))
+      .map((member) => ({ id: member.id, label: managedMemberLabel(member) }));
     return pageOf(rows, ctx.query);
   }),
 

@@ -121,11 +121,11 @@ it.each([false, true])('更正 20084 恢复后只生效新批次，后台功能�
     </MemoryRouter>
   );
   const view = render(page());
-  fireEvent.click(screen.getByRole('button', { name: /时长更正申请 · 第/ }));
+  fireEvent.click(screen.getByRole('button', { name: /结算更正申请 · 第/ }));
   fireEvent.click(screen.getByRole('button', { name: '准备生效' }));
   expect(screen.queryAllByRole('button', { name: '后台生效' })).toHaveLength(disabled ? 0 : 1);
   expect(screen.getByText('活动已有入账记录，当前更正还在处理中。')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: '发起更正' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '更正时长或出席' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '立即生效' }));
   fireEvent.click(within(screen.getByRole('dialog', { name: '立即生效' })).getByRole('button', { name: '确认生效' }));
   expect(screen.queryByRole('button', { name: '立即生效' })).not.toBeInTheDocument();
@@ -162,7 +162,7 @@ it('后台功能没有明确关闭时，读后台任务失败仍拦同步应用'
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('button', { name: /时长更正申请 · 第/ }));
+  fireEvent.click(screen.getByRole('button', { name: /结算更正申请 · 第/ }));
   fireEvent.click(screen.getByRole('button', { name: '准备生效' }));
   expect(screen.getByText('无法确认是否已有任务')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '立即生效' })).not.toBeInTheDocument();
@@ -179,7 +179,7 @@ it('退回详情缺原目标时，即使存在变更内容也不能猜测重提'
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('button', { name: /时长更正申请 · 第/ }));
+  fireEvent.click(screen.getByRole('button', { name: /结算更正申请 · 第/ }));
   expect(screen.getByText('无法核对原申请的更正目标，暂不能重新提交。')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '重新提交' })).not.toBeInTheDocument();
 });
@@ -197,7 +197,7 @@ it('重开已准备的申请时说明尚未生效，先读回原准备结果', (
       </Routes>
     </MemoryRouter>,
   );
-  const item = screen.getByRole('button', { name: /时长更正申请 · 第/ });
+  const item = screen.getByRole('button', { name: /结算更正申请 · 第/ });
   expect(item).toHaveTextContent('生效处理中');
   fireEvent.click(item);
   const sheet = within(screen.getByRole('dialog', { name: '更正申请' }));
@@ -219,7 +219,7 @@ function openForReview() {
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('button', { name: /时长更正申请 · 第/ }));
+  fireEvent.click(screen.getByRole('button', { name: /结算更正申请 · 第/ }));
 }
 
 it.each(['owner','reviewer'])('待审核时 %s 只能读，不能点退回或拒绝', (role) => {
@@ -232,7 +232,7 @@ it.each(['owner','reviewer'])('待审核时 %s 只能读，不能点退回或拒
   expect(screen.queryByRole('button', {name:'退回'})).not.toBeInTheDocument();
   expect(screen.queryByRole('button', {name:'通过'})).not.toBeInTheDocument();
   expect(screen.queryByLabelText('审核意见')).not.toBeInTheDocument();
-  if (role === 'reviewer') expect(screen.queryByRole('button', { name: '发起更正' })).not.toBeInTheDocument();
+  if (role === 'reviewer') expect(screen.queryByRole('button', { name: '更正时长或出席' })).not.toBeInTheDocument();
 });
 it.each(['approved','applying'])('只读 %s 不能准备或启动生效', (stage) => {
   state.readOnly = true;
@@ -250,5 +250,5 @@ it('能审核但没有完整差异时，仍能退回，不能批准', () => {
   expect(screen.getByRole('button',{name:'通过'})).toBeDisabled();
   expect(screen.getByRole('button',{name:'退回'})).toBeEnabled();
   expect(screen.getByRole('button',{name:'拒绝'})).toBeEnabled();
-  expect(screen.queryByRole('button',{name:'发起更正'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'更正时长或出席'})).not.toBeInTheDocument();
 });

@@ -58,7 +58,7 @@ import {
   useTimeSettlementWorkbench,
 } from './api';
 import {
-  absenceResult, absenceTargets, hasResultChange, verifyAbsence, type AttendanceTarget,
+  absenceResult, correctionTargets, hasResultChange, parsePoints, pointsResult, verifyResultCorrection, type AttendanceTarget,
 } from './correction-absence';
 import { CORRECTION_ACTION, CORRECTION_JOB_STAGE } from './dict';
 import { segmentContext, verifySegments, type CorrectionEntry as RootEntry } from './segment-correction';
@@ -77,6 +77,7 @@ interface CorrectionApplication {
 
 interface FormInitial {
   absent: boolean;
+  points: string | null;
   target: string | null;
   seconds: Record<string, number>;
   changeReason: string;
@@ -95,11 +96,11 @@ function changeSetOf(
   changeReason: string,
   entries: RootEntry[],
   seconds: Record<string, number>,
-  absence: ReturnType<typeof absenceResult> | null,
+  result: ReturnType<typeof absenceResult> | null,
 ) {
   return {
     schemaVersion: 2,
-    results: absence ? [absence] : [],
+    results: result ? [result] : [],
     segments: [],
     timeCorrection: {
       baseSettlementVersionId: baseVersionId,
@@ -123,6 +124,16 @@ function AbsenceEffect({ name, points }: { name: string; points: number }) {
   );
 }
 
+function PointsEffect({ name, before, after }: { name: string; before: number; after: string }) {
+  return (
+    <Card className="space-y-1 break-words text-base">
+      <p className="font-medium">{name}</p>
+      <p>认定贡献分从 {fmtDecimal(before)} 分改为 {fmtDecimal(after)} 分。</p>
+      <p className="text-sm text-ink-2">出勤和时长不变。实际入账仍受每日上限限制。</p>
+    </Card>
+  );
+}
+
 /** 发起 / 重新提交更正申请的表单。 */
 function CorrectionFormSheet({
   open,
@@ -137,6 +148,7 @@ function CorrectionFormSheet({
   targetStatus,
   initial,
   lockTarget = false,
+  pointsOnly = false,
   available,
   pending,
   submitLabel,
@@ -154,11 +166,12 @@ function CorrectionFormSheet({
   targetStatus: string;
   initial: FormInitial | null;
   lockTarget?: boolean;
+  pointsOnly?: boolean;
   available: boolean;
   pending: boolean;
   submitLabel: string;
   onSubmit: (vars: {
-    requestTypeCode: 'time' | 'result';
+    requestTypeCode: 'time' | 'result' | 'points';
     participationIdentityId: string | null;
     requestedChangeJson: Record<string, unknown>;
     reason: string;
@@ -166,6 +179,7 @@ function CorrectionFormSheet({
 }) {
   const [target, setTarget] = useState('');
   const [absent, setAbsent] = useState(false);
+  const [points, setPoints] = useState('');
   const [minutes, setMinutes] = useState<Record<string, string>>({});
   const [changeReason, setChangeReason] = useState('');
   const [reason, setReason] = useState('');
@@ -177,8 +191,9 @@ function CorrectionFormSheet({
     setSeeded(seedKey);
     setTarget(initial?.target ?? '');
     setAbsent(initial?.absent ?? false);
+    setPoints(initial?.points ?? '');
     setMinutes(
-      Object.fromEntries(
+      pointsOnly ? {} : Object.fromEntries(
         entries.map((entry) => [entry.id, minutesOf(initial?.seconds[entry.id] ?? entry.effectiveSeconds)]),
       ),
     );
@@ -193,7 +208,8 @@ function CorrectionFormSheet({
   const seconds: Record<string, number> = {};
   const invalidEntries: string[] = [];
   const changed: string[] = [];
-  for (const entry of entries) {
+  // 只改贡献分时不经过分钟输入框，提交时直接取所有分录当前有效的秒数。
+  for (const entry of pointsOnly ? [] : entries) {
     if (absent) {
       seconds[entry.id] = entry.identityId === target ? 0 : entry.effectiveSeconds;
       continue;
@@ -215,10 +231,19 @@ function CorrectionFormSheet({
       : changeReason.length > 500
         ? '变更说明不能超过 500 字'
         : undefined;
-  const reasonError = reason.trim().length === 0 ? '请写明申请理由' : undefined;
-  const invalid = invalidEntries.length > 0 || !!changeReasonError || !!reasonError ||
-    (absent ? !prior : changed.length === 0);
+  const reasonLimit = pointsOnly ? 500 : 1024;
+  const reasonError = !reason.trim() ? '请写明申请理由'
+    : reason.length > reasonLimit ? `申请理由不能超过 ${reasonLimit} 字` : undefined;
+  const newPoints = parsePoints(points.trim());
+  const pointsError = !newPoints ? '请填写 0 到 999 之间的分数，最多两位小数'
+    : Number(newPoints) === prior?.points ? '更正后的贡献分与当前相同' : undefined;
+  const scoreChange = pointsOnly && prior ? pointsResult(target, prior, newPoints, reason) : null;
+  const invalid = !!reasonError || (pointsOnly ? !scoreChange
+    : invalidEntries.length > 0 || !!changeReasonError || (absent ? !prior : changed.length === 0));
   const canSubmit = available && (!lockTarget || initial !== null);
+  const options = pointsOnly
+    ? identityOptions.filter(({ id }) => targets.get(id)?.serviceHours != null)
+    : identityOptions;
 
   return (
     <Sheet
@@ -238,11 +263,11 @@ function CorrectionFormSheet({
             disabled={invalid || !canSubmit}
             onClick={() => {
               if (!canSubmit || invalid) return;
-              const result = absent && prior ? absenceResult(target, prior, changeReason) : null;
+              const result = pointsOnly ? scoreChange : absent && prior ? absenceResult(target, prior, changeReason) : null;
               onSubmit({
-                requestTypeCode: result ? 'result' : 'time',
+                requestTypeCode: pointsOnly ? 'points' : result ? 'result' : 'time',
                 participationIdentityId: lockTarget && initial ? initial.target : target === '' ? null : target,
-                requestedChangeJson: changeSetOf(baseVersionId, baseHash, changeReason, entries, seconds, result),
+                requestedChangeJson: changeSetOf(baseVersionId, baseHash, pointsOnly ? reason : changeReason, entries, seconds, result),
                 reason: reason.trim(),
               });
             }}
@@ -260,13 +285,16 @@ function CorrectionFormSheet({
             value: initial.target === null ? '整场活动' : labelOfIdentity(initial.target),
           }]} />
         ) : (
-          <Field label="更正目标" htmlFor="correction-target" hint="选择一名到场队员和场次，才能更正为缺席。同一目标只能有一张处理中的申请。">
+          <Field label="更正目标" htmlFor="correction-target" required={pointsOnly}
+            hint={pointsOnly ? '仅限已到场且记录完整的队员。同一人同一场次只能有一份处理中的申请。' : '选择一名到场队员和场次，才能更正为缺席。同一目标只能有一张处理中的申请。'}>
             <Select id="correction-target" value={target} onChange={(event) => {
               setAbsent(false);
+              setPoints('');
+              if (pointsOnly && target) setReason('');
               setTarget(event.target.value);
             }}>
-              <option value="">整场活动</option>
-              {identityOptions.map((option) => (
+              <option value="">{pointsOnly ? '请选择队员和场次' : '整场活动'}</option>
+              {options.map((option) => (
                 <option key={option.id} value={option.id}>
                   {option.label}
                 </option>
@@ -276,7 +304,10 @@ function CorrectionFormSheet({
         )}
 
         {!lockTarget && targetStatus && <p role="status" className="text-sm text-ink-2">{targetStatus}</p>}
-        {prior && (!lockTarget || initial?.absent) && (
+        {pointsOnly && !targetStatus && !options.length && (
+          <p role="status" className="text-sm text-ink-2">暂无可单独更正贡献分的到场队员。</p>
+        )}
+        {!pointsOnly && prior && (!lockTarget || initial?.absent) && (
           <Checkbox
             label="将本场次的到场结果改为缺席"
             description={changed.length || invalidEntries.length
@@ -287,7 +318,22 @@ function CorrectionFormSheet({
             onChange={setAbsent}
           />
         )}
-        {absent ? (
+        {pointsOnly ? (
+          prior && (
+            <div className="space-y-3">
+              <Field label="更正后的贡献分" htmlFor="correction-points" required
+                hint={`当前 ${fmtDecimal(prior.points)} 分。填写 0 到 999，最多两位小数。`}
+                error={points ? pointsError : undefined}>
+                <Input id="correction-points" inputMode="decimal" value={points}
+                  placeholder="填写更正后的分数" invalid={!!points && !!pointsError}
+                  onChange={(event) => setPoints(event.target.value)} />
+              </Field>
+              {newPoints && !pointsError && (
+                <PointsEffect name={labelOfIdentity(target)} before={prior.points} after={newPoints} />
+              )}
+            </div>
+          )
+        ) : absent ? (
           prior ? <AbsenceEffect name={labelOfIdentity(target)} points={prior.points} /> : (
             <p role="status">当前无法核对到场结果，请关闭后重新读取。</p>
           )
@@ -333,7 +379,7 @@ function CorrectionFormSheet({
           </div>
         )}
 
-        <Field
+        {!pointsOnly && <Field
           label="变更说明"
           htmlFor="correction-change-reason"
           required
@@ -343,17 +389,19 @@ function CorrectionFormSheet({
           <Textarea
             id="correction-change-reason"
             value={changeReason}
+            maxLength={500}
             invalid={!!changeReasonError}
             placeholder="例如：末段签退时间与现场记录不一致，按现场记录认定"
             onChange={(event) => setChangeReason(event.target.value)}
           />
-        </Field>
-        <Field label="申请理由" htmlFor="correction-reason" required error={reasonError}>
+        </Field>}
+        <Field label="申请理由" htmlFor="correction-reason" required error={reason ? reasonError : undefined}>
           <Textarea
             id="correction-reason"
             value={reason}
-            invalid={!!reasonError}
-            placeholder="例如：队员反映末段提前离场，现场记录可以佐证"
+            invalid={!!reason && !!reasonError}
+            maxLength={reasonLimit}
+            placeholder={pointsOnly ? '写明调整贡献分的原因和依据' : '例如：队员反映末段提前离场，现场记录可以佐证'}
             onChange={(event) => setReason(event.target.value)}
           />
         </Field>
@@ -454,7 +502,7 @@ export default function TimeCorrectionsPage() {
   const requests = useMemo(() => flattenPages(list.data?.pages), [list.data]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<'time' | 'points' | null>(null);
   const [resubmitting, setResubmitting] = useState(false);
   const [editor, setEditor] = useState<{
     baseVersionId: string;
@@ -520,7 +568,8 @@ export default function TimeCorrectionsPage() {
   };
 
   const resultChange = !!selected && hasResultChange(selected);
-  const needResults = creating || resubmitting || resultChange;
+  const targetOnly = reviewerOnly && selected?.requestTypeCode === 'points';
+  const needResults = !!creating || resubmitting || (resultChange && !targetOnly);
   const version = useSettlementVersion(activityId, baseVersionId, needResults);
   // 政策计分的版本只能走逐段更正。普通结算仍可按原分类更正。
   const policyVersion = !!baseVersionId && (
@@ -530,9 +579,9 @@ export default function TimeCorrectionsPage() {
   const segmentRequest = selected?.requestedChangeJson?.schemaVersion === 3;
   const canStart = canCreate && !policyVersion;
   const needSegmentTargets = !!editor || (segmentRequest && selected?.baseSettlementVersionId === baseVersionId);
-  const canSubmitForm = !policyVersion && rootsReady && formBaseline?.baseVersionId === baseVersionId &&
+  const canSubmitForm = canStart && rootsReady && formBaseline?.baseVersionId === baseVersionId &&
     formBaseline.baseHash === baseHash && !(resubmitting && segmentRequest);
-  const itemsQuery = useSettlementItems(activityId, {}, !!baseVersionId && (!reviewerOnly || resultChange), baseVersionId);
+  const itemsQuery = useSettlementItems(activityId, {}, !!baseVersionId && (!reviewerOnly || needResults), baseVersionId);
   const pages = itemsQuery.data?.pages;
   const pagesAligned = !!pages?.length && pages.every((page, i) =>
     page.page === i + 1 && page.pageSize === pages[0].pageSize && page.total === pages[0].total);
@@ -545,7 +594,7 @@ export default function TimeCorrectionsPage() {
   const targetStatus = checkingResults
     ? '正在核对各场次的到场结果。'
     : itemsQuery.isError || version.isError || !pagesAligned || version.data?.version?.id !== baseVersionId
-      ? '到场结果还未核实。需要更正出席时，请关闭后重新加载。'
+      ? '到场结果还未核实。需要更正出席或贡献分时，请关闭后重新加载。'
       : version.data?.contributionProof
         ? segmentCorrectionNotice
         : '';
@@ -556,12 +605,15 @@ export default function TimeCorrectionsPage() {
         version.data?.version?.id !== baseVersionId || version.data?.contributionProof) return none;
     const items = flattenPages(pages);
     if (items.length !== pages[0].total || new Set(items.map(i => i.identityId)).size !== items.length) return none;
-    return absenceTargets(items, entries);
+    return correctionTargets(items, entries);
   }, [needResults, pagesAligned, itemsQuery.isSuccess, itemsQuery.isFetching, itemsQuery.hasNextPage,
     version.isSuccess, version.isFetching, version.data, baseVersionId, pages, entries]);
-  const reviewedAbsence = resultChange ? verifyAbsence(selected, entries, targets) : null;
+  const reviewedResult = useMemo(
+    () => resultChange ? verifyResultCorrection(selected, entries, targets, targetOnly) : null,
+    [resultChange, selected, entries, targets, targetOnly],
+  );
   const identityOptions = useMemo<IdentityOption[]>(
-    () => reviewerOnly && !resultChange
+    () => reviewerOnly && !needResults
       ? selected?.participationIdentityId && selected.reviewTargetLabel?.trim()
         ? [{ id: selected.participationIdentityId, label: selected.reviewTargetLabel }]
         : []
@@ -569,7 +621,7 @@ export default function TimeCorrectionsPage() {
         id: item.identityId,
         label: `${item.member.label} · ${item.session.name}`,
       })),
-    [itemsQuery.data, reviewerOnly, resultChange, selected],
+    [itemsQuery.data, reviewerOnly, needResults, selected],
   );
 
   const submit = useSubmitCorrection(activityId);
@@ -622,7 +674,7 @@ export default function TimeCorrectionsPage() {
   const changeNote = asText(reviewChange?.reason);
   const showChangeNote = selected?.requestedChangeJson?.schemaVersion === 2 && !!changeNote &&
     changeNote !== asText(selected.reason) &&
-    !(reviewedAbsence && selectedStatus !== 'applied' && changeNote === reviewedAbsence.reason);
+    !(reviewedResult && selectedStatus !== 'applied' && changeNote === reviewedResult.reason);
   const reviewRows = Array.isArray(reviewChange?.items) ? reviewChange.items as Array<{
     rootEntryId?: unknown; recognizedSeconds?: unknown;
   } | null> : [];
@@ -647,7 +699,7 @@ export default function TimeCorrectionsPage() {
      activityId, baseVersionId, baseHash, entries]);
   const verified = useMemo(() => (source && selected && segmentRequest ? verifySegments(source, selected) : null),
     [source, selected, segmentRequest]);
-  const canReviewFullChange = (!segmentRequest || (!!verified && !segmentLoading)) && rootsReady && (!resultChange || !!reviewedAbsence) &&
+  const canReviewFullChange = (!segmentRequest || (!!verified && !segmentLoading)) && rootsReady && (!resultChange || !!reviewedResult) &&
     selected?.baseSettlementVersionId === baseVersionId &&
     reviewChange?.baseTimeLedgerHash === baseHash && reviewRows.length === entries.length &&
     reviewIds.size === entries.length && entries.every((entry) => reviewIds.has(entry.id)) &&
@@ -685,19 +737,26 @@ export default function TimeCorrectionsPage() {
         ? (timeCorrection as { reason: string }).reason
         : '';
     return {
-      absent: !!reviewedAbsence,
+      absent: reviewedResult?.points === null,
+      points: reviewedResult?.points ?? null,
       target,
       seconds,
       changeReason,
       reason: asText(selected.reason) ?? '',
     };
-  }, [selected, resultChange, canReviewFullChange, reviewedAbsence]);
+  }, [selected, resultChange, canReviewFullChange, reviewedResult]);
+
+  const startCorrection = (kind: 'time' | 'points') => {
+    if (!canStart || !rootsReady) return;
+    setFormBaseline({ baseVersionId, baseHash, entries, initial: null });
+    setCreating(kind);
+  };
 
   if (workbenchUnavailable) {
     const forbidden = isApiError(access.error) && access.error.isForbidden;
     return (
       <div className="space-y-6 pb-8">
-        <TopBar title="时长更正" back={reviewerOnly ? "/" : `/manage/activities/${activityId}`} />
+        <TopBar title="时长与贡献分更正" back={reviewerOnly ? "/" : `/manage/activities/${activityId}`} />
         <Section title="当前状态">
           <Card>
             {access.isPending ? (
@@ -718,7 +777,7 @@ export default function TimeCorrectionsPage() {
 
   return (
     <div className="space-y-6 pb-8">
-      <TopBar title="时长更正" back={reviewerOnly ? "/" : `/manage/activities/${activityId}`} />
+      <TopBar title="时长与贡献分更正" back={reviewerOnly ? "/" : `/manage/activities/${activityId}`} />
 
       <Section title="当前状态">
         <Card className="space-y-3">
@@ -726,7 +785,7 @@ export default function TimeCorrectionsPage() {
             {canCreate && policyVersion
               ? segmentCorrectionNotice
               : canStart
-              ? '更正会扣回已入账的分类时长并补记更正后的时长，生成新的已入账版本；原结算结果会失效，需要重新完成结算。'
+              ? '可以更正时长、出席结果或单名队员的贡献分。更正经审核生效后，原入账版本会被替换，需要重新关账。'
               : baseVersionId && !isOwner
                 ? '本场更正由活动负责人发起。'
                 : baseVersionId
@@ -736,13 +795,14 @@ export default function TimeCorrectionsPage() {
                 : '活动还没有已入账的结算版本，现在不能发起更正。'}
           </p>
           {canStart && (
-            <Button variant="primary" block disabled={!rootsReady} onClick={() => {
-              if (!rootsReady) return;
-              setFormBaseline({ baseVersionId, baseHash, entries, initial: null });
-              setCreating(true);
-            }}>
-              发起更正
-            </Button>
+            <>
+              <Button variant="primary" block disabled={!rootsReady} onClick={() => startCorrection('time')}>
+                更正时长或出席
+              </Button>
+              <Button variant="secondary" block disabled={!rootsReady} onClick={() => startCorrection('points')}>
+                单独更正贡献分
+              </Button>
+            </>
           )}
           {canCreate && (
             <Button variant={policyVersion ? 'primary' : 'secondary'} block disabled={!rootsReady}
@@ -823,7 +883,7 @@ export default function TimeCorrectionsPage() {
             <EmptyState
               title="还没有更正申请"
               description={
-                canStart ? '已入账的分类时长需要修改时，在这里发起更正。' : baseVersionId ? '当前版本还没有更正申请。' : '等活动结算入账后再来。'
+                canStart ? '时长、出席或贡献分需要修改时，在这里发起更正。' : baseVersionId ? '当前版本还没有更正申请。' : '等活动结算入账后再来。'
               }
               className="py-8"
             />
@@ -850,10 +910,11 @@ export default function TimeCorrectionsPage() {
       </Section>
 
       <CorrectionFormSheet
-        open={creating}
-        onClose={() => setCreating(false)}
-        title="发起时长更正"
-        description={baseVersionId ? '按已入账的结算结果申请更正' : ''}
+        open={!!creating}
+        onClose={() => setCreating(null)}
+        pointsOnly={creating === 'points'}
+        title={creating === 'points' ? '单独更正贡献分' : '发起时长更正'}
+        description={creating === 'points' ? '只调整所选队员在本场次的贡献分，时长和出勤记录不变。' : '按已入账的结算结果申请更正'}
         baseVersionId={formBaseline?.baseVersionId ?? ''}
         baseHash={formBaseline?.baseHash ?? ''}
         entries={formBaseline?.entries ?? []}
@@ -869,7 +930,7 @@ export default function TimeCorrectionsPage() {
             vars,
             {
               onSuccess: (result) => {
-                setCreating(false);
+                setCreating(null);
                 openDetail(result.requestId);
               },
             },
@@ -891,7 +952,8 @@ export default function TimeCorrectionsPage() {
           targetStatus={targetStatus}
           initial={formBaseline?.initial ?? null}
           lockTarget
-          available={canSubmitForm}
+          pointsOnly={formBaseline?.initial?.points != null}
+          available={canSubmitForm && (!resultChange || canReviewFullChange)}
           pending={resubmit.isPending}
           submitLabel="重新提交"
           onSubmit={(vars) =>
@@ -1005,10 +1067,24 @@ export default function TimeCorrectionsPage() {
                   {selectedStatus !== 'applied' && selected.baseSettlementVersionId !== baseVersionId && (
                     <p className="mb-2 text-sm text-ink-2">这张申请基于旧版本，当前已入账版本已经变化。</p>
                   )}
-                  {reviewedAbsence && canReviewFullChange && selectedStatus !== 'applied' && (
+                  {reviewedResult && canReviewFullChange && selectedStatus !== 'applied' && (
                     <>
-                      <AbsenceEffect name={labelOfIdentity(reviewedAbsence.id)} points={reviewedAbsence.prior.points} />
-                      <p className="mb-2 text-sm text-ink-2">{reviewedAbsence.reason}</p>
+                      {!reviewedResult.prior ? (
+                        <Card className="space-y-1 break-words text-base">
+                          <p className="font-medium">{labelOfIdentity(reviewedResult.id)}</p>
+                          <p>申请改为 {fmtDecimal(reviewedResult.points)} 分，志愿服务 {fmtDecimal(reviewedResult.requested.hours)} 小时。</p>
+                          <p>申请记录为到场、{reviewedResult.requested.late ? '迟到' : '未迟到'}、{reviewedResult.requested.early ? '早退' : '未早退'}。</p>
+                          <p className="text-sm text-ink-2">各项时长已核对。请对照原记录核实出勤标记和贡献分。</p>
+                        </Card>
+                      ) : reviewedResult.points !== null ? (
+                        <PointsEffect name={labelOfIdentity(reviewedResult.id)}
+                          before={reviewedResult.prior.points} after={reviewedResult.points} />
+                      ) : (
+                        <AbsenceEffect name={labelOfIdentity(reviewedResult.id)} points={reviewedResult.prior.points} />
+                      )}
+                      {reviewedResult.reason !== asText(selected.reason) && (
+                        <p className="mb-2 text-sm text-ink-2">{reviewedResult.reason}</p>
+                      )}
                     </>
                   )}
                   {verified && canReviewFullChange && (
@@ -1030,9 +1106,9 @@ export default function TimeCorrectionsPage() {
                           : '当前入账记录无法核对原申请的变更。'}
                       </p>
                     </Card>
-                  ) : changedRows.length === 0 ? (
+                  ) : reviewedResult?.points ? null : changedRows.length === 0 ? (
                     <Card>
-                      <p className="text-sm text-ink-2">{reviewedAbsence ? '本场次当前认定时长已为零。' : '与当前有效时长没有差别。'}</p>
+                      <p className="text-sm text-ink-2">{reviewedResult ? '本场次当前认定时长已为零。' : '与当前有效时长没有差别。'}</p>
                     </Card>
                   ) : (
                     <List>
@@ -1334,7 +1410,7 @@ function RequestRow({
 }) {
   return (
     <ListRow
-      title={`时长更正申请 · 第 ${request.requestVersion} 版`}
+      title={`结算更正申请 · 第 ${request.requestVersion} 版`}
       subtitle={`提交于 ${fmtDateTime(request.submittedAt)}`}
       meta={
         <StatusBadge tone={toneOf(TIME_CORRECTION_STATUS, request.statusCode)}>

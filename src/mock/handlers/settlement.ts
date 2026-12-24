@@ -1827,7 +1827,7 @@ function closeSettlement(
 
 /**
  * 入账时发布该版本的时长根清单：分类账本分录 = 绑定该版本的 submitted 时长修订里
- * 认定秒数 > 0 的桶（分录 id 跨修订稳定，更正按它引用）。
+ * 每人每场保留四类分录，包括零秒，供更正时逐条核对（分录 id 跨修订稳定）。
  * 更正不改写根分录，差额记在更正账本里；更正链上的修订已在准备时复制好根分录，这里只补批次号。
  */
 export function publishTimeLedger(db: MockDb, activity: MockActivity, version: MockSettlementVersion): void {
@@ -1843,15 +1843,13 @@ export function publishTimeLedger(db: MockDb, activity: MockActivity, version: M
   revision.postingBatchId = version.postingBatchId;
   revision.manifestId = revision.manifestId ?? `tlm-${revision.timeRevisionId}`;
   if (!time.ledger[revision.timeRevisionId]) {
-    time.ledger[revision.timeRevisionId] = (time.buckets[revision.timeRevisionId] ?? [])
-      .filter((bucket) => bucket.recognizedSeconds > 0)
-      .map((bucket) => ({
-        id: `tle-${activity.id}-${bucket.participationIdentityId}-${bucket.categoryCode}`,
-        bucketId: bucket.bucketId,
-        participationIdentityId: bucket.participationIdentityId,
-        categoryCode: bucket.categoryCode,
-        recognizedSeconds: bucket.recognizedSeconds,
-      }));
+    time.ledger[revision.timeRevisionId] = (time.buckets[revision.timeRevisionId] ?? []).map((bucket) => ({
+      id: `tle-${activity.id}-${bucket.participationIdentityId}-${bucket.categoryCode}`,
+      bucketId: bucket.bucketId,
+      participationIdentityId: bucket.participationIdentityId,
+      categoryCode: bucket.categoryCode,
+      recognizedSeconds: bucket.recognizedSeconds,
+    }));
   }
 }
 

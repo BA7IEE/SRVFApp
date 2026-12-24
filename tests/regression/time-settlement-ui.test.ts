@@ -197,7 +197,7 @@ test('the organizer can refresh settlement through both backend review stages an
   fireEvent.click(ui.getByRole('button', { name: '刷新结算状态' }));
   expect(await ui.findByText(/终审已通过，正在入账/)).toBeInTheDocument();
   fireEvent.click(ui.getByRole('button', { name: '刷新结算状态' }));
-  expect(await ui.findByText(/审核已通过，完成结算后/)).toBeInTheDocument();
+  expect(await ui.findByText(/审核已通过。完成结算后/)).toBeInTheDocument();
   expect(ui.queryByRole('button', { name: '刷新结算状态' })).not.toBeInTheDocument();
   expect(workbench).toHaveBeenCalledTimes(4);
   expect(submission).not.toHaveBeenCalled();
@@ -436,10 +436,30 @@ test.each(['posted', 'closed', 'correction_open'])('settlement shows the current
   expect(label.parentElement?.textContent).toContain('1.72小时');
   expect(label.parentElement?.textContent).toContain('认定贡献分合计 4');
   expect(ui.getByText('已入账 第 4 版，共 2 人次')).toBeTruthy();
+  expect(ui.getByRole('link', { name: statusCode === 'correction_open' ? '去处理更正申请' : '时长与贡献分更正' }))
+    .toHaveAttribute('href', '/manage/activities/synthetic/time-corrections');
   expect(ui.getByText(/认定 0.98 小时/)).toBeTruthy();
   expect(ui.getByText(/认定 0.73 小时/)).toBeTruthy();
   expect(ui.queryByText('草稿认定服务时长')).toBeNull();
   expect(clients[0].getQueryCache().getAll().some((item) => item.queryKey.includes('items') && item.queryKey.includes('posted-4'))).toBe(true);
+});
+
+test('生成草稿未收到回执，先核对状态，再由用户点「可以再试一次」复用同一次操作', async () => {
+  const read = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(envelope({
+    run: null, seal: { id: 'seal-1', sealRevision: 1 }, draft: null,
+    submitted: null, posted: null, closure: null, gaps: [{ gapCode: 'draft_missing', count: 1 }],
+  }));
+  const generate = vi.spyOn(api.app, 'AppManagedActivitiesControllerGenerateSettlement')
+    .mockRejectedValueOnce(new ApiError({ status: 0, code: 0, message: '响应中断', method: 'POST' }))
+    .mockResolvedValue(envelope({ outcome: 'created' }));
+  const ui = mount(React.createElement(SettlementPage));
+  fireEvent.click(await ui.findByRole('button', { name: '重试生成结算草稿' }));
+  expect(await ui.findByText('还没查到新草稿，可以再试一次。')).toBeVisible();
+  expect(read.mock.calls.length).toBeGreaterThan(1);
+  expect(generate).toHaveBeenCalledTimes(1);
+  fireEvent.click(ui.getByRole('button', { name: '可以再试一次' }));
+  await waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
+  expect(generate.mock.calls[1]).toEqual(generate.mock.calls[0]);
 });
 
 test.each([true, false])('工作台只在没有锁定考勤记录时指引先锁定考勤，有凭证 %s', async (sealed) => {
