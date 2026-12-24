@@ -561,6 +561,13 @@ function PunchPanel({
           {!stateConflict && <Tag>{locationRequired ? '需定位签到' : '无需定位'}</Tag>}
         </div>
         <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(session.startAt, session.endAt)}</p>
+        {!awaitingState && !terminatedBlocked && !confirmedCompletion && availability.kind !== 'invalid' && availability.kind !== 'unavailable' &&
+          (Date.parse(availability.value.opensAt) !== Date.parse(session.startAt) ||
+            Date.parse(availability.value.closesAt) !== Date.parse(session.endAt)) && (
+            <p className="mt-1 text-sm text-ink-2 tabular">
+              本场{actionLabel}时间 {fmtRange(availability.value.opensAt, availability.value.closesAt)}
+            </p>
+          )}
         <p className="mt-1 text-sm text-ink-2">{session.locationText || '地点待定'}</p>
         {session.locationText && session.locationSupplement && (
           <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {session.locationSupplement}</p>

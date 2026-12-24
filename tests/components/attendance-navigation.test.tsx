@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createHashRouter, Link, RouterProvider } from 'react-router-dom';
 import ActivityDetailPage from '@/features/activities/ActivityDetailPage';
 import ScanPunchPage from '@/features/activities/ScanPunchPage';
@@ -52,6 +52,8 @@ const state = vi.hoisted(() => {
     activityLoading: false,
     openSegment: false,
     listStatus: 'published',
+    mineStartAt: undefined as string | undefined,
+    cancel: vi.fn(),
     feedback: vi.fn(),
     secondProbe: null as Partial<AppActivityPunchStateDto> | null,
   };
@@ -68,9 +70,9 @@ vi.mock('@/features/activities/api', () => ({
     ? { isPending: false, isError: true, error: noIdentityError }
     : { isPending: false, isError: false, data: state.activity },
   useMyRegistration: () => ({ isPending: false, data: state.registration }),
-  useCancelMyRegistration: () => ({ mutate: vi.fn() }),
+  useCancelMyRegistration: () => ({ mutate: state.cancel }),
   useTerminatedCheckout: () => ({ isSuccess: state.openSegment, isFetching: false, isError: false, data: { sessions: state.openSegment ? [{ id: 'a' }] : [] } }),
-  useMyActivity: () => ({ data: { statusCode: state.listStatus, title: state.registration?.activityTitle ?? '已排班活动', myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1' } }),
+  useMyActivity: () => ({ data: { startAt: state.mineStartAt, statusCode: state.listStatus, title: state.registration?.activityTitle ?? '已排班活动', myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1' } }),
   useActivityPositions: () => ({ data: [] }),
   useRegistrationInsurance: () => ({ data: null }),
   useActivityFeedback: state.feedback,
@@ -99,6 +101,11 @@ afterEach(() => {
   state.activityLoading = false;
   state.openSegment = false;
   state.listStatus = 'published';
+  state.mineStartAt = undefined;
+  state.activity.phase = 'ongoing';
+  state.activity.startAt = state.activity.sessions[0].startAt;
+  state.cancel.mockReset();
+  vi.useRealTimers();
   state.feedback.mockReset();
   state.secondProbe = null;
   state.activity.sessions.splice(1);
@@ -174,6 +181,68 @@ describe('活动详情的评价入口', () => {
   });
 });
 
+describe('本人退报以活动开始时间为准', () => {
+  const start = Date.parse('2026-12-06T06:00:00Z'); // 比第一场早一小时
+  function open(offset: number, statusCode = 'pass', phase = 'upcoming') {
+    vi.useFakeTimers();
+    vi.setSystemTime(start + offset);
+    state.activity.startAt = new Date(start).toISOString();
+    state.activity.phase = phase;
+    state.registration = { id: 'r', activityId: 'test', statusCode, sessionResults: [], waitlistPosition: 2 };
+    mount('/my/registrations/r');
+  }
+
+  it.each(['pending', 'pass', 'waitlisted'])('开场前 %s 可退，确认框跨过开始时刻即关闭', (status) => {
+    open(-100, status);
+    fireEvent.click(screen.getByRole('button', { name: '取消报名' }));
+    expect(screen.getByRole('dialog')).toBeVisible();
+    act(() => vi.advanceTimersByTime(100));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: '取消报名' })).toBeNull();
+    expect(screen.getByText(/不能自行取消报名.*联系活动负责人/)).toBeVisible();
+    expect(screen.queryByText(/当前候补第|会按顺序递补/)).toBeNull();
+    expect(state.cancel).not.toHaveBeenCalled();
+  });
+
+  it('后台挂起导致计时器未执行时，确认前重新核对当前时间', () => {
+    open(-100);
+    fireEvent.click(screen.getByRole('button', { name: '取消报名' }));
+    vi.setSystemTime(start);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消报名' }));
+    expect(state.cancel).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText(/联系活动负责人/)).toBeVisible();
+  });
+
+  it.each([[0, 'upcoming'], [1, 'upcoming'], [-100, 'ongoing'], [-100, 'ended']] as const)(
+    '开始时差 %s，服务端阶段 %s 不再退报或承诺递补',
+    (offset, phase) => {
+      open(offset, 'waitlisted', phase);
+      expect(screen.queryByRole('button', { name: '取消报名' })).toBeNull();
+      expect(screen.getByText(/联系活动负责人/)).toBeVisible();
+      expect(screen.queryByText(/当前候补第|会按顺序递补/)).toBeNull();
+    },
+  );
+
+  it.each([undefined, '未知'])('公开详情缺失且本人记录开始时间为 %s，保留报名和核对提示', (time) => {
+    state.activityMissing = true;
+    state.mineStartAt = time;
+    open(-100);
+    expect(screen.queryByRole('button', { name: '取消报名' })).toBeNull();
+    expect(screen.getByText(/暂时无法确认活动开始时间.*联系活动负责人/)).toBeVisible();
+    expect(screen.getByText('报名记录')).toBeVisible();
+  });
+
+  it.each(['terminated', 'completed'])('活动已为 %s，设备时间偏慢也不允许退报', (status) => {
+    state.listStatus = status;
+    state.activityMissing = true;
+    state.mineStartAt = new Date(start).toISOString();
+    open(-100);
+    expect(screen.queryByRole('button', { name: '取消报名' })).toBeNull();
+    expect(screen.getByText(/联系活动负责人/)).toBeVisible();
+  });
+});
+
 describe('本人场次结果与考勤入口', () => {
   it('取消整场之后历史报名仍通过，但不显示按时钟推测的阶段', async () => {
     state.listStatus = 'cancelled';
@@ -193,7 +262,8 @@ describe('本人场次结果与考勤入口', () => {
     expect(screen.queryByText('查看签退')).not.toBeInTheDocument();
   });
 
-  it('整场已取消时仍可核历史分配，不能承诺可重新报名', async () => {
+  it('开场前整场已取消时仍可核历史分配，不能承诺可重新报名', async () => {
+    state.mineStartAt = new Date(Date.now() + 60_000).toISOString();
     state.listStatus = 'cancelled';
     state.activityMissing = true;
     state.registration = {

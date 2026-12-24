@@ -43,6 +43,7 @@ import type {
   MockSettlementState,
   MockSettlementVersion,
   MockTimeRevision,
+  MockTimeSettlementState,
   SettlementResultCode,
 } from '../types';
 
@@ -725,7 +726,7 @@ function workbench(ctx: RouteContext, activity: MockActivity): AppSettlementWork
       isOwner(activity, member.id) && !attendanceFinal(db, activity.id),
     attendancePreparation: prepare ? {
       canReadRoster: canManageAttendance(db, activity, member.id),
-      canAddOnsiteParticipation: acceptsWalkIns(db, activity) && canManageRegistrations(db, activity, member.id),
+      canAddOnsiteParticipation: acceptsWalkIns(db, activity, ctx.now) && canManageRegistrations(db, activity, member.id),
     } : undefined,
     canEditDraftItems: run?.statusCode === 'drafting' && !!seal && isOwner(activity, member.id) &&
       !gaps.some(gap => gap.gapCode === 'draft_version_stale' || gap.gapCode === 'draft_missing'),
@@ -791,7 +792,7 @@ function sealEvidence(ctx: RouteContext, activity: MockActivity): AppEvidenceSea
   const openSegmentCount = openSegmentsOf(db, activity.id).length;
   if (openSegmentCount > 0) throw fail.conflict('仍有未闭合的服务段，不可封场', CODE.sealOpenSegmentExists);
   if (missingWalkInTimes(db, activity) > 0)
-    throw fail.conflict('请先在「考勤整理」按纸质表录入补录人员的到离时间', CODE.sealManualReviewPending);
+    throw fail.conflict('还有结束后补录的到场队员没填到离时间。请先在「考勤整理」按纸质表核实并录入。', CODE.sealManualReviewPending);
 
   const manualReviewPendingCount = pendingManualReviewCount(db, activity.id);
   if (manualReviewPendingCount > 0)
@@ -993,26 +994,52 @@ function generateDraft(
   );
 }
 
-// ───────────────────────── 草稿项 ─────────────────────────
+// ───────────────────────── 逐人结果 ─────────────────────────
 
-function draftItems(
+export function timeRevisionOfVersion(
+  time: MockTimeSettlementState | undefined,
+  versionId: string,
+): MockTimeRevision | undefined {
+  return time?.revisions
+    .filter((revision) => revision.kindCode === 'submitted' && revision.settlementVersionId === versionId)
+    .reduce<MockTimeRevision | undefined>(
+      (best, revision) => (!best || revision.revision > best.revision ? revision : best),
+      undefined,
+    );
+}
+
+/** 入账页用当前志愿服务秒数。保留原始结果行，供后续冲回与补记核对。 */
+function postedHours(time: MockTimeSettlementState | undefined, versionId: string) {
+  const hours = new Map<string, number>();
+  const revision = timeRevisionOfVersion(time, versionId);
+  if (!time || !revision) return hours;
+  for (const entry of time.ledger[revision.timeRevisionId] ?? []) {
+    if (entry.categoryCode === 'volunteer_service')
+      hours.set(entry.participationIdentityId, entry.recognizedSeconds / 3600);
+  }
+  for (const entry of time.correctionLedgers[versionId]?.manifestEntries ?? []) {
+    if (entry.categoryCode === 'volunteer_service' && entry.entryTypeCode === 'credit')
+      hours.set(entry.participationIdentityId, entry.secondsDelta / 3600);
+  }
+  return hours;
+}
+
+function settlementItems(
   ctx: RouteContext,
   activity: MockActivity,
 ): { items: AppSettlementItemDto[]; total: number; page: number; pageSize: number } {
   const db = ctx.db;
   const state = settlementOf(db, activity.id);
   const run = state?.run;
-  const draft =
-    state && run
-      ? state.versions.find(
-          (version) => version.version === run.currentDraftVersion && version.statusCode === 'draft',
-        )
-      : undefined;
-  if (!state || !draft) return { items: [], total: 0, page: 1, pageSize: 20 };
+  const posted = !!run && ['posted', 'closed', 'correction_open'].includes(run.statusCode);
+  const version = state && versionAt(state, posted ? run?.currentPostedVersion : run?.currentDraftVersion);
+  if (!state || !version || version.statusCode !== (posted ? 'posted' : 'draft'))
+    return pageOf<AppSettlementItemDto>([], ctx.query);
+  const hours = posted ? postedHours(db.timeSettlement[activity.id], version.id) : null;
   const session = qStr(ctx.query, 'session');
   const result = qStr(ctx.query, 'result');
   const keyword = qStr(ctx.query, 'q')?.toLowerCase();
-  const rows = (state.items[draft.id] ?? []).filter((item) => {
+  const rows = (state.items[version.id] ?? []).filter((item) => {
     if (session && item.sessionId !== session) return false;
     if (result && item.resultCode !== result) return false;
     if (keyword) {
@@ -1025,6 +1052,17 @@ function draftItems(
     return true;
   });
   const page = pageOf(rows, ctx.query);
+  if (hours) {
+    return {
+      ...page,
+      items: page.items.map((item) => {
+        const row = toSettlementItem(db, item);
+        return row.decisionCode === 'determined'
+          ? { ...row, recognizedServiceHours: hours.get(item.identityId) ?? row.recognizedServiceHours }
+          : row;
+      }),
+    };
+  }
   const limits=new Map<string,number>();
   for(const segment of segmentsOf(db,activity.id)){
     if(segment.status==='closed_valid'){
@@ -1827,31 +1865,24 @@ function closeSettlement(
 
 /**
  * 入账时发布该版本的时长根清单：分类账本分录 = 绑定该版本的 submitted 时长修订里
- * 认定秒数 > 0 的桶（分录 id 跨修订稳定，更正按它引用）。
+ * 每人每场保留四类分录，包括零秒，供更正时逐条核对（分录 id 跨修订稳定）。
  * 更正不改写根分录，差额记在更正账本里；更正链上的修订已在准备时复制好根分录，这里只补批次号。
  */
 export function publishTimeLedger(db: MockDb, activity: MockActivity, version: MockSettlementVersion): void {
   const time = db.timeSettlement[activity.id];
   if (!time) return;
-  const revision = time.revisions
-    .filter((candidate) => candidate.kindCode === 'submitted' && candidate.settlementVersionId === version.id)
-    .reduce<MockTimeRevision | undefined>(
-      (best, candidate) => (!best || candidate.revision > best.revision ? candidate : best),
-      undefined,
-    );
+  const revision = timeRevisionOfVersion(time, version.id);
   if (!revision) return;
   revision.postingBatchId = version.postingBatchId;
   revision.manifestId = revision.manifestId ?? `tlm-${revision.timeRevisionId}`;
   if (!time.ledger[revision.timeRevisionId]) {
-    time.ledger[revision.timeRevisionId] = (time.buckets[revision.timeRevisionId] ?? [])
-      .filter((bucket) => bucket.recognizedSeconds > 0)
-      .map((bucket) => ({
-        id: `tle-${activity.id}-${bucket.participationIdentityId}-${bucket.categoryCode}`,
-        bucketId: bucket.bucketId,
-        participationIdentityId: bucket.participationIdentityId,
-        categoryCode: bucket.categoryCode,
-        recognizedSeconds: bucket.recognizedSeconds,
-      }));
+    time.ledger[revision.timeRevisionId] = (time.buckets[revision.timeRevisionId] ?? []).map((bucket) => ({
+      id: `tle-${activity.id}-${bucket.participationIdentityId}-${bucket.categoryCode}`,
+      bucketId: bucket.bucketId,
+      participationIdentityId: bucket.participationIdentityId,
+      categoryCode: bucket.categoryCode,
+      recognizedSeconds: bucket.recognizedSeconds,
+    }));
   }
 }
 
@@ -2088,7 +2119,7 @@ export const settlementRoutes: RouteDef[] = [
     `${base}/settlement/items`,
     withActivity((ctx, activity) => {
       assertSettlementRead(ctx, activity);
-      return draftItems(ctx, activity);
+      return settlementItems(ctx, activity);
     }),
   ),
   route(

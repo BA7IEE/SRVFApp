@@ -165,7 +165,7 @@ export function segmentFlags(
   return { late, earlyLeave };
 }
 
-/** 普通签到、签退共用活动时间。 */
+/** 普通签到、签退的场次时段包含起止时刻。 */
 export function sessionWindows(activity: Pick<MockActivity, 'startAt' | 'endAt'>, now: Date) {
   const t = now.getTime();
   const open = t >= Date.parse(activity.startAt) && t <= Date.parse(activity.endAt);

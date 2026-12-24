@@ -231,11 +231,15 @@ function useOnsiteLocation(session: AppManagedOnsiteSessionDto, required = sessi
 
 type OnsiteLocation = ReturnType<typeof useOnsiteLocation>;
 
-function LocationLine({ location }: { location: OnsiteLocation }) {
+const proxyLocationNotice = '当前未获取到定位，将以工作人员代签方式记录';
+
+function LocationLine({ location, missingNote }: { location: OnsiteLocation; missingNote?: string }) {
   return (
     <div className="mt-3 flex items-center gap-2 text-sm text-ink-2">
       <MapPin size={16} className="shrink-0 text-ink-3" aria-hidden />
-      <span className="min-w-0 flex-1">{location.note}</span>
+      <span role="status" className="min-w-0 flex-1">
+        {location.missing && missingNote ? missingNote : location.note}
+      </span>
       {location.canRequest && (
         <Button size="sm" variant="secondary" onClick={location.request}>
           获取定位
@@ -291,6 +295,7 @@ function QrCard({
   credential,
   visible,
   activityStatusCode,
+  canWrite,
   terminationCheckOutDeadline,
   now,
   issuing,
@@ -302,6 +307,7 @@ function QrCard({
   credential: AppManagedAttendanceQrCredentialDto | null;
   visible: boolean;
   activityStatusCode: string | undefined;
+  canWrite: boolean;
   terminationCheckOutDeadline: string | null | undefined;
   now: number;
   issuing: boolean;
@@ -310,13 +316,13 @@ function QrCard({
 }) {
   const active = credential?.statusCode === 'active';
   const terminated = activityStatusCode === 'terminated';
-  const canWrite = activityStatusCode === 'published';
   const deadline = Math.min(
     Date.parse(terminationCheckOutDeadline ?? ''),
     Date.parse(credential?.validUntil ?? ''),
   );
   const hasDeadline = terminated && action === 'check_out' && Number.isFinite(deadline);
-  const expired = active && now > (hasDeadline ? deadline : Date.parse(credential.validUntil));
+  const expiresAt = hasDeadline ? deadline : Date.parse(credential?.validUntil ?? '');
+  const expired = active && (now > expiresAt || Date.parse(credential.validFrom) > expiresAt);
   const canRender = active && !expired && (!terminated || action === 'check_out');
   const svg = useQrSvg(activityId, credential?.credentialId, canRender && visible);
   const staleImage = !!svg.data && now - svg.dataUpdatedAt >= QR_IMAGE_MAX_AGE_MS;
@@ -510,13 +516,14 @@ function QrTab({
   canManageAttendance: boolean;
 }) {
   const activityStatusCode = session.activityStatusCode ?? fallbackActivityStatus;
-  const canWrite = activityStatusCode === 'published';
   const now = useNow(1_000).getTime();
   const terminated = activityStatusCode === 'terminated';
   // 工作人员扫的是队员二维码，不依赖现场展示码的有效期。
-  const staffExpired = terminated && (
+  const staffEarly = now < Date.parse(session.checkOutOpenAt);
+  const staffExpired = now > Date.parse(session.checkOutCloseAt) || (terminated && (
     now > Date.parse(session.terminationCheckOutDeadline ?? '') || now > Date.parse(activityEndAt ?? '')
-  );
+  ));
+  const canWrite = activityStatusCode === 'published' && !staffExpired;
   const credentials = useQrCredentials(activityId, session.sessionId, visible);
   const issue = useIssueQr(activityId, session.sessionId);
   const revoke = useRevokeQr(activityId);
@@ -532,10 +539,20 @@ function QrTab({
     return <ErrorState error={credentials.error} onRetry={() => void credentials.refetch()} />;
   }
 
-  const latest = (action: PunchAction) =>
-    [...credentials.data]
+  const latest = (action: PunchAction) => {
+    const credential = [...credentials.data]
       .filter((item) => item.actionCode === action)
-      .sort((a, b) => b.credentialVersion - a.credentialVersion)[0] ?? null;
+      .sort((a, b) => b.credentialVersion - a.credentialVersion)[0];
+    if (!credential) return null;
+    // 改期或旧版签发的二维码可能比本场时段更宽，不延长原有效期。
+    const opens = action === 'check_in' ? session.checkInOpenAt : session.checkOutOpenAt;
+    const closes = action === 'check_in' ? session.checkInCloseAt : session.checkOutCloseAt;
+    return {
+      ...credential,
+      validFrom: Date.parse(opens) > Date.parse(credential.validFrom) ? opens : credential.validFrom,
+      validUntil: Date.parse(closes) < Date.parse(credential.validUntil) ? closes : credential.validUntil,
+    };
+  };
 
   const runIssue = (action: 'check-in' | 'check-out') => {
     if (!canWrite) return;
@@ -608,6 +625,7 @@ function QrTab({
             credential={credential}
             visible={visible}
             activityStatusCode={activityStatusCode}
+            canWrite={canWrite}
             terminationCheckOutDeadline={session.terminationCheckOutDeadline}
             now={now}
             issuing={issue.isPending && issue.variables?.action === pathAction}
@@ -623,9 +641,11 @@ function QrTab({
           />
         );
       })}
-      {staffExpired ? (
+      {staffExpired || staffEarly ? (
         <Card>
-          <CardHeader title="工作人员扫码" subtitle="已过签退时间，工作人员扫码已结束。" />
+          <CardHeader title="工作人员扫码" subtitle={staffExpired
+            ? '已过签退时间，工作人员扫码已结束。'
+            : '本场次尚未开始，请在本场次开始后扫码。'} />
         </Card>
       ) : (
         <StaffScanCard
@@ -1191,7 +1211,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const afterWindow = firstPage?.canPostEndCheckout === true ||
     (localCutoff && fresh && proxyTargets.length === 0);
   const canEarly = !localCutoff && !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
-  const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && !proxyLocation.missing;
+  const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && proxyReason.trim().length <= 500;
   const canBulk = !afterWindow && ready && !!bulkReason.trim() && !bulkLocation.missing && (
     bulkMode === 'session-all' ? !demo.available && (!!roster.hasNextPage || bulkTargets.length > 0)
       : selected.length > 0 && selected.length <= 500
@@ -1332,7 +1352,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       actionCode: proxyAction,
       participationIdentityId: proxyId,
       reason,
-      location: proxyLocation.position,
+      ...(proxyLocation.position ? { location: proxyLocation.position } : {}),
     };
     const eventKey = proxyKey.next(payload);
     reserving.current = true;
@@ -1535,12 +1555,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             <Textarea
               id="proxy-reason"
               rows={2}
+              maxLength={500}
               value={proxyReason}
               onChange={(event) => setProxyReason(event.target.value)}
               placeholder="例如：队员手机没电，现场核对身份后代签"
             />
           </Field>
-          <LocationLine location={proxyLocation} />
+          <LocationLine location={proxyLocation} missingNote={proxyLocationNotice} />
           <Button
             className="mt-3"
             block
@@ -1682,7 +1703,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         title="确认代签"
         description={
           proxyAction
-            ? `为${proxyTarget?.memberLabel}${ACTION_LABEL[proxyAction]}，操作会记入记录。`
+            ? `为${proxyTarget?.memberLabel}${ACTION_LABEL[proxyAction]}。${proxyLocation.missing ? proxyLocationNotice : '本次操作将记入考勤记录'}。`
             : '该队员当前不可代签。'
         }
         confirmLabel="确认代签"
@@ -2954,6 +2975,7 @@ export default function OnsitePage() {
                   {source === 'real' && accountId && (
                     <PunchCorrectionPanel activityId={activityId} sessionId={sessionId} accountId={accountId}
                       ended={(session.activityStatusCode ?? activity.data?.activity.statusCode) === 'terminated' ||
+                        now < Date.parse(session.checkInOpenAt) || now > Date.parse(session.checkOutCloseAt) ||
                         (!!activity.data?.activity.endAt && now > Date.parse(activity.data.activity.endAt))} />
                   )}
                   <RecordsTab activityId={activityId} sessions={sessions} demo={demo} />

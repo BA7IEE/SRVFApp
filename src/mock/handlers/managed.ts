@@ -624,7 +624,7 @@ function toDetail(
       ? { gradeCodes: detailGrades(db, activity) }
       : {}),
     canReadRegistrations: canManageRegistrations(db, activity, member.id),
-    canAddOnsiteParticipation: acceptsWalkIns(db, activity) && canManageRegistrations(db, activity, member.id),
+    canAddOnsiteParticipation: acceptsWalkIns(db, activity, now) && canManageRegistrations(db, activity, member.id),
     canReadEndingWorkbench: canReadEndingWorkbench(activity, member.id),
     staleDraft: isStaleDraft(activity, now),
     ...(mine?.responsibilityType === 'owner' &&

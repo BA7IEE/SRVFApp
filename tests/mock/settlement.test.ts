@@ -304,7 +304,7 @@ describe('结算种子', () => {
     expect(report.netSecondsDelta).toBe('-3600');
     expect(report.reversalSecondsTotal).toBe('-360420');
     expect(report.replacementSecondsTotal).toBe('356820');
-    expect(report.resultPage.total).toBe(20);
+    expect(report.resultPage.total).toBe(10 * 4 * 2); // 10 人次，每人四类，冲销和补记各一条。
     const postedChanges = db.timeSettlement['act-06']?.correctionLedgers['sv-06-3']?.entries;
     expect(postedChanges?.map((entry) => entry.secondsDelta)).toEqual([-36000, 32400]);
   });
@@ -445,9 +445,13 @@ describe('考勤整理与批量认定', () => {
     expect(unfinished).toHaveLength(1);
     const complete = (items: typeof unfinished) => call('POST',`${other}/post-end-checkouts`,
       {operationKey:'other-session-seal',items,reason:'确认另一场次离场'});
-    // 上午忘记签退，默认补到当天 17:30 会覆盖本人下午已有的记录。
+    // 两场时间重合时仍要拒绝覆盖下午的出勤。正常时间下，忘记签退只补到本场截止。
+    const morning = getDb().sessions.find(s => s.id === 's-04a')!;
+    morning.endAt = at(-2,17,30);
     await expect(complete(unfinished)).rejects.toThrow(/重叠/);
-    await complete(unfinished.map(row => ({...row,checkOutAt:at(-2,12,0)})));
+    morning.endAt = at(-2,12,0);
+    await expect(complete(unfinished.map(row => ({...row,checkOutAt:at(-2,17,30)})))).rejects.toBeTruthy();
+    expect((await complete(unfinished)).data).toMatchObject({ items: [{ occurredAt: morning.endAt }] });
     await call('POST',`${activity}/evidence-seals`);
     const checkout=(receipt.data as {items:{eventId:string}[]}).items[0].eventId;
     await expect(call('POST',`${activity}/onsite/punch-events/${checkout}/void`, {
@@ -1030,7 +1034,7 @@ describe('时长更正', () => {
       netSecondsDelta: string;
       resultPage: { total: number };
     };
-    expect(report.resultPage.total).toBe(20);
+    expect(report.resultPage.total).toBe(10 * 4 * 2); // 10 人次，每人四类，冲销和补记各一条。
     expect(report.netSecondsDelta).toBe('-480');
     // 个人账本仍按两次更正累计，历史包含两笔各一对冲销/补记。
     const postedChanges = db.timeSettlement['act-06']?.correctionLedgers[committed.settlementVersionId]?.entries;
@@ -1279,7 +1283,7 @@ describe('页面渲染', () => {
     act05.unmount();
 
     renderPage(SettlementPage, 'settlement', 'act-06');
-    expect(await screen.findByText(/有时长更正正在处理/)).toBeVisible();
+    expect(await screen.findByText(/有结算更正正在处理/)).toBeVisible();
     expect(screen.getAllByText('第 1 次完成结算').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: '去处理更正申请' })).toBeInTheDocument();
   });
@@ -1337,14 +1341,14 @@ describe('页面渲染', () => {
   it('时长更正：能看列表、打开详情、打开发起表单', async () => {
     await login('chenlan');
     renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
-    await waitFor(() => expect(screen.getByRole('button', { name: '发起更正' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: '更正时长或出席' })).toBeEnabled());
     const rows = await screen.findAllByRole('button', { name: /待审核/ });
     fireEvent.click(rows[0]!);
     expect(await screen.findByText('变更内容')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '通过' })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
-    fireEvent.click(screen.getByRole('button', { name: '发起更正' }));
+    fireEvent.click(screen.getByRole('button', { name: '更正时长或出席' }));
     expect(await screen.findByRole('button', { name: '提交更正申请' })).toBeInTheDocument();
     expect(screen.getByLabelText('更正目标')).toBeInTheDocument();
     expect(screen.getAllByLabelText('认定时长（分钟）').length).toBeGreaterThan(0);
@@ -1386,6 +1390,25 @@ describe('页面走通整条流程', () => {
     expect(state?.revisions.at(-1)?.kindCode).toBe('submitted');
     expect(getDb().settlement['act-04']?.run.statusCode).toBe('pending_first_review');
   }, 30_000);
+
+  it('演示账本包含零秒分类，负责人在更正页面可以单独改分并查看申请', async () => {
+    await login('chenlan');
+    renderPage(TimeCorrectionsPage, 'time-corrections', 'act-06');
+    const start = await screen.findByRole('button', { name: '单独更正贡献分' });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    const dialog = within(screen.getByRole('dialog', { name: '单独更正贡献分' }));
+    const member = await dialog.findByRole('option', { name: /陈岚.*轮值/ });
+    const identity = member.getAttribute('value')!;
+    fireEvent.change(dialog.getByLabelText(/更正目标/), { target: { value: identity } });
+    fireEvent.change(dialog.getByLabelText(/更正后的贡献分/), { target: { value: '3.25' } });
+    fireEvent.change(dialog.getByLabelText(/申请理由/), { target: { value: '核对轮值记录后补记贡献分' } });
+    fireEvent.click(dialog.getByRole('button', { name: '提交更正申请' }));
+    expect(await screen.findByText(/申请已提交，等待其他有权人员审核/)).toBeVisible();
+    expect(await screen.findByText(/认定贡献分从.*改为 3.25 分/)).toBeVisible();
+    const request = getDb().timeCorrections.find((item) => item.requestTypeCode === 'points');
+    expect(request).toMatchObject({ statusCode: 'pending', participationIdentityId: identity });
+  });
 
   it('时长更正：后台生效任务离开页面并重新登录后找回同一任务', async () => {
     await login('chenlan');

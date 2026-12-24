@@ -31,6 +31,7 @@ import {
   publishTimeLedger,
   settlementContentHash,
   settlementOf,
+  timeRevisionOfVersion,
   versionById,
   withCommandKey,
 } from './settlement';
@@ -52,7 +53,6 @@ import type {
   MockTimeCorrectionReport,
   MockTimeLedgerEntry,
   MockTimeRevision,
-  MockTimeSettlementState,
   SettlementResultCode,
 } from '../types';
 
@@ -296,18 +296,6 @@ function resultsChanged(baseItems: readonly MockSettlementItem[], results: reado
   });
 }
 
-function timeRevisionOfVersion(
-  time: MockTimeSettlementState | undefined,
-  versionId: string,
-): MockTimeRevision | undefined {
-  return time?.revisions
-    .filter((revision) => revision.kindCode === 'submitted' && revision.settlementVersionId === versionId)
-    .reduce<MockTimeRevision | undefined>(
-      (best, revision) => (!best || revision.revision > best.revision ? revision : best),
-      undefined,
-    );
-}
-
 /** 冻结的来源集合摘要（后端 `CorrectionTimeSourceProof.sourceSetHash`）。 */
 function sourceProofHashOf(
   db: MockDb,
@@ -487,7 +475,7 @@ function readSubmitInput(body: Record<string, unknown>) {
   }
   const changeSet = parseChangeSet(body.requestedChangeJson);
   const reason = body.reason;
-  if (typeof reason !== 'string' || reason.trim().length === 0 || reason.length > 2000)
+  if (typeof reason !== 'string' || reason.trim().length === 0 || reason.length > 1024)
     throw fail.badRequest('请填写更正原因');
   const attachmentIds = body.attachmentIds;
   if (
@@ -528,7 +516,15 @@ function createRequest(
     statusCode: 'pending',
     requestTypeCode: input.requestTypeCode,
     participationIdentityId: input.participationIdentityId,
-    requestedChangeJson: input.changeSet as unknown as Record<string, unknown>,
+    // 与后端 serializeHumanCorrectionRequest 一致，审批和生效时会再按十进制文本读取。
+    requestedChangeJson: {
+      ...input.changeSet,
+      results: input.changeSet.results.map((row) => ({
+        ...row,
+        recognizedServiceHours: row.recognizedServiceHours.toFixed(2),
+        recognizedContributionPoints: row.recognizedContributionPoints.toFixed(2),
+      })),
+    },
     reason: input.reason,
     attachmentIds: input.attachmentIds,
     submittedByUserId: ctx.user?.id ?? '',
@@ -833,14 +829,23 @@ function prepareCorrection(
 
       // 新结算版本：基础版本的结果 + 变更集里的人员结果。
       const changes = new Map(changeSet.results.map((change) => [change.participationIdentityId, change]));
+      const volunteer = request.requestTypeCode === 'points' && changes.size === 1 && !built.changedRootIds.size
+        ? built.entries.find((e) => e.participationIdentityId === request.participationIdentityId &&
+            e.categoryCode === 'volunteer_service' && e.entryTypeCode === 'credit')
+        : undefined;
       const resolved: MockSettlementItem[] = (state.items[baseVersion.id] ?? []).map((item) => {
         const change = changes.get(item.identityId);
         if (!change) return { ...item };
+        const pointsOnly = volunteer?.participationIdentityId === item.identityId &&
+          change.resultCode === 'present' && item.resultCode === change.resultCode &&
+          item.lateFlag === change.lateFlag && item.earlyLeaveFlag === change.earlyLeaveFlag &&
+          item.recognizedContributionPoints !== change.recognizedContributionPoints &&
+          (volunteer.secondsDelta / 3600).toFixed(2) === change.recognizedServiceHours.toFixed(2);
         return {
           ...item,
           decisionCode: 'determined',
           resultCode: change.resultCode,
-          recognizedServiceHours: change.recognizedServiceHours,
+          recognizedServiceHours: pointsOnly ? item.recognizedServiceHours : change.recognizedServiceHours,
           recognizedContributionPoints: change.recognizedContributionPoints,
           calculatedServiceHours: item.calculatedServiceHours ?? change.recognizedServiceHours,
           calculatedContributionPoints:

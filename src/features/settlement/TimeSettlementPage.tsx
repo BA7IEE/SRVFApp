@@ -636,10 +636,10 @@ function ActivityTimeSettlement({ activityId }: { activityId: string }) {
 
       <div className="space-y-2 px-4">
         <p className="text-sm text-ink-2">
-          队员会看到志愿服务、培训、组织和不计分四类时长。入账后如需修改，请走时长更正。
+          队员会看到志愿服务、培训、组织和不计分四类时长。入账后如需修改，请提交更正申请。
         </p>
         <ButtonLink to={`/manage/activities/${activityId}/time-corrections`} variant="secondary" size="sm" block>
-          时长更正
+          时长与贡献分更正
         </ButtonLink>
       </div>
     </div>

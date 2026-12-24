@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { fmtRange } from '@/lib/format';
 import type { AppSettlementPreparationDto } from '@/api/generated/app/types';
 import { isRosterAccessDenied, useOnsiteSessions } from '@/features/manage-people/onsite-api';
 import { OnsiteForm } from '@/features/manage-people/OnsiteForm';
@@ -52,7 +53,7 @@ export function AttendancePreparation({
                   >
                     {options.map((s) => (
                       <option key={s.sessionId} value={s.sessionId}>
-                        {s.name}
+                        {s.name}{s.startAt && s.endAt && ' · ' + fmtRange(s.startAt, s.endAt)}
                       </option>
                     ))}
                   </Select>

@@ -260,6 +260,19 @@ describe('报名审核状态机', () => {
     );
   });
 
+  it('开场后本人不可退报，管理人员可处理未打卡队员，候补不再自动递补', async () => {
+    await login('linhai');
+    activity('act-13').startAt = new Date(Date.now() - 1000).toISOString();
+    const waitlisted = addPending(getDb(), 'r-13-901', 'act-13', 'm-20', 's-13a', 'pos-13a-member');
+    waitlisted.statusCode = 'waitlisted';
+    waitlisted.waitlistPosition = 1;
+    waitlisted.positionId = 'pos-13a-member';
+    await call('PATCH', PREFIX + '/act-13/registrations/r-13-001/cancel', {});
+    expect(waitlisted.statusCode).toBe('waitlisted');
+    await expectCode(call('PATCH', '/api/app/v1/my/registrations/r-01-002/cancel', {}), 21030);
+    expect(registration('r-01-002').statusCode).toBe('pass');
+  });
+
   it('取消通过后，先报先得的候补队首回到待审', async () => {
     await login('linhai');
     const db = getDb();
@@ -366,6 +379,22 @@ describe('批量审批', () => {
 });
 
 describe('邀请', () => {
+  it('补录和邀请的候选按编号分页，姓名和编号均可用于筛选', async () => {
+    await login('chenlan');
+    const list = async (page: number, pageSize: number) => {
+      const response = await call('GET', `${PREFIX}/act-01/registration-member-options`, undefined, { page, pageSize });
+      return (response.data as { items: { id: string; label: string }[] }).items;
+    };
+    const first = await list(1, 2);
+    expect(first).toHaveLength(2);
+    expect(await list(2, 1)).toEqual([first[1]]);
+    for (const item of first) {
+      const member = getDb().members.find((row) => row.id === item.id)!;
+      expect(item.label).toContain(`${member.memberNo} · ${member.realName}`);
+    }
+    expect(first[0].label < first[1].label).toBe(true);
+  });
+
   it('列表按创建时间倒序；过期的 pending 投影为 expired', async () => {
     await login('linhai');
     const list = (await call('GET', `${PREFIX}/act-13/invitations`, undefined, { pageSize: 50 })).data as {
@@ -1000,6 +1029,48 @@ describe('现场补录', () => {
   const onsite = (body: Record<string, unknown>) =>
     call('POST', `${PREFIX}/act-01/onsite-participations`, body);
 
+  it('有报名表时前场可补录，后场仍需填表，补录不伪造回答或打卡', async () => {
+    await login('chenlan');
+    ensureInsurance('m-15', '2020-01-01', '2030-12-31');
+    const db = getDb();
+    db.registrationForms['act-01'] = db.registrationForms['act-13'];
+    const first = db.sessions.find((s) => s.id === 's-01a')!;
+    first.endAt = new Date(Date.now() - 60_000).toISOString();
+    const total = db.punchEvents.length;
+    registration('r-01-104').answers = [{ fieldCode: 'note', value: '已取消的旧答卷' }];
+    registration('r-01-104').formVersion = 1;
+    expect((await call('GET', PREFIX + '/act-01')).data).toMatchObject({ canAddOnsiteParticipation: true });
+    await expectCode(onsite({
+      operationKey: 'current', memberId: 'm-15', sessionId: 's-01b', positionId: 'pos-01b-member', reason: '增援',
+    }), 21039);
+    await onsite({
+      operationKey: 'earlier', memberId: 'm-15', sessionId: 's-01a', positionId: 'pos-01a-member', reason: '到场',
+    });
+    expect(db.punchEvents).toHaveLength(total);
+    expect(registration('r-01-104').answers).toEqual([]);
+    expect(db.participations.find((p) => p.memberId === 'm-15' && p.sessionId === first.id))
+      .toMatchObject({ requiresAttendanceTimes: true });
+  });
+
+  it('已在另一场录取的人可补本场，原答卷和另一场身份不受影响，同场仍不可重复', async () => {
+    await login('chenlan');
+    ensureInsurance('m-04', '2020-01-01', '2030-12-31');
+    const db = getDb();
+    db.registrationForms['act-01'] = db.registrationForms['act-13'];
+    const original = registration('r-01-003');
+    original.formVersion = 1;
+    original.answers = [{ fieldCode: 'note', value: '原有答卷' }];
+    db.sessions.find((s) => s.id === 's-01b')!.endAt = new Date(Date.now() - 60_000).toISOString();
+    activity('act-01').capacity = new Set(db.participations
+      .filter((p) => p.activityId === 'act-01' && p.statusCode === 'active').map((p) => p.memberId)).size;
+    const body = { memberId: 'm-04', sessionId: 's-01b', positionId: 'pos-01b-member', reason: '补另一场' };
+    await onsite({ ...body, operationKey: 'second-session' });
+    expect(original.answers).toEqual([{ fieldCode: 'note', value: '原有答卷' }]);
+    expect(db.participations.filter((p) => p.registrationId === original.id && p.statusCode === 'active'))
+      .toMatchObject([{ sessionId: 's-01a' }, { sessionId: 's-01b', requiresAttendanceTimes: true }]);
+    await expectCode(onsite({ ...body, operationKey: 'same-session' }), 21030);
+  });
+
   it('活动提前终止后仍可把到场队员补入名单，必须补齐到离时间', async () => {
     await login('chenlan');
     ensureInsurance('m-15', '2020-01-01', '2030-12-31');
@@ -1029,6 +1100,7 @@ describe('现场补录', () => {
     app.startAt = ago(180);
     app.endAt = ago(30);
     const db = getDb();
+    db.sessions.find((s) => s.id === 's-01a')!.startAt = app.startAt;
     // Pure paper attendance with no imports or pending offline reviews.
     db.onsite[app.id].reviewItems = [];
     db.punchEvents = db.punchEvents.filter((e) => e.activityId !== app.id);
@@ -1226,7 +1298,7 @@ describe('现场补录', () => {
       21032,
     );
 
-    // 没有报名表的活动才能补录；act-13 有报名表 → 21039。
+    // act-13 有报名表且场次未结束 → 21039。
     await login('linhai');
     await expectCode(
       call('POST', `${PREFIX}/act-13/onsite-participations`, {

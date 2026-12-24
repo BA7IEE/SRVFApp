@@ -88,6 +88,17 @@ describe('场次考勤状态读取失败', () => {
     expect(screen.getByRole('button', { name: '重新读取' })).toBeInTheDocument();
   });
 
+  it('实际签到窗口短于计划场次时，显示服务器给出的本场北京时间', async () => {
+    const actionAvailability = {
+      ...ready.data.actionAvailability,
+      opensAt: '2026-12-06T07:15:00Z', closesAt: '2026-12-06T09:45:00Z',
+    };
+    state.probes = { a: { ...ready, data: { ...ready.data, actionAvailability } }, b: empty(noIdentity) };
+    mount();
+    expect(await screen.findByText('本场签到时间 12月6日 15:15–17:45')).toBeVisible();
+    expect(screen.getByRole('button', { name: '扫码签到' })).toBeEnabled();
+  });
+
   it('其他场次尚在加载时，已读到的场次仍可操作', async () => {
     state.probes = { a: ready, b: { isPending: true, error: null } };
     mount();
@@ -168,7 +179,7 @@ describe('现场打卡错误指引', () => {
     for (const code of [22084, 22085, 22086, 22087, 22088, 22101]) {
       expect(explain(code).rescan).toBe(true);
     }
-    expect(explain(22089).next).toMatch(/活动时间.*二维码/);
+    expect(explain(22089).next).toMatch(/本场次的打卡时间.*二维码/);
     for (const code of [22090, 22091]) expect(explain(code).relocate).toBe(true);
     for (const code of [22092, 22093]) expect(explain(code).refresh).toBe(true);
     expect(explain(22094).next).toContain('稍后再签退');

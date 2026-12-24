@@ -1142,6 +1142,59 @@ describe('真实数据源现场作业', () => {
     act(() => useSession.setState({ me: { userId: 'operator-one' } as never }));
     expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
   });
+  it.each(['check_in', 'check_out'] as const)('定位失败时可单人代签 %s，确认后请求里不带定位', async (allowedAction) => {
+    vi.spyOn(hooks, 'useGeolocation').mockReturnValue({
+      state: 'unavailable', position: null, error: '定位超时，请重试', request: vi.fn(),
+    });
+    const row = { ...eligible, allowedAction, locationRequired: true };
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [row], total: 1, page: 1, pageSize: 50 }),
+    );
+    const proxy = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerProxyPunch')
+      .mockResolvedValue(response({ eventTypeCode: allowedAction, occurredAt: at, geoVerified: false }) as never);
+    await mount();
+    const member = await screen.findByRole('combobox', { name: /^队员/ });
+    await waitFor(() => expect(member).toBeEnabled());
+    fireEvent.change(member, { target: { value: 'eligible' } });
+    const submit = screen.getByRole('button', { name: '提交代签' });
+    expect(submit).toBeDisabled();
+    const notice = '当前未获取到定位，将以工作人员代签方式记录';
+    expect(screen.getByText(notice)).toBeVisible();
+    fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '  已现场核对本人  ' } });
+    fireEvent.click(submit);
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(new RegExp(notice))).toBeVisible();
+    expect(proxy).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: '确认代签' }));
+    await waitFor(() => expect(proxy).toHaveBeenCalledOnce());
+    expect(proxy.mock.calls[0]).toStrictEqual(['activity-one', 'session-one', {
+      actionCode: allowedAction, participationIdentityId: 'eligible', reason: '已现场核对本人',
+      eventKey: expect.any(String),
+    }]);
+  });
+
+  it('能取得定位时，单人代签仍带上实际坐标', async () => {
+    const position = { longitude: 114.1, latitude: 22.5, accuracy: 12 };
+    vi.spyOn(hooks, 'useGeolocation').mockReturnValue({
+      state: 'ready', position, error: null, request: vi.fn(),
+    });
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [{ ...eligible, locationRequired: true }], total: 1, page: 1, pageSize: 50 }),
+    );
+    const proxy = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerProxyPunch')
+      .mockResolvedValue(response({ eventTypeCode: 'check_in', occurredAt: at, geoVerified: true }) as never);
+    await mount();
+    const member = await screen.findByRole('combobox', { name: /^队员/ });
+    await waitFor(() => expect(member).toBeEnabled());
+    fireEvent.change(member, { target: { value: 'eligible' } });
+    fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '现场确认' } });
+    expect(screen.queryByText(/当前未获取到定位/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '提交代签' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认代签' }));
+    await waitFor(() => expect(proxy).toHaveBeenCalledWith('activity-one', 'session-one',
+      expect.objectContaining({ location: position })));
+  });
+
   it('整场次名单中已知岗位要求定位时，获取定位前不能提交', async () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
       response({ items: [{ ...eligible, locationRequired: true }], total: 1, page: 1, pageSize: 50 }),

@@ -93,7 +93,7 @@ const DAILY_PAGES = [
 ] as const;
 const OTHER_TOOLS = [
   { label: '活动成果', path: 'outcomes' },
-  { label: '时长更正', path: 'time-corrections' },
+  { label: '时长与贡献分更正', path: 'time-corrections' },
   { label: '分类时长明细', path: 'time-settlement' },
   { label: '访客与邀请', path: 'guests' },
   { label: '分配', path: 'allocation' },
@@ -1069,7 +1069,7 @@ function AddCollaboratorForm({
             checked={canManageAttendance}
             onChange={setCanManageAttendance}
             label="考勤管理"
-            description="现场签到签退、补录与更正"
+            description="现场签到签退、登记到离时间与考勤更正"
           />
         </div>
         <Field label="添加原因" htmlFor="collaborator-reason" error={error} hint="选填，记录在责任变更历史里">

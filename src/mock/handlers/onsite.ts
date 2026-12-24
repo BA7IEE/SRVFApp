@@ -1,4 +1,4 @@
-import { attendanceFrozen, checkoutDeadline, paperCheckInDeadline } from '../domain/attendance-preparation';
+import { attendanceFrozen, checkoutDeadline, paperCheckInDeadline, sessionPeriod } from '../domain/attendance-preparation';
 import QRCode from 'qrcode';
 import type {
   AppManagedSessionRosterItemDto,
@@ -332,7 +332,9 @@ function writeManagedPunch(db: MockDb, input: ManagedPunchInput): AppActivityPun
       open ? at.getTime() : at.getTime() + 1,
     );
   }
-  const geo = evaluateGeo(activity, session, input.location);
+  const geo = input.sourceCode === 'proxy' && Object.keys(input.location).length === 0
+    ? { distanceMeters: null, geoVerified: false, lowAccuracy: false }
+    : evaluateGeo(activity, session, input.location);
   const event = recordPunch(db, {
     activity,
     session,
@@ -992,7 +994,8 @@ function roster(ctx: RouteContext) {
       .filter((s) => s.status !== 'voided')
       .map((s) => [s.participationIdentityId, s]),
   );
-  const windows = sessionWindows(activity, now);
+  const period = sessionPeriod(activity, session);
+  const windows = sessionWindows(period, now);
   const checkInOpen = windows.checkInOpen && activity.statusCode === 'published';
   const checkOutOpen =
     windows.checkOutOpen && now.getTime() <= Date.parse(checkoutDeadline(activity, session));
@@ -1021,7 +1024,7 @@ function roster(ctx: RouteContext) {
   });
   return {
     ...pageOf(rows, ctx.query),
-    attendanceStartAt: activity.startAt,
+    attendanceStartAt: period.startAt,
     paperCheckInDeadline: paperCheckInDeadline(activity, session),
     checkOutDeadline: checkoutDeadline(activity, session),
     canPostEndCheckout: canComplete(ctx, activity, session),
@@ -1095,7 +1098,7 @@ function recordManualAttendance(ctx: RouteContext) {
             current ||
             activeCloses.has(id) ||
             item.sourceCheckInEventId !== undefined ||
-            start < Date.parse(activity.startAt) ||
+            start < Date.parse(sessionPeriod(activity, session).startAt) ||
             start > Date.parse(paperCheckInDeadline(activity, session))
           )
             throw biz.badRequest();
@@ -1267,10 +1270,10 @@ export const onsiteRoutes: RouteDef[] = [
         name: s.name,
         startAt: s.startAt,
         endAt: s.endAt,
-        checkInOpenAt: s.checkInOpenAt,
-        checkInCloseAt: s.checkInCloseAt,
-        checkOutOpenAt: s.checkOutOpenAt,
-        checkOutCloseAt: s.checkOutCloseAt,
+        checkInOpenAt: sessionPeriod(activity, s).startAt,
+        checkInCloseAt: sessionPeriod(activity, s).endAt,
+        checkOutOpenAt: sessionPeriod(activity, s).startAt,
+        checkOutCloseAt: checkoutDeadline(activity, s),
         activityStatusCode: activity.statusCode,
         terminationCheckOutDeadline: s.terminationCheckOutDeadline ?? null,
         locationRequired: s.locationRequired,
@@ -1335,8 +1338,8 @@ export const onsiteRoutes: RouteDef[] = [
           actionCode: action,
           credentialVersion: Math.max(0, ...same.map((item) => item.credentialVersion)) + 1,
           statusCode: 'active',
-          validFrom: activity.startAt,
-          validUntil: activity.endAt,
+          validFrom: sessionPeriod(activity, session).startAt,
+          validUntil: action === 'check_in' ? sessionPeriod(activity, session).endAt : checkoutDeadline(activity, session),
           issuedAt,
           revokedAt: null,
           token: '',
@@ -1430,16 +1433,25 @@ export const onsiteRoutes: RouteDef[] = [
     const { activity } = writable(ctx, ['published', 'terminated']);
     const session = sessionOf(ctx, activity);
     const participation = participationOf(ctx.db, activity.id, session.id, identityId);
+    // 可省略定位。显式 null 和不完整的坐标不能当作未定位放行。
+    const location = ctx.body.location;
+    if (location === null || (isRecord(location) &&
+      ['longitude', 'latitude', 'accuracy'].some((key) => location[key] === null))) throw biz.badRequest();
+    const position = ctx.db.positions.find((item) => item.id === participation.positionId);
     return writeManagedPunch(ctx.db, {
       activity,
-      session,
+      session: {
+        ...session,
+        locationRequired: position?.locationRequired ?? session.locationRequired,
+        radiusMeters: position?.radiusMeters ?? session.radiusMeters,
+      },
       participation,
       action,
       eventKey,
       sourceCode: 'proxy',
       reason,
       now: ctx.now,
-      location: locationOf(ctx.body.location),
+      location: locationOf(location),
       id: ctx.id('pe'),
     });
   }),
@@ -1467,8 +1479,8 @@ export const onsiteRoutes: RouteDef[] = [
 
     // 活动终止后仍可由工作人员闭合未签退记录。
     const inWindow =
-      ctx.now.getTime() >= Date.parse(activity.startAt) &&
-      (ctx.now.getTime() <= Date.parse(activity.endAt) || activity.statusCode === 'terminated');
+      ctx.now.getTime() >= Date.parse(sessionPeriod(activity, session).startAt) &&
+      (ctx.now.getTime() <= Date.parse(checkoutDeadline(activity, session)) || activity.statusCode === 'terminated');
     if (!inWindow) throw biz.outsideWindow();
     if (!openSegmentOf(ctx.db, activity.id, session.id, participation.id)) throw biz.checkOutRequiresOpen();
 
@@ -1792,7 +1804,7 @@ export const onsiteRoutes: RouteDef[] = [
       throw biz.offlineReviewRequired();
     }
 
-    const windows = sessionWindows(activity, deviceTime);
+    const windows = sessionWindows(sessionPeriod(activity, session), deviceTime);
     let anomaly: AnomalyCode | null = null;
     let response: () => MockError = biz.offlineReviewRequired;
     if (input.sequence < pkg.nextExpectedSequence) anomaly = 'sequence_duplicate';
@@ -2014,7 +2026,7 @@ function correctEvent(ctx: RouteContext, action: 'void' | 'replace'): AppActivit
         ctx.now.getTime() > Date.parse(paperCheckInDeadline(activity, session))) {
         throw biz.badRequest('已过签到时间，不能用当前时间替换原签到。');
       }
-      if (action === 'replace' && ctx.now.getTime() > Date.parse(activity.endAt)) {
+      if (action === 'replace' && ctx.now.getTime() > Date.parse(checkoutDeadline(activity, session))) {
         throw biz.badRequest('不能直接替换事后核实的时间。封场前如需重录，请先作废相应签退，再核对签到。');
       }
       // recordPunch 的入参类型只收签到 / 签退 / 提前离场；更正事实复用同一写入入口，写入后改回真实类型。

@@ -1,12 +1,12 @@
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import { createOperationKey } from '@/lib/operation-key';
+import { MemberPicker, type MemberOptions } from './MemberPicker';
 import { useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { MailPlus, UserPlus } from 'lucide-react';
 import type {
   AppActivityInvitationDto,
   CreateAppManagedActivityVisitorDto,
-  AppRegistrationMemberOptionDto,
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
 } from '@/api/generated/app/types';
@@ -78,30 +78,13 @@ function positionName(positions: AppManagedActivitySessionPositionDto[], positio
   return positions.find((position) => position.positionId === id)?.name ?? (id ? '名称暂不可用' : '—');
 }
 
-/** 在协办人候选里找姓名；找不到返回 null（负责人已有职责，不会出现在候选名单里）。 */
-function memberLabel(members: AppRegistrationMemberOptionDto[], memberId: unknown): string | null {
-  const id = typeof memberId === 'string' ? memberId : '';
-  return members.find((member) => member.id === id)?.label ?? null;
-}
-
-/** 邀请人姓名：候选里有就用姓名；是自己就写「你」；都不是就写「未知」，不把内部 ID 露给用户。 */
-function inviterLabel(
-  members: AppRegistrationMemberOptionDto[],
-  memberId: unknown,
-  myMemberId: string | null,
-  pending: boolean,
-): string {
-  if (pending) return '…';
-  return memberLabel(members, memberId) ?? (memberId === myMemberId ? '你' : '未知');
-}
-
 interface VisitorSheetProps {
   open: boolean;
   onClose: (result?: 'saved' | 'refresh') => void;
   activityId: string;
   sessions: AppManagedActivitySessionDto[];
   sessionsError: boolean;
-  members: AppRegistrationMemberOptionDto[];
+  members: MemberOptions;
 }
 
 /** 登记外部访客：姓名、单位、场次、邀请人、备注。 */
@@ -124,6 +107,10 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
   const [failure, setFailure] = useState('');
   const duplicate = pending?.kind === 'duplicate';
   const uncertain = pending?.kind === 'unknown';
+  // 结果未知时只重试原操作。新登记和重名确认须能核对当前邀请人。
+  const inviterMissing = !uncertain && !!invitedByMemberId &&
+    !members.data.some((member) => member.id === invitedByMemberId);
+  const invalid = !name.trim() || !sessionId || (duplicate && !verified) || inviterMissing;
   const close = () => {
     if (!sending.current) onClose(pending ? 'refresh' : undefined);
   };
@@ -134,7 +121,7 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
     setVerified(false);
   };
   const submit = async () => {
-    if (sending.current || !name.trim() || !sessionId || (duplicate && !verified)) return;
+    if (sending.current || invalid) return;
     if (identity !== authBridge.getIdentityVersion()) return onClose();
     sending.current = true;
     setFailure('');
@@ -184,7 +171,7 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
             block
             onClick={() => void submit()}
             loading={create.isPending}
-            disabled={!name.trim() || !sessionId || (duplicate && !verified)}
+            disabled={invalid}
           >
             {uncertain ? '重试本次登记' : duplicate ? '继续登记' : '登记访客'}
           </Button>
@@ -204,6 +191,7 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
           <p className="break-words text-sm text-ink-2">
             {sessions.find((session) => session.sessionId === sessionId)?.name || '已选场次'}
           </p>
+          {inviterMissing && <p role="alert">邀请人已不在名单中，请返回修改后重新选择或不指定。</p>}
           {duplicate && (
             <label className="flex min-h-12 items-center gap-2">
               <input
@@ -258,20 +246,14 @@ function VisitorSheet({ open, onClose, activityId, sessions, sessionsError, memb
               ))}
             </Select>
           </Field>
-          <Field label="邀请人" htmlFor="visitor-inviter" hint="可不填；只列出到场者或活动组织成员">
-            <Select
-              id="visitor-inviter"
-              value={invitedByMemberId}
-              onChange={(event) => setInvitedByMemberId(event.target.value)}
-            >
-              <option value="">不指定</option>
-              {members.map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          <MemberPicker
+            id="visitor-inviter"
+            label="邀请人"
+            members={members}
+            optional
+            value={invitedByMemberId}
+            onChange={setInvitedByMemberId}
+          />
           <Field label="备注" htmlFor="visitor-note" hint="如：来访事由、是否需要访客证">
             <Textarea
               id="visitor-note"
@@ -293,7 +275,7 @@ interface InvitationSheetProps {
   activityId: string;
   sessions: AppManagedActivitySessionDto[];
   sessionsError: boolean;
-  members: AppRegistrationMemberOptionDto[];
+  members: MemberOptions;
   knownInvitationIds: readonly string[];
   unconfirmed: InvitationAttempt | null;
   onUnconfirmedChange: (attempt: InvitationAttempt | null) => void;
@@ -312,7 +294,6 @@ function InvitationSheet({
   onUnconfirmedChange,
 }: InvitationSheetProps) {
   const create = useCreateInvitation(activityId);
-  const [query, setQuery] = useState('');
   const [memberId, setMemberId] = useState('');
   const [sessionId, setSessionId] = useState('');
   const [positionId, setPositionId] = useState('');
@@ -320,17 +301,12 @@ function InvitationSheet({
   const positions = useManagedSessionPositions(activityId, sessionId || undefined, open && !!sessionId);
   const now = useNow();
 
-  const filtered = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    if (!keyword) return members;
-    return members.filter((member) => member.label.toLowerCase().includes(keyword));
-  }, [members, query]);
-
+  const hasMember = members.data.some((member) => member.id === memberId);
   const expiryIso = fromDateTimeLocal(expiresAt);
   const expiryInvalid = !expiryIso || Date.parse(expiryIso) <= now.getTime();
 
   const submit = async () => {
-    if (create.isPending) return;
+    if (create.isPending || (!unconfirmed && (!hasMember || expiryInvalid))) return;
     const attempt = unconfirmed ?? {
       activityId,
       knownInvitationIds,
@@ -372,7 +348,7 @@ function InvitationSheet({
             block
             onClick={() => void submit()}
             loading={create.isPending}
-            disabled={!unconfirmed && (!memberId || expiryInvalid)}
+            disabled={!unconfirmed && (!hasMember || expiryInvalid)}
           >
             {unconfirmed ? '核对邀请列表' : '发出邀请'}
           </Button>
@@ -380,34 +356,13 @@ function InvitationSheet({
       }
     >
       <div className="space-y-4" hidden={!!unconfirmed}>
-        <Field
+        <MemberPicker
+          id="invitation-member"
           label="受邀队员"
-          htmlFor="invitation-member"
-          required
-          hint="只列出到场者或活动组织成员（最多 100 人）"
-        >
-          <div className="space-y-2">
-            <Input
-              id="invitation-member-query"
-              aria-label="筛选队员"
-              value={query}
-              placeholder="输入姓名或编号筛选"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <Select
-              id="invitation-member"
-              value={memberId}
-              onChange={(event) => setMemberId(event.target.value)}
-            >
-              <option value="">选择队员</option>
-              {filtered.map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.label}
-                </option>
-              ))}
-            </Select>
-          </div>
-        </Field>
+          members={members}
+          value={memberId}
+          onChange={setMemberId}
+        />
         <Field
           label="场次"
           htmlFor="invitation-session"
@@ -473,12 +428,13 @@ interface InvitationRowProps {
   invitation: AppActivityInvitationDto;
   activityId: string;
   sessionList: AppManagedActivitySessionDto[];
-  memberList: AppRegistrationMemberOptionDto[];
+  name: string;
+  namePending: boolean;
   onRevoke: () => void;
 }
 
 /** 一条邀请：成员、范围、有效期、状态；待确认的可以直接撤回。 */
-function InvitationRow({ invitation, activityId, sessionList, memberList, onRevoke }: InvitationRowProps) {
+function InvitationRow({ invitation, activityId, sessionList, name, namePending, onRevoke }: InvitationRowProps) {
   const sessionId = typeof invitation.sessionId === 'string' ? invitation.sessionId : undefined;
   const positions = useManagedSessionPositions(activityId, sessionId, invitation.scope === 'position');
   const status = INVITATION_STATUS[invitation.status] ?? {
@@ -496,7 +452,7 @@ function InvitationRow({ invitation, activityId, sessionList, memberList, onRevo
     <div className="px-4 py-3.5">
       <div className="flex items-start justify-between gap-3">
         <p className="min-w-0 truncate text-base font-medium text-ink">
-          {memberLabel(memberList, invitation.memberId) ?? '未知队员'}
+          {name}
         </p>
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
       </div>
@@ -505,7 +461,7 @@ function InvitationRow({ invitation, activityId, sessionList, memberList, onRevo
           {target} · 有效期至 {fmtDateTimeShort(invitation.expiresAt)}
         </p>
         {invitation.status === 'pending' && (
-          <Button variant="danger" size="sm" className="shrink-0" onClick={onRevoke}>
+          <Button variant="danger" size="sm" className="shrink-0" onClick={onRevoke} disabled={namePending}>
             撤回
           </Button>
         )}
@@ -535,14 +491,23 @@ export default function GuestsPage() {
   const revoke = useRevokeInvitation(activityId);
 
   const sessionList = sessions.data ?? [];
-  const memberList = members.data ?? [];
+  const names = useMemo(
+    () => new Map(members.data.map((member) => [member.id, member.label])),
+    [members.data],
+  );
   const myMemberId = asText(useMe()?.memberId);
   const visitorItems = flattenPages(visitors.data?.pages);
   const invitationItems = flattenPages(invitations.data?.pages);
-  const revokingLabel = revoking
-    ? (memberLabel(memberList, invitationItems.find((item) => item.invitationId === revoking)?.memberId) ??
-      '未知队员')
-    : '';
+  const incomplete = members.isPending || members.hasNextPage || members.isError;
+  const memberName = (id: string) => names.get(id) ?? (incomplete ? '姓名待查' : '未知队员');
+  const inviterName = (id: string) => id === myMemberId && !names.has(id) ? '你' : memberName(id);
+  const missingName = tab === 'invitations'
+    ? invitationItems.some((item) => !names.has(item.memberId))
+    : visitorItems.some(({ invitedByMemberId }) => {
+        const id = asText(invitedByMemberId);
+        return !!id && id !== myMemberId && !names.has(id);
+      });
+  const revokingLabel = memberName(invitationItems.find((item) => item.invitationId === revoking)?.memberId ?? '');
 
   const membersDenied = isApiError(members.error) && members.error.isForbidden;
   const activeList = tab === 'visitors' ? visitors : invitations;
@@ -573,6 +538,19 @@ export default function GuestsPage() {
           { value: 'invitations', label: '邀请', count: invitations.data?.pages[0]?.total },
         ]}
       />
+
+      {missingName && incomplete && !members.isPending && (
+        <div className="px-4 pt-3">
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={members.isFetching}
+            onClick={() => void (members.hasNextPage ? members.fetchNextPage({ cancelRefetch: false }) : members.refetch())}
+          >
+            {members.isError ? '重试查找队员姓名' : `继续查找队员姓名（已查 ${members.data.length} / ${members.total} 人）`}
+          </Button>
+        </div>
+      )}
 
       {tab === 'visitors' ? (
         <div className="px-4 pt-4">
@@ -619,7 +597,7 @@ export default function GuestsPage() {
                     </p>
                     <p className="mt-0.5 truncate text-xs text-ink-3">
                       {visitor.invitedByMemberId
-                        ? `邀请人 ${inviterLabel(memberList, visitor.invitedByMemberId, myMemberId, members.isPending)}`
+                        ? `邀请人 ${inviterName(asText(visitor.invitedByMemberId) ?? '')}`
                         : '无邀请人'}{' '}
                       · 登记于 {fmtDateTimeShort(visitor.createdAt)}
                     </p>
@@ -675,7 +653,8 @@ export default function GuestsPage() {
                     invitation={invitation}
                     activityId={activityId}
                     sessionList={sessionList}
-                    memberList={memberList}
+                    name={memberName(invitation.memberId)}
+                    namePending={incomplete && !names.has(invitation.memberId)}
                     onRevoke={() => {
                       setRevokeReason('');
                       setRevoking(invitation.invitationId);
@@ -706,17 +685,18 @@ export default function GuestsPage() {
           activityId={activityId}
           sessions={sessionList}
           sessionsError={sessions.isError}
-          members={memberList}
+          members={members}
         />
       )}
       {invitationSheet && (
         <InvitationSheet
+          key={activityId}
           open
           onClose={() => setInvitationSheet(false)}
           activityId={activityId}
           sessions={sessionList}
           sessionsError={sessions.isError}
-          members={memberList}
+          members={members}
           knownInvitationIds={invitationItems.map((invitation) => invitation.invitationId)}
           unconfirmed={unconfirmedInvitation?.activityId === activityId &&
             unconfirmedInvitation.identityVersion === authBridge.getIdentityVersion() ? unconfirmedInvitation : null}

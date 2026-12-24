@@ -41,7 +41,7 @@ export function TimePolicyPublishDialog({
             {contributionReview === 'checking' && <span className="block" role="status">正在核对岗位贡献分规则…</span>}
             {contributionReview === 'unknown' && <span className="block">暂时无法核对岗位贡献分规则。</span>}
             {contributionReview === 'position-override' && (
-              <span className="block" role="status">岗位指定了单独的贡献分规则，当前发布审核无法通过。请在「政策」中把该岗位改为继承，再提交审核。</span>
+              <span className="block" role="status">岗位单独设置了贡献分规则，暂时无法通过发布审核。请在「规则」中将该岗位改为「沿用默认规则」，再提交审核。</span>
             )}
             <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath={setupPath} onClose={onClose} />
           </span>
@@ -60,9 +60,9 @@ export function TimePolicyPublishDialog({
 }
 
 const issueMessages = new Map<string, string>([
-  ['TIME_POLICY_UNREPRESENTABLE', '当前时长规则无法用于分类结算，请重新选择政策。'],
-  ['TIME_POLICY_TARGET_INVALID', '政策关联的场次或岗位已变化，请重新设置。'],
-  ['TIME_POLICY_REFERENCE_UNAVAILABLE', '所选政策版本已不可用，请改选有效版本。'],
+  ['TIME_POLICY_UNREPRESENTABLE', '当前时长规则无法用于分类结算，请改选其他规则。'],
+  ['TIME_POLICY_TARGET_INVALID', '时长规则对应的场次或岗位已变化，请重新设置。'],
+  ['TIME_POLICY_REFERENCE_UNAVAILABLE', '所选时长规则已不可用，请改选其他规则。'],
   ['TIME_POLICY_COVERAGE_INCOMPLETE', '部分场次或岗位缺少时长规则，请补齐后再核对。'],
 ]);
 
@@ -85,7 +85,7 @@ export function TimePolicyPublishWarning({
   const current = !checking && !error && typeof revision === 'number' && Number.isInteger(revision) && revision >= 0 && Array.isArray(issueCodes);
   const messages = new Set<string>();
   if (checking) messages.add('正在核对时长规则…');
-  else if (!current) messages.add('暂时无法核对时长规则。请到活动设置查看，缺少政策可能导致分类时长无法结算。');
+  else if (!current) messages.add('暂时无法核对时长规则。请到活动设置查看，缺少时长规则可能导致分类时长无法结算。');
   else {
     if (revision === 0) messages.add('尚未选择时长规则，活动结束后可能无法完成分类时长结算。');
     for (const code of issueCodes) {
@@ -99,7 +99,7 @@ export function TimePolicyPublishWarning({
       {[...messages].map((message) =>
         <span key={message} className="block">{message}</span>,
       )}
-      <Link className="block underline" to={setupPath} onClick={onClose}>打开活动设置，选择「政策」</Link>
+      <Link className="block underline" to={setupPath} onClick={onClose}>打开活动设置，选择「规则」</Link>
     </span>
   );
 }

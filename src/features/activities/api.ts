@@ -186,10 +186,12 @@ function useActivityInvalidation() {
   return useCallback(() => queryClient.invalidateQueries({ queryKey: activityKeys.all }), [queryClient]);
 }
 
-/** 取消本人报名。 */
+/** 取消本人报名。离线时不排队，避免恢复网络后跨过开始时刻自动提交。 */
 export function useCancelMyRegistration() {
   const invalidate = useActivityInvalidation();
   return useAppMutation({
+    networkMode: 'always',
+    retry: false,
     mutationFn: ({ registrationId, cancelReason }: { registrationId: string; cancelReason?: string }) =>
       api.app
         .AppMyRegistrationsControllerCancelMy(registrationId, { cancelReason })

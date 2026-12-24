@@ -152,8 +152,9 @@ describe('签到码', () => {
     expect(issued).toMatchObject({
       credentialVersion: 2,
       statusCode: 'active',
+      // 该场次比活动早开始、早结束，签发范围只包含交集。
       validFrom: activity?.startAt,
-      validUntil: activity?.endAt,
+      validUntil: getDb().sessions.find((s) => s.id === 's-01a')?.endAt,
     });
 
     const after = (await call('GET', `${P}/sessions/s-01a/qr-credentials`)).data as {
@@ -354,6 +355,27 @@ describe('工作人员扫码与代签', () => {
       memberId: 'm-02',
       sourceCode: 'staff',
     });
+  });
+
+  it('要求定位时可无定位代签，仍拒绝不完整和越界坐标，重放不多记一次', async () => {
+    const path = `${ONSITE}/sessions/s-01a/proxy-punch`;
+    const body = {
+      actionCode: 'check_in',
+      eventKey: 'indoor-proxy',
+      participationIdentityId: identityOf('m-02'),
+      reason: '室内定位失败，已核对本人',
+    };
+    await expectCode(call('POST', path, { ...body, location: null }), 40000);
+    await expectCode(call('POST', path, { ...body, location: { longitude: null, latitude: null } }), 40000);
+    await expectCode(call('POST', path, { ...body, location: { accuracy: 9 } }), 22090);
+    await expectCode(call('POST', path, { ...body, location: { latitude: near.latitude } }), 22090);
+    await expectCode(call('POST', path, { ...body, location: far }), 22091);
+    const receipt = (await call('POST', path, body)).data as Receipt;
+    expect(receipt).toMatchObject({ geoVerified: false, distanceMeters: null });
+    expect((await call('POST', path, body)).data).toMatchObject({ eventId: receipt.eventId });
+    expect(getDb().punchEvents.filter((event) => event.eventKey === body.eventKey)).toEqual([
+      expect.objectContaining({ sourceCode: 'proxy', reason: body.reason, longitude: null, latitude: null, geoVerified: false }),
+    ]);
   });
 
   it('代签必须写原因，事件来源记为 proxy', async () => {
@@ -1125,4 +1147,27 @@ describe('导入', () => {
       getDb().punchEvents.filter((event) => event.memberId === 'm-02' && event.sessionId === 's-01a'),
     ).toHaveLength(1);
   });
+});
+
+it('前场已截止、后场未开始时，补签退、代签与本人打卡各按本场时段', async () => {
+  await login('chenlan');
+  const db = getDb();
+  const first = db.sessions.find((s) => s.id === 's-01a')!;
+  const next = db.sessions.find((s) => s.id === 's-01b')!;
+  first.endAt = new Date(Date.now() - 60_000).toISOString();
+  next.startAt = new Date(Date.now() + 60_000).toISOString();
+  const roster = async (session: string) => (await call('GET', P + '/sessions/' + session + '/attendance-roster')).data;
+  expect(await roster(first.id)).toMatchObject({ canPostEndCheckout: true, checkOutDeadline: first.endAt });
+  expect(await roster(next.id)).toMatchObject({ canPostEndCheckout: false, attendanceStartAt: next.startAt });
+  for (const session of [first, next]) {
+    await expectCode(call('POST', ONSITE + '/sessions/' + session.id + '/proxy-punch', {
+      actionCode: 'check_in', eventKey: 'outside-' + session.id,
+      participationIdentityId: identityOf('m-02', session.id), reason: '测试代签',
+    }), 22089);
+  }
+  await login('linhai');
+  const state = async (session: string) =>
+    (await call('GET', '/api/app/v1/activities/act-01/sessions/' + session + '/my-punch-state')).data;
+  expect(await state(first.id)).toMatchObject({ actionAvailability: { status: 'closed', closesAt: first.endAt } });
+  expect(await state(next.id)).toMatchObject({ actionAvailability: { status: 'not_started', opensAt: next.startAt } });
 });

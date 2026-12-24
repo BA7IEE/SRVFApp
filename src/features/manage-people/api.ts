@@ -1,6 +1,6 @@
 import { immediateWrite, isUncertainSave, usePreparationReceipts } from './preparation-receipts';
 import { onsiteKeys } from './onsite-api';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
@@ -21,7 +21,7 @@ import type {
 } from '@/api/generated/app/types';
 import { isResultUnknown } from '@/api/errors';
 import { withSignal } from '@/api/transport';
-import { useAppMutation, useInfiniteList } from '@/lib/query';
+import { flattenPages, useAppMutation, useInfiniteList } from '@/lib/query';
 import { asText } from '@/lib/nullable';
 import { toast } from '@/ui/Toast';
 
@@ -52,8 +52,8 @@ export const managePeopleKeys = {
   sessionPositions: (activityId: string, sessionId: string) =>
     ['manage', 'people', activityId, 'session-positions', sessionId] as const,
   activity: (activityId: string) => ['manage', 'people', activityId, 'activity'] as const,
-  memberOptions: (activityId: string, q: string) =>
-    ['manage', 'people', activityId, 'member-options', q] as const,
+  memberOptions: (activityId: string) =>
+    ['manage', 'people', activityId, 'member-options'] as const,
 };
 
 /** 写操作失败且没收到回执：结果未知，提示核对而不是重试。 */
@@ -63,13 +63,17 @@ function errorHint(error: unknown): string | undefined {
   return isResultUnknown(error) ? RESULT_UNKNOWN_HINT : undefined;
 }
 
-function useInvalidation(activityId: string) {
+function useInvalidation(activityId: string, keepMemberOptions = false) {
   const queryClient = useQueryClient();
   return useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: managePeopleKeys.root(activityId) });
+    // 邀请、访客和补录不会扩大候选范围，避免每次提交重拉所有已查过的页。
+    void queryClient.invalidateQueries({
+      queryKey: managePeopleKeys.root(activityId),
+      predicate: (query) => !keepMemberOptions || query.queryKey[3] !== 'member-options',
+    });
     // 报名与参与身份变了，队员视角的活动详情、名额与我的报名也要跟着刷新。
     void queryClient.invalidateQueries({ queryKey: ['activities'] });
-  }, [activityId, queryClient]);
+  }, [activityId, keepMemberOptions, queryClient]);
 }
 
 // ───────────────────────── 活动结构 ─────────────────────────
@@ -86,7 +90,7 @@ export function useManagedActivity(activityId: string | undefined) {
   });
 }
 
-/** 选择器需要完整列表；每页继续使用同一个取消信号。 */
+/** 场次和岗位需要完整列表；每页继续使用同一个取消信号。 */
 async function loadLookupPages<T>(
   fetchPage: (page: number) => Promise<{ data: { items: T[]; total: number; pageSize: number } }>,
 ): Promise<T[]> {
@@ -136,18 +140,23 @@ export function useManagedSessionPositions(
   });
 }
 
-/** 可选队员（到场者或活动组织有效成员）；q 模糊匹配姓名 / 编号。 */
+/** 候选接口仅支持分页。按需加载，用同一份姓名和编号供选人和邀请列表查询。 */
 export function useMemberOptions(activityId: string | undefined) {
-  return useQuery({
-    queryKey: managePeopleKeys.memberOptions(activityId ?? '', ''),
-    queryFn: ({ signal }) => loadLookupPages<AppRegistrationMemberOptionDto>((page) =>
-      withSignal(signal, () => api.app.AppManagedActivityGuestsControllerListRegistrationMemberOptions(
-        activityId ?? '', {page, pageSize: LOOKUP_PAGE_SIZE},
-      )),
-    ),
-    enabled: !!activityId,
-    gcTime: 0,
-  });
+  const query = useInfiniteList<AppRegistrationMemberOptionDto>(
+    managePeopleKeys.memberOptions(activityId ?? ''),
+    (page) =>
+      api.app.AppManagedActivityGuestsControllerListRegistrationMemberOptions(
+        activityId ?? '', { page, pageSize: LOOKUP_PAGE_SIZE },
+      ).then((response) => response.data),
+    !!activityId,
+    { gcTime: 0 },
+  );
+  const pages = query.data?.pages;
+  const data = useMemo(() => {
+    const byId = new Map(flattenPages(pages).map((member) => [member.id, member]));
+    return Array.from(byId.values());
+  }, [pages]);
+  return { ...query, data, total: pages?.at(-1)?.total ?? 0 };
 }
 
 // ───────────────────────── 报名与审核 ─────────────────────────
@@ -333,7 +342,7 @@ export interface InvitationAttempt {
 
 /** 创建定向邀请；响应丢失时核对邀请列表，不重新发送。 */
 export function useCreateInvitation(activityId: string) {
-  const invalidate = useInvalidation(activityId);
+  const invalidate = useInvalidation(activityId, true);
   const queryClient = useQueryClient();
   return useAppMutation({
     mutationFn: async ({ attempt, checkOnly }: { attempt: InvitationAttempt; checkOnly: boolean }) => {
@@ -383,7 +392,7 @@ export function useCreateInvitation(activityId: string) {
 
 /** 撤回未过期的邀请。 */
 export function useRevokeInvitation(activityId: string) {
-  const invalidate = useInvalidation(activityId);
+  const invalidate = useInvalidation(activityId, true);
   return useAppMutation({
     mutationFn: ({ invitationId, reason }: { invitationId: string; reason: string }) =>
       api.app
@@ -408,7 +417,7 @@ export function useVisitors(activityId: string | undefined, enabled = true) {
 
 /** 登记外部访客。 */
 export function useCreateVisitor(activityId: string) {
-  const invalidate = useInvalidation(activityId);
+  const invalidate = useInvalidation(activityId, true);
   return useAppMutation({
     mutationFn: (body: CreateAppManagedActivityVisitorDto) =>
       api.app.AppManagedActivityGuestsControllerCreateVisitor(activityId, body).then((r) => r.data),
@@ -508,7 +517,7 @@ export function useVoidAllocationBatch(
 export function useCreateOnsiteParticipation(activityId: string) {
   const receipts = usePreparationReceipts(activityId);
   const queryClient = useQueryClient();
-  const invalidate = useInvalidation(activityId);
+  const invalidate = useInvalidation(activityId, true);
   return useAppMutation({
     ...immediateWrite,
     mutationKey: onsiteKeys.preparationWrite(activityId),

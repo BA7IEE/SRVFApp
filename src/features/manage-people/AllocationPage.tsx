@@ -475,7 +475,7 @@ export default function AllocationPage() {
         </Section>
       ) : activity.data && (
         <Section title="现场补录">
-          <p className="text-sm text-ink-2">当前不能补录。只有能管理报名的人，才可在活动发布后、锁定考勤前补录到场队员。</p>
+          <p className="text-sm text-ink-2">当前不能补录。只有能管理报名的人，才可在活动发布后、锁定考勤前补录到场队员。有报名表时，请等所选场次结束。</p>
         </Section>
       )}
 

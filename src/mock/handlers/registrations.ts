@@ -414,6 +414,11 @@ export const registrationRoutes: RouteDef[] = [
     );
     if (!registration) throw fail.notFound('报名不存在');
     if (!ACTIVE_STATUSES.includes(registration.statusCode)) throw fail.conflict('报名记录当前状态不允许此操作', 21030);
+    const activity = findActivity(ctx.db, registration.activityId);
+    if (ctx.db.punchEvents.some((event) => event.activityId === activity.id && event.memberId === member.id))
+      throw fail.conflict('报名已有考勤记录，不可取消', 21033);
+    if (ctx.now.getTime() >= Date.parse(activity.startAt) || ['terminated', 'completed'].includes(activity.statusCode))
+      throw fail.conflict('活动已开始，不能自行取消报名。如需请假或安排替补，请联系活动负责人。', 21030);
     const now = ctx.now.toISOString();
     registration.statusCode = 'cancelled';
     registration.cancelledAt = now;

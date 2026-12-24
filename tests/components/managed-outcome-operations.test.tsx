@@ -154,7 +154,7 @@ it('活动设置保存草稿指标集，重新打开读到选择；已发布不�
   if (!initiator) throw new Error('Missing synthetic initiator');
   initiator.organizationIds.push('org-water');
   const draft = mount('/manage/activities/act-07/setup');
-  fireEvent.click(await screen.findByRole('button', { name: '策略' }));
+  fireEvent.click(await screen.findByRole('button', { name: '规则' }));
   const select = await screen.findByLabelText('草稿成果统计项目');
   await screen.findByRole('option', { name: /训练成果统计项目/ });
   fireEvent.change(select, { target: { value: 'ms-02' } });
@@ -163,12 +163,12 @@ it('活动设置保存草稿指标集，重新打开读到选择；已发布不�
   draft.unmount();
 
   const reopened = mount('/manage/activities/act-07/setup');
-  fireEvent.click(await screen.findByRole('button', { name: '策略' }));
+  fireEvent.click(await screen.findByRole('button', { name: '规则' }));
   expect(await screen.findByText(/训练成果统计项目 · 第 1 版/)).toBeTruthy();
   reopened.unmount();
 
   mount('/manage/activities/act-01/setup');
-  fireEvent.click(await screen.findByRole('button', { name: '策略' }));
+  fireEvent.click(await screen.findByRole('button', { name: '规则' }));
   expect(await screen.findByText(/仅可修改未处于发布审核中的自有草稿/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: '保存成果统计项目' })).toBeNull();
 });

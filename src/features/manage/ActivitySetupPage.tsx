@@ -93,7 +93,7 @@ import {
 } from './setup-api';
 
 /**
- * 管理端·活动设置：场次与岗位、报名表单、资格条件、时长/贡献策略与模板解析。
+ * 管理端·活动设置：场次与岗位、报名表单、资格条件、时长规则、贡献分规则与模板解析。
  * 写操作只对草稿开放；已发布或已有待处理审核时页面只读，并说明原因。
  */
 
@@ -114,7 +114,7 @@ const TAB_OPTIONS: { value: TabKey; label: string }[] = [
   { value: 'structure', label: '场次与岗位' },
   { value: 'form', label: '报名表单' },
   { value: 'rules', label: '资格条件' },
-  { value: 'policy', label: '策略' },
+  { value: 'policy', label: '规则' },
 ];
 
 const VISIBILITY_LABELS: Record<Visibility, string> = {
@@ -1139,7 +1139,7 @@ function StructureTab({
 
       <Section
         title="场次"
-        hint="签到和签退使用活动起止时间，各场次可单独设置定位"
+        hint="签到和签退按各场次的起止时间开放，定位可分场设置"
         action={
           canEdit && (
             <Button
@@ -3135,7 +3135,7 @@ export function RulesTab({ activityId, canEdit }: { activityId: string; canEdit:
   );
 }
 
-// ───────────────────────── 策略与模板解析 ─────────────────────────
+// ───────────────────────── 规则与模板解析 ─────────────────────────
 
 interface PolicyScopeTarget {
   layerCode: 'activity' | 'session' | 'position';
@@ -3342,7 +3342,7 @@ function PolicyScopeSheet({
         })
       ).data;
     },
-    successMessage: '政策选择已保存',
+    successMessage: '规则已保存',
     onSuccess: () => {
       commandKey.reset();
       void invalidate();
@@ -3357,11 +3357,11 @@ function PolicyScopeSheet({
     if (mode === 'explicit') {
       const selected = options.find((option) => option.versionId === versionId);
       if (!selected) {
-        setError('请选择一个政策版本');
+        setError('请选择一条规则');
         return;
       }
       if (kind === 'contribution' && selected.evaluatorVersion === undefined) {
-        setError('这个政策版本缺少计算器版本，暂时不能选择');
+        setError('这条贡献分规则的信息不完整，请选择其他规则');
         return;
       }
     }
@@ -3371,22 +3371,24 @@ function PolicyScopeSheet({
 
   const inheritDescription =
     target.layerCode === 'position'
-      ? '跟随所属场次；场次没有单独指定时，跟随活动级政策'
+      ? kind === 'time'
+        ? '沿用场次规则。场次未单独设置时，沿用活动规则'
+        : '沿用活动的贡献分规则'
       : target.layerCode === 'session'
-        ? '跟随活动级政策'
-        : '活动级必须指定政策';
+        ? '沿用活动规则'
+        : '沿用活动模板中的规则';
 
   return (
     <Sheet
       open
       onClose={onClose}
-      title={`设置${kind === 'time' ? '时长' : '贡献'}政策`}
+      title={`设置${kind === 'time' ? '时长' : '贡献分'}规则`}
       description={`${target.label} · 按第 ${revision} 版保存`}
       footer={
         <SheetFooter
           onClose={onClose}
           onSubmit={submit}
-          submitLabel="保存政策选择"
+          submitLabel="保存规则"
           loading={mutation.isPending}
         />
       }
@@ -3395,7 +3397,7 @@ function PolicyScopeSheet({
         {error && <Notice tone="warn">{error}</Notice>}
         {Boolean(optionsError) && (
           <Notice tone="warn">
-            暂时读不到可选政策。
+            暂时读不到可选规则。
             <div className="mt-2">
               <Button variant="secondary" size="sm" onClick={onRetryOptions}>
                 重新加载
@@ -3410,27 +3412,27 @@ function PolicyScopeSheet({
             checked={mode === 'inherit'}
             disabled={!allowInherit}
             onChange={() => setMode('inherit')}
-            label="继承上级"
-            description={allowInherit ? inheritDescription : '贡献分规则必须指定活动级政策，不能继承'}
+            label="沿用默认规则"
+            description={allowInherit ? inheritDescription : '请为活动单独选择贡献分规则'}
           />
           <Radio
             name={`${id}-mode`}
             value="explicit"
             checked={mode === 'explicit'}
             onChange={() => setMode('explicit')}
-            label="指定政策"
-            description="这个范围单独使用一个政策版本"
+            label="指定规则"
+            description="为这个范围单独设置规则"
           />
         </div>
         {mode === 'explicit' && (
           <Field
-            label="政策版本"
+            label={kind === 'time' ? '时长规则' : '贡献分规则'}
             htmlFor={`${id}-version`}
             required
             hint={
-              optionsLoading ? '正在读取可选政策…' : selectedOption ? (
+              optionsLoading ? '正在读取可选规则…' : selectedOption ? (
                 <span className="break-words">已选：{policyOptionLabel(selectedOption)}</span>
-              ) : '只列出在活动日期内生效的版本'
+              ) : '只列出活动期间生效的规则'
             }
           >
             <Select
@@ -3438,7 +3440,7 @@ function PolicyScopeSheet({
               value={versionId}
               onChange={(event) => setVersionId(event.target.value)}
             >
-              <option value="">请选择政策版本</option>
+              <option value="">请选择规则</option>
               {currentMissing && currentPointer && (
                 <option value={currentPointer.versionId}>
                   保留当前选择
@@ -3500,7 +3502,7 @@ function PolicyCard({
   if (error)
     return (
       <ErrorState
-        title={`${kind === 'time' ? '时长' : '贡献'}政策加载失败`}
+        title={`${kind === 'time' ? '时长' : '贡献分'}规则加载失败`}
         error={error}
         onRetry={onRetry}
       />
@@ -3526,12 +3528,12 @@ function PolicyCard({
         <div className="border-t border-hairline">
           <EmptyState
             title={kind === 'time' ? '还没有选择时长规则' : '还没有选择贡献分规则'}
-            description="先为活动指定一个政策版本，场次与岗位可以继承它。"
+            description="先为活动选择规则，场次和岗位可以沿用。"
             className="py-8"
             action={
               canEdit && (
                 <Button variant="primary" size="sm" onClick={() => setEditing(targets[0])}>
-                  设置活动级政策
+                  设置活动规则
                 </Button>
               )
             }
@@ -3544,7 +3546,7 @@ function PolicyCard({
             const resolved = kind === 'time'
               ? resolveTimePolicy(items, targets, target)
               : readResolvedContributionPolicy(contributionSelection, target);
-            // 保存「继承上级」时会移除本级覆盖行。仅有实际解析结果时，缺行才代表有效继承。
+            // 保存「沿用默认规则」时会移除本级覆盖行。仅有实际解析结果时，缺行才代表有效继承。
             const unset = item === null && !resolved;
             return (
               <div
@@ -3554,21 +3556,21 @@ function PolicyCard({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-base font-medium text-ink">{target.label}</span>
-                    <Tag>{unset ? '未设置' : item?.mode === 'explicit' ? '指定政策' : '继承上级'}</Tag>
+                    <Tag>{unset ? '未设置' : item?.mode === 'explicit' ? '指定规则' : '沿用默认规则'}</Tag>
                   </div>
                   <p className="mt-0.5 text-sm text-ink-2">
                     {item?.mode === 'explicit' && item.pointer
                       ? optionName(item.pointer.versionId)
                       : unset
                         ? '还没有选择'
-                        : '这个范围不单独指定政策'}
+                        : '这个范围不单独指定规则'}
                   </p>
                   <p className="mt-0.5 text-sm text-ink-2">
                     {resolved
                       ? `生效：${optionName(resolved.versionId)}（来源：${resolved.sourceLabel}）`
                       : resolved === null
-                        ? '未生效：没有指定适用的政策'
-                        : '暂时无法核对这个范围的生效政策'}
+                        ? '还没有适用的规则'
+                        : '暂时无法核对这里生效的规则'}
                   </p>
                 </div>
                 {canEdit && (
@@ -3825,7 +3827,7 @@ function PolicyTab({
       <div className="px-4">
         <Card>
           <HeroFigure
-            label="时长规则版本"
+            label="时长规则"
             value={time.data?.revision ?? 0}
             unit="版"
             caption={`贡献分规则第 ${contribution.data?.revision ?? 0} 版 · 时长 ${targets.length} 个范围 · 贡献 ${contributionTargets.length} 个范围`}
@@ -3909,7 +3911,7 @@ export default function ActivitySetupPage() {
             </div>
             {!canEdit && (
               <Notice tone="warn">
-                活动当前不是草稿，结构与策略只读。
+                只有草稿可以修改场次、岗位和规则。
                 {activity.statusCode === 'published' &&
                   detail.data?.myResponsibility?.responsibilityType === 'owner' && (
                     <>
@@ -3926,7 +3928,7 @@ export default function ActivitySetupPage() {
             )}
             {canEdit && pendingReview && (
               <Notice tone="warn">
-                报名表、活动级岗位和政策在审核期间只读，修改前请先撤回审核。调整场次、场次岗位或资格条件后，需要重新提审。
+                审核期间无法修改报名表、活动岗位和规则，修改前请先撤回审核。调整场次、场次岗位或资格条件后，需要重新提审。
               </Notice>
             )}
           </div>

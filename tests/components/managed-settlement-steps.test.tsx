@@ -142,8 +142,8 @@ it('读取失败不声称尚未开始或已经完成', async () => {
 });
 
 it.each([
-  ['posted', /审核已通过，完成结算后/],
-  ['correction_open', /有时长更正正在处理/],
+  ['posted', /审核已通过。完成结算后/],
+  ['correction_open', /有结算更正正在处理/],
   ['pending_first_review', /正在等初审/],
   ['unknown', /进度暂时无法确认/],
 ] as const)('已结束活动在 %s 时展示实际结算状态', async (statusCode, label) => {

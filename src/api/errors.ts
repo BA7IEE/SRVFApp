@@ -418,6 +418,83 @@ export function friendlyText(value: unknown, fallback = '操作未完成，请�
 /** 后端 40300 是通用「无权限访问」（队员端准入、角色不符）；只有 H5 会话端点用它表示页面来源不被接受。 */
 const H5_ORIGIN_PATH = /^\/api\/auth\/v1\/h5\//;
 
+// 同一码用于多种操作。只认可候选 API 在对应路径上返回的固定理由，不透传人名或表单内容。
+export const SELF_CANCEL_CLOSED = '活动已开始，不能自行取消报名。如需请假或安排替补，请联系活动负责人。';
+
+export function isSelfCancelConflict(error: unknown) {
+  return isApiError(error) && error.status === 409 && error.code === 21030 &&
+    error.method === 'PATCH' && /^\/api\/app\/v1\/my\/registrations\/[^/]+\/cancel$/.test(error.path);
+}
+
+export function isMissingOnsiteTimes(error: unknown) {
+  return isApiError(error) && error.status === 409 && error.code === 20042 &&
+    error.method === 'POST' && /^\/api\/app\/v1\/my\/managed-activities\/[^/]+\/evidence-seals$/.test(error.path) &&
+    error.message === '还有结束后补录的到场队员没填到离时间。请先在「考勤整理」按纸质表核实并录入。';
+}
+
+const ONSITE_REASONS: Record<number, string[]> = {
+  21030: [
+    '无法确认本场次在活动中止前已开始，不能补录。请核对场次和中止时间。',
+    '考勤已锁定，不能再补录到场队员。请联系活动负责人核对。',
+    '结算已送审、入账或关账，不能再补录到场队员。',
+    '这位队员已在本场次的参加名单中，无需重复补录。',
+  ],
+  21039: ['这场活动有报名表，请让队员本人填写。已到场但未报名的队员，可在本场次结束后补录。'],
+  17030: ['这位队员已停用，不能补录。请先核对队员状态。'],
+  20126: ['活动尚未发布，不能补录到场队员。', '活动已取消，不能再补录到场队员。', '活动已完结，不能再补录到场队员。'],
+  40000: [
+    '本场次时间与活动时间不重叠，请先核对活动和场次的起止时间。',
+    '所选场次不存在或已取消，请刷新后重新选择。',
+    '所选岗位不属于本场次或已删除，请重新选择。',
+  ],
+};
+
+const ATTENDANCE_REASONS: Record<number, string[]> = {
+  20030: ['结算已送审、入账或关账，不能再补录考勤。'],
+  20046: ['活动已封场，不能再补签退或补录队员。'],
+  22089: [
+    '签退时间还没结束，请使用现场签到。',
+    '离开时间必须晚于签到，且不能超过签退截止时间。',
+    '请按纸质表填写实际到离时间。到场须在本场次开始至结束或提前终止之间。离开须晚于到场且不超过本场次签退截止时间。',
+  ],
+  22093: ['没有需要补签退的签到记录。'],
+  22094: [
+    '距签到不足 30 分钟，不能补签退。请先核对原签到，再在结算时手工认定，不能按提前离场记零。',
+    '这位队员到场不足 30 分钟，请单独核对纸质表并确认到离时间。',
+  ],
+  20224: ['这段时间与该队员在本活动的其他到场记录重叠，请核对实际到离时间。'],
+  40000: [
+    '已有考勤记录，不能用纸质表重复录入。请先核对本场签到。',
+    '原签到已变化，请刷新名单后核对。',
+    '已满 30 分钟，请用补签退。',
+    '同一场次的同一位队员不能重复提交。',
+    '不在本次可处理的名单中。',
+  ],
+};
+
+function activityOperationMessage(error: ApiError): string | undefined {
+  if (isSelfCancelConflict(error) && error.message === SELF_CANCEL_CLOSED) return SELF_CANCEL_CLOSED;
+  if (isMissingOnsiteTimes(error)) return error.message;
+  const { method, path, status, code, message } = error;
+  if (method !== 'POST' || typeof code !== 'number' || status !== (code === 40000 ? 400 : 409)) return;
+  const onsite = /^\/api\/app\/v1\/my\/managed-activities\/[^/]+\/onsite-participations$/.test(path);
+  if (!onsite && !/^\/api\/app\/v1\/my\/managed-activities\/[^/]+\/sessions\/[^/]+\/(post-end-checkouts|manual-attendance)$/.test(path)) return;
+  const reasons = (onsite ? ONSITE_REASONS : ATTENDANCE_REASONS)[code];
+  if (reasons?.includes(message)) return message;
+  // 批量操作只带第一项的业务码。其余项也必须逐条匹配固定理由。
+  const prefix = '整批未保存。';
+  if (!onsite && reasons && message.startsWith(prefix)) {
+    const items = message.slice(prefix.length).split('；');
+    if (items.length <= 200 && items.every((item, index) => {
+      const match = /^第([1-9]\d{0,2})项：(.+)$/u.exec(item);
+      return match && Number(match[1]) <= 200 && (index === 0
+        ? reasons.includes(match[2])
+        : Object.values(ATTENDANCE_REASONS).some((list) => list.includes(match[2])));
+    })) return message;
+  }
+  if (code === 40000) return '填写的内容有误，请检查后再提交';
+}
+
 /** 面向用户的错误文案：优先保留结果未确认、网络和业务码的提示，最后才采用可读的中文。 */
 export function errorMessage(error: unknown): string {
   if (isApiError(error)) {
@@ -431,7 +508,7 @@ export function errorMessage(error: unknown): string {
       }
       return '当前登录入口不可用，请从原来的安全链接重新打开。';
     }
-    const known = FRIENDLY[error.code];
+    const known = activityOperationMessage(error) ?? FRIENDLY[error.code];
     if (known) return known;
     if (error.code === -2) return '未能读取处理结果，请刷新页面核对';
     if (error.status >= 500) return '服务暂时不可用，请稍后再试';

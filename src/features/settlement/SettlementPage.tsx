@@ -17,7 +17,7 @@ import { useReadRemainingPages } from './correction-snapshot';
 import { AttendancePreparation } from './AttendancePreparation';
 import { BatchDecision } from './BatchDecision';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
-import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
+import { errorMessage, isApiError, isMissingOnsiteTimes, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
 import { fmtDecimal, fmtHoursFromSeconds } from '@/lib/format';
 import { useDebouncedValue } from '@/lib/hooks';
@@ -698,12 +698,12 @@ export function CloseoutFlow({
         ? {
             operation: '送审',
             unknown: '暂时无法确认是否已送审，请先查询当前状态。',
-            retry: '当前草稿还未送审，可以用原请求重试。',
+            retry: '当前草稿还未送审，可以再试一次。',
           }
         : {
             operation: '草稿',
             unknown: '暂时无法确认草稿是否生成，请先查询当前状态。',
-            retry: '还没查到新草稿，可以用原请求重试。',
+            retry: '还没查到新草稿，可以再试一次。',
           };
     return (
       <div className="space-y-6">
@@ -729,7 +729,7 @@ export function CloseoutFlow({
                 loading={writing}
                 onClick={() => sendSettlement(pendingWrite.intent)}
               >
-                用原请求重试
+                可以再试一次
               </Button>
             )}
           </Card>
@@ -868,14 +868,14 @@ export function CloseoutFlow({
     if (status === 'correction_open')
       return {
         step: 4,
-        message: '有时长更正正在处理，处理完再完成结算。',
+        message: '有结算更正正在处理，处理完再完成结算。',
         action: { label: '去处理更正申请', run: `${base}/time-corrections` },
       };
     if (status === 'posted')
       return canClose
         ? {
             step: 4,
-            message: '审核已通过，完成结算后队员可查看时长，之后修改要走时长更正。',
+            message: '审核已通过。完成结算后队员可查看时长和贡献分，之后如需修改，请提交更正申请。',
             action: {
               label: '完成结算',
               run: confirmClose,
@@ -907,6 +907,9 @@ export function CloseoutFlow({
       };
     if (sealEvidence.awaitingCheck)
       return { step: 1, message: '还有考勤没核实，请重新读取对应场次的名单。', action: attendanceAction };
+    // 另一位负责人刚补录人员时，封场也会返回 20042；这里应去补到离时间。
+    if (sealEvidence.isError && isMissingOnsiteTimes(sealEvidence.error))
+      return { step: 1, message: errorMessage(sealEvidence.error), action: attendanceAction };
     if (manual)
       return {
         step: 1,
@@ -1343,6 +1346,11 @@ export function CloseoutFlow({
                 }
               >
                 <div className="space-y-3">
+                  {!!posted && (status === 'posted' || status === 'closed') && (
+                    <ButtonLink variant="secondary" block to={`${base}/time-corrections`}>
+                      {usesPolicy ? '查看逐段更正' : '时长与贡献分更正'}
+                    </ButtonLink>
+                  )}
                   <Segmented<ItemFilter>
                     ariaLabel="结果筛选"
                     value={filter}

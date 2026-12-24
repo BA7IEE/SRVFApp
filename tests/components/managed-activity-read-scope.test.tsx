@@ -286,7 +286,7 @@ it('先到先得可直接修改资格，日常和其他工具指向当前活动�
     ['访客与邀请', 'guests'],
     ['分配', 'allocation'],
     ['分类时长明细', 'time-settlement'],
-    ['时长更正', 'time-corrections'],
+    ['时长与贡献分更正', 'time-corrections'],
     ['活动成果', 'outcomes'],
   ]) {
     expect(section.getByRole('link', { name })).toHaveAttribute('href', base + '/' + path);
