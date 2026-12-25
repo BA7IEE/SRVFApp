@@ -110,11 +110,11 @@ export default function MePage() {
 
       <Section title="我的参与">
         <List>
-          {roster.groups.length > 0 && (
+          {roster.choices.length > 0 && (
             <ListRow
               to="/my/group-rosters"
-              title="本组名册"
-              subtitle="按姓名或编号查找组内成员"
+              title={roster.title}
+              subtitle="按姓名或完整编号查找队员"
               leading={
                 <span className="flex size-9 items-center justify-center rounded-[10px] bg-surface-2 text-ink">
                   <Users size={18} />
