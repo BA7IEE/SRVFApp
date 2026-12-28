@@ -5,13 +5,13 @@
     <meta name="referrer" content="no-referrer" />
     <meta http-equiv="Cache-Control" content="no-store" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>正在返回队员端</title>
+    <title>企业微信授权</title>
   </head>
   <body>
-    <p id="relay-status">正在返回队员端，请稍候…</p>
+    <p id="relay-status">正在返回原页面，请稍候…</p>
     <noscript>请启用 JavaScript 后重新发起企业微信登录。</noscript>
     <script>
-      // 只在本页处理回调参数。账号、状态和一次性授权仍由队员端与 API 校验。
+      // 回调只中转一次性参数。登录意图及账号由发起端与同源 API 校验。
       (() => {
         const params = new URLSearchParams(window.location.search);
         try {
@@ -22,7 +22,7 @@
             window.location.replace('/auth/wecom/callback');
           } else {
             window.document.getElementById('relay-status').textContent =
-              '当前窗口无法安全返回队员端。请关闭此页，在允许使用浏览历史的窗口重新发起授权或扫码。';
+              '当前窗口无法安全返回。请关闭此页，在允许使用浏览历史的窗口重新发起授权或扫码。';
           }
           return;
         }
@@ -31,6 +31,18 @@
         const codes = params.getAll('code');
         const valid = !params.has('error') && states.length === 1 && codes.length === 1 &&
           codes[0] && codes[0].length <= 512 && /^[0-9a-f]{64}$/i.test(states[0]);
+        // 仅正式桥可跨站。固定目标和片段，不接受外部指定的跳转地址或业务路径。
+        if (clients.length === 1 && clients[0] === 'srvf-admin' &&
+            window.location.origin === 'https://app.srvf.team' &&
+            window.location.pathname === '/auth/wecom/callback') {
+          const result = new URLSearchParams();
+          if (valid && !/[\s\u0000-\u001f\u007f]/.test(codes[0])) {
+            result.set('code', codes[0]);
+            result.set('state', states[0]);
+          }
+          window.location.replace('https://admin.srvf.team/#/login#wecom?' + result.toString());
+          return;
+        }
         let forward = valid && clients.length === 1 && clients[0] === 'srvf-app';
 
         // 兼容没有 client 的旧请求，仅允许当前页签已有且匹配的授权意图。
