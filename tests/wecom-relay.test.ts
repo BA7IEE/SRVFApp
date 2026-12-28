@@ -7,14 +7,14 @@ if (!relay) throw new Error('缺少独立回调脚本');
 const runRelay = new Function('window', 'URLSearchParams', relay) as (window: unknown, params: typeof URLSearchParams) => void;
 const state = 'a'.repeat(64);
 
-function relayFor(search: string, saved: unknown, blocked = false, historyBlocked = false) {
+function relayFor(search: string, saved: unknown, blocked = false, historyBlocked = false, origin = 'https://app.srvf.team') {
   const status = { textContent: '' };
   const replace = vi.fn();
   const replaceState = vi.fn(() => {
     if (historyBlocked) throw new Error('history blocked');
   });
   runRelay({
-    location: { search, pathname: '/auth/wecom/callback', replace },
+    location: { search, pathname: '/auth/wecom/callback', replace, origin },
     history: { replaceState },
     document: { getElementById: (id: string) => id === 'relay-status' ? status : null },
     sessionStorage: { getItem: () => {
@@ -26,6 +26,27 @@ function relayFor(search: string, saved: unknown, blocked = false, historyBlocke
 }
 
 describe('企业微信回调中转', () => {
+  it('后台只回固定站点，只转交一次性参数，先清地址再跳转', () => {
+    const query = '?client=srvf-admin&code=A%2B%2F%3D&state=' + state + '&next=https%3A%2F%2Finvalid.test';
+    const result = relayFor(query, undefined, true);
+    expect(result.replaceState).toHaveBeenCalledWith(null, '', '/auth/wecom/callback');
+    expect(result.replaceState.mock.invocationCallOrder[0]).toBeLessThan(result.replace.mock.invocationCallOrder[0]);
+    expect(result.replace).toHaveBeenCalledExactlyOnceWith('https://admin.srvf.team/#/login#wecom?code=A%2B%2F%3D&state=' + state);
+    expect(relayFor(query, undefined, false, false, 'https://preview.invalid').replace)
+      .toHaveBeenCalledExactlyOnceWith('/#/wecom-return?');
+  });
+
+  it('后台拒绝、缺参、重复、异常值只回空提示，重复目的地不会跨站', () => {
+    const valid = '&code=one&state=' + state;
+    for (const query of ['', valid + '&error=access_denied', valid + '&code=two', valid + '&state=' + state,
+      '&code=%0A&state=' + state, '&code=' + 'x'.repeat(513) + '&state=' + state]) {
+      expect(relayFor('?client=srvf-admin' + query, undefined).replace)
+        .toHaveBeenCalledExactlyOnceWith('https://admin.srvf.team/#/login#wecom?');
+    }
+    expect(relayFor('?client=srvf-admin&client=srvf-app' + valid, undefined).replace)
+      .toHaveBeenCalledExactlyOnceWith('/#/wecom-return?');
+  });
+
   it.each([
     ['?client=srvf-app&code=one&state=' + state + '&next=%2Fold', 'code=one&state=' + state],
     ['?client=srvf-app', ''],
