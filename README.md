@@ -1,6 +1,6 @@
 # SRVF 队员端
 
-> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)列出三仓主线、历史联测版本和延期项。联测使用独立合成库，不沿用旧测试二维码。
+> [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)保留当时的提交、联测结果和延期项。当前任务的三仓版本、地图和回执见[协作入口](AGENTS.md)。联测使用独立合成库，不沿用旧测试二维码。
 
 深圳公益救援队数字化平台 · 队员移动端（H5 / PWA）。React 19 + Vite 8 + Tailwind CSS 4 + TanStack Query 5。
 

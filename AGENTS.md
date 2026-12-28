@@ -1,9 +1,8 @@
 # SRVFApp · Agent 约定
 
-做业务功能或修 Bug 前，先查父目录的[跨仓活地图](../_cross-repo/README.md)。
+做业务或修 Bug 前，先查配对根的 `AGENTS.md` 和 `_cross-repo/README.md`，按需读五份地图中的相关章节、模块规则和技能。独立启动时从任务记录找三仓父目录及 `_cross-repo/SRVF 当前工程交接.md`，核对提交和回执。缺资料时标明未核项，不假定自动加载。
 
-SRVF 队员端 H5/PWA（React + Vite）。本地开发可在 Mock 和真实后端 `srvf-nest-api` 之间切换。以 `VITE_DATA_SOURCE=real` 构建时锁定真实数据源。
-本文件适用于本仓的改动。首发范围及版本见[首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)。按任务范围查阅对应源码和文档。
+本地可切换 Mock 和真实后端。`VITE_DATA_SOURCE=real` 构建锁定真实数据源。
 
 ## 分层快测梯子
 
@@ -13,13 +12,13 @@ SRVF 队员端 H5/PWA（React + Vite）。本地开发可在 Mock 和真实后�
 
 ## 已拍板现状
 
-- 三仓首发已上线。活动报名不设贡献分门槛。E4 保持关闭；短信与企微已在生产开启可用。
+- 活动报名不设贡献分门槛。E4 保持关闭。开发测试默认不实发，变更开关或实发须另获明确授权。
 - 旧考勤与 `SRVFMobileWeb` 已退役。协作规则以 `AGENTS.md` 为准，不使用 `.cursorignore`。
-- 后端契约变更合入 `main` 后，手机端再同步契约摘要和生成客户端，运行 `pnpm contract:check`。
+- 后端先合入 `main`，两端再同步同版契约并按上方步骤校验。
 
 ## 0. 上位规则（不可覆盖）
 
-- 遵守工作盘根目录的 `AGENTS.md`。只在本仓内工作，不在内置盘建替代项目。机器级缓存和配置留在仓外，pnpm store 宜与项目同卷，参考 [`.npmrc.example`](.npmrc.example)。
+- 遵守适用的上级 `AGENTS.md`。只在本仓内工作，不在内置盘建替代项目。机器级缓存和配置留在仓外，pnpm store 宜与项目同卷，参考 [`.npmrc.example`](.npmrc.example)。
 - 未经用户明确要求，不 `git init`、不 commit、不 push、不改 remote。合并、发布、部署、切流及操作生产数据库须经维护者明确授权。
 - README / AGENTS / 日志 / 种子数据里不写真实 token、密码、密钥、真实人员资料；演示数据一律虚构。
 - 以当前候选的后端契约与源码为准。历史参考检出只供只读追溯，不修改或运行。
@@ -29,14 +28,14 @@ SRVF 队员端 H5/PWA（React + Vite）。本地开发可在 Mock 和真实后�
 
 启动与数据源配置见 [README](README.md)，命令的实际行为以 [package.json](package.json) 为准。完整检查见[验证](#验证)。
 
-## 2. 真相来源（按优先级）
+## 2. 接口与实现依据
 
-1. `src/api/generated/app/types.ts`、`src/api/generated/auth/types.ts`：DTO 字段、请求体、查询参数。**字段真相在这里，不手抄、不凭记忆。**
+1. `src/api/generated/app/types.ts`、`src/api/generated/auth/types.ts`：DTO 字段、请求体、查询参数。以同版后端生成结果为准。
 2. `src/api/generated/app/client.ts`、`src/api/generated/auth/client.ts`：方法名（`ControllerAction` 命名）与调用签名。
 3. 与契约锁和候选版本匹配的后端源码：状态机、过滤/排序规则、错误码、幂等与校验顺序。入口：`../srvf-nest-api/src/modules/**`，错误码在 `../srvf-nest-api/src/common/exceptions/biz-code.constant.ts`。
 4. `src/mock/types.ts` 是演示库的**内部记录**形状，不是 DTO；handler 负责投影成 DTO。
 
-前端和 Mock 依照目标版本的契约与后端行为实现。新增或调整后端字段、数据结构（schema）、权限（RBAC）、状态及流转须在后端确认并同步契约。缺少依据时标明缺口，避免自行推断实现。
+前端与 Mock 都按目标契约实现。字段、结构、权限、状态及流转变化须经后端确认并同步。依据不足时记录缺口，不猜测。
 
 ## 3. 分层与依赖方向
 
@@ -68,7 +67,7 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 
 ## 5. Mock 规则
 
-- handler 文件只导出路由数组：`export const xRoutes: RouteDef[]`、`export const xRawRoutes: RawRouteDef[]`（multipart / SVG）。`src/mock/routes.ts` 已经合并全部 handler，**不要改 routes.ts / engine.ts / kit.ts / seed/index.ts**。
+- handler 文件只导出路由数组：`export const xRoutes: RouteDef[]`、`export const xRawRoutes: RawRouteDef[]`（multipart / SVG）。`src/mock/routes.ts` 已经合并全部 handler，普通业务任务不得改 `routes.ts`、`engine.ts`、`kit.ts` 或 `seed/index.ts`。
 - `route('GET', '/api/app/v1/...', (ctx) => data)`：模式写完整路径，`:name` 是路径参数；返回值就是信封里的 `data`；失败 `throw fail.xxx()`。
 - 权限：队员端点 `requireMember(ctx)`；管理端点必须按职责判定——`isManager / canManageRegistrations / canManageAttendance`（`kit.ts`），不满足 `throw fail.forbidden()`。
 - 错误码必须与后端一致（查 `biz-code.constant.ts`），不要自造。
@@ -99,11 +98,11 @@ src/mock       内置演示后端：engine / kit / domain / handlers / seed
 ## 8. 改动边界
 
 - 业务页、接口封装、Mock handler、种子和测试按域组织。活动本身与场次、岗位、报名表、资格等结构策略仍分文件。
-- 共享组件、路由、会话、Mock 公共逻辑和依赖只在任务确有需要且授权涵盖时改动。涉及已有并行改动时与实际所有者协调，保留无关工作。
+- 共享组件、路由、会话和依赖只在任务确有需要且授权涵盖时改动。Mock 默认按第 5 节隔离。只有维护者明确授权修改指定公共文件时，才可按批准范围例外处理，并验证受影响的业务域。涉及已有并行改动时与实际所有者协调，保留无关工作。
 - 页面按实际流程处理加载、空、错误和成功四种状态。凭证和权限按本文件的 API 规则处理。不得将令牌、凭证码或密码写入日志、URL 或 `localStorage`。刷新令牌仅由 `src/auth/session.ts` 管理。
 
 ## 验证
 
 Vitest 5.1.2 暂用默认进程池。单跑 `pnpm test tests/components/onsite-credential-feedback.test.tsx --pool=vmThreads` 可复现 `Vite module runner has been closed`，全量测试有时不报错。
 
-用锁定依赖运行 `pnpm check` 作为完整本地检查，入口与 [GitHub Actions](.github/workflows/check.yml) 一致。按改动范围补对应的功能、浏览器或视觉复验，并注明实际验证的环境。禁止跳过仓库启用的提交钩子或绕过 CI 门禁。检查失败时修复或如实报告。
+用锁定依赖跑 `pnpm check`，与 [CI](.github/workflows/check.yml) 一致。按影响补功能、浏览器或视觉复验，注明环境。禁绕过提交钩子或 CI，失败须修复或如实报告。
