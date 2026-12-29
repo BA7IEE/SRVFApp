@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Sheet, ConfirmDialog } from '@/ui/Overlay';
 
@@ -78,4 +78,35 @@ it('closes only the top confirmation on Escape and keeps the reason sheet intact
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: '作废二维码' })).toBeNull();
   expect(document.body.style.overflow).toBe('auto');
+});
+
+it('确认前取消不提交，等待中再点不重复提交，停止等待只触发核对', () => {
+  const onConfirm = vi.fn();
+  const onCancel = vi.fn();
+  const onStopWaiting = vi.fn();
+  const dialog = (loading: boolean) => React.createElement(ConfirmDialog, {
+    open: true,
+    title: '撤销这张现场码？',
+    confirmLabel: '确认撤销',
+    cancelLabel: '返回检查',
+    onConfirm,
+    onCancel,
+    onStopWaiting,
+    loading,
+  });
+  const { rerender } = render(dialog(false));
+  fireEvent.click(screen.getByRole('button', { name: '返回检查' }));
+  expect(onConfirm).not.toHaveBeenCalled();
+  expect(onCancel).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: '确认撤销' }));
+  rerender(dialog(true));
+  const busy = screen.getByRole('button', { name: '确认撤销' });
+  expect(busy).toBeDisabled();
+  expect(busy).toHaveAttribute('aria-busy', 'true');
+  fireEvent.click(busy);
+  fireEvent.click(screen.getByRole('button', { name: '停止等待并核对状态' }));
+  expect(onStopWaiting).toHaveBeenCalledTimes(1);
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+  expect(onCancel).toHaveBeenCalledTimes(1);
 });
