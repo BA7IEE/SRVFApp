@@ -1094,6 +1094,158 @@ describe('生命周期', () => {
   });
 });
 
+describe('草稿交接与申请归属', () => {
+  function ordinaryDraft(id: string) {
+    const db = getDb();
+    const draft = db.activities.find((item) => item.id === id)!;
+    draft.ownerMemberId = null;
+    db.collaborators = db.collaborators.filter((row) => row.activityId !== id);
+    db.members.find((row) => row.id === 'm-02')!.organizationIds.push(draft.organizationId);
+    return draft;
+  }
+
+  const read = async (id: string) => (await call('GET', `${BASE}/${id}`)).data as AppManagedActivityDetailDto;
+  const transfer = (id: string) =>
+    call('POST', `${BASE}/${id}/transfer-initiator`, { newInitiatorMemberId: 'm-02', reason: '交班' });
+  const noRequest = { latestRequestId: null, requestType: null, status: null, reviewNote: null };
+
+  it.each(['returned', 'withdrawn', 'cancelled'] as const)('初次申请 %s 只给提交账号，移交不改原记录', async (status) => {
+    await login('chenlan');
+    const draft = ordinaryDraft('act-09');
+    draft.publishReview!.status = status;
+    const original = { ...draft.publishReview! };
+    expect((await read(draft.id)).publishReview).toMatchObject({
+      latestRequestId: original.requestId, requestType: 'initial', status, reviewNote: original.reviewNote,
+    });
+    await transfer(draft.id);
+    await expectCode(read(draft.id), 30100);
+    await login('linhai');
+    const received = await read(draft.id);
+    expect(received.initiator?.id).toBe('m-02');
+    expect(received.publishReview).toMatchObject(noRequest);
+    expect(received.closure.nextAction).not.toContain('退回');
+    const drafts = (await call('GET', BASE, undefined, { statusCode: 'draft' })).data as ListPage;
+    expect(drafts.items.find((item) => item.activityId === draft.id)?.nextAction).toBe('提交发布审核');
+    expect(draft.publishReview).toEqual(original);
+  });
+
+  it('新提交按当前登录账号留痕，在审不许移交，撤回后才可交接', async () => {
+    await login('chenlan');
+    const draft = ordinaryDraft('act-07');
+    const submit = (operationKey: string) =>
+      call('POST', `${BASE}/${draft.id}/publish-reviews`, { confirmation: true, operationKey });
+    await submit('op-handover-original');
+    const pendingId = draft.publishReview!.requestId;
+    await expectCode(transfer(draft.id), 20032);
+    await expectCode(call('GET', `${BASE}/${draft.id}/collaborator-options`), 30100);
+    expect((await read(draft.id)).publishReview).toMatchObject({ latestRequestId: pendingId, status: 'pending' });
+    const withdraw = () => call('POST', `${BASE}/${draft.id}/withdraw-publish-review`);
+    await withdraw();
+    expect((await read(draft.id)).publishReview).toMatchObject({ latestRequestId: pendingId, status: 'withdrawn' });
+    await transfer(draft.id);
+    await login('linhai');
+    expect((await read(draft.id)).publishReview).toMatchObject(noRequest);
+    expect(draft.publishReview).toMatchObject({ requestId: pendingId, status: 'withdrawn', submittedByUserId: 'u-01' });
+    const original = { ...draft.publishReview! };
+    const next = await submit('op-handover-own');
+    expect(next.data).toMatchObject({ submittedByUserId: 'u-02', requestVersion: 2, status: 'pending' });
+    await withdraw();
+    const own = (await read(draft.id)).publishReview;
+    expect(own.status).toBe('withdrawn');
+    expect(own.latestRequestId).not.toBe(pendingId);
+    expect(draft).toMatchObject({ previousPublishReviews: [original] });
+    expect(JSON.stringify(await read(draft.id))).not.toContain(pendingId);
+  });
+
+  it('交接后用同一操作标识不能重放前任的申请回执', async () => {
+    await login('chenlan');
+    const draft = ordinaryDraft('act-07');
+    const submit = () =>
+      call('POST', `${BASE}/${draft.id}/publish-reviews`, { confirmation: true, operationKey: 'op-handover-replay' });
+    const first = (await submit()).data;
+    expect((await submit()).data).toEqual(first);
+    await call('POST', `${BASE}/${draft.id}/withdraw-publish-review`);
+    await transfer(draft.id);
+    await login('linhai');
+    await expectCode(submit(), 20143);
+    expect((await read(draft.id)).publishReview).toMatchObject(noRequest);
+    expect(draft.publishReview?.status).toBe('withdrawn');
+  });
+
+  it('同一队员改绑其他账号后，不能撤回原提交账号的在审申请', async () => {
+    await login('chenlan');
+    const draft = ordinaryDraft('act-08');
+    const db = getDb();
+    db.users.find((u) => u.id === 'u-01')!.memberId = null;
+    db.users.find((u) => u.id === 'u-02')!.memberId = 'm-01';
+    await login('linhai');
+    await expectCode(call('POST', `${BASE}/${draft.id}/withdraw-publish-review`), 20004);
+    expect(draft.publishReview?.status).toBe('pending');
+  });
+
+  it('旧记录没有提交账号时不借用当前发起人身份，仍保留原记录', async () => {
+    await login('chenlan');
+    const draft = ordinaryDraft('act-09');
+    delete draft.publishReview!.submittedByUserId;
+    const original = { ...draft.publishReview! };
+    expect((await read(draft.id)).publishReview).toMatchObject(noRequest);
+    expect(draft.publishReview).toEqual(original);
+  });
+
+  it('同一队员重新绑定的其他账号不能读原账号的退回意见', async () => {
+    await login('chenlan');
+    const draft = ordinaryDraft('act-09');
+    const db = getDb();
+    db.users.find((u) => u.id === 'u-01')!.memberId = null;
+    db.users.find((u) => u.id === 'u-02')!.memberId = 'm-01';
+    await login('linhai');
+    expect((await read(draft.id)).publishReview).toMatchObject(noRequest);
+  });
+
+  it.each([['initial', 'approved'], ['change', 'returned']] as const)('正式活动保留 %s %s 摘要', async (requestType, status) => {
+    const db = getDb();
+    const activity = db.activities.find((row) => row.id === 'act-02')!;
+    const review = db.activities.find((row) => row.id === 'act-09')!.publishReview!;
+    activity.publishReview = { ...review, requestType, status };
+    await login('linhai');
+    expect((await read(activity.id)).publishReview).toMatchObject({ latestRequestId: review.requestId, requestType, status });
+  });
+
+  it('未发布草稿移交后，原负责人记录不再带来列表和直读权限', async () => {
+    await login('chenlan');
+    const db = getDb();
+    const draft = db.activities.find((row) => row.id === 'act-09')!;
+    db.members.find((m) => m.id === 'm-02')!.organizationIds.push(draft.organizationId);
+    await transfer(draft.id);
+    expect(draft.ownerMemberId).toBe('m-01');
+    await expectCode(read(draft.id), 30100);
+    const drafts = (await call('GET', BASE, undefined, { statusCode: 'draft' })).data as ListPage;
+    expect(drafts.items.map((item) => item.activityId)).not.toContain(draft.id);
+    expect((await read('act-01')).myResponsibility?.responsibilityType).toBe('owner');
+  });
+
+  it('未指定负责人的草稿只给本人列本组织有可用账号的其他正式队员', async () => {
+    await login('chenlan');
+    const draft = ordinaryDraft('act-09');
+    const db = getDb();
+    const options = async (q?: string) =>
+      (await call('GET', `${BASE}/${draft.id}/collaborator-options`, undefined, { q })).data;
+    expect(await options()).toMatchObject({
+      items: [{ id: 'm-02', eligibilitySource: 'organization-member' }], total: 1,
+    });
+    expect(await options('空搜索')).toMatchObject({ items: [], total: 0 });
+    const successor = db.members.find((m) => m.id === 'm-02')!;
+    successor.gradeCode = 'volunteer';
+    expect(await options()).toMatchObject({ total: 0 });
+    successor.gradeCode = 'level-3';
+    db.users.find((u) => u.id === 'u-02')!.status = 'DISABLED';
+    expect(await options()).toMatchObject({ total: 0 });
+    db.users.find((u) => u.id === 'u-02')!.status = 'ACTIVE';
+    await login('linhai');
+    await expectCode(options(), 30100);
+  });
+});
+
 describe('责任关系', () => {
   it('查看负责人与协办；候选人是到场者或组织成员', async () => {
     await login('chenlan');

@@ -2,7 +2,7 @@ import { FilterBar } from './FilterBar';
 import { activityGroup, ManagedActivityRow, progress } from './ManagedActivityRow';
 import { isToday } from './management-task';
 import { accessDenied, useManagementScope } from './managed-access';
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef, type MouseEvent } from 'react';
 import { ManagementRefresh } from './ManagementRefresh';
 import { useCapabilities } from '@/auth/session';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -25,7 +25,7 @@ import {
   SkeletonList,
 } from '@/ui';
 import { OutcomeReportSearch } from '@/features/outcomes/OutcomeReportSearch';
-import { manageKeys, managedActivityQuery, useControlPlane, useManagedActivities } from './api';
+import { manageKeys, managedActivityQuery, useControlPlane, useManagedActivities, type OwnerTransferNotice } from './api';
 
 import {
   MANAGED_ACTIVITY_FILTERS,
@@ -35,7 +35,7 @@ import {
 } from './managed-activity-filter';
 
 // 只在当前页面会话内记住最近一次列表，不把搜索内容写入链接或持久化。
-type ListPosition = { key: string; term: string; y: number };
+type ListPosition = { key: string; term: string; y: number; linkId: string };
 
 const GROUPS = ['今天', '待办报名', '结束后核对', '接下来的活动', '我的草稿', '已送审', '过往活动'];
 
@@ -100,10 +100,19 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
   const lastList = client.getQueryData<ListPosition>(manageKeys.listPosition(account));
   const saved = lastList?.key === key ? lastList : undefined;
   const [term, setTerm] = useState(saved?.term ?? '');
-  const restore = useRef(saved?.y);
-  const remember = () => {
-    client.setQueryData<ListPosition>(manageKeys.listPosition(account), { key, term, y: window.scrollY });
+  const restore = useRef(saved);
+  const remember = (event: MouseEvent<HTMLAnchorElement>) => {
+    client.setQueryData<ListPosition>(manageKeys.listPosition(account), {
+      key, term, y: window.scrollY, linkId: event.currentTarget.id,
+    });
   };
+  const [notice, setNotice] = useState(() => client.getQueryData<OwnerTransferNotice>(manageKeys.transferNotice(account)));
+  const message = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!notice) return;
+    client.removeQueries({ queryKey: manageKeys.transferNotice(account) });
+    message.current?.focus({ preventScroll: true });
+  }, [account, client, notice]);
   const [search, setSearch] = useSearchParams();
   const tab = readManagedActivityFilter(search);
   const listSearch = managedActivityFilterSearch(tab);
@@ -196,23 +205,31 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
     const cancel = () => {
       restore.current = undefined;
     };
+    window.addEventListener('pointerdown', cancel);
     window.addEventListener('wheel', cancel);
     window.addEventListener('touchstart', cancel);
     window.addEventListener('keydown', cancel);
     const frame =
-      !loadingDetails && filtered.length
+      !loadingDetails && fresh && !isFetching
         ? requestAnimationFrame(() => {
-            if (restore.current != null) window.scrollTo(0, restore.current);
+            const position = restore.current;
+            if (!position) return;
+            const link = document.getElementById(position.linkId);
+            const fallback = document.querySelector<HTMLElement>('[aria-label="按状态筛选"] [aria-pressed="true"]');
+            (link ?? fallback)?.focus({ preventScroll: true });
+            const y = link ? position.y : 0;
+            if (window.scrollY !== y) window.scrollTo(0, y);
             cancel();
           })
         : undefined;
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
+      window.removeEventListener('pointerdown', cancel);
       window.removeEventListener('wheel', cancel);
       window.removeEventListener('touchstart', cancel);
       window.removeEventListener('keydown', cancel);
     };
-  }, [filtered.length, loadingDetails]);
+  }, [fresh, isFetching, loadingDetails]);
   const reviewCandidates = needsClosure ? matches.filter(({ item }) => item.statusCode === 'draft') : [];
   const failedDetails = (needsClosure ? reviewCandidates : filtered).filter(({ query }) => query.isError);
   const closurePending = reviewCandidates.some(({ query }) => query.isFetching);
@@ -246,6 +263,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
               </Button>
             ) : (
               <ButtonLink
+                id="managed-create"
                 to="/manage/activities/new"
                 state={{ managementListId: 'new' }}
                 variant="ghost"
@@ -276,7 +294,10 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
           options={MANAGED_ACTIVITY_FILTERS}
           value={tab}
           primary={['all', 'draft', 'review', 'published']}
-          onChange={(value) => setSearch(managedActivityFilterSearch(value), { replace: true })}
+          onChange={(value) => {
+            setNotice(undefined);
+            setSearch(managedActivityFilterSearch(value), { replace: true });
+          }}
         >
           {rows.length > 0 && (
             <OutcomeReportSearch
@@ -304,6 +325,21 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
           />
         </div>
       </div>
+
+      {notice && (
+        <p ref={message} tabIndex={-1} role="status" className="mx-4 rounded-control bg-surface px-3.5 py-3 text-sm font-medium text-ink">
+          {notice === 'unknown' ? (
+            '移交结果尚未确认，请核对当前负责人后再操作。'
+          ) : (
+            <>
+              <strong>负责人已移交</strong>
+              <span className="ml-2 font-normal text-ink-2">
+                {notice === 'left' ? '你已退出本场管理。' : '暂时无法核对你的管理权限，请刷新列表。'}
+              </span>
+            </>
+          )}
+        </p>
+      )}
 
       {source.isPending || (!source.isError && !fresh) ? (
         <div className="space-y-4 px-4">

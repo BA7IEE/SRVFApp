@@ -73,7 +73,8 @@ import { ActivityTypeSelect } from './ActivityTypeSelect';
 import { ActivityImageInput, type ImageFeedback, uploadActivityImage } from './activity-media';
 import {
   manageKeys,
-  releaseManagedDraft,
+  releaseManagedActivity,
+  type OwnerTransferNotice,
   useActivityTypeOptions,
   useCollaboratorOptions,
   useCommandKey,
@@ -1291,49 +1292,78 @@ function ReasonForm({
 
 // ───────────────────────── 责任关系 ─────────────────────────
 
-function CandidatePicker({
-  activityId,
-  forInitiator = false,
-  value,
-  onChange,
-}: {
-  activityId: string;
-  forInitiator?: boolean;
-  value: string;
-  onChange: (memberId: string) => void;
-}) {
+function useCandidatePicker(activityId: string) {
   const [keyword, setKeyword] = useState('');
-  const debounced = useDebouncedValue(keyword, 300);
+  const [memberId, setMemberId] = useState('');
+  const query = keyword.trim();
+  const debounced = useDebouncedValue(query, 300);
   const options = useCollaboratorOptions(activityId, debounced);
+  // 保留原选择，只允许提交与当前搜索词匹配、仍在这份名单中的队员。
+  const loading = query !== debounced || options.isFetching || options.isPending;
+  const candidates = loading || options.isError ? [] : options.data;
+  const selected = candidates.find((candidate) => candidate.id === memberId);
+  return { keyword, setKeyword, setMemberId, loading, options, candidates, selected };
+}
+
+function CandidatePicker({
+  picker,
+  forInitiator = false,
+}: {
+  picker: ReturnType<typeof useCandidatePicker>;
+  forInitiator?: boolean;
+}) {
+  const { keyword, setKeyword, setMemberId, loading, options, candidates, selected } = picker;
+  const searching = !!keyword.trim();
+  const input = useRef<HTMLInputElement>(null);
   return (
     <div className="space-y-3">
-      <Field label="搜索队员" htmlFor="candidate-keyword" hint="按姓名或队员编号搜索">
-        <Input
-          id="candidate-keyword"
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-          placeholder="输入姓名或队员编号"
-        />
-      </Field>
-      {options.isPending ? (
+      {(searching || loading || candidates.length > 0) && (
+        <Field label="搜索队员" htmlFor="candidate-keyword">
+          <Input
+            ref={input}
+            id="candidate-keyword"
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+            placeholder="输入姓名或队员编号"
+          />
+        </Field>
+      )}
+      {loading ? (
         <SkeletonList rows={3} />
       ) : options.isError ? (
-        <p className="text-sm text-ink-2">{forInitiator ? '读不到可接手草稿的正式队员。请返回活动查看当前状态。' : '读不到候选名单：只有活动负责人可以查询可协办人员。'}</p>
-      ) : options.data.length === 0 ? (
+        <ErrorState
+          title="暂时读不到候选名单"
+          error={options.error}
+          onRetry={readDenied(options.error) ? undefined : () => void options.refetch()}
+          className="py-4"
+        />
+      ) : candidates.length === 0 ? (
         <EmptyState
-          title="没有符合条件的队员"
-          description={forInitiator ? '候选人须是本活动组织内的其他有效正式队员。' : '候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。'}
-          className="py-6"
+          title={searching ? '没有匹配的队员' : forInitiator ? '暂时没有可接手的队员' : '暂时没有符合条件的队员'}
+          description={searching
+            ? '换个姓名或队员编号试试。'
+            : forInitiator
+              ? '接手人须是本组织其他有效正式队员。'
+              : '候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。'}
+          action={searching ? (
+            <Button variant="secondary" onClick={() => { setKeyword(''); input.current?.focus(); }}>
+              清空搜索
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={() => void options.refetch()}>重新加载</Button>
+          )}
+          className="px-1! py-4!"
         />
       ) : (
         <div role="radiogroup" aria-label="候选队员" className="space-y-1">
-          {options.data.map((candidate) => (
+          {candidates.map((candidate) => (
             <Radio
               key={candidate.id}
               name="candidate"
+              className="min-h-11"
               value={candidate.id}
-              checked={value === candidate.id}
-              onChange={() => onChange(candidate.id)}
+              checked={selected?.id === candidate.id}
+              onChange={() => setMemberId(candidate.id)}
               label={candidate.label}
               description={`${candidate.memberNo} · ${candidate.eligibilitySource === 'participant' ? '本活动报名通过者' : '活动组织成员'}`}
             />
@@ -1360,7 +1390,8 @@ function AddCollaboratorForm({
     reason: string;
   }) => Promise<boolean>;
 }) {
-  const [memberId, setMemberId] = useState('');
+  const picker = useCandidatePicker(activityId);
+  const memberId = picker.selected?.id;
   const [canManageRegistrations, setCanManageRegistrations] = useState(true);
   const [canManageAttendance, setCanManageAttendance] = useState(false);
   const [reason, setReason] = useState('');
@@ -1381,7 +1412,7 @@ function AddCollaboratorForm({
   return (
     <>
       <div className="space-y-4">
-        <CandidatePicker activityId={activityId} value={memberId} onChange={setMemberId} />
+        <CandidatePicker picker={picker} />
         <div className="space-y-3 border-t border-hairline pt-3">
           <p className="text-sm font-medium text-ink">协办权限</p>
           <Checkbox
@@ -1411,7 +1442,7 @@ function AddCollaboratorForm({
         <Button variant="secondary" block onClick={onCancel} disabled={busy}>
           取消
         </Button>
-        <Button block onClick={() => void submit()} loading={busy}>
+        <Button block onClick={() => void submit()} disabled={!memberId} loading={busy}>
           添加协办
         </Button>
       </div>
@@ -1428,57 +1459,75 @@ function TransferForm({
   onSubmit,
 }: {
   activityId: string;
-  roleLabel: string;
+  roleLabel: '发起人' | '负责人';
   showRetain: boolean;
   busy: boolean;
   onCancel: () => void;
   onSubmit: (value: { memberId: string; reason: string; retain: boolean }) => Promise<boolean>;
 }) {
-  const [memberId, setMemberId] = useState('');
+  const picker = useCandidatePicker(activityId);
+  const { candidates, selected } = picker;
   const [reason, setReason] = useState('');
   const [retain, setRetain] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
-    if (!memberId) {
-      setError('请选择一位队员');
-      return;
-    }
+    if (!selected || busy) return;
     if (!reason.trim()) {
       setError('请填写移交原因');
       return;
     }
     setError(null);
-    if (await onSubmit({ memberId, reason: reason.trim(), retain })) onCancel();
+    if (await onSubmit({ memberId: selected.id, reason: reason.trim(), retain })) onCancel();
   };
   return (
     <>
       <div className="space-y-4">
-        <CandidatePicker activityId={activityId} forInitiator={roleLabel === '发起人'} value={memberId} onChange={setMemberId} />
-        <Field label="移交原因" required htmlFor="transfer-reason" error={error}>
-          <Textarea
-            id="transfer-reason"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="例如：负责人调整分工"
-            invalid={!!error}
-          />
-        </Field>
-        {showRetain && (
-          <Checkbox
-            checked={retain}
-            onChange={setRetain}
-            label="保留原负责人为协办"
-            description="勾选后，原负责人改为协办，可管理报名与考勤。"
-          />
+        <CandidatePicker picker={picker} forInitiator={!showRetain} />
+        {(candidates.length > 0 || reason || retain) && (
+          <>
+            <Field label="移交原因" required htmlFor="transfer-reason" error={error}>
+              <Textarea
+                id="transfer-reason"
+                rows={2}
+                value={reason}
+                onChange={(event) => { setReason(event.target.value); setError(null); }}
+                placeholder="如本周临时调班"
+                invalid={!!error}
+              />
+            </Field>
+            {showRetain && (
+              <Checkbox
+                checked={retain}
+                onChange={setRetain}
+                className="min-h-11"
+                label="保留原负责人为协办"
+                description="勾选后可继续管理报名和考勤。"
+              />
+            )}
+          </>
         )}
       </div>
-      <div className="mt-5 flex gap-2">
+      {selected && (
+        <div role="status" className="mt-4 border-t border-hairline pt-3 text-sm wrap-anywhere text-ink-2">
+          <p className="flex flex-wrap items-baseline gap-x-2">
+            <span>新{roleLabel}</span>
+            <strong className="text-base text-ink">{selected.label}</strong>
+            <span className="tabular">{selected.memberNo}</span>
+          </p>
+          <p>{showRetain
+            ? retain ? '你将保留协办身份。' : '你将不再担任负责人，不保留协办身份。'
+            : '移交后你将无法查看这份草稿。'}</p>
+        </div>
+      )}
+      <div className="mt-4 flex gap-2">
         <Button variant="secondary" block onClick={onCancel} disabled={busy}>
           取消
         </Button>
-        <Button block onClick={() => void submit()} loading={busy}>
-          移交{roleLabel}
-        </Button>
+        {candidates.length > 0 && (
+          <Button block onClick={() => void submit()} disabled={!selected} loading={busy}>
+            移交{roleLabel}
+          </Button>
+        )}
       </div>
     </>
   );
@@ -1843,15 +1892,18 @@ function ManagedActivity() {
   const now = useNow(60_000);
   const [search, setSearch] = useSearchParams();
   const returnToManagement = useManagementReturn(activityId ?? '');
-  const [leavingDraft, setLeavingDraft] = useState(false);
+  const [leaving, setLeaving] = useState<'draft' | OwnerTransferNotice | null>(null);
+  const [checkingOwner, setCheckingOwner] = useState(false);
+  const queryClient = useQueryClient();
   const returnedAfterTransfer = useRef(false);
   useEffect(() => {
     // 浏览器后退是异步的。写请求结束与缓存更新可能让本页多次渲染，只退一级。
-    if (!leavingDraft || returnedAfterTransfer.current) return;
+    if (!leaving || returnedAfterTransfer.current || viewer.version !== authBridge.getIdentityVersion()) return;
     returnedAfterTransfer.current = true;
+    if (leaving !== 'draft') queryClient.setQueryData(manageKeys.transferNotice(viewer.key), leaving);
     if (returnToManagement) returnToManagement();
-    else navigate('/manage?listStatus=draft', { replace: true });
-  }, [leavingDraft, navigate, returnToManagement]);
+    else navigate('/manage' + (leaving === 'draft' ? '?listStatus=draft' : managedReturnSearch(search)), { replace: true });
+  }, [leaving, navigate, queryClient, returnToManagement, search, viewer.key, viewer.version]);
   const listBack = search.get('from') === 'detail' && activityId ? () => navigate(`/activities/${encodeURIComponent(activityId)}`, {
     replace: true, state: { activityListReturnTo: activityListReturnPath(state) },
   }) : returnToManagement?? `/manage${managedActivityFilterSearch(readManagedActivityFilter(search))}`;
@@ -1861,7 +1913,6 @@ function ManagedActivity() {
   );
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
-  const queryClient = useQueryClient();
   const [unconfirmedReview, setUnconfirmedReview] = useState<FirstReviewAttempt | null>(null);
   const recovery = unconfirmedReview?.activityId === activityId &&
     unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
@@ -1930,7 +1981,6 @@ function ManagedActivity() {
       if (!navigator.onLine) throw new Error('网络已断开，请联网后再试。');
       return run();
     },
-    onSuccess: () => void invalidate(),
     onError: (error) => {
       if (readDenied(error) || (dialog.kind === 'edit' && isDraftEditConflict(error))) void detail.refetch();
     },
@@ -1982,12 +2032,17 @@ function ManagedActivity() {
     }
   };
 
-  const run = async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
+  const run = async (
+    action: () => Promise<unknown>,
+    success?: string,
+    refresh: 'all' | 'rechecked' = 'all',
+  ): Promise<boolean> => {
     if (writeLock.current || busy || !scope) return false;
     writeLock.current = true;
     try {
       await command.mutateAsync(action);
       if (viewer.version !== authBridge.getIdentityVersion()) return false;
+      if (refresh === 'all') void invalidate();
       if (success) toast.success(success);
       return true;
     } catch {
@@ -2174,23 +2229,37 @@ function ManagedActivity() {
           '协办人已移除',
         );
       case 'transfer-owner':
+        if (!ownerTools || action.memberId === meId) return false;
         return run(async () => {
+          let confirmed = false;
           try {
             const { data: receipt } = await api.app.AppManagedActivityResponsibilitiesControllerTransferOwner(id, {
               newOwnerMemberId: action.memberId,
               reason: action.reason,
               retainPreviousOwnerAsCollaborator: action.retain,
             });
-            if (receipt?.activityId === id && receipt.owner?.memberId === action.memberId &&
-                receipt.owner.responsibilityType === 'owner' && receipt.owner.status === 'active') return;
+            const owner = receipt?.owner;
+            confirmed = receipt?.activityId === id && owner?.activityId === id &&
+              owner.memberId === action.memberId && owner.member?.id === action.memberId &&
+              owner.responsibilityType === 'owner' && owner.status === 'active';
           } catch (error) {
             if (!isResultUnknown(error)) throw error;
           }
           if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
           close();
-          void invalidate();
-          throw new Error('未能确认负责人移交结果，请先核对当前责任关系。');
-        }, '负责人已移交');
+          setCheckingOwner(true);
+          const current = await releaseManagedActivity(queryClient, viewer, id, 'owner');
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          const data = current?.data;
+          if (data && (!confirmed || data.owner?.id === action.memberId) &&
+              (data.myResponsibility || data.initiator?.id === meId)) {
+            setCheckingOwner(false);
+            if (!confirmed) throw new Error('未能确认负责人移交结果，请先核对当前责任关系。');
+            toast.success('负责人已移交');
+          } else {
+            setLeaving(!confirmed ? 'unknown' : readDenied(current?.error) ? 'left' : 'unverified');
+          }
+        }, undefined, 'rechecked');
       case 'transfer-initiator':
         if (!readyToEdit || action.memberId === meId) return false;
         return run(async () => {
@@ -2205,9 +2274,9 @@ function ManagedActivity() {
             if (!isResultUnknown(error)) throw error;
           }
           if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-          await releaseManagedDraft(queryClient, viewer.key, id);
+          await releaseManagedActivity(queryClient, viewer, id, 'initiator');
           if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-          setLeavingDraft(true);
+          setLeaving('draft');
           if (!confirmed) throw new Error('未能确认移交结果，请先在我的草稿中核对。');
         }, '发起人已移交');
     }
@@ -2234,7 +2303,7 @@ function ManagedActivity() {
     );
   }
 
-  if (leavingDraft || detail.isPending || (detail.isSuccess && !detail.isFetchedAfterMount)) {
+  if (leaving || checkingOwner || detail.isPending || (detail.isSuccess && !detail.isFetchedAfterMount)) {
     return (
       <div>
         <TopBar title="活动详情" back={listBack} />
@@ -2602,7 +2671,7 @@ function ManagedActivity() {
         title="移交负责人"
         description={activity.statusCode === 'draft'
           ? '新负责人接手活动管理职责。草稿仍归原发起人，新负责人不能据此查看草稿。'
-          : '新负责人接手活动管理职责，发起人不变。需要继续协办，请勾选保留原负责人。'}
+          : '新负责人接手活动管理，发起人不变。'}
       >
         {ownerTools && dialog.kind === 'transfer-owner' && (
           <TransferForm
@@ -2619,9 +2688,14 @@ function ManagedActivity() {
         open={readyToEdit && dialog.kind === 'transfer-initiator'}
         onClose={close}
         title="移交发起人"
-        description={data.publishReview.emergencyDraft
-          ? '移交后你将无法查看这份草稿，负责人不变。新发起人可继续完善应急草稿，仍不能发布。'
-          : '移交后你将无法查看这份草稿，负责人不变。新发起人可继续编辑，发布仍需核对权限。'}
+        description={
+          <>
+            移交后你将无法查看这份草稿。{data.owner && '负责人不变。'}
+            {data.publishReview.emergencyDraft
+              ? '新发起人可继续完善应急草稿，仍不能发布。'
+              : '新发起人可继续编辑，发布仍需核对权限。'}
+          </>
+        }
       >
         {readyToEdit && dialog.kind === 'transfer-initiator' && (
           <TransferForm

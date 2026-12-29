@@ -12,7 +12,7 @@ import ManagedActivityPage from '@/features/manage/ManagedActivityPage';
 import ActivitySetupPage from '@/features/manage/ActivitySetupPage';
 import OutcomesPage from '@/features/outcomes/OutcomesPage';
 import { ToastViewport } from '@/ui';
-import { resetDb } from '@/mock/engine';
+import { getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
 
 beforeEach(async () => {
@@ -369,7 +369,7 @@ it('同一人兼任时必须区分草稿归属和负责人职责，两项取消�
   const second = within(await screen.findByRole('dialog', { name: '移交负责人' }));
   expect(second.getByText(/草稿仍归原发起人/)).toBeVisible();
   expect(second.getByText(/新负责人不能据此查看草稿/)).toBeVisible();
-  expect(second.getByRole('checkbox', { name: /保留原负责人为协办/ })).not.toBeChecked();
+  expect(await second.findByRole('checkbox', { name: /保留原负责人为协办/ })).not.toBeChecked();
   fireEvent.click(second.getByRole('button', { name: '取消' }));
   expect(origin).not.toHaveBeenCalled();
   expect(owner).not.toHaveBeenCalled();
@@ -444,6 +444,19 @@ it('普通本人草稿没有负责人，只能移交发起人；发布后移交�
   expect(await screen.findByRole('button', { name: '移交发起人' })).toBeEnabled();
   expect(screen.queryByRole('button', { name: '移交负责人' })).toBeNull();
   expect(screen.queryByRole('button', { name: '添加协办' })).toBeNull();
+  const options = vi.spyOn(api.app, 'AppManagedActivityResponsibilitiesControllerCollaboratorOptions')
+    .mockResolvedValue({ code: 0, message: 'ok', data: { items: [], page: 1, pageSize: 50, total: 0 } });
+  const submit = vi.spyOn(api.app, 'AppManagedActivityResponsibilitiesControllerTransferInitiator');
+  fireEvent.click(screen.getByRole('button', { name: '移交发起人' }));
+  const picker = within(await screen.findByRole('dialog', { name: '移交发起人' }));
+  expect(await picker.findByText('暂时没有可接手的队员')).toBeVisible();
+  expect(picker.queryByText(/负责人不变/)).toBeNull();
+  expect(picker.queryByPlaceholderText(/负责人调整分工/)).toBeNull();
+  expect(picker.queryByRole('button', { name: '移交发起人' })).toBeNull();
+  fireEvent.click(picker.getByRole('button', { name: '重新加载' }));
+  await waitFor(() => expect(options).toHaveBeenCalledTimes(2));
+  fireEvent.click(picker.getByRole('button', { name: '取消' }));
+  expect(submit).not.toHaveBeenCalled();
   cleanup();
   vi.restoreAllMocks();
   mount('/manage/activities/act-01');
@@ -806,7 +819,7 @@ it.each([false, true])(
     fireEvent.click(confirm);
     const toast = await screen.findByText('负责人已移交');
     fireEvent.click(toast);
-    await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(detail.mock.calls.filter(([id]) => id === 'act-01')).toHaveLength(2));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(transfer).toHaveBeenCalledExactlyOnceWith('act-01', {
       newOwnerMemberId: 'm-02',
@@ -820,10 +833,132 @@ it.each([false, true])(
       expect(fresh.data.initiator?.id).toBe(initial.initiator?.id);
       expect(screen.getByRole('heading', { name: initial.activity.title })).toBeVisible();
     } else {
-      expect(await screen.findByText('读不到这个活动')).toBeVisible();
+      expect(await screen.findByText(/你已退出本场管理/)).toBeVisible();
+      expect(screen.getByRole('searchbox')).toBeVisible();
+      expect(screen.queryByText('读不到这个活动')).toBeNull();
       expect(JSON.stringify(client.getQueriesData({}))).not.toContain(initial.activity.title);
     }
     expect(candidates).toHaveBeenCalledOnce();
     expect(responsibilities).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  ['我的草稿', 'act-07'],
+  ['已送审', 'act-08'],
+])('从%s查看详情再返回，键盘焦点留在原活动', async (tab, activityId) => {
+  const original = await api.app.AppManagedActivitiesControllerDetail(activityId);
+  const name = original.data.activity.title;
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: tab }));
+  const title = within(await screen.findByRole('article', { name })).getByRole('heading');
+  fireEvent.click(title);
+  await screen.findByRole('heading', { name });
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  const row = await screen.findByRole('article', { name });
+  await waitFor(() => expect(within(row).getByRole('heading').closest('a')).toHaveFocus());
+  expect(screen.getByRole('button', { name: tab })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('更改移交搜索词时先暂停提交，清空搜索后保留仍有效的接手人、原因和协办选择', async () => {
+  const transfer = vi.spyOn(api.app, 'AppManagedActivityResponsibilitiesControllerTransferOwner');
+  mount('/manage/activities/act-01');
+  fireEvent.click(await screen.findByRole('button', { name: '移交负责人' }));
+  const panel = within(await screen.findByRole('dialog', { name: '移交负责人' }));
+  fireEvent.click(await panel.findByRole('radio', { name: /林海/ }));
+  const why = panel.getByLabelText(/移交原因/);
+  fireEvent.change(why, { target: { value: '交接' } });
+  const confirm = () => panel.queryByRole('button', { name: '移交负责人' });
+  expect(confirm()).toBeEnabled();
+  expect(panel.getByText(/不保留协办身份/)).toBeVisible();
+  fireEvent.click(panel.getByRole('checkbox', { name: /保留原负责人为协办/ }));
+  expect(panel.getByText(/你将保留协办身份/)).toBeVisible();
+  const keyword = panel.getByLabelText(/搜索队员/);
+  fireEvent.change(keyword, { target: { value: '没有这个人' } });
+  expect(confirm()?.matches(':enabled')).toBeFalsy();
+  const resetSearch = await panel.findByRole('button', { name: '清空搜索' });
+  expect(panel.getByText('没有匹配的队员')).toBeVisible();
+  expect(confirm()?.matches(':enabled')).toBeFalsy();
+  expect(why).toHaveValue('交接');
+  fireEvent.click(resetSearch);
+  expect(await panel.findByRole('radio', { name: /林海/ })).toBeChecked();
+  expect(panel.getByRole('checkbox')).toBeChecked();
+  expect(why).toHaveValue('交接');
+  expect(confirm()).toBeEnabled();
+  expect(transfer).not.toHaveBeenCalled();
+});
+
+it.each(['已确认', '丢失回执', '异单'] as const)(
+  '从已发布移交后失权，保留原筛选、清空关联内容并拦截旧列表，回执为%s',
+  async (result) => {
+    const old = await api.app.AppManagedActivitiesControllerList({ page: 1, pageSize: 20 });
+    const subject = (await api.app.AppManagedActivitiesControllerDetail('act-01')).data.activity;
+    const list = vi.spyOn(api.app, 'AppManagedActivitiesControllerList').mockResolvedValue(old);
+    const original = api.app.AppManagedActivityResponsibilitiesControllerTransferOwner.bind(api.app);
+    const transfer = vi.spyOn(api.app, 'AppManagedActivityResponsibilitiesControllerTransferOwner')
+      .mockImplementation(async (id, payload) => {
+        const receipt = await original(id, payload);
+        if (result === '丢失回执') throw new ApiError({ method: 'POST', code: -1, status: 0, message: '合成断网' });
+        if (result === '异单') receipt.data.activityId = 'wrong-id';
+        return receipt;
+      });
+    const client = mount('/manage?listStatus=published');
+    const row = await screen.findByRole('article', { name: subject.title });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: subject.title } });
+    fireEvent.click(within(row).getByRole('heading'));
+    fireEvent.click(await screen.findByRole('button', { name: '移交负责人' }));
+    const panel = within(await screen.findByRole('dialog', { name: '移交负责人' }));
+    fireEvent.click(await panel.findByRole('radio', { name: /林海/ }));
+    fireEvent.change(panel.getByLabelText(/移交原因/), { target: { value: '交接' } });
+    client.setQueryData(['manage', 'people', 'act-01', 'registrations', 'all'], { name: secret });
+    client.setQueryData(['manage', 'setup', 'act-01', 'sessions'], { name: secret });
+    client.setQueryData(['manage', 'onsite', 'act-01', 'roster', 'session-one', 'u-01'], { name: secret });
+    client.setQueryData(['manage', 'onsite', 'act-01', 'roster', 'session-one', 'u-02'], '其他账号保留');
+    client.setQueryData(['manage', 'people', 'act-02', 'registrations', 'all'], '其他活动保留');
+    fireEvent.click(panel.getByRole('button', { name: '移交负责人' }));
+    expect(await screen.findByRole('searchbox')).toHaveValue('');
+    expect(screen.getByRole('button', { name: '已发布' })).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByText('读不到这个活动')).toBeNull();
+    expect(screen.queryByText(subject.title)).toBeNull();
+    expect(JSON.stringify(client.getQueriesData({}))).not.toContain(subject.title);
+    expectPrivate(client);
+    expect(client.getQueryData(['manage', 'people', 'act-02', 'registrations', 'all'])).toBe('其他活动保留');
+    expect(client.getQueryData(['manage', 'onsite', 'act-01', 'roster', 'session-one', 'u-02'])).toBe('其他账号保留');
+    expect(transfer).toHaveBeenCalledOnce();
+    if (result === '已确认') {
+      expect(screen.getByText(/你已退出本场管理/)).toBeVisible();
+    } else {
+      expect(screen.getByText(/移交结果尚未确认/)).toBeVisible();
+      expect(screen.queryByText(/负责人已移交|你已退出本场管理/)).toBeNull();
+    }
+  },
+);
+
+it.each(['协办', '发起人'] as const)('列表已经核实地点，移交后仍以%s身份查看新详情', async (remaining) => {
+  const activity = getDb().activities.find((a) => a.id === 'act-01')!;
+  if (remaining === '发起人') activity.initiatorMemberId = 'm-01';
+  const detail = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail');
+  const transfer = vi.spyOn(api.app, 'AppManagedActivityResponsibilitiesControllerTransferOwner');
+  const client = mount('/manage?listStatus=published');
+  const row = await screen.findByRole('article', { name: activity.title });
+  await within(row).findByText(/梧桐山北门/);
+  fireEvent.click(within(row).getByRole('heading'));
+  fireEvent.click(await screen.findByRole('button', { name: '移交负责人' }));
+  const panel = within(await screen.findByRole('dialog', { name: '移交负责人' }));
+  fireEvent.click(await panel.findByRole('radio', { name: /林海/ }));
+  if (remaining === '协办') fireEvent.click(panel.getByRole('checkbox'));
+  fireEvent.change(panel.getByLabelText(/移交原因/), { target: { value: '调班' } });
+  fireEvent.click(panel.getByRole('button', { name: '移交负责人' }));
+  fireEvent.click(await screen.findByText('负责人已移交'));
+  expect(await screen.findByRole('heading', { name: activity.title })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '移交负责人' })).toBeNull();
+  expect(screen.queryByText('读不到这个活动')).toBeNull();
+  expect(screen.queryByText(/你已退出本场管理/)).toBeNull();
+  if (remaining === '发起人') expect(screen.getByText(/你是发起人/)).toBeVisible();
+  else expect(screen.getByText(/协办 · 报名管理/)).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(detail.mock.calls.filter(([id]) => id === 'act-01')).toHaveLength(3);
+  expect(transfer).toHaveBeenCalledOnce();
+});

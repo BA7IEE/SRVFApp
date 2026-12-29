@@ -35,7 +35,8 @@ export const manageKeys = {
   all: ['manage'] as const,
   list: () => ['manage', 'activities'] as const,
   listPosition: (account: string) => ['manage', 'list-position', account] as const,
-  recheckDraft: (account: string, id: string) => ['manage', 'recheck-draft', account, id] as const,
+  recheck: (account: string, id: string) => ['manage', 'recheck', account, id] as const,
+  transferNotice: (account: string) => ['manage', 'transfer-notice', account] as const,
   archived: () => ['manage', 'activities', 'archived'] as const,
   detail: (activityId: string) => ['manage', 'activity', activityId] as const,
   controlPlane: () => ['manage', 'control-plane'] as const,
@@ -56,12 +57,53 @@ export const manageKeys = {
     ['manage', 'registration-count', activityId, statusCode] as const,
 };
 
+export type OwnerTransferNotice = 'left' | 'unverified' | 'unknown';
+
 type ManagedPages = InfiniteData<Awaited<ReturnType<typeof readManagedPage>>>;
 
-// 详情失权后，按当前账号同时移除普通列表和草稿页中的标题与备注。
-function discardManagedRows(client: QueryClient, account: string, id?: string) {
+type ManagementScope = ReturnType<typeof useManagementScope>;
+
+// 有些子页以用户编号分区，另一些沿用会话键。清除本场资料时保留其他账号的独立分区。
+function cachedActivity(key: readonly unknown[], scope: ManagementScope, id: string) {
+  const [area, kind, activity, section] = key;
+  if (area === 'settlement') return kind === id;
+  if (area === 'effective') return kind === scope.key && activity === id;
+  if (area === 'outcomes') {
+    return activity === id || (Array.isArray(activity) && activity.includes(id) && section === scope.key);
+  }
+  if (area !== 'manage' || activity !== id) return false;
+  switch (kind) {
+    case 'onsite':
+      if (key.length === 4) return section === scope.key;
+      return ['roster', 'sessions', 'preparation', 'seal-summary', 'offline-packages'].includes(String(section))
+        ? key.at(-1) === scope.userId
+        : true;
+    case 'people':
+      return section !== 'activity' || key.at(-1) === scope.key;
+    case 'setup':
+      return true;
+    case 'responsibilities':
+    case 'ending-workbench':
+      return section === scope.key;
+    case 'registration-count':
+      return key[4] === scope.key;
+    case 'collaborator-options':
+      return key.length === 4 || key.at(-1) === scope.key;
+    default:
+      return false;
+  }
+}
+
+function discardManagedRows(client: QueryClient, scope: ManagementScope, id?: string) {
+  const account = scope.key;
   client.removeQueries({ queryKey: manageKeys.listPosition(account) });
-  if (id) client.setQueryData(manageKeys.recheckDraft(account, id), true);
+  if (id) {
+    client.setQueryData(manageKeys.recheck(account, id), true);
+    client.removeQueries({
+      type: 'inactive',
+      predicate: ({ queryKey }) => cachedActivity(queryKey, scope, id),
+    });
+  }
   client.setQueriesData<ManagedPages>(
     { queryKey: manageKeys.list(), predicate: (query) => query.queryKey.at(-1) === account },
     (data) => {
@@ -86,18 +128,26 @@ function discardManagedRows(client: QueryClient, account: string, id?: string) {
   );
 }
 
-/** 移交后即使回执不明也先收起原稿。取消旧读取，防止它把标题和审核意见写回。 */
-export async function releaseManagedDraft(client: QueryClient, account: string, id: string) {
+/** 移交后即使回执不明也先收起原内容。取消旧读取，防止它把标题和审核意见写回。 */
+export async function releaseManagedActivity(client: QueryClient, scope: ManagementScope, id: string, role: 'owner' | 'initiator') {
+  const account = scope.key;
   const lists = {
     queryKey: manageKeys.list(),
     predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey.at(-1) === account,
   };
   const detail = { queryKey: [...manageKeys.detail(id), account], exact: true };
   await Promise.all([client.cancelQueries(lists), client.cancelQueries(detail)]);
-  client.removeQueries(detail);
-  client.removeQueries({ queryKey: [...manageKeys.responsibilities(id), account] });
-  client.removeQueries({ queryKey: ['manage', 'collaborator-options', id], predicate: lists.predicate });
-  discardManagedRows(client, account, id);
+  discardManagedRows(client, scope, id);
+  if (role === 'initiator') {
+    client.removeQueries(detail);
+    client.removeQueries({ queryKey: [...manageKeys.responsibilities(id), account] });
+    client.removeQueries({ queryKey: ['manage', 'collaborator-options', id], predicate: lists.predicate });
+    return;
+  }
+  // 丢弃旧数据，保留读取次数。列表可能先查过地点，重置次数会让本页误以为从未重读。
+  client.getQueryCache().find(detail)?.setState({ data: undefined, status: 'pending' });
+  await client.refetchQueries({ ...detail, type: 'active' });
+  return client.getQueryState<Awaited<ReturnType<typeof readManagedDetail>>>(detail.queryKey);
 }
 
 export function useManagedActivities(status?: ManagedListStatus, enabled = true) {
@@ -111,11 +161,11 @@ export function useManagedActivities(status?: ManagedListStatus, enabled = true)
           page,
           status,
           scope,
-          (id) => client.getQueryData(manageKeys.recheckDraft(scope.key, id)) === true,
+          (id) => client.getQueryData(manageKeys.recheck(scope.key, id)) === true,
           signal,
         );
       } catch (error) {
-        if (!signal?.aborted && accessDenied(error)) discardManagedRows(client, scope.key);
+        if (!signal?.aborted && accessDenied(error)) discardManagedRows(client, scope);
         throw error;
       }
     },
@@ -132,7 +182,7 @@ export function managedDetailReader(activityId: string, scope: ReturnType<typeof
         // 重新判权失败时，查询库默认仍保留上一次成功的数据。清空数据，保留本次拒绝与错误处理。
         const current = client.getQueryCache().find({ queryKey, exact: true });
         if (current?.state.data) current.setState({ data: undefined, status: 'pending' });
-        discardManagedRows(client, scope.key, activityId);
+        discardManagedRows(client, scope, activityId);
       }
       throw error;
     }

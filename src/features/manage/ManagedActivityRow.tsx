@@ -1,4 +1,5 @@
 import { ChevronRight, MapPin } from 'lucide-react';
+import type { MouseEventHandler } from 'react';
 import { Link } from 'react-router-dom';
 import type { AppManagedActivityDetailDto as Detail } from '@/api/generated/app/types';
 import { bj, fmtRange } from '@/lib/format';
@@ -77,7 +78,7 @@ export function ManagedActivityRow({
   pending: boolean;
   verify?: () => void;
   now: Date;
-  remember: () => void;
+  remember: MouseEventHandler<HTMLAnchorElement>;
   listSearch: string;
 }) {
   const status = progress(item, detail);
@@ -138,6 +139,7 @@ export function ManagedActivityRow({
   return (
     <article aria-label={item.title} className="px-3.5 py-0.5">
       <Link
+        id={`managed-detail-${item.activityId}`}
         onClick={remember}
         to={base + listSearch}
         state={state}
@@ -194,6 +196,7 @@ export function ManagedActivityRow({
         {draft && (!today || !sameDay) && <span className="tabular text-ink-2">{time}</span>}
         {queueLink ? (
           <Link
+            id={`managed-queue-${item.activityId}`}
             className="flex min-h-11 min-w-11 items-center gap-1 font-medium text-navy"
             state={state}
             to={base + '/registrations?status=pending'}
@@ -227,6 +230,7 @@ export function ManagedActivityRow({
           )}
           {(quick || (!verify && !queueLink)) && (
             <Link
+              id={`managed-task-${item.activityId}`}
               className={actionClass}
               state={canResume ? { ...state, resumeDraft: true } : state}
               onClick={remember}

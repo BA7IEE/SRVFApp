@@ -43,6 +43,7 @@ import {
   qNum,
   qStr,
   requireMember,
+  requireUser,
   route,
   sortBy,
   type RawRouteDef,
@@ -66,11 +67,11 @@ import type {
  * 封面与相册、责任关系、控制面、收尾工作台。
  *
  * 约定：
- * - 读接口按 `isManager`（发起人 / 负责人 / 在任协办）判定，越权一律 `fail.forbidden()`。
+ * - 私人草稿由发起人读取，正式活动按 `isManager`（发起人 / 负责人 / 在任协办）判定。
  * - 写接口的职责锚照后端：草稿以发起人为锚，发布后以负责人为锚；协办人不能改活动本身。
  * - 状态机、校验顺序与错误码照后端 `repo/src/modules/activities/**`。
  * - 生命周期命令的 operationKey 全局唯一：同键同内容重放原结果，同键换内容 20142。
- * - 演示库只有少数成员关联了登录账号，所以协办候选与责任移交只校验队员状态，不要求有账号。
+ * - 无负责人初稿的移交候选须有可用账号。正式活动沿用原演示库的协办候选。
  */
 
 const BASE = '/api/app/v1/my/managed-activities';
@@ -344,10 +345,17 @@ function assertCreationAvailable(db: MockDb): void {
 
 // ───────────────────────── 职责锚 ─────────────────────────
 
+function canReadManaged(db: MockDb, activity: MockActivity, memberId: string): boolean {
+  if (activity.statusCode === 'draft' || activity.archivedFromStatusCode === 'draft') {
+    return isInitiator(activity, memberId);
+  }
+  return isManager(db, activity, memberId);
+}
+
 function loadManaged(ctx: RouteContext, activityId: string): MockActivity {
   const member = requireMember(ctx);
   const activity = findActivity(ctx.db, activityId);
-  if (!isManager(ctx.db, activity, member.id)) throw fail.forbidden();
+  if (!canReadManaged(ctx.db, activity, member.id)) throw fail.forbidden();
   return activity;
 }
 
@@ -413,7 +421,9 @@ function replayable<T>(
   const fingerprint = fingerprintOf(target, body);
   const existing = ctx.db.opKeys[id];
   if (existing) {
-    if (existing.fingerprint !== fingerprint)
+    const otherSubmitter =
+      scope === 'review-submit' && asRecord(existing.result)?.submittedByUserId !== requireUser(ctx).id;
+    if (existing.fingerprint !== fingerprint || otherSubmitter)
       throw fail.conflict('相同操作标识已用于不同的请求内容，请更换操作标识', conflictCode);
     return existing.result as T;
   }
@@ -607,17 +617,31 @@ function saveGrades(db: MockDb, activity: MockActivity, grades?: string[]) {
   db.qualificationRules[activity.id] = next;
 }
 
+// 移交不改申请历史。旧记录缺少提交账号时，不能用现任发起人反推原提交人。
+function visibleWorkflow(ctx: RouteContext, activity: MockActivity) {
+  const review = activity.publishReview;
+  if (
+    review?.requestType === 'initial' &&
+    ['returned', 'withdrawn', 'cancelled'].includes(review.status) &&
+    review.submittedByUserId !== requireUser(ctx).id
+  ) {
+    const draft = activity.statusCode === 'draft' && activity.origin !== 'emergency';
+    return { review: null, nextAction: draft ? '提交发布审核' : activity.nextAction };
+  }
+  return { review, nextAction: activity.nextAction };
+}
+
 function toDetail(
-  db: MockDb,
+  ctx: RouteContext,
   activity: MockActivity,
   member: MockMember,
-  now: Date,
 ): AppManagedActivityDetailDto {
+  const { db, now } = ctx;
   const assignments = activeAssignments(db, activity.id);
   const owner = assignments.find((row) => row.responsibilityType === 'owner');
   const mine = assignments.find((row) => row.memberId === member.id);
   const registrations = activeRegistrations(db, activity.id);
-  const review = activity.publishReview;
+  const { review, nextAction } = visibleWorkflow(ctx, activity);
   return {
     activity: toProjection(activity),
     ...(activity.statusCode === 'draft' && activity.initiatorMemberId === member.id
@@ -665,17 +689,17 @@ function toDetail(
     },
     closure: {
       status: activity.closureStatus,
-      nextAction: activity.nextAction,
+      nextAction,
     },
   };
 }
 
 function toListItem(
-  db: MockDb,
+  ctx: RouteContext,
   activity: MockActivity,
   member: MockMember,
-  now: Date,
 ): AppManagedActivityListItemDto {
+  const { db, now } = ctx;
   const mine = activeAssignments(db, activity.id).find((row) => row.memberId === member.id);
   const relationship = mine?.responsibilityType === 'owner' ? 'owner' : mine ? 'collaborator' : 'initiator';
   return {
@@ -688,7 +712,7 @@ function toListItem(
     pendingRegistrations: activeRegistrations(db, activity.id).filter(
       (registration) => registration.statusCode === 'pending',
     ).length,
-    nextAction: activity.nextAction,
+    nextAction: visibleWorkflow(ctx, activity).nextAction,
     staleDraft: isStaleDraft(activity, now),
   };
 }
@@ -766,7 +790,6 @@ function toReview(
   activity: MockActivity,
   review: MockPublishReview,
 ): ActivityPublishReviewResponseDto {
-  const submitter = review.requestType === 'initial' ? activity.initiatorMemberId : activity.ownerMemberId;
   return {
     id: review.requestId,
     activityId: activity.id,
@@ -778,7 +801,7 @@ function toReview(
     directPublish: review.directPublish,
     audienceTagCodes: null,
     audienceOrganizationIds: null,
-    submittedByUserId: db.users.find((user) => user.memberId === submitter)?.id ?? '',
+    submittedByUserId: review.submittedByUserId ?? '',
     submittedAt: review.submittedAt,
     reviewedByUserId: null,
     reviewedAt: review.reviewedAt,
@@ -1294,6 +1317,7 @@ function createReview(
 ): MockPublishReview {
   const review: MockPublishReview = {
     requestId: ctx.id('pr'),
+    submittedByUserId: requireUser(ctx).id,
     requestType,
     requestVersion: (activity.publishReview?.requestVersion ?? 0) + 1,
     status: 'pending',
@@ -1302,6 +1326,8 @@ function createReview(
     reviewedAt: null,
     directPublish: false,
   };
+  // 只在生成新申请时留存前一份，移交与读取均不清空历史。
+  if (activity.publishReview) (activity.previousPublishReviews ??= []).push(activity.publishReview);
   activity.publishReview = review;
   touch(activity, ctx.now);
   syncClosure(ctx.db, activity, ctx.now);
@@ -1376,7 +1402,7 @@ function withdrawReview(
       ? activity.initiatorMemberId
       : activity.ownerMemberId
     : null;
-  if (!review || review.status !== 'pending' || submitter !== member.id)
+  if (!review || review.status !== 'pending' || submitter !== member.id || review.submittedByUserId !== requireUser(ctx).id)
     throw fail.notFound('活动发布审核记录不存在', 20004);
   review.status = 'withdrawn';
   touch(activity, ctx.now);
@@ -1427,7 +1453,7 @@ export const managedRoutes: RouteDef[] = [
     const statusCode = qStr(ctx.query, 'statusCode');
     const includeArchived = ctx.query.includeArchived === true || ctx.query.includeArchived === 'true';
     const items = ctx.db.activities
-      .filter((activity) => !activity.deletedAt && isManager(ctx.db, activity, member.id))
+      .filter((activity) => !activity.deletedAt && canReadManaged(ctx.db, activity, member.id))
       .filter((activity) =>
         statusCode
           ? activity.statusCode === statusCode
@@ -1435,7 +1461,7 @@ export const managedRoutes: RouteDef[] = [
       )
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id.localeCompare(a.id));
     return pageOf(
-      items.map((activity) => toListItem(ctx.db, activity, member, ctx.now)),
+      items.map((activity) => toListItem(ctx, activity, member)),
       ctx.query,
     );
   }),
@@ -1459,7 +1485,7 @@ export const managedRoutes: RouteDef[] = [
     const grades = parseGrades(body.gradeCodes);
     const activity = newActivity(ctx, core, initiator, 'legacy');
     saveGrades(ctx.db, activity, grades);
-    return toDetail(ctx.db, activity, member, ctx.now);
+    return toDetail(ctx, activity, member);
   }),
 
   route('POST', `${BASE}/from-template`, (ctx) => {
@@ -1754,7 +1780,7 @@ export const managedRoutes: RouteDef[] = [
   route('GET', `${BASE}/:activityId`, (ctx) => {
     const member = requireMember(ctx);
     const activity = loadManaged(ctx, ctx.params.activityId);
-    return toDetail(ctx.db, activity, member, ctx.now);
+    return toDetail(ctx, activity, member);
   }),
 
   route('PATCH', `${BASE}/:activityId`, (ctx) => {
@@ -1830,7 +1856,7 @@ export const managedRoutes: RouteDef[] = [
     if (next.archiveWaitingDays !== undefined) activity.archiveWaitingDays = next.archiveWaitingDays;
     activity.workflowRevision += 1;
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member, ctx.now);
+    return toDetail(ctx, activity, member);
   }),
 
   route('DELETE', `${BASE}/:activityId`, (ctx) => {
@@ -2011,7 +2037,7 @@ export const managedRoutes: RouteDef[] = [
       operationKey: `compat-publish:${ctx.id('op')}`,
       confirmation: true,
     });
-    return toDetail(ctx.db, activity, member, ctx.now);
+    return toDetail(ctx, activity, member);
   }),
 
   route('POST', `${BASE}/:activityId/change-reviews`, (ctx) => {
@@ -2215,7 +2241,7 @@ export const managedRoutes: RouteDef[] = [
     }
     activity.coverImageUrl = null;
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member, ctx.now);
+    return toDetail(ctx, activity, member);
   }),
 
   route('PUT', `${BASE}/:activityId/gallery`, (ctx) => {
@@ -2226,7 +2252,7 @@ export const managedRoutes: RouteDef[] = [
     if (attachmentIds.length > 0) throw fail.notFound('附件不存在或不属于本活动', 20001);
     activity.galleryImageUrls = [];
     touch(activity, ctx.now);
-    return toDetail(ctx.db, activity, member, ctx.now);
+    return toDetail(ctx, activity, member);
   }),
 
   // ── 责任关系 ──
@@ -2235,9 +2261,17 @@ export const managedRoutes: RouteDef[] = [
   }),
 
   route('GET', `${BASE}/:activityId/collaborator-options`, (ctx) => {
-    const activity = loadOwned(ctx, ctx.params.activityId);
+    const activity = loadManaged(ctx, ctx.params.activityId);
+    const assignments = activeAssignments(ctx.db, activity.id);
+    const draftTransfer =
+      activity.statusCode === 'draft' &&
+      activity.publishReview?.status !== 'pending' &&
+      !activity.ownerMemberId &&
+      !assignments.some((row) => row.responsibilityType === 'owner') &&
+      ctx.db.organizations.some((org) => org.id === activity.organizationId && org.parentId !== null);
+    if (!draftTransfer && !isOwner(activity, requireMember(ctx).id)) throw fail.forbidden();
     const keyword = qStr(ctx.query, 'q')?.toLowerCase();
-    const assigned = new Set(activeAssignments(ctx.db, activity.id).map((row) => row.memberId));
+    const assigned = new Set(assignments.map((row) => row.memberId));
     const participants = new Set(
       activeRegistrations(ctx.db, activity.id)
         .filter((registration) => registration.statusCode === 'pass')
@@ -2245,9 +2279,16 @@ export const managedRoutes: RouteDef[] = [
     );
     const candidates = ctx.db.members
       .filter((member) => member.status === 'ACTIVE' && !assigned.has(member.id))
-      .filter(
-        (member) => participants.has(member.id) || member.organizationIds.includes(activity.organizationId),
-      )
+      .filter((member) => {
+        const belongs = member.organizationIds.includes(activity.organizationId);
+        if (!draftTransfer) return participants.has(member.id) || belongs;
+        return (
+          belongs &&
+          !isInitiator(activity, member.id) &&
+          isFormalMember(member) &&
+          ctx.db.users.some((user) => user.memberId === member.id && user.status === 'ACTIVE')
+        );
+      })
       .filter(
         (member) =>
           !keyword ||
@@ -2264,7 +2305,7 @@ export const managedRoutes: RouteDef[] = [
       nickname: member.nickname,
       label: memberLabelOf(ctx.db, member),
       gradeCode: member.gradeCode,
-      eligibilitySource: participants.has(member.id)
+      eligibilitySource: !draftTransfer && participants.has(member.id)
         ? ('participant' as const)
         : ('organization-member' as const),
     }));

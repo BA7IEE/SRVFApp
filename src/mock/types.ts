@@ -74,6 +74,7 @@ export interface MockOrganization {
 }
 
 export interface MockPublishReview {
+  submittedByUserId?: string;
   requestId: string;
   requestType: 'initial' | 'change';
   requestVersion: number;
@@ -127,6 +128,7 @@ export interface MockActivity {
   origin: 'legacy' | 'quick' | 'professional' | 'emergency';
   templateVersionId: string | null;
   publishReview: MockPublishReview | null;
+  previousPublishReviews?: MockPublishReview[];
   closureStatus: ClosureStatus;
   nextAction: string | null;
   createdAt: string;

@@ -14,7 +14,7 @@ export function useManagementScope() {
   const me = useMe();
   const memberId = asText(me?.memberId)?.trim() ?? '';
   const version = authBridge.getIdentityVersion();
-  return { memberId, version, key: JSON.stringify([me?.userId, memberId, version]) };
+  return { userId: me?.userId, memberId, version, key: JSON.stringify([me?.userId, memberId, version]) };
 }
 
 type Scope = ReturnType<typeof useManagementScope>;
@@ -85,6 +85,7 @@ export async function readManagedPage(
   assertCurrent(scope, signal);
   const items: Row[] = [];
   let checks = 0;
+  let formalChecks = 0;
   let incomplete = false;
   const seen = new Set<string>();
   for (const item of data.items) {
@@ -97,7 +98,28 @@ export async function readManagedPage(
       continue;
     seen.add(item.activityId);
     if (item.statusCode !== 'draft') {
-      items.push({ item });
+      if (!needsRecheck(item.activityId)) {
+        items.push({ item });
+        continue;
+      }
+      // 已失权的正式活动不能仅凭旧列表重新出现。只核对仍然返回的冲突项。
+      if (++formalChecks > DRAFT_CHECKS) {
+        incomplete = true;
+        continue;
+      }
+      try {
+        const fresh = await readManagedDetail(item.activityId, scope, signal);
+        const relationship = fresh.myResponsibility?.responsibilityType ??
+          (scope.memberId && fresh.initiator?.id === scope.memberId ? 'initiator' : undefined);
+        if (!relationship || fresh.activity.statusCode !== item.statusCode) continue;
+        const { title, startAt, endAt } = fresh.activity;
+        items.push({ item: { ...item, relationship, title, startAt, endAt,
+          pendingRegistrations: fresh.counts.pendingRegistrations, closureStatus: fresh.closure.status } });
+      } catch (error) {
+        assertCurrent(scope, signal);
+        if (isApiError(error) && error.isUnauthorized) throw error;
+        if (!accessDenied(error)) incomplete = true;
+      }
       continue;
     }
     if (!scope.memberId) continue;
