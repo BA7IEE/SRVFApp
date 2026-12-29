@@ -118,6 +118,7 @@ function setup(current?: ReturnType<typeof request> | ReturnType<typeof segmentR
   const mock = api.app;
   vi.spyOn(mock, 'AppManagedActivitiesControllerDetail').mockResolvedValue(
     envelope({
+      activity: { id: 'example', statusCode: mode === 'posted' ? 'published' : 'completed' },
       myResponsibility: { responsibilityType: 'owner' },
     }),
   );

@@ -43,7 +43,8 @@ it('从工作台查询两场成果，分别显示确认状态', async () => {
   const first = (await api.app.AppManagedActivitiesControllerDetail('act-05')).data.activity.title;
   const second = (await api.app.AppManagedActivitiesControllerDetail('act-06')).data.activity.title;
   mount('/manage');
-  fireEvent.click(screen.getByText('跨活动查成果'));
+  fireEvent.click(screen.getByRole('button', { name: '更多' }));
+  fireEvent.click(await screen.findByText('跨活动查成果'));
   fireEvent.click(await screen.findByRole('checkbox', { name: first }));
   fireEvent.click(screen.getByRole('checkbox', { name: second }));
   fireEvent.click(screen.getByRole('button', { name: '查询成果（2）' }));
@@ -57,7 +58,8 @@ it('所选活动不可访问时提示组织成果读取权限，不显示批查�
     new ApiError({ code: 20188, status: 404, message: '活动成果引用不存在或不可访问' }),
   );
   mount('/manage');
-  fireEvent.click(screen.getByText('跨活动查成果'));
+  fireEvent.click(screen.getByRole('button', { name: '更多' }));
+  fireEvent.click(await screen.findByText('跨活动查成果'));
   fireEvent.click(await screen.findByRole('checkbox', { name: title }));
   fireEvent.click(screen.getByRole('button', { name: '查询成果（1）' }));
   expect((await screen.findByRole('alert')).textContent).toContain('管理员核对你的成果读取权限');
@@ -80,7 +82,7 @@ it('活动列表刷新后释放批查名额、清除旧结果且只提交仍可�
       code: 0,
       message: 'ok',
       data: {
-        items: activityIds.map((activityId) => ({
+        items: [...activityIds,'hidden-extra-id'].map((activityId) => ({
           activityId,
           activityStatusCode: 'completed',
           metricRequirementCode: 'unconfigured',
@@ -105,6 +107,7 @@ it('活动列表刷新后释放批查名额、清除旧结果且只提交仍可�
   expect(last().disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '查询成果（20）' }));
   expect(await screen.findAllByText('未确认')).toHaveLength(20);
+  expect(JSON.stringify(client.getQueriesData({}))).not.toContain('hidden-extra-id');
 
   view.rerender(wrap([activities[0], activities[20]]));
   expect(screen.queryByText('未确认')).toBeNull();

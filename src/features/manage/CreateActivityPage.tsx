@@ -1,3 +1,4 @@
+import { useManagementReturn } from './useManagementReturn';
 import { DraftIllustration, type Illustration } from './DraftIllustration';
 import { DraftGallery } from './DraftGallery';
 import { DraftMediaGuard } from './DraftMediaGuard';
@@ -641,7 +642,7 @@ function SaveDraftMetrics({
       {denied && (
         <p role="alert" className="text-sm text-warn-ink">
           草稿已经建立。当前账号没有这场草稿的统计项目配置权限，完成配置前无法发布。
-          请让超级管理员在电脑端打开这份草稿，选好成果要求。完成后由本组织有发布权限的人发布。
+          请联系管理员核对你的配置权限，再从「我的草稿」继续。
         </p>
       )}
       <Button
@@ -996,6 +997,7 @@ export default function CreateActivityPage() {
 }
 function ActivityCreationForm() {
   const navigate = useNavigate();
+  const returnToList = useManagementReturn('new');
   const me = useMe();
   const canCall = me?.role === 'SUPER_ADMIN';
   const memberId = asText(me?.memberId) ?? '';
@@ -1383,7 +1385,7 @@ function ActivityCreationForm() {
   if (unresolved && commandStorage && !pendingKey) {
     return (
       <>
-        <TopBar title="核对草稿" back="/manage" />
+        <TopBar title="核对草稿" back={returnToList ?? '/manage'} />
         <CreateLeaveGuard dirty={!!originalCommand} busy={create.isPending} saved={saved} />
         <div className="space-y-4 p-4">
           <Card>
@@ -1411,7 +1413,7 @@ function ActivityCreationForm() {
     const recoveredActivityId = receipt.data;
     return (
       <>
-        <TopBar title="核对活动草稿" back="/manage" />
+        <TopBar title="核对活动草稿" back={returnToList ?? '/manage'} />
         <div className="space-y-4 px-4 py-4">
           <Card>
             <p role="status" className="text-sm text-ink-2">
@@ -1933,7 +1935,7 @@ function ActivityCreationForm() {
   return (
     <div className="pb-8">
       <CreateLeaveGuard dirty={draftForm !== original || !!cover || gallery.length > 0 || !!illustration} busy={create.isPending} saved={saved} />
-      <TopBar title="新建活动" back="/manage" />
+      <TopBar title="新建活动" back={returnToList ?? '/manage'} />
       <div className="space-y-5 pt-4">
         <ModeSelector canCall={canCall} mode={mode} onChange={changeMode} />
 
@@ -2217,7 +2219,7 @@ function ActivityCreationForm() {
                     <p className="text-sm text-ink-2">
                       {mode === 'emergency'
                         ? '提交后生成应急草稿，站内通知会排队发送。补齐信息后仍不能发布。'
-                        : '保存后仅为草稿。补齐信息后，由本组织有发布权限的人核对并发布。'}
+                        : '保存后只有你能看到草稿。补齐信息后，可按权限提交审核或确认发布。'}
                     </p>
                   </>
                 )}
@@ -2236,7 +2238,7 @@ function ActivityCreationForm() {
               <Button
                 variant="secondary"
                 block
-                onClick={() => (step === 0 ? navigate('/manage') : setStep((current) => current - 1))}
+                onClick={() => (step === 0 ? (returnToList ? returnToList() : navigate('/manage')) : setStep((current) => current - 1))}
                 disabled={create.isPending}
               >
                 {step === 0 ? '取消' : '上一步'}

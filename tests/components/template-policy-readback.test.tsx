@@ -21,7 +21,7 @@ vi.mock('@/features/outcomes/MetricSelectionSection', () => ({ MetricSelectionSe
 vi.mock('@/features/manage/setup-api', () => ({
   useInvalidateSetup: () => vi.fn(),
   useSetupCommandKey: () => ({ next: vi.fn(), reset: vi.fn() }),
-  useSetupActivity: () => ({ data: { activity: { title: '模板草稿', statusCode: 'draft', ...timed } } }),
+  useSetupActivity: () => ({ isSuccess: true, isFetchedAfterMount: true, data: { activity: { title: '模板草稿', statusCode: 'draft', ...timed } } }),
   useSetupSessions: () => ({ data: [session] }),
   useSetupSessionPositions: () => [{ data: [position] }],
   useTimePolicySelection: reads.time,

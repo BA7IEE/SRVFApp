@@ -1,6 +1,8 @@
+import { managementRange } from './management-task';
+import { awaitingReview } from './managed-access';
 import { GradeLimit } from './GradeLimit';
 import { useId, useState, type ReactNode } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MapPlaceField } from './MapPlaceField';
 import { locationError } from '@/lib/activity-defaults';
 import { MetricSelectionSection } from '@/features/outcomes/MetricSelectionSection';
@@ -3872,6 +3874,11 @@ function PolicyTab({
 export default function ActivitySetupPage() {
   const { activityId } = useParams<{ activityId: string }>();
   const [search, setSearch] = useSearchParams();
+  const { state } = useLocation();
+  const navigate = useNavigate();
+  const back = activityId && state?.managedDetailId === activityId
+    ? () => navigate(-1)
+    : `/manage/activities/${activityId ?? ''}`;
   const tab = TAB_OPTIONS.find(({ value }) => value === search.get('tab'))?.value ?? 'structure';
   const setTab = (value: TabKey) =>
     setSearch(
@@ -3880,19 +3887,19 @@ export default function ActivitySetupPage() {
         next.set('tab', value);
         return next;
       },
-      { replace: true },
+      { replace: true, state },
     );
   const detail = useSetupActivity(activityId);
-  const activity = detail.data?.activity;
-  const pendingReview = detail.data?.publishReview?.status === 'pending';
-  const canEdit = activity?.statusCode === 'draft';
-  const canEditActivityPositions = canEdit && !pendingReview;
-  const canEditPolicy = canEdit && !pendingReview;
+  const activity = detail.isSuccess && detail.isFetchedAfterMount ? detail.data.activity : undefined;
+  const pendingReview = !!detail.data && awaitingReview(detail.data);
+  const draftRange = activity?.statusCode === 'draft' ? managementRange(activity.startAt, activity.endAt) : null;
+  const canEdit = activity?.statusCode === 'draft' && !pendingReview;
+
 
   return (
     <div className="pb-8">
-      <TopBar title="活动设置" subtitle={activity?.title} back={`/manage/activities/${activityId ?? ''}`} />
-      {detail.isPending ? (
+      <TopBar title="活动设置" subtitle={activity?.title} back={back} />
+      {detail.isPending || (detail.isSuccess && !detail.isFetchedAfterMount) ? (
         <div className="px-4 pt-4">
           <SkeletonList rows={5} />
         </div>
@@ -3904,12 +3911,18 @@ export default function ActivitySetupPage() {
         <div className="animate-rise pt-3">
           <div className="space-y-2 px-4">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge tone={toneOf(ACTIVITY_STATUS, activity.statusCode)}>
-                {labelOf(ACTIVITY_STATUS, activity.statusCode)}
-              </StatusBadge>
-              <span className="text-sm text-ink-2 tabular">{fmtRange(activity.startAt, activity.endAt)}</span>
+              {draftRange && pendingReview ? (
+                <StatusBadge tone="navy">发布审核中</StatusBadge>
+              ) : (
+                <StatusBadge tone={toneOf(ACTIVITY_STATUS, activity.statusCode)}>
+                  {labelOf(ACTIVITY_STATUS, activity.statusCode)}
+                </StatusBadge>
+              )}
+              <span className="text-sm text-ink-2 tabular">
+                {draftRange ? draftRange.date + ' ' + draftRange.time : fmtRange(activity.startAt, activity.endAt)}
+              </span>
             </div>
-            {!canEdit && (
+            {activity.statusCode !== 'draft' && (
               <Notice tone="warn">
                 这里只能编辑草稿。已发布活动请回到活动管理，按权限调整安排。
                 {activity.statusCode === 'published' &&
@@ -3926,9 +3939,9 @@ export default function ActivitySetupPage() {
                   )}
               </Notice>
             )}
-            {canEdit && pendingReview && (
+            {activity.statusCode === 'draft' && pendingReview && (
               <Notice tone="warn">
-                审核期间无法修改报名表、活动岗位和规则，修改前请先撤回审核。调整场次、场次岗位或资格条件后，需要重新提审。
+                审核期间只能查看。要修改报名表、场次、岗位或资格条件，请先撤回审核，修改后重新提审。
               </Notice>
             )}
           </div>
@@ -3945,15 +3958,15 @@ export default function ActivitySetupPage() {
                 activityId={activityId}
                 activity={activity}
                 canEdit={canEdit}
-                canEditActivityPositions={canEditActivityPositions}
+                canEditActivityPositions={canEdit}
               />
             )}
-            {tab === 'form' && <FormTab activityId={activityId} canEdit={canEdit && !pendingReview} />}
+            {tab === 'form' && <FormTab activityId={activityId} canEdit={canEdit} />}
             {tab === 'rules' && <RulesTab activityId={activityId} canEdit={canEdit} />}
             {tab === 'policy' && (
               <>
                 {detail.data && <MetricSelectionSection activityId={activityId} detail={detail.data} />}
-                <PolicyTab activityId={activityId} activity={activity} canEdit={canEditPolicy} />
+                <PolicyTab activityId={activityId} activity={activity} canEdit={canEdit} />
               </>
             )}
           </div>

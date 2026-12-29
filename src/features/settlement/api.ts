@@ -1,3 +1,4 @@
+import { useManagedActivity } from '@/features/manage/api';
 import { immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from '@/features/manage-people/preparation-receipts';
 import { useCallback, useEffect, useRef } from 'react';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
@@ -22,7 +23,6 @@ import type {
   AppCommitActivityTimeCorrectionDto,
   AppEvidenceSealResultDto,
   AppUnlockAttendanceResultDto,
-  AppManagedActivityDetailDto,
   AppRecognizeTimeSettlementDto,
   AppSettlementCloseResponseDto,
   AppSettlementGenerateResponseDto,
@@ -119,14 +119,7 @@ export type TimeSettlementWorkbench = AppTimeSettlementWorkbenchDto;
 
 /** 活动详情（负责人、闭环状态）；键与管理端总览域一致。 */
 export function useSettlementActivity(activityId: string | undefined) {
-  return useQuery({
-    queryKey: ['manage', 'activity', activityId ?? ''] as const,
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
-        (response) => response.data as AppManagedActivityDetailDto,
-      ),
-    enabled: !!activityId,
-  });
+  return useManagedActivity(activityId);
 }
 
 export function useSettlementWorkbench(activityId: string | undefined) {

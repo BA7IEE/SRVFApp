@@ -57,6 +57,11 @@ it.each(['retry', 'discard'])('基本信息保存失败后，%s 清除本次错�
     expect(await screen.findByText('基本信息已保存')).toBeVisible();
   } else {
     fireEvent.click(panel.getByRole('button', { name: '取消' }));
+    const discard = within(await screen.findByRole('dialog', { name: '放弃未保存的修改？' }));
+    fireEvent.click(discard.getByRole('button', { name: '继续编辑' }));
+    expect(input).toHaveValue(note);
+    fireEvent.click(panel.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
   }
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑基本信息' })).toBeNull());
   expect(update).toHaveBeenCalledTimes(choice === 'retry' ? 2 : 1);
@@ -103,4 +108,40 @@ it('保存设置后回到草稿，详情刷新完成前不能用旧版本打开�
   fireEvent.click(edit);
   const panel = within(await screen.findByRole('dialog', { name: '编辑基本信息' }));
   expect(panel.getByLabelText(/活动说明/)).toHaveValue(text);
+});
+
+it.each(['丢失', '来自其他场次'])('保存回执%s时保留输入，重复点击只写一次，再次核对只读不重发', async (outcome) => {
+  const patch = api.app.AppManagedActivitiesControllerUpdate.bind(api.app);
+  const update = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate').mockImplementation(async (id, body) => {
+    const result = await patch(id, body);
+    if (outcome === '来自其他场次') {
+      return { ...result, data: { ...result.data, activity: { ...result.data.activity, id: 'other' } } };
+    }
+    throw new ApiError({ status: 0, code: -1, method: 'PATCH', message: '合成断网' });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/manage/activities/act-07']}>
+        <Routes>
+          <Route path="/manage/activities/:activityId" element={<ManagedActivityPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
+  const panel = within(await screen.findByRole('dialog', { name: '编辑基本信息' }));
+  const description = panel.getByLabelText('活动说明');
+  const note = '断开前已保留的内容';
+  fireEvent.change(description, { target: { value: note } });
+  const save = panel.getByRole('button', { name: '保存' });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  const check = await panel.findByRole('button', { name: '核对保存结果' });
+  expect(description).toHaveValue(note);
+  expect(update).toHaveBeenCalledOnce();
+  fireEvent.click(check);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(await screen.findByText(note)).toBeVisible();
+  expect(update).toHaveBeenCalledOnce();
 });

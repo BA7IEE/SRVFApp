@@ -1,4 +1,3 @@
-import {EffectiveAction} from '@/features/manage/EffectiveAction';
 import { Link } from 'react-router-dom';
 import {
   Award,
@@ -187,7 +186,6 @@ export default function MePage() {
           ))}
         </List>
       </Section>
-      {capabilities && !capabilities.managed.canViewManagedActivities && <EffectiveAction/>}
       {capabilities && !capabilities.managed.canViewManagedActivities && <ManagementRefresh />}
     </div>
   );

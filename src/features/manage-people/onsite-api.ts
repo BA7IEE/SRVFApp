@@ -1,3 +1,5 @@
+import { managedDetailReader } from '@/features/manage/api';
+import { useManagementScope } from '@/features/manage/managed-access';
 import { PreparationUnverifiedError, immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from './preparation-receipts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -73,13 +75,12 @@ export const RESULT_UNKNOWN_HINT = '没有收到处理结果，操作可能已�
 // ───────────────────────── 读 ─────────────────────────
 
 export function useOnsiteActivity(activityId: string | undefined) {
+  const viewer = useManagementScope();
   return useQuery({
-    queryKey: onsiteKeys.activity(activityId ?? ''),
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
-        (r) => r.data,
-      ),
+    queryKey: [...onsiteKeys.activity(activityId ?? ''), viewer.key],
+    queryFn: managedDetailReader(activityId ?? '', viewer),
     enabled: !!activityId,
+    gcTime: 0,
   });
 }
 

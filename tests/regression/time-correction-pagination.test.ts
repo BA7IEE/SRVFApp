@@ -24,7 +24,9 @@ function prepare(
   workbenchError?: ApiError,
 ) {
   const myResponsibility = workbenchError?.isForbidden ? null : { responsibilityType: 'owner' };
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ myResponsibility }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(
+    envelope({ activity: { id: 'synthetic', statusCode: 'published' }, myResponsibility }),
+  );
   const workbench = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementWorkbench').mockResolvedValue(
     envelope(workbenchError ? noPostedVersion : { run: { statusCode: 'posted' }, posted: { id: 'version-1' } }),
   );

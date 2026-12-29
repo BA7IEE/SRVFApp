@@ -9,7 +9,6 @@ import type {
   AppActivityTimePolicyOptionDto,
   AppActivityTimePolicySelectionResponseDto,
   AppCollaboratorOptionDto,
-  AppManagedActivityDetailDto,
   AppManagedActivityPositionDto,
   AppManagedActivitySessionDto,
   AppManagedActivitySessionPositionDto,
@@ -17,7 +16,7 @@ import type {
 } from '@/api/generated/app/types';
 import { withSignal } from '@/api/transport';
 import { useOperationKey } from '@/lib/operation-key';
-import { manageKeys } from './api';
+import { manageKeys, useManagedActivity } from './api';
 
 /**
  * 管理端·活动设置的查询键与读 hook（场次、岗位、报名表单、资格规则、策略选择、模板解析）。
@@ -56,14 +55,7 @@ async function fetchAll<T>(fetchPage: (page: number) => Promise<PageLike<T>>): P
 }
 
 export function useSetupActivity(activityId: string | undefined) {
-  return useQuery({
-    queryKey: manageKeys.detail(activityId ?? ''),
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
-        (response) => response.data as AppManagedActivityDetailDto,
-      ),
-    enabled: !!activityId,
-  });
+  return useManagedActivity(activityId, true);
 }
 
 export function useSetupSessions(activityId: string | undefined) {
@@ -300,7 +292,7 @@ export function useInvalidateSetup(activityId: string) {
     // 报名表、资格条件等子项的保存也可能改变详情和列表上的归档资格。
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: setupKeys.all }),
-      queryClient.invalidateQueries({ queryKey: manageKeys.detail(activityId), exact: true }),
+      queryClient.invalidateQueries({ queryKey: manageKeys.detail(activityId) }),
       queryClient.invalidateQueries({ queryKey: manageKeys.list() }),
     ]);
   }, [activityId, queryClient]);

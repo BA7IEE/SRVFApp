@@ -1,5 +1,5 @@
 import { activityVisibilityLabel, type ActivityVisibility } from '@/lib/activity-visibility';
-import { Link } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { Button, Modal } from '@/ui';
 
 /** Professional creation sends no time-policy selection when no version is chosen. */
@@ -28,7 +28,7 @@ export function TimePolicyPublishDialog({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose(); }}
       title="提交发布审核"
       description={
         awaitingReceipt ? (
@@ -82,6 +82,7 @@ export function TimePolicyPublishWarning({
   setupPath: string;
   onClose: () => void;
 }) {
+  const { activityId } = useParams();
   const current = !checking && !error && typeof revision === 'number' && Number.isInteger(revision) && revision >= 0 && Array.isArray(issueCodes);
   const messages = new Set<string>();
   if (checking) messages.add('正在核对时长规则…');
@@ -99,7 +100,7 @@ export function TimePolicyPublishWarning({
       {[...messages].map((message) =>
         <span key={message} className="block">{message}</span>,
       )}
-      <Link className="block underline" to={setupPath} onClick={onClose}>打开活动设置，选择「规则」</Link>
+      <Link className="inline-flex min-h-11 items-center underline" to={setupPath} state={{ managedDetailId: activityId }} onClick={onClose}>打开活动设置，选择「规则」</Link>
     </span>
   );
 }

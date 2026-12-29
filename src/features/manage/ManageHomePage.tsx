@@ -1,16 +1,16 @@
 import { FilterBar } from './FilterBar';
-import { EffectiveAction } from './EffectiveAction';
-import { isToday, managementTask } from './management-task';
+import { activityGroup, ManagedActivityRow, progress } from './ManagedActivityRow';
+import { isToday } from './management-task';
+import { accessDenied, useManagementScope } from './managed-access';
 import { useEffect, useMemo, useState, useRef } from 'react';
 import { ManagementRefresh } from './ManagementRefresh';
-import { useCapabilities, useSession } from '@/auth/session';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { useQueries } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
-import type { AppManagedActivityDetailDto, AppManagedActivityListItemDto } from '@/api/generated/app/types';
-import { fmtRange } from '@/lib/format';
+import { useCapabilities } from '@/auth/session';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { CalendarDays, FilePenLine, Plus, Search } from 'lucide-react';
+import type { AppManagedActivityListItemDto } from '@/api/generated/app/types';
+import { bj } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
-import { ACTIVITY_STATUS, closureBadge, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
   Button,
@@ -23,16 +23,9 @@ import {
   PageHeader,
   Skeleton,
   SkeletonList,
-  StatusBadge,
 } from '@/ui';
-import { PhaseBadge } from '@/features/activities/components/ActivityCard';
 import { OutcomeReportSearch } from '@/features/outcomes/OutcomeReportSearch';
-import {
-  managedActivityQuery,
-  useArchivedManagedActivities,
-  useControlPlane,
-  useManagedActivities,
-} from './api';
+import { manageKeys, managedActivityQuery, useControlPlane, useManagedActivities } from './api';
 
 import {
   MANAGED_ACTIVITY_FILTERS,
@@ -42,13 +35,9 @@ import {
 } from './managed-activity-filter';
 
 // 只在当前页面会话内记住最近一次列表，不把搜索内容写入链接或持久化。
-let lastList: { key: string; account: string; term: string; y: number } | undefined;
+type ListPosition = { key: string; term: string; y: number };
 
-const RELATIONSHIP: Record<AppManagedActivityListItemDto['relationship'], string> = {
-  initiator: '发起人',
-  owner: '负责人',
-  collaborator: '协办',
-};
+const GROUPS = ['今天', '待办报名', '结束后核对', '接下来的活动', '我的草稿', '已送审', '过往活动'];
 
 /**
  * 「已结束」按阶段判断：活动结束后在结算闭环前仍是 published，闭环并完结后才是 completed；
@@ -82,131 +71,17 @@ function inTab(
   }
 }
 
-function ManagedActivityCard({
-  item,
-  detail,
-  failed,
-  detailPending,
-  verify,
-  now,
-  remember,
-  listSearch,
-}: {
-  item: AppManagedActivityListItemDto;
-  detail: AppManagedActivityDetailDto | undefined;
-  failed: boolean;
-  detailPending: boolean;
-  verify?: () => void;
-  now: Date;
-  remember: () => void;
-  listSearch: string;
-}) {
-  const closureStatus = detail?.closure.status;
-  const badge = closureStatus ? closureBadge(item.statusCode, closureStatus) : null;
-  const waitlisted = detail?.counts.waitlistedRegistrations ?? 0;
-  const task =
-    managementTask(detail, now) ??
-    (!detail && !detailPending && !failed && item.relationship === 'owner' && item.statusCode === 'published'
-      ? Date.parse(item.startAt) <= now.getTime()
-        ? {
-            path: 'onsite?tab=proxy',
-            label: Date.parse(item.endAt) < now.getTime() ? '核对考勤' : '现场考勤',
-          }
-        : { path: 'registrations', label: item.pendingRegistrations ? '审核报名' : '查看报名' }
-      : null);
-  const base = '/manage/activities/' + item.activityId;
-  const state = { managementListId: item.activityId };
-  const canSeeQueue = item.relationship === 'owner' || detail?.canReadRegistrations;
-  return (
-    <article aria-label={item.title} className="rounded-card border border-hairline bg-surface px-3.5">
-      <Link
-        onClick={remember}
-        to={{ pathname: base, search: listSearch }}
-        state={state}
-        className="block pt-3 active:bg-surface-2"
-      >
-        <div className="flex items-start justify-between gap-2">
-          <h3 className="min-w-0 break-words text-md font-semibold leading-snug text-ink">{item.title}</h3>
-          {item.statusCode !== 'published' &&
-            (item.statusCode !== 'draft' ||
-              (closureStatus && closureStatus !== 'publish-review-pending')) && (
-              <StatusBadge tone={toneOf(ACTIVITY_STATUS, item.statusCode)}>
-                {labelOf(ACTIVITY_STATUS, item.statusCode)}
-              </StatusBadge>
-            )}
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          {item.statusCode === 'published' && <PhaseBadge startAt={item.startAt} endAt={item.endAt} />}
-          {badge ? (
-            closureStatus !== item.statusCode &&
-            !(item.statusCode === 'terminated' && closureStatus === 'cancelled') && (
-              <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
-            )
-          ) : detailPending ? (
-            <Skeleton className="h-5 w-20" />
-          ) : null}
-          <span className="text-sm text-ink-2">{RELATIONSHIP[item.relationship]}</span>
-          {detail?.counts?.sessions != null && (
-            <span className="text-sm text-ink-2">· {detail.counts.sessions} 个场次</span>
-          )}
-        </div>
-        <p className="mt-1 text-sm text-ink-2 tabular">{fmtRange(item.startAt, item.endAt)}</p>
-        {item.staleDraft && closureStatus && closureStatus !== 'publish-review-pending' && (
-          <p className="mt-2 text-sm text-warn-ink">长期未处理的草稿，可以在详情页归档</p>
-        )}
-      </Link>
-      <div className="flex flex-wrap items-center gap-x-2 text-sm">
-        <span className="min-w-0 break-words text-ink-2">
-          {canSeeQueue ? (
-            <>
-              待审报名 <strong className={item.pendingRegistrations ? 'text-warn-ink' : undefined}>{item.pendingRegistrations ?? '—'}</strong>
-              {waitlisted > 0 && <> · 候补 <strong>{waitlisted}</strong></>}
-            </>
-          ) : null}
-        </span>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3">
-          {verify && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="min-w-11 px-1 text-navy"
-              aria-label={`核对进度 · ${item.title}`}
-              onClick={verify}
-            >
-              核对进度
-            </Button>
-          )}
-          {(!verify || task) && (
-            <Link
-              className="flex min-h-11 min-w-11 items-center justify-end font-medium text-navy"
-              state={state}
-              onClick={remember}
-              to={task ? base + '/' + task.path : base + listSearch}
-            >
-              {task?.label ??
-                (item.statusCode === 'draft' && item.relationship === 'initiator' && closureStatus === 'draft'
-                  ? '继续编辑'
-                  : '管理详情')}{' '}
-              ›
-            </Link>
-          )}
-        </div>
-      </div>
-    </article>
-  );
-}
-
 export default function ManageHomePage() {
   const capabilities = useCapabilities();
+  const scope = useManagementScope();
   if (!capabilities?.managed.canViewManagedActivities)
     return (
       <div className="space-y-2">
-        <PageHeader title="活动管理" />
+        <PageHeader title="管理活动" />
         <EmptyState
           title="暂时没有你负责的活动"
           description="要找活动或报名，请去「活动」。如果需要帮忙管报名或签到，请联系负责人把你加为协办。"
         />
-        <EffectiveAction />
         <ManagementRefresh />
         <div className="mx-4">
           <ButtonLink variant="secondary" block to="/activities">
@@ -215,112 +90,222 @@ export default function ManageHomePage() {
         </div>
       </div>
     );
-  return <ManagedList canCreate={capabilities.activities.canInitiateActivity} />;
+  return <ManagedList key={scope.key} canCreate={capabilities.activities.canInitiateActivity} />;
 }
 function ManagedList({ canCreate }: { canCreate: boolean }) {
-  const account = useSession((x) => x.me?.userId ?? '');
+  const scope = useManagementScope();
+  const account = scope.key;
   const { key } = useLocation();
-  const saved = lastList?.key === key && lastList.account === account ? lastList : undefined;
+  const client = useQueryClient();
+  const lastList = client.getQueryData<ListPosition>(manageKeys.listPosition(account));
+  const saved = lastList?.key === key ? lastList : undefined;
   const [term, setTerm] = useState(saved?.term ?? '');
   const restore = useRef(saved?.y);
   const remember = () => {
-    lastList = { key, term, account, y: window.scrollY };
+    client.setQueryData<ListPosition>(manageKeys.listPosition(account), { key, term, y: window.scrollY });
   };
   const [search, setSearch] = useSearchParams();
   const tab = readManagedActivityFilter(search);
   const listSearch = managedActivityFilterSearch(tab);
   const now = useNow(60_000);
   const controlPlane = useControlPlane(canCreate);
-  const active = useManagedActivities();
-  const archived = useArchivedManagedActivities(tab === 'archived');
-  const source = tab === 'archived' ? archived : active;
-  const items = useMemo(() => flattenPages(source.data?.pages), [source.data]);
-
-  // 列表不逐项请求详情。只在用户主动核对某一场时读取，复用已有缓存。
-  const details = useQueries({
-    queries: items.map((item) => ({ ...managedActivityQuery(item.activityId), enabled: false })),
-  });
   const needsClosure = tab === 'draft' || tab === 'review';
-  const rows = items.map((item, index) => ({
-    item,
-    query: details[index],
-    detail: details[index].isError ? undefined : details[index].data,
-  }));
-  const filtered = rows
-    .filter(
-      ({ item, detail }) =>
-        inTab(tab, item, detail?.closure.status, now) &&
-        item.title.toLowerCase().includes(term.trim().toLowerCase()),
-    )
-    .sort(
-      (x, y) =>
-        Number(isToday(y.item.startAt, y.item.endAt, now)) -
-        Number(isToday(x.item.startAt, x.item.endAt, now)),
-    );
+  const active = useManagedActivities();
+  const archived = useManagedActivities('archived', tab === 'archived');
+  const activeEntries = useMemo(() => flattenPages(active.data?.pages), [active.data]);
+  // 已经完整载入时，共用普通列表和单场核对结果。否则直接按草稿分页，避免翻遍所有正式活动。
+  const useDraftPages =
+    needsClosure &&
+    (active.hasNextPage ||
+      active.isError ||
+      activeEntries.some((row) => 'notice' in row && row.notice === 'more'));
+  const drafts = useManagedActivities('draft', useDraftPages);
+  const source = tab === 'archived' ? archived : useDraftPages ? drafts : active;
+  const denied = accessDenied(source.error);
+  const fresh = source.isFetchedAfterMount;
+  const { refetch, isFetching, isSuccess } = source;
   useEffect(() => {
-    if (restore.current == null || !filtered.length) return;
-    const frame = requestAnimationFrame(() => {
-      window.scrollTo(0, restore.current ?? 0);
+    if (!fresh && !isFetching && isSuccess) void refetch();
+  }, [fresh, isFetching, isSuccess, refetch]);
+  const entries = useMemo(
+    () => (fresh && !denied ? flattenPages(source.data?.pages) : []),
+    [denied, fresh, source.data],
+  );
+  const items = useMemo(() => {
+    const byId = new Map(
+      entries.flatMap((row) => ('item' in row ? [[row.item.activityId, row.item] as const] : [])),
+    );
+    return [...byId.values()];
+  }, [entries]);
+  const partial = entries.some((row) => 'notice' in row && row.notice === 'retry');
+  const moreDrafts = entries.some((row) => 'notice' in row && row.notice === 'more');
+  // 失权的首项被移除后不顺次探查下一场，避免自动补读退化为逐行请求。
+  const lostAccess = entries.some((row) => 'notice' in row && row.notice === 'lost-access');
+  // 列表契约没有地点。只补今天正在进行或即将开始的第一场，不随搜索逐场补读。
+  const nextToday =
+    !lostAccess && (tab === 'all' || tab === 'published')
+      ? items
+          .filter(
+            (item) =>
+              item.statusCode === 'published' &&
+              isToday(item.startAt, item.endAt, now) &&
+              Date.parse(item.endAt) >= now.getTime(),
+          )
+          .sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt))[0]
+      : undefined;
+  // 普通初稿没有负责人。只在进入草稿页时核对最近一份可编辑的稿件，搜索不会触发逐行读取。
+  const recentDraft =
+    !lostAccess && tab === 'draft'
+      ? items.find(
+          (item) =>
+            item.statusCode === 'draft' &&
+            item.relationship === 'initiator' &&
+            !item.review &&
+            item.nextAction === '提交发布审核',
+        )
+      : undefined;
+  const details = useQueries({
+    queries: items.map((item) => ({
+      ...managedActivityQuery(item.activityId, scope),
+      enabled: item.activityId === nextToday?.activityId || item.activityId === recentDraft?.activityId,
+    })),
+  });
+  const rows = items.flatMap((item, index) => {
+    const query = details[index];
+    if (accessDenied(query.error)) return [];
+    const detail = query.isError ? undefined : query.data;
+    const status = progress(item, detail);
+    return [{ item, query, detail, status, group: activityGroup(item, status, now) }];
+  });
+  const matches = rows.filter(({ item }) => item.title.toLowerCase().includes(term.trim().toLowerCase()));
+  const filtered = matches.filter(({ item, status }) => inTab(tab, item, status, now));
+  const groups = GROUPS.map((name) => {
+    const group = filtered.filter((row) => row.group === name);
+    if (name === '今天' || name === '接下来的活动') {
+      group.sort((a, b) => {
+        const ended = (item: AppManagedActivityListItemDto) => Number(Date.parse(item.endAt) < now.getTime());
+        return ended(a.item) - ended(b.item) || Date.parse(a.item.startAt) - Date.parse(b.item.startAt);
+      });
+    }
+    return { name, group };
+  }).filter(({ group }) => group.length);
+  // 地点或退回意见会改变行高。等这次补读完成再定位，用户已操作时不抢回滚动位置。
+  const loadingDetails = details.some((query) => query.isFetching);
+  useEffect(() => {
+    if (restore.current == null) return;
+    const cancel = () => {
       restore.current = undefined;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [filtered.length]);
-  const reviewCandidates = needsClosure ? rows.filter(({ item }) => item.statusCode === 'draft') : [];
+    };
+    window.addEventListener('wheel', cancel);
+    window.addEventListener('touchstart', cancel);
+    window.addEventListener('keydown', cancel);
+    const frame =
+      !loadingDetails && filtered.length
+        ? requestAnimationFrame(() => {
+            if (restore.current != null) window.scrollTo(0, restore.current);
+            cancel();
+          })
+        : undefined;
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      window.removeEventListener('wheel', cancel);
+      window.removeEventListener('touchstart', cancel);
+      window.removeEventListener('keydown', cancel);
+    };
+  }, [filtered.length, loadingDetails]);
+  const reviewCandidates = needsClosure ? matches.filter(({ item }) => item.statusCode === 'draft') : [];
   const failedDetails = (needsClosure ? reviewCandidates : filtered).filter(({ query }) => query.isError);
   const closurePending = reviewCandidates.some(({ query }) => query.isFetching);
-  const unchecked = reviewCandidates.filter(({ query }) => query.isPending && !query.isFetching);
+  const unchecked = reviewCandidates.filter(
+    ({ query, status }) => !status && query.isPending && !query.isFetching,
+  );
   const closureIncomplete =
-    unchecked.length > 0 || closurePending || (needsClosure && failedDetails.length > 0);
+    partial ||
+    moreDrafts ||
+    unchecked.length > 0 ||
+    closurePending ||
+    (needsClosure && failedDetails.length > 0);
   const creationAvailability = controlPlane.data?.creationAvailability;
   const tabLabel = MANAGED_ACTIVITY_FILTERS.find((entry) => entry.value === tab)?.label ?? '';
 
   return (
     <div className="space-y-2">
-      <PageHeader
-        title="活动管理"
-        subtitle="我发起、负责或协办"
-        actions={
-          !canCreate ? null : creationAvailability === 'unavailable' ? (
-            <Button size="sm" disabled icon={<Plus size={16} />}>
-              新建活动
-            </Button>
-          ) : (
-            <ButtonLink to="/manage/activities/new" size="sm" icon={<Plus size={16} />}>
-              新建活动
-            </ButtonLink>
-          )
-        }
-      />
-
-      {canCreate && controlPlane.data && creationAvailability !== 'enabled' && (
-        <div
-          role="status"
-          className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
-        >
-          {creationAvailability === 'unavailable'
-            ? '暂时不能新建活动。你仍可以管理已有的活动。'
-            : '活动新建处于试点状态：只有试点范围内的组织可以新建，遇到「暂未开放」提示请联系管理员。'}
-        </div>
-      )}
-
-      <div className="px-4">
-        <Input
-          type="search"
-          aria-label="搜索已加载的活动"
-          placeholder="搜索已加载的活动名称"
-          value={term}
-          onChange={(e) => setTerm(e.target.value)}
+      <div className="bg-surface">
+        <PageHeader
+          className="items-center! pt-[calc(0.5rem+var(--safe-top))]! pb-0! [&_h1]:text-xl"
+          title="管理活动"
+          actions={
+            !canCreate ? null : creationAvailability === 'unavailable' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled
+                icon={<Plus size={17} strokeWidth={1.8} aria-hidden />}
+              >
+                新建活动
+              </Button>
+            ) : (
+              <ButtonLink
+                to="/manage/activities/new"
+                state={{ managementListId: 'new' }}
+                variant="ghost"
+                size="sm"
+                className="pr-0! text-base! text-navy!"
+                onClick={remember}
+                icon={<Plus size={17} strokeWidth={1.8} aria-hidden />}
+              >
+                新建活动
+              </ButtonLink>
+            )
+          }
         />
-      </div>
-      <FilterBar
-        label="按状态筛选"
-        options={MANAGED_ACTIVITY_FILTERS}
-        value={tab}
-        primary={['all', 'draft', 'published', 'ended']}
-        onChange={(value) => setSearch(managedActivityFilterSearch(value), { replace: true })}
-      />
 
-      {source.isPending ? (
+        {canCreate && controlPlane.data && creationAvailability !== 'enabled' && (
+          <div
+            role="status"
+            className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
+          >
+            {creationAvailability === 'unavailable'
+              ? '暂时不能新建活动。你仍可以管理已有的活动。'
+              : '活动新建处于试点状态：只有试点范围内的组织可以新建，遇到「暂未开放」提示请联系管理员。'}
+          </div>
+        )}
+
+        <FilterBar
+          label="按状态筛选"
+          options={MANAGED_ACTIVITY_FILTERS}
+          value={tab}
+          primary={['all', 'draft', 'review', 'published']}
+          onChange={(value) => setSearch(managedActivityFilterSearch(value), { replace: true })}
+        >
+          {rows.length > 0 && (
+            <OutcomeReportSearch
+              key={tab === 'archived' ? 'archived' : 'active'}
+              account={scope.key}
+              activities={rows.map(({ item }) => item)}
+            />
+          )}
+        </FilterBar>
+        <div className="relative mx-4 py-2.5">
+          <Search
+            size={17}
+            strokeWidth={1.8}
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-2"
+            aria-hidden
+          />
+          <Input
+            className="border-transparent bg-surface-2 pl-9 text-base"
+            type="search"
+            autoComplete="off"
+            aria-label="搜索已加载的活动"
+            placeholder="搜索已加载的活动"
+            value={term}
+            onChange={(e) => setTerm(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {source.isPending || (!source.isError && !fresh) ? (
         <div className="space-y-4 px-4">
           <Card>
             <Skeleton className="h-4 w-28" />
@@ -328,14 +313,15 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
           </Card>
           <SkeletonList rows={4} />
         </div>
-      ) : source.isError && !source.data ? (
+      ) : source.isError && (!source.data || denied) ? (
         <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
-      ) : tab === 'all' && items.length === 0 && !source.hasNextPage ? (
+      ) : tab === 'all' && rows.length === 0 && !source.hasNextPage && !closureIncomplete ? (
         <EmptyState
+          icon={<CalendarDays size={24} strokeWidth={1.8} className="text-navy" aria-hidden />}
           title="还没有管理的活动"
           description={
             canCreate && creationAvailability !== 'unavailable'
-              ? '点右上角「新建活动」，或请负责人把你加为协办。想报名请去「活动」。'
+              ? '新建活动后，草稿和送审进度都在这里。担任负责人或协办的活动也会显示。'
               : '想报名请去「活动」。需要帮忙管理，请联系负责人把你加为协办。'
           }
         />
@@ -352,6 +338,30 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
             </div>
           )}
 
+          {partial && (
+            <div role="status" className="px-4 pt-3 text-sm text-ink-2">
+              部分草稿暂时无法核对。
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-navy"
+                loading={source.isFetching}
+                onClick={() => void source.refetch()}
+              >
+                重新核对
+              </Button>
+            </div>
+          )}
+          {moreDrafts && !needsClosure && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-1 text-navy"
+              onClick={() => setSearch(managedActivityFilterSearch('draft'), { replace: true })}
+            >
+              去我的草稿继续查找
+            </Button>
+          )}
           {unchecked.length > 0 && (
             <div className="space-y-2 px-4">
               <p>以下草稿的审核状态待核对，尚未计入筛选。</p>
@@ -404,32 +414,77 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
               </p>
             ) : closureIncomplete ? null : (
               <EmptyState
-                title={term.trim() ? '没有匹配的活动' : `没有${tabLabel}的活动`}
-                description="换一个筛选看看。"
-                className="py-8"
+                icon={
+                  term.trim() ? (
+                    <Search size={22} strokeWidth={1.8} />
+                  ) : (
+                    <FilePenLine size={22} strokeWidth={1.8} />
+                  )
+                }
+                title={
+                  term.trim()
+                    ? '没有匹配的活动'
+                    : tab === 'draft'
+                      ? '没有待编辑的草稿'
+                      : tab === 'review'
+                        ? '还没有送审的活动'
+                        : `没有${tabLabel}的活动`
+                }
+                description={
+                  term.trim()
+                    ? '试试活动名称里的其他字。'
+                    : tab === 'draft'
+                      ? '保存后可以从这里接着写。已提交的活动在「已送审」里。'
+                      : '换一个筛选看看。'
+                }
+                action={
+                  term.trim() ? (
+                    <Button variant="secondary" onClick={() => setTerm('')}>
+                      清空搜索
+                    </Button>
+                  ) : undefined
+                }
+                className="py-10"
               />
             )
           ) : (
-            <div className="space-y-2.5 px-4">
-              {filtered.map(({ item, detail, query }) => (
-                <ManagedActivityCard
-                  key={item.activityId}
-                  item={item}
-                  detail={detail}
-                  failed={query.isError}
-                  now={now}
-                  remember={remember}
-                  detailPending={query.isFetching}
-                  listSearch={listSearch}
-                  verify={
-                    query.isPending &&
-                    !query.isFetching &&
-                    (['draft', 'terminated', 'completed'].includes(item.statusCode) ||
-                      (item.statusCode === 'published' && Date.parse(item.endAt) < now.getTime()))
-                      ? () => void query.refetch()
-                      : undefined
-                  }
-                />
+            <div className="space-y-4 px-4 pt-2">
+              {groups.map(({ name, group }) => (
+                <section key={name}>
+                  {(!needsClosure || groups.length > 1) && (
+                    <h2 className="mb-2 flex flex-wrap items-baseline gap-x-2 text-md font-semibold text-ink">
+                      {name}
+                      {name === '今天' && (
+                        <span className="text-sm font-normal tabular text-ink-2">
+                          {bj(now).format('M月D日  dddd')}
+                        </span>
+                      )}
+                    </h2>
+                  )}
+                  <div className="divide-y divide-hairline rounded-card bg-surface">
+                    {group.map(({ item, detail, query, status }) => (
+                      <ManagedActivityRow
+                        key={item.activityId}
+                        item={item}
+                        detail={detail}
+                        failed={query.isError}
+                        now={now}
+                        remember={remember}
+                        pending={query.isFetching}
+                        listSearch={listSearch}
+                        verify={
+                          query.isPending &&
+                          !query.isFetching &&
+                          ((item.statusCode === 'draft' && !status) ||
+                            ['terminated', 'completed'].includes(item.statusCode) ||
+                            (item.statusCode === 'published' && Date.parse(item.endAt) < now.getTime()))
+                            ? () => void query.refetch()
+                            : undefined
+                        }
+                      />
+                    ))}
+                  </div>
+                </section>
               ))}
             </div>
           )}
@@ -459,13 +514,6 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
           )}
         </>
       )}
-      {source.data && (
-        <p className="px-4 text-sm text-ink-2">
-          {tab === 'archived' ? '已归档' : '我管理的活动'} · 共 {source.data.pages[0]?.total ?? '—'} 场
-        </p>
-      )}
-      <EffectiveAction />
-      <OutcomeReportSearch key={tab === 'archived' ? 'archived' : 'active'} activities={items} />
     </div>
   );
 }
