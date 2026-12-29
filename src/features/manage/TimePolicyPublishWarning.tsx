@@ -1,18 +1,63 @@
 import { activityVisibilityLabel, type ActivityVisibility } from '@/lib/activity-visibility';
-import { Link } from 'react-router-dom';
-import { Button, Modal } from '@/ui';
+import { Link, useParams } from 'react-router-dom';
+import { Button, ButtonLink, Modal, TopBar } from '@/ui';
+import type { AppManagedActivityProjectionDto } from '@/api/generated/app/types';
+import { useOnline } from '@/lib/hooks';
+import { asNumber } from '@/lib/nullable';
+import { managementRange } from './management-task';
 
 /** Professional creation sends no time-policy selection when no version is chosen. */
 export function TimePolicySummary({ policyName }: { policyName?: string }) {
   return <>{policyName ?? '暂不选择'}</>;
 }
 
+export function ReviewCheckLink({ activityId }: { activityId: string }) {
+  const path = '/manage/activities/' + encodeURIComponent(activityId);
+  return (
+    <>
+      <TopBar title="送审进度" back={path} />
+      <div className="space-y-3 px-4 pt-4">
+        <p>送审结果待核对，暂时无法修改这场活动。</p>
+        <ButtonLink to={path} replace>核对审核状态</ButtonLink>
+      </div>
+    </>
+  );
+}
+
+export function ReviewSummary({ activity }: { activity: AppManagedActivityProjectionDto }) {
+  const { date, time } = managementRange(activity.startAt, activity.endAt);
+  const place = [activity.location, activity.locationSupplement].filter(Boolean).join(' · ');
+  const capacity = asNumber(activity.capacity);
+  return (
+    <div className="space-y-1 border-b border-hairline py-3 text-sm wrap-anywhere text-ink">
+      <p className="text-md leading-snug font-semibold">{activity.title}</p>
+      <p className="flex flex-wrap gap-x-2 tabular"><span>{date}</span><span>{time}</span></p>
+      {activity.isOnline ? <p>线上活动</p> : place && <p>{place}</p>}
+      {capacity !== null && <p>活动名额 {capacity} 人</p>}
+    </div>
+  );
+}
+
+export function ReviewNotice({ busy, received }: { busy: boolean; received?: boolean }) {
+  const online = useOnline();
+  return (
+    <div role="status" className="space-y-1 text-sm text-ink-2">
+      <p className="font-medium text-ink">
+        {busy ? '正在核对送审进度…' : received ? '已收到送审回执，最新进度待核对。' : '暂时无法确认提交结果。'}
+      </p>
+      <p>离开不会撤销送审。{online ? '核对前只能查看。' : '请联网后再核对。'}</p>
+    </div>
+  );
+}
+
 export function TimePolicyPublishDialog({
-  visibilityCode,
+  visibilityCode, activity, received,
   open, busy, checking, error, revision, issueCodes, contributionReview, setupPath, awaitingReceipt = false, onClose, onConfirm,
 }: {
   open: boolean;
   visibilityCode?: ActivityVisibility | null;
+  activity?: AppManagedActivityProjectionDto;
+  received?: boolean;
   busy: boolean;
   checking: boolean;
   error: boolean;
@@ -28,28 +73,30 @@ export function TimePolicyPublishDialog({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose(); }}
       title="提交发布审核"
       description={
         awaitingReceipt ? (
-          <span role="status">暂时无法确认提交结果。请先核对审核状态。</span>
+          <ReviewNotice busy={busy} received={received} />
         ) : (
-          <span className="space-y-2">
-            <span className="block">审核通过后，活动将按以下范围发布。</span>
-            <span className="block">活动可见范围 {activityVisibilityLabel(visibilityCode)}</span>
-            <span className="block">提交后如需修改，请先撤回审核，修改后重新提审。</span>
+          <div className="space-y-3">
+            {activity && <ReviewSummary activity={activity} />}
+            <div className="space-y-1">
+              <p className="font-medium text-ink">{visibilityCode ? '审核通过后，' + activityVisibilityLabel(visibilityCode) : '活动可见范围待核对'}</p>
+              <p>可见范围不代表通知对象。审核中如需修改，请先撤回，改好后重新送审。</p>
+            </div>
             {contributionReview === 'checking' && <span className="block" role="status">正在核对岗位贡献分规则…</span>}
             {contributionReview === 'unknown' && <span className="block">暂时无法核对岗位贡献分规则。</span>}
             {contributionReview === 'position-override' && (
               <span className="block" role="status">岗位单独设置了贡献分规则，暂时无法通过发布审核。请在「规则」中将该岗位改为「沿用默认规则」，再提交审核。</span>
             )}
             <TimePolicyPublishWarning checking={checking} error={error} revision={revision} issueCodes={issueCodes} setupPath={setupPath} onClose={onClose} />
-          </span>
+          </div>
         )
       }
       footer={
         <>
-          <Button variant="secondary" block onClick={onClose} disabled={busy}>取消</Button>
+          <Button variant="secondary" block onClick={onClose} disabled={busy}>{awaitingReceipt ? '稍后核对' : '取消'}</Button>
           <Button block onClick={onConfirm} loading={busy} disabled={(checking || contributionBlocksSubmit) && !awaitingReceipt}>
             {awaitingReceipt ? '核对审核状态' : '确认提交审核'}
           </Button>
@@ -82,6 +129,7 @@ export function TimePolicyPublishWarning({
   setupPath: string;
   onClose: () => void;
 }) {
+  const { activityId } = useParams();
   const current = !checking && !error && typeof revision === 'number' && Number.isInteger(revision) && revision >= 0 && Array.isArray(issueCodes);
   const messages = new Set<string>();
   if (checking) messages.add('正在核对时长规则…');
@@ -99,7 +147,7 @@ export function TimePolicyPublishWarning({
       {[...messages].map((message) =>
         <span key={message} className="block">{message}</span>,
       )}
-      <Link className="block underline" to={setupPath} onClick={onClose}>打开活动设置，选择「规则」</Link>
+      <Link className="inline-flex min-h-11 items-center underline" to={setupPath} state={{ managedDetailId: activityId }} onClick={onClose}>打开活动设置，选择「规则」</Link>
     </span>
   );
 }

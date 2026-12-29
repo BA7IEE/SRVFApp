@@ -20,7 +20,7 @@ test('outcome edit preserves the immutable metric ID and existing evidence', asy
     metricSetVersionId: '44444444-4444-4444-8444-444444444444', metricSetDefinitionHash: 'a'.repeat(64), statusCode: 'draft',
     priorRevisionId: null, createdAt: '2026-12-06T01:00:00Z', values: [{ valueRevisionId: '55555555-5555-4555-8555-555555555555',
       metricDefinitionId: metricId, definition, value: 12, sourceCode: 'manual', evidence: [{ attachmentId: evidenceId, sortOrder: 0 }] }] };
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { title: 'synthetic activity' } }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { id: 'synthetic', statusCode: 'completed', title: 'synthetic activity' } }));
   vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue(envelope({ activityStatusCode: 'completed', metricRequirementCode: 'required', metricSelectionRevision: 1 }));
   vi.spyOn(api.app, 'AppManagedActivityOutcomeFinalizationsControllerGet').mockResolvedValue(envelope(null));
   vi.spyOn(api.app, 'AppManagedActivityMetricsControllerGet').mockResolvedValue(envelope({ metricSetName: 'synthetic set', metricSetPointer: { id: detail.metricSetVersionId }, selectable: true }));
@@ -63,7 +63,7 @@ test('a completed outcome can be confirmed by a current owner without record per
     metricSetVersionId: 'scope-confirm-set', metricSetDefinitionHash: 'a'.repeat(64), statusCode: 'draft',
     priorRevisionId: null, createdAt: '2026-12-06T01:00:00Z', values: [{ valueRevisionId: 'scope-confirm-value',
       metricDefinitionId: metricId, definition, value: false, sourceCode: 'manual', evidence: [{ attachmentId: evidenceId, sortOrder: 0 }] }] };
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { title: 'synthetic activity' } }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { id: 'synthetic', statusCode: 'completed', title: 'synthetic activity' } }));
   vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue(envelope({ activityStatusCode: 'completed', metricRequirementCode: 'required', metricSelectionRevision: 1, actions: { canConfirm: true, canCorrect: false } }));
   vi.spyOn(api.app, 'AppManagedActivityOutcomeFinalizationsControllerGet').mockResolvedValue(envelope(null));
   vi.spyOn(api.app, 'AppManagedActivityMetricsControllerGet').mockResolvedValue(envelope({ metricSetName: 'synthetic set' }));
@@ -102,7 +102,7 @@ test('first outcome draft uses the selected set and preserves false, zero and ex
     { metricDefinitionId: 'choice-id', required: false, definition: { schemaVersion: 1, code: 'method', version: 1, name: '救援方式',
       configuration: { kindCode: 'single_choice', unit: null, options: [{ code: 'rope', label: '绳索' }] } } },
   ];
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { title: '测试活动' } }));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(envelope({ activity: { id: 'synthetic', statusCode: 'published', title: '测试活动' } }));
   vi.spyOn(api.app, 'AppManagedActivitiesControllerGetOutcomeReport').mockResolvedValue(envelope({
     activityStatusCode: 'published', metricRequirementCode: 'required', metricSelectionRevision: 1,
   }));

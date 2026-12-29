@@ -268,8 +268,12 @@ it('先到先得可直接修改资格，日常和其他工具指向当前活动�
   } as never);
   mount();
   const base = '/manage/activities/' + draft;
+  const tools = await screen.findByText('场次、报名与草稿操作');
+  expect(tools.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(tools);
   const section = within(await screen.findByRole('region', { name: '活动管理' }));
-  expect(section.getByText('日常常用')).toBeVisible();
+  expect(section.queryByText('日常常用')).toBeNull();
+  expect(tools).toBeVisible();
   expect(section.queryByRole('link', { name: '现场签到' })).toBeNull();
   for (const [name, path] of [
     ['报名与审核', 'registrations'],

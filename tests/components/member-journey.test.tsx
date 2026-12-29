@@ -147,4 +147,5 @@ it('普通队员首页只显示一次志愿者身份，不暴露管理入口', a
   await screen.findByText('城市搜救队月度例会');
   expect(screen.getAllByText('志愿者')).toHaveLength(1);
   expect(screen.queryByRole('link', { name: '我负责或协办的活动' })).toBeNull();
+  expect(screen.queryByRole('link', { name: /管理活动/ })).toBeNull();
 });

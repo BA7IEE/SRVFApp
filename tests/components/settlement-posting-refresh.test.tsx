@@ -50,7 +50,7 @@ it('等待初审和终审时自动轮询，切回立即读取，已入账后停�
     .mockResolvedValueOnce({ data: { run: { statusCode: 'pending_first_review' } } } as never)
     .mockResolvedValue({ data: { run: { statusCode: 'pending_final_review' } } } as never);
   const detail = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail')
-    .mockResolvedValue({ data: { id: 'review' } } as never);
+    .mockResolvedValue({ data: { activity: { id: 'review', statusCode: 'published' } } } as never);
   const view = renderHook(() => ({
     workbench: useSettlementWorkbench('review'),
     activity: useSettlementActivity('review'),

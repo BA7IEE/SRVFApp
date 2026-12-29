@@ -1,5 +1,12 @@
 import { useCallback, useRef } from 'react';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+  type QueryFunctionContext,
+} from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type {
   AppActivityContributionPolicyOptionDto,
@@ -11,6 +18,13 @@ import type {
 import { withSignal } from '@/api/transport';
 import { useOperationKey } from '@/lib/operation-key';
 import { useInfiniteList } from '@/lib/query';
+import {
+  accessDenied,
+  readManagedDetail,
+  readManagedPage,
+  useManagementScope,
+  type ManagedListStatus,
+} from './managed-access';
 
 /**
  * 管理端·活动本身的查询键与读 hook。
@@ -20,6 +34,9 @@ import { useInfiniteList } from '@/lib/query';
 export const manageKeys = {
   all: ['manage'] as const,
   list: () => ['manage', 'activities'] as const,
+  listPosition: (account: string) => ['manage', 'list-position', account] as const,
+  recheck: (account: string, id: string) => ['manage', 'recheck', account, id] as const,
+  transferNotice: (account: string) => ['manage', 'transfer-notice', account] as const,
   archived: () => ['manage', 'activities', 'archived'] as const,
   detail: (activityId: string) => ['manage', 'activity', activityId] as const,
   controlPlane: () => ['manage', 'control-plane'] as const,
@@ -40,47 +57,152 @@ export const manageKeys = {
     ['manage', 'registration-count', activityId, statusCode] as const,
 };
 
-const PAGE_SIZE = 20;
+export type TransferNotice = 'left' | 'unverified' | 'unknown' | 'draft' | 'draft-unknown';
 
-/** 我管理的活动（不含已归档；后端按最近更新排序）。 */
-export function useManagedActivities(enabled = true) {
+type ManagedPages = InfiniteData<Awaited<ReturnType<typeof readManagedPage>>>;
+
+type ManagementScope = ReturnType<typeof useManagementScope>;
+
+// 有些子页以用户编号分区，另一些沿用会话键。清除本场资料时保留其他账号的独立分区。
+function cachedActivity(key: readonly unknown[], scope: ManagementScope, id: string) {
+  const [area, kind, activity, section] = key;
+  if (area === 'settlement') return kind === id;
+  if (area === 'effective') return kind === scope.key && activity === id;
+  if (area === 'outcomes') {
+    return activity === id || (Array.isArray(activity) && activity.includes(id) && section === scope.key);
+  }
+  if (area !== 'manage' || activity !== id) return false;
+  switch (kind) {
+    case 'onsite':
+      if (key.length === 4) return section === scope.key;
+      return ['roster', 'sessions', 'preparation', 'seal-summary', 'offline-packages'].includes(String(section))
+        ? key.at(-1) === scope.userId
+        : true;
+    case 'people':
+      return section !== 'activity' || key.at(-1) === scope.key;
+    case 'setup':
+      return true;
+    case 'responsibilities':
+    case 'ending-workbench':
+      return section === scope.key;
+    case 'registration-count':
+      return key[4] === scope.key;
+    case 'collaborator-options':
+      return key.length === 4 || key.at(-1) === scope.key;
+    default:
+      return false;
+  }
+}
+
+function discardManagedRows(client: QueryClient, scope: ManagementScope, id?: string) {
+  const account = scope.key;
+  client.removeQueries({ queryKey: manageKeys.listPosition(account) });
+  if (id) {
+    client.setQueryData(manageKeys.recheck(account, id), true);
+    client.removeQueries({
+      type: 'inactive',
+      predicate: ({ queryKey }) => cachedActivity(queryKey, scope, id),
+    });
+  }
+  client.setQueriesData<ManagedPages>(
+    { queryKey: manageKeys.list(), predicate: (query) => query.queryKey.at(-1) === account },
+    (data) => {
+      if (
+        !data ||
+        (id &&
+          !data.pages.some((page) => page.items.some((row) => 'item' in row && row.item.activityId === id)))
+      )
+        return;
+      return {
+        ...data,
+        pages: data.pages.map((page) => ({
+          ...page,
+          items: id
+            ? page.items.map((row) =>
+                'item' in row && row.item.activityId === id ? { notice: 'lost-access' as const } : row,
+              )
+            : [],
+        })),
+      };
+    },
+  );
+}
+
+/** 移交后即使回执不明也先收起原内容。取消旧读取，防止它把标题和审核意见写回。 */
+export async function releaseManagedActivity(client: QueryClient, scope: ManagementScope, id: string, role: 'owner' | 'initiator') {
+  const account = scope.key;
+  const lists = {
+    queryKey: manageKeys.list(),
+    predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey.at(-1) === account,
+  };
+  const detail = { queryKey: [...manageKeys.detail(id), account], exact: true };
+  await Promise.all([client.cancelQueries(lists), client.cancelQueries(detail)]);
+  discardManagedRows(client, scope, id);
+  if (role === 'initiator') {
+    client.removeQueries(detail);
+    client.removeQueries({ queryKey: [...manageKeys.responsibilities(id), account] });
+    client.removeQueries({ queryKey: ['manage', 'collaborator-options', id], predicate: lists.predicate });
+    return;
+  }
+  // 丢弃旧数据，保留读取次数。列表可能先查过地点，重置次数会让本页误以为从未重读。
+  client.getQueryCache().find(detail)?.setState({ data: undefined, status: 'pending' });
+  await client.refetchQueries({ ...detail, type: 'active' });
+  return client.getQueryState<Awaited<ReturnType<typeof readManagedDetail>>>(detail.queryKey);
+}
+
+export function useManagedActivities(status?: ManagedListStatus, enabled = true) {
+  const client = useQueryClient();
+  const scope = useManagementScope();
   return useInfiniteList(
-    manageKeys.list(),
-    (page: number) =>
-      api.app
-        .AppManagedActivitiesControllerList({ page, pageSize: PAGE_SIZE })
-        .then((response) => response.data),
+    [...manageKeys.list(), status ?? 'active', scope.key],
+    async (page, signal) => {
+      try {
+        return await readManagedPage(
+          page,
+          status,
+          scope,
+          (id) => client.getQueryData(manageKeys.recheck(scope.key, id)) === true,
+          signal,
+        );
+      } catch (error) {
+        if (!signal?.aborted && accessDenied(error)) discardManagedRows(client, scope);
+        throw error;
+      }
+    },
     enabled,
   );
 }
 
-/** 已归档的活动。 */
-export function useArchivedManagedActivities(enabled = true) {
-  return useInfiniteList(
-    manageKeys.archived(),
-    (page: number) =>
-      api.app
-        .AppManagedActivitiesControllerList({ page, pageSize: PAGE_SIZE, statusCode: 'archived' })
-        .then((response) => response.data),
-    enabled,
-  );
+export function managedDetailReader(activityId: string, scope: ReturnType<typeof useManagementScope>) {
+  return async ({ signal, client, queryKey }: QueryFunctionContext) => {
+    try {
+      return await readManagedDetail(activityId, scope, signal);
+    } catch (error) {
+      if (!signal.aborted && accessDenied(error)) {
+        // 重新判权失败时，查询库默认仍保留上一次成功的数据。清空数据，保留本次拒绝与错误处理。
+        const current = client.getQueryCache().find({ queryKey, exact: true });
+        if (current?.state.data) current.setState({ data: undefined, status: 'pending' });
+        discardManagedRows(client, scope, activityId);
+      }
+      throw error;
+    }
+  };
 }
 
-export function managedActivityQuery(activityId: string) {
+export function managedActivityQuery(activityId: string, scope: ReturnType<typeof useManagementScope>) {
   return queryOptions({
-    queryKey: manageKeys.detail(activityId),
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId)).then(
-        (response) => response.data,
-      ),
+    queryKey: [...manageKeys.detail(activityId), scope.key],
+    queryFn: managedDetailReader(activityId, scope),
+    gcTime: 0,
+    retry: false,
   });
 }
 
 export function useManagedActivity(activityId: string | undefined, refreshOnEntry = false) {
+  const scope = useManagementScope();
   return useQuery({
-    ...managedActivityQuery(activityId ?? ''),
+    ...managedActivityQuery(activityId ?? '', scope),
     enabled: !!activityId,
-    // 同一路由切换活动时组件不会重新挂载，返回缓存中的活动也要重新确认范围。
     ...(refreshOnEntry ? { staleTime: 0 } : {}),
   });
 }
@@ -204,27 +326,36 @@ export function useMetricSetOptions(organizationId: string) {
 }
 
 export function useResponsibilities(activityId: string | undefined) {
+  const { enabled, revision, account } = useOverviewRead(activityId, !!activityId);
   return useQuery({
-    queryKey: manageKeys.responsibilities(activityId ?? ''),
-    queryFn: async () =>
-      (await api.app.AppManagedActivityResponsibilitiesControllerList(activityId ?? '')).data,
-    enabled: !!activityId,
+    queryKey: [...manageKeys.responsibilities(activityId ?? ''), account, revision],
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const { data } = await withSignal(signal, () =>
+        api.app.AppManagedActivityResponsibilitiesControllerList(activityId ?? ''),
+      );
+      if (data.activityId !== activityId) throw new Error('未能核对本场活动的责任关系，请刷新重试。');
+      return data;
+    },
+    enabled,
   });
 }
 
 /** 可选协办人：到场者或活动组织成员；keyword 模糊匹配姓名 / 队员编号。 */
-export function useCollaboratorOptions(activityId: string | undefined, keyword: string, enabled = true) {
+export function useCollaboratorOptions(activityId: string | undefined, keyword: string, allowed = true) {
+  const { enabled, revision, account } = useOverviewRead(activityId, allowed);
   return useQuery({
-    queryKey: manageKeys.collaboratorOptions(activityId ?? '', keyword),
-    queryFn: async () =>
-      (
-        await api.app.AppManagedActivityResponsibilitiesControllerCollaboratorOptions(activityId ?? '', {
+    queryKey: [...manageKeys.collaboratorOptions(activityId ?? '', keyword), revision, account],
+    gcTime: 0,
+    queryFn: async ({ signal }) =>
+      withSignal(signal, () =>
+        api.app.AppManagedActivityResponsibilitiesControllerCollaboratorOptions(activityId ?? '', {
           q: keyword || undefined,
           page: 1,
           pageSize: 50,
-        })
-      ).data.items as AppCollaboratorOptionDto[],
-    enabled: !!activityId && enabled,
+        }),
+      ).then(({ data }) => data.items as AppCollaboratorOptionDto[]),
+    enabled,
     retry: false,
   });
 }
@@ -232,7 +363,8 @@ export function useCollaboratorOptions(activityId: string | undefined, keyword: 
 // 整组刷新会在 React 再次渲染前同时触发子查询。先等本次详情确认读取范围。
 function useOverviewRead(activityId: string | undefined, allowed: boolean) {
   const client = useQueryClient();
-  const detailKey = manageKeys.detail(activityId ?? '');
+  const account = useManagementScope().key;
+  const detailKey = [...manageKeys.detail(activityId ?? ''), account];
   // 即使两次详情内容相同、刷新快到没有渲染 loading，读数也要跟随新一次判权。
   const revision = client.getQueryState(detailKey)?.dataUpdateCount;
   const enabled = () => {
@@ -245,13 +377,13 @@ function useOverviewRead(activityId: string | undefined, allowed: boolean) {
       current.dataUpdateCount === revision
     );
   };
-  return { enabled, revision };
+  return { enabled, revision, account };
 }
 
 export function useEndingWorkbench(activityId: string | undefined, allowed: boolean) {
-  const { enabled, revision } = useOverviewRead(activityId, allowed);
+  const { enabled, revision, account } = useOverviewRead(activityId, allowed);
   return useQuery({
-    queryKey: [...manageKeys.endingWorkbench(activityId ?? ''), revision],
+    queryKey: [...manageKeys.endingWorkbench(activityId ?? ''), account, revision],
     queryFn: async ({ signal }) =>
       withSignal(signal, () =>
         api.app.AppManagedActivitiesControllerGetEndingWorkbench(activityId ?? ''),
@@ -264,9 +396,9 @@ export function useEndingWorkbench(activityId: string | undefined, allowed: bool
 
 /** 报名数（只取分页总数）；statusCode 省略为全部。读报名列表接口，不属于本域写操作。 */
 export function useRegistrationCount(activityId: string | undefined, allowed: boolean, statusCode?: string) {
-  const { enabled, revision } = useOverviewRead(activityId, allowed);
+  const { enabled, revision, account } = useOverviewRead(activityId, allowed);
   return useQuery({
-    queryKey: [...manageKeys.registrationCount(activityId ?? '', statusCode ?? 'all'), revision],
+    queryKey: [...manageKeys.registrationCount(activityId ?? '', statusCode ?? 'all'), account, revision],
     queryFn: async ({ signal }) =>
       withSignal(signal, () =>
         api.app.AppManagedActivityRegistrationsControllerList(activityId ?? '', {

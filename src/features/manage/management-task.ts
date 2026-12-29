@@ -1,11 +1,22 @@
+import { bj } from '@/lib/format';
 import type { AppManagedActivityDetailDto as Detail } from '@/api/generated/app/types';
 
+/** 详情与设置保持同一时间口径，跨年时保留完整年份。 */
+export function managementRange(startAt: string, endAt: string) {
+  const start = bj(startAt);
+  const end = bj(endAt);
+  const date = start.format(start.isSame(bj(), 'year') ? 'M月D日 ddd' : 'YYYY年M月D日 ddd');
+  const finish = end.format(
+    start.isSame(end, 'day') ? 'HH:mm' : start.isSame(end, 'year') ? 'M月D日 HH:mm' : 'YYYY年M月D日 HH:mm',
+  );
+  return { date, time: start.format('HH:mm') + ' – ' + finish };
+}
+
 export function isToday(start: string, end: string, now: Date) {
-  const day = new Date(now);
-  day.setHours(0, 0, 0, 0);
-  const from = day.getTime();
-  day.setDate(day.getDate() + 1);
-  return Date.parse(start) < day.getTime() && Date.parse(end) >= from && Date.parse(start) <= Date.parse(end);
+  const day = bj(now).startOf('day');
+  const first = Date.parse(start);
+  const last = Date.parse(end);
+  return first < day.add(1, 'day').valueOf() && last >= day.valueOf() && first <= last;
 }
 
 export function managementTask(d: Detail | undefined, now: Date) {

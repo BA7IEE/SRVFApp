@@ -934,7 +934,7 @@ export function seedBase(db: MockDb): void {
     ownerMemberId: 'm-01',
     closureStatus: 'publish-review-pending',
     nextAction: '等待发布审核',
-    publishReview: { requestId: 'pr-08-01', requestType: 'initial', requestVersion: 1, status: 'pending', reviewNote: null, submittedAt: at(-1, 11, 30), reviewedAt: null, directPublish: false },
+    publishReview: { requestId: 'pr-08-01', submittedByUserId: 'u-01', submittedByMemberId: 'm-01', requestType: 'initial', requestVersion: 1, status: 'pending', reviewNote: null, submittedAt: at(-1, 11, 30), reviewedAt: null, directPublish: false },
   });
   addSession(db, { id: 's-08a', longitude: 114.063, latitude: 22.546, activityId: 'act-08', code: 'S1', name: '轮值', startAt: at(8, 9, 0), endAt: at(8, 18, 0), locationText: '队部无人机库房', sortOrder: 0 });
   addPosition(db, { id: 'pos-08a-member', activityId: 'act-08', sessionId: 's-08a', code: 'member', name: '轮值队员', attendanceRoleCode: 'member', capacity: 6, sortOrder: 0 });
@@ -959,7 +959,7 @@ export function seedBase(db: MockDb): void {
     ownerMemberId: 'm-01',
     closureStatus: 'draft',
     nextAction: '按退回意见修改后重新提交',
-    publishReview: { requestId: 'pr-09-01', requestType: 'initial', requestVersion: 1, status: 'returned', reviewNote: '请补充场次具体地点、保险要求与报名表后重新提交。', submittedAt: at(-3, 16, 0), reviewedAt: at(-2, 10, 20), directPublish: false },
+    publishReview: { requestId: 'pr-09-01', submittedByUserId: 'u-01', submittedByMemberId: 'm-01', requestType: 'initial', requestVersion: 1, status: 'returned', reviewNote: '请补充场次具体地点、保险要求与报名表后重新提交。', submittedAt: at(-3, 16, 0), reviewedAt: at(-2, 10, 20), directPublish: false },
   });
   addSession(db, { id: 's-09a', activityId: 'act-09', code: 'S1', name: '培训', startAt: at(5, 14, 0), endAt: at(5, 17, 0), locationText: '社区活动中心', sortOrder: 0 });
   addPosition(db, { id: 'pos-09a-instructor', activityId: 'act-09', sessionId: 's-09a', code: 'instructor', name: '讲师', attendanceRoleCode: 'instructor', capacity: 2, sortOrder: 0 });

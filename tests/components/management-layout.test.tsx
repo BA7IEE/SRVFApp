@@ -74,3 +74,10 @@ test('更多可按 Escape 返回原按钮，不改变筛选', () => {
   expect(change).not.toHaveBeenCalled();
   expect(button).toHaveAttribute('aria-expanded', 'false');
 });
+
+test('今天以北京时间为界，隔夜未结束保留，次日开始不提前出现', () => {
+  const midnight = new Date('2026-12-29T16:00:00.000Z');
+  expect(isToday('2026-12-29T15:30:00Z', '2026-12-29T15:59:59Z', midnight)).toBe(false);
+  expect(isToday('2026-12-29T15:30:00Z', '2026-12-29T16:20:00Z', midnight)).toBe(true);
+  expect(isToday('2026-12-30T16:00:00Z', '2026-12-30T18:00:00Z', midnight)).toBe(false);
+});

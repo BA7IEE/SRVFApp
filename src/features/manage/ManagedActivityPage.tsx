@@ -1,8 +1,10 @@
 import { activityListReturnPath } from '../activities/navigation';
 import { attendancePriority } from './attendance-priority';
 import { PublishedImages } from './PublishedImages';
-import {EffectiveAction} from './EffectiveAction';
-import {useManagementReturn} from './useManagementReturn';
+import { EffectiveAction } from './EffectiveAction';
+import { accessDenied, awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
+import { useManagementReturn } from './useManagementReturn';
+import { managementRange } from './management-task';
 
 import { GradeLimit, gradeLabel } from './GradeLimit';
 import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
@@ -10,7 +12,7 @@ import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
+import { CalendarDays, ChevronDown, MapPin, Pencil, RefreshCw, Trash2, UserPlus, Video } from 'lucide-react';
 import { api } from '@/api/client';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
@@ -19,7 +21,7 @@ import type {
   PatchAppManagedActivityDto,
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
-import { fmtDateTime, fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
+import { bj, fmtDateTime, fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import { useDebouncedValue, useNow } from '@/lib/hooks';
 import {
   ACTIVITY_STATUS,
@@ -71,6 +73,8 @@ import { ActivityTypeSelect } from './ActivityTypeSelect';
 import { ActivityImageInput, type ImageFeedback, uploadActivityImage } from './activity-media';
 import {
   manageKeys,
+  releaseManagedActivity,
+  type TransferNotice,
   useActivityTypeOptions,
   useCollaboratorOptions,
   useCommandKey,
@@ -83,7 +87,9 @@ import {
 } from './api';
 import { useContributionPolicySelection, useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
-import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
+import { ReviewNotice, ReviewSummary, TimePolicyPublishDialog } from './TimePolicyPublishWarning';
+import { useInitialReview } from './initial-review';
+import { assertReviewWritable, reviewKey } from './initial-review-record';
 import { managedActivityFilterSearch, readManagedActivityFilter, managedReturnSearch } from './managed-activity-filter';
 
 type Detail = AppManagedActivityDetailDto;
@@ -140,7 +146,6 @@ function ManagementLinks({
   const pages = priority ? [DAILY_PAGES[1], DAILY_PAGES[0], DAILY_PAGES[2]] : DAILY_PAGES;
   return (
     <section className="space-y-2" aria-label="活动管理">
-      {stage==='draft'&&<h2 className="px-1 text-base font-medium text-ink">日常常用</h2>}
       <List>
         {pages.filter((page) =>
           page.path === 'onsite' ? attendance : page.path === 'setup' ? setup && stage === 'draft' : showRegistrations,
@@ -149,13 +154,13 @@ function ManagementLinks({
             ? <ListRow key={page.path} state={back} title={registrationViewOnly ? `查看报名 · 待审 ${pending} 人` : `处理待审报名 · ${pending} 人`} to={`${base}/registrations${trail ? trail + '&' : '?'}status=pending`} />
             : page.path === 'onsite' && priority
               ? <ListRow key={page.path} state={back} title={priority==='live'?'现场考勤':'核对异常考勤'} to={`${base}/onsite${trail ? trail + '&' : '?'}tab=proxy`} />
-              : <ListRow key={page.path} state={back} meta={stage!=='draft'&&page.path==='registrations'&&waiting>0?'待审 '+waiting+' 人':undefined} title={page.path === 'registrations' && registrationViewOnly ? '查看报名' : page.label} to={`${base}/${page.path}${page.path === 'setup' ? '' : trail}`} />
+              : <ListRow key={page.path} state={page.path === 'setup' ? { managedDetailId: activityId } : back} meta={stage!=='draft'&&page.path==='registrations'&&waiting>0?'待审 '+waiting+' 人':undefined} title={page.path === 'registrations' && registrationViewOnly ? '查看报名' : page.label} to={`${base}/${page.path}${page.path === 'setup' ? '' : trail}`} />
         ))}
       </List>
       {(owner || (setup && stage !== 'draft') || showWorkbench || showRegistrations) && <details>
         <summary className="min-h-11 cursor-pointer px-1 py-3 text-sm text-ink-2">{stage==='draft'?'其他工具（非必填）':'设置与其他工具'}</summary>
         <List>
-          {setup && stage !== 'draft'&&<ListRow title="活动设置" to={base+'/setup'}/>}
+          {setup && stage !== 'draft'&&<ListRow title="活动设置" state={{ managedDetailId: activityId }} to={base+'/setup'}/>}
           {OTHER_TOOLS.filter((page) => page.path === 'outcomes' ? showWorkbench : page.path === 'guests' || page.path === 'allocation' ? showRegistrations : owner).map((page) => (
             <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
           ))}
@@ -186,7 +191,7 @@ type DialogState =
   | { kind: 'archive' }
   | { kind: 'unarchive' }
   | { kind: 'delete' }
-  | { kind: 'edit' }
+  | { kind: 'edit'; draftOnly?: boolean }
   | { kind: 'add-collaborator' }
   | { kind: 'transfer-owner' }
   | { kind: 'transfer-initiator' }
@@ -237,12 +242,17 @@ function CountValue({ query }: { query: CountQuery }) {
   return <>{query.data ?? '—'}</>;
 }
 
-function memberLine(member: { label: string; memberNo: string } | null | undefined): string {
+function memberLine(member: { label: string; memberNo: string } | null | undefined): ReactNode {
   if (!member) return '未指定';
   const name = member.label?.trim();
   const number = member.memberNo?.trim();
   if (!name) return '姓名未提供';
-  return number ? `${name}（${number}）` : name;
+  return number ? (
+    <>
+      {name}
+      <span className="block text-sm tabular text-ink-2">{number}</span>
+    </>
+  ) : name;
 }
 
 // ───────────────────────── 概览 ─────────────────────────
@@ -259,20 +269,80 @@ function OverviewCard({
   passed: CountQuery | undefined;
 }) {
   const { activity, closure, counts } = detail;
+  const registrationSummary = registrations &&
+    (activity.statusCode !== 'draft' || !!registrations.data || !!counts.waitlistedRegistrations) && (
+      <p className="flex flex-wrap gap-x-3 text-sm text-ink-2">
+        <span>
+          <span>报名数</span>{' '}
+          <strong>
+            <CountValue query={registrations} />
+          </strong>
+        </span>
+        {passed && (
+          <span>
+            <span>已通过报名</span>{' '}
+            <strong>
+              <CountValue query={passed} />
+            </strong>
+          </span>
+        )}
+        {!!counts.waitlistedRegistrations && <span>候补 {counts.waitlistedRegistrations}</span>}
+      </p>
+    );
+  if (activity.statusCode === 'draft') {
+    const { date, time } = managementRange(activity.startAt, activity.endAt);
+    const PlaceIcon = activity.isOnline ? Video : MapPin;
+    return (
+      <section aria-label="活动概览" className="space-y-1.5 px-1">
+        <h2 className="mb-2 text-xl leading-snug font-semibold wrap-anywhere text-ink">{activity.title}</h2>
+        <div className="flex items-start gap-2 text-sm tabular text-ink">
+          <CalendarDays size={16} className="mt-0.5 shrink-0 text-ink-2" strokeWidth={1.8} aria-hidden />
+          <span className="flex flex-wrap gap-x-2">
+            <span>{date}</span>
+            <span>{time}</span>
+          </span>
+        </div>
+        <div className="flex items-start gap-2 text-sm wrap-anywhere text-ink">
+          <PlaceIcon size={16} className="mt-0.5 shrink-0 text-ink-2" strokeWidth={1.8} aria-hidden />
+          <span>
+            {activity.isOnline
+              ? activity.location
+                ? '线上参与方式 · ' + activity.location
+                : '线上活动'
+              : activity.location || '地点待确认'}
+            {activity.locationSupplement && <span> · {activity.locationSupplement}</span>}
+          </span>
+        </div>
+        {registrationSummary}
+      </section>
+    );
+  }
   const badge = closureBadge(activity.statusCode, closure.status);
   return (
     <section aria-label="活动概览" className="space-y-1 px-1">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      {activity.statusCode==='published'?<PhaseBadge startAt={activity.startAt} endAt={activity.endAt}/>:<StatusBadge tone={toneOf(ACTIVITY_STATUS,activity.statusCode)}>{labelOf(ACTIVITY_STATUS,activity.statusCode)}</StatusBadge>}
-      {closure.status!==String(activity.statusCode)&&!(activity.statusCode==='terminated'&&closure.status==='cancelled')&&<span className="text-sm text-ink-2">{badge.label}</span>}
-      <span className="text-sm tabular">{fmtRange(activity.startAt,activity.endAt)}</span>
+        {activity.statusCode === 'published' ? (
+          <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
+        ) : (
+          <StatusBadge tone={toneOf(ACTIVITY_STATUS, activity.statusCode)}>
+            {labelOf(ACTIVITY_STATUS, activity.statusCode)}
+          </StatusBadge>
+        )}
+        {closure.status !== String(activity.statusCode) &&
+          !(activity.statusCode === 'terminated' && closure.status === 'cancelled') && (
+            <span className="text-sm text-ink-2">{badge.label}</span>
+          )}
+        <span className="text-sm tabular">
+          {!bj(activity.startAt).isSame(bj(), 'year') && bj(activity.startAt).format('YYYY年')}
+          {fmtRange(activity.startAt, activity.endAt)}
+        </span>
       </div>
-      <p className="break-words text-sm text-ink-2">{activity.isOnline && activity.location && '线上参与方式 · '}{activity.location || (activity.isOnline ? '线上活动' : '地点待确认')}{counts.sessions!=null&&' · '+counts.sessions+' 个场次'}</p>
-      {registrations&&<p className="flex flex-wrap gap-x-3 text-sm text-ink-2">
-      <span><span>报名数</span> <strong><CountValue query={registrations}/></strong></span>
-      {passed&&<span><span>已通过报名</span> <strong><CountValue query={passed}/></strong></span>}
-      {!!counts.waitlistedRegistrations&&<span>候补 {counts.waitlistedRegistrations}</span>}
-      </p>}
+      <p className="break-words text-sm text-ink-2">
+        {activity.isOnline && activity.location && '线上参与方式 · '}
+        {activity.location || (activity.isOnline ? '线上活动' : '地点待确认')}
+        {counts.sessions != null && ' · ' + counts.sessions + ' 个场次'}
+      </p>
+      {registrationSummary}
       {schedule}
     </section>
   );
@@ -296,6 +366,7 @@ function LifecycleCard({
   busy,
   onOpen,
   onClone,
+  draftTools,
   onRefreshReview,
   refreshingReview,
 }: {
@@ -308,30 +379,77 @@ function LifecycleCard({
   busy: boolean;
   onOpen: (dialog: DialogState) => void;
   onClone: () => void;
+  draftTools: ReactNode;
   onRefreshReview: () => void;
   refreshingReview: boolean;
 }) {
   const { activity, closure, publishReview } = detail;
   const status = activity.statusCode;
-  const reviewPending = publishReview.status === 'pending';
+  const reviewPending = awaitingReview(detail);
   const isInitiator = !!detail.initiator && detail.initiator.id === meId;
   const isOwner = !!meId && ownerMemberId === meId;
   const started = Date.parse(activity.startAt) <= now.getTime();
-  const settlementDue = needsSettlement(detail, now);
-  const reviewDue = canReadRegistrations && status === 'published' && detail.counts.pendingRegistrations > 0;
+  if (status === 'draft' && reviewPending) {
+    return (
+      <section aria-label="审核进度">
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <h2 className="flex items-center gap-2 font-semibold text-ink">
+            <span className="size-2 rounded-full bg-brand" aria-hidden />
+            发布审核中
+          </h2>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="px-1!"
+            icon={<RefreshCw size={15} strokeWidth={1.8} aria-hidden />}
+            onClick={onRefreshReview}
+            loading={refreshingReview}
+            disabled={busy}
+          >
+            刷新进度
+          </Button>
+        </div>
+        {isInitiator && publishReview.status === 'pending' && (
+          <p className="text-sm text-ink-2">如需修改，请先撤回审核。</p>
+        )}
+        <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+          {isInitiator && publishReview.status === 'pending' && (
+            <Button
+              variant="secondary"
+              onClick={() => onOpen({ kind: 'withdraw-review' })}
+              disabled={busy || refreshingReview}
+            >
+              撤回审核
+            </Button>
+          )}
+          <ButtonLink
+            to={`/manage/activities/${activity.id}/setup`}
+            state={{ managedDetailId: activity.id }}
+            variant="ghost"
+            size="sm"
+            className="px-2! text-navy!"
+          >
+            查看活动设置
+          </ButtonLink>
+        </div>
+      </section>
+    );
+  }
 
-  const canClone = status === 'draft' ? isInitiator : isOwner;
+  const canClone = status === 'draft' ? isInitiator && !reviewPending : isOwner;
+  const returned = status === 'draft' && publishReview.status === 'returned';
   const reviewText =
-    publishReview.status && publishReview.requestType && publishReview.status!=='approved'
+    publishReview.status && publishReview.requestType && publishReview.status !== 'approved'
       ? `${publishReview.requestType === 'initial' ? '发布审核' : '变更审核'}：${REVIEW_STATUS[publishReview.status] ?? publishReview.status}`
       : null;
 
   return (
     <div className="space-y-3">
-      {status==='draft' && !settlementDue && !reviewDue && <CardHeader title="下一步" subtitle={status==='draft'&&!reviewPending&&!publishReview.emergencyDraft?'保存草稿后，由本组织有发布权限的人核对并发布。':closure.nextAction ?? '当前没有待办'} />}
       {reviewText && (
-        <div className="rounded-control bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
-          <p className="text-ink">{reviewText}</p>
+        <div className="space-y-1 text-sm wrap-anywhere text-ink-2">
+          <p className={returned ? 'font-semibold text-warn-ink' : 'font-medium text-ink'}>
+            {returned ? '已退回' : reviewText}
+          </p>
           {publishReview.requestType === 'change' && (
             <p className="mt-1">
               {publishReview.status === 'approved'
@@ -339,7 +457,7 @@ function LifecycleCard({
                 : '本次申请未改动原活动。'}
             </p>
           )}
-          {publishReview.reviewNote && <p className="mt-1">审核意见：{publishReview.reviewNote}</p>}
+          {publishReview.reviewNote && <p className="text-base text-ink">{publishReview.reviewNote}</p>}
           {publishReview.requestType === 'change' && reviewPending && (
             <Button
               className="mt-2"
@@ -364,70 +482,89 @@ function LifecycleCard({
       )}
 
       <div className="flex flex-wrap gap-2">
-        {status === 'draft' && isInitiator && reviewPending && (
-          <Button variant="secondary" onClick={() => onOpen({ kind: 'withdraw-review' })} disabled={busy}>
-            撤回审核
-          </Button>
+        {status === 'draft' && isInitiator && !reviewPending && (
+          <>
+            <Button
+              variant={returned ? 'primary' : 'secondary'}
+              disabled={busy || refreshingReview}
+              onClick={() => onOpen({ kind: 'edit' })}
+            >
+              编辑活动
+            </Button>
+            {!publishReview.emergencyDraft && !refreshingReview && (
+              <EffectiveAction
+                id={activity.id}
+                draft={detail}
+                busy={busy}
+                onSubmitReview={() => onOpen({ kind: 'submit-review' })}
+              />
+            )}
+          </>
         )}
         {status === 'published' && isOwner && reviewPending && (
           <Button variant="secondary" onClick={() => onOpen({ kind: 'withdraw-review' })} disabled={busy}>
             撤回变更审核
           </Button>
         )}
-
       </div>
-      {(canArchive||canClone||isOwner||isInitiator)&&<details open={status!=='draft'||undefined}>
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-navy">{status==='draft'?'更多管理操作':'复用、归档与结束'}</summary>
-        <div className="flex flex-wrap gap-2">
-        {canArchive && (
-          <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
-            归档
-          </Button>
-        )}
-        {status === 'archived' && (isOwner || isInitiator) && (
-          <Button variant="secondary" onClick={() => onOpen({ kind: 'unarchive' })} disabled={busy}>
-            取消归档
-          </Button>
-        )}
-        {canClone && (
-          <Button variant="secondary" onClick={onClone} disabled={busy}>
-            克隆为新草稿
-          </Button>
-        )}
+      {!(status === 'draft' && reviewPending) && (canArchive || canClone || isOwner || isInitiator) && (
+        <details open={status !== 'draft' || undefined}>
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between py-2 text-sm font-medium text-ink-2">
+            {status === 'draft' ? '场次、报名与草稿操作' : '复用、归档与结束'}
+            <ChevronDown size={16} strokeWidth={1.8} aria-hidden className="in-open:rotate-180" />
+          </summary>
+          {draftTools}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {canArchive && (
+              <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
+                归档
+              </Button>
+            )}
+            {status === 'archived' && (isOwner || isInitiator) && (
+              <Button variant="secondary" onClick={() => onOpen({ kind: 'unarchive' })} disabled={busy}>
+                取消归档
+              </Button>
+            )}
+            {canClone && (
+              <Button variant="secondary" onClick={onClone} disabled={busy}>
+                克隆为新草稿
+              </Button>
+            )}
 
-        {status === 'draft' && isInitiator && (
-          <Button variant="danger" onClick={() => onOpen({ kind: 'cancel' })} disabled={busy}>
-            取消活动
-          </Button>
-        )}
-        {status === 'draft' && isInitiator && !publishReview.latestRequestId && (
-          <Button variant="danger" onClick={() => onOpen({ kind: 'delete' })} disabled={busy}>
-            删除草稿
-          </Button>
-        )}
-        {status === 'published' && isOwner && !started && (
-          <Button variant="danger" onClick={() => onOpen({ kind: 'cancel' })} disabled={busy}>
-            取消活动
-          </Button>
-        )}
-        {status === 'published' && isOwner && started && (
-          <Button variant="danger" onClick={() => onOpen({ kind: 'terminate' })} disabled={busy}>
-            终止活动
-          </Button>
-        )}
-      </div>
+            {status === 'draft' && isInitiator && !reviewPending && (
+              <Button variant="danger" onClick={() => onOpen({ kind: 'cancel' })} disabled={busy}>
+                取消活动
+              </Button>
+            )}
+            {status === 'draft' && isInitiator && !reviewPending && !publishReview.latestRequestId && (
+              <Button variant="danger" onClick={() => onOpen({ kind: 'delete' })} disabled={busy}>
+                删除草稿
+              </Button>
+            )}
+            {status === 'published' && isOwner && !started && (
+              <Button variant="danger" onClick={() => onOpen({ kind: 'cancel' })} disabled={busy}>
+                取消活动
+              </Button>
+            )}
+            {status === 'published' && isOwner && started && (
+              <Button variant="danger" onClick={() => onOpen({ kind: 'terminate' })} disabled={busy}>
+                终止活动
+              </Button>
+            )}
+          </div>
 
-      {isOwner && ['published', 'completed', 'terminated'].includes(status) && !canArchive && (
-        <p className="text-sm text-ink-2">
-          {closure.status === 'closed'
-            ? closedArchiveHint(detail.settledArchiveReadiness)
-            : '结算闭环并过归档等待期后才能归档。'}
-        </p>
+          {isOwner && ['published', 'completed', 'terminated'].includes(status) && !canArchive && (
+            <p className="text-sm text-ink-2">
+              {closure.status === 'closed'
+                ? closedArchiveHint(detail.settledArchiveReadiness)
+                : '结算闭环并过归档等待期后才能归档。'}
+            </p>
+          )}
+          {status === 'cancelled' && (
+            <p className="text-sm text-ink-2">已取消的活动不能归档；需要复用配置时可以克隆为新草稿。</p>
+          )}
+        </details>
       )}
-      {status === 'cancelled' && (
-        <p className="text-sm text-ink-2">已取消的活动不能归档；需要复用配置时可以克隆为新草稿。</p>
-      )}
-      </details>}
     </div>
   );
 }
@@ -453,7 +590,7 @@ function BasicInfoCard({
 }) {
   const { activity } = detail;
   const items = [
-    ...(activity.location && activity.locationSupplement
+    ...(activity.statusCode !== 'draft' && activity.location && activity.locationSupplement
       ? [{ label: '具体集合点', value: activity.locationSupplement }]
       : []),
     { label: '类型', value: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode) },
@@ -464,7 +601,7 @@ function BasicInfoCard({
           { label: '发起人', value: memberLine(detail.initiator) },
           { label: '负责人', value: memberLine(detail.owner) },
         ]),
-    { label: '我的职责', value: duty },
+    ...(activity.statusCode === 'draft' ? [] : [{ label: '我的职责', value: duty }]),
     { label: '最近更新', value: fmtRelative(activity.updatedAt) },
   ];
   return (
@@ -473,7 +610,7 @@ function BasicInfoCard({
         title="基本信息"
         subtitle={canEdit && refreshingDraft ? '正在更新草稿，请稍后编辑' : editHint}
         action={
-          canEdit ? (
+          canEdit && activity.statusCode !== 'draft' ? (
             <Button
               variant="ghost"
               size="sm"
@@ -500,6 +637,14 @@ function BasicInfoCard({
   );
 }
 
+class UnconfirmedSave extends Error {}
+
+/** 只有在可编辑时已打开的表单才能保留输入。直接打开待审稿不会创建编辑器。 */
+function StartedEdit(props: React.ComponentProps<typeof EditForm>) {
+  const [started] = useState(() => props.detail.activity.statusCode !== 'draft' || !awaitingReview(props.detail));
+  return started ? <EditForm {...props} /> : null;
+}
+
 function EditForm({
   detail,
   busy,
@@ -513,8 +658,8 @@ function EditForm({
   onCancel: () => void;
   onSubmit: (patch: PatchAppManagedActivityDto) => Promise<boolean>;
 }) {
-  const conflict = isDraftEditConflict(error);
   const [activity] = useState(detail.activity);
+  const conflict = isDraftEditConflict(error) || (activity.statusCode === 'draft' && awaitingReview(detail));
   const published = activity.statusCode === 'published';
   const activityTypes = useActivityTypeOptions(!published);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -553,9 +698,112 @@ function EditForm({
     activity.defaultCheckInRadiusMeters == null ? '' : String(activity.defaultCheckInRadiusMeters),
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [discarding, setDiscarding] = useState(false);
+  const [showBody, setShowBody] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [verification, setVerification] = useState<'unchanged' | 'changed' | 'offline'>();
+  const [lastPatch, setLastPatch] = useState<PatchAppManagedActivityDto>();
+  const viewer = useManagementScope();
+  const invalidate = useInvalidateManaged();
+  const uncertain = !published && (isResultUnknown(error) || error instanceof UnconfirmedSave) && !!lastPatch;
+  const needsCheck = uncertain && verification !== 'unchanged';
+  const pending = busy || checking || uploadingImage;
+  const fields = JSON.stringify([
+    title,
+    activityTypeCode,
+    allocationModeCode,
+    startAt,
+    endAt,
+    location,
+    isOnline,
+    supplement,
+    capacity,
+    description,
+    registrationModeCode,
+    visibilityCode,
+    requiresInsurance,
+    registrationNotes,
+    registrationDeadline,
+    gender,
+    grades,
+    content,
+    coordinates,
+    defaultLocationRequired,
+    defaultRadius,
+  ]);
+  const [original] = useState(fields);
+  const dirty = original !== fields;
+  const form = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+  useEffect(() => {
+    const name = Object.keys(errors).find((key) => errors[key]);
+    if (!name || !form.current) return;
+    const ids: Record<string, string> = {
+      time: 'start',
+      deadline: 'registration-deadline',
+      activityType: 'type',
+    };
+    const target = form.current.querySelector<HTMLElement>(
+      name === 'location' ? '[aria-label="活动地点"] button' : '#edit-' + (ids[name] ?? name),
+    );
+    const section = target?.closest('details');
+    if (section) section.open = true;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'center' });
+  }, [errors]);
+
+  const dismiss = () => {
+    if (pending) return;
+    if (dirty) setDiscarding(true);
+    else onCancel();
+  };
+
+  const checkSave = async () => {
+    if (pending || !lastPatch) return;
+    setChecking(true);
+    try {
+      const current = await readManagedDetail(activity.id, viewer);
+      if (ownDraft(current, viewer.memberId) && !awaitingReview(current)) {
+        const matches = Object.entries(lastPatch).every(([key, value]) => {
+          if (key === 'expectedUpdatedAt') return true;
+          const actual = key === 'gradeCodes' ? current.gradeCodes : Reflect.get(current.activity, key);
+          if (['startAt', 'endAt', 'registrationDeadline'].includes(key) && typeof value === 'string') {
+            return Date.parse(actual) === Date.parse(value);
+          }
+          return JSON.stringify(actual) === JSON.stringify(value);
+        });
+        if (matches) {
+          toast.success('已核对，草稿与本次修改一致');
+          onCancel();
+          void invalidate();
+          return;
+        }
+        if (current.activity.updatedAt === activity.updatedAt) {
+          setVerification('unchanged');
+          return;
+        }
+      }
+      setVerification('changed');
+    } catch (reason) {
+      if (readDenied(reason)) {
+        onCancel();
+        void invalidate();
+      } else if (!(reason instanceof IdentityChangedError)) setVerification('offline');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const submit = async () => {
-    if (conflict) return;
+    if (conflict || pending || needsCheck) return;
     const found: Record<string, string> = {};
     if (
       !published &&
@@ -633,8 +881,7 @@ function EditForm({
         patch.capacity = capacity ? Number(capacity) : null;
       if (registrationModeCode !== (activity.registrationModeCode ?? 'open_apply'))
         patch.registrationModeCode = registrationModeCode;
-      if (visibilityCode !== (activity.visibilityCode ?? 'internal'))
-        patch.visibilityCode = visibilityCode;
+      if (visibilityCode !== (activity.visibilityCode ?? 'internal')) patch.visibilityCode = visibilityCode;
       if (requiresInsurance !== activity.requiresInsurance) patch.requiresInsurance = requiresInsurance;
       if (Object.keys(patch).length === 0) {
         onCancel();
@@ -642,254 +889,363 @@ function EditForm({
       }
       patch.expectedUpdatedAt = activity.updatedAt;
     }
+    setLastPatch(patch);
+    setVerification(undefined);
     if (await onSubmit(patch)) onCancel();
   };
 
+  const unsavedText = conflict ? [
+    title !== activity.title && title,
+    location !== activity.location && location,
+    supplement !== (activity.locationSupplement ?? '') && supplement,
+    description !== (activity.description ?? '') && description,
+    registrationNotes !== (activity.registrationNotes ?? '') && registrationNotes,
+    content !== markdownBody(activity.content) && content,
+  ].filter(Boolean).join('\n') : '';
+  const issue = conflict
+    ? awaitingReview(detail) || (isApiError(error) && error.code === 20032)
+      ? '这场活动已在审核中，本次修改没有保存。请先复制要保留的文字，再关闭编辑。'
+      : '草稿已有更新，这次没有保存。请先复制要保留的文字，再关闭编辑查看最新状态。'
+    : uncertain
+      ? verification === 'changed'
+        ? '草稿已有其他改动。请先复制要保留的文字，再返回查看。'
+        : verification === 'unchanged'
+          ? '草稿还没有更新。修改已保留，可再次保存。'
+          : verification === 'offline'
+            ? '仍未能核对结果。请联网后再核对，输入已保留。'
+            : '没有收到保存结果，请先核对。输入已保留。'
+      : error && !(error instanceof IdentityChangedError)
+        ? errorMessage(error)
+        : '';
   return (
     <>
-      <div className="space-y-4">
-        {published && (
-          <p className="rounded-control bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
-            此处只保存活动说明。调整安排请返回活动管理。
-          </p>
-        )}
-        <Field label="活动说明" htmlFor="edit-description" hint="列表上的简短说明，用纯文本">
-          <Textarea
-            id="edit-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            placeholder="集合安排、装备要求、注意事项"
-          />
-        </Field>
-        {!published && (
+      <Sheet
+        open
+        onClose={dismiss}
+        title="编辑基本信息"
+        description={conflict ? '本次修改只保留在这里' : published ? '这里只保存活动说明' : '保存到我的草稿，不会提交审核'}
+        footer={
           <>
-            <Field label="报名说明" htmlFor="edit-registration-notes">
-              <Textarea
-                id="edit-registration-notes"
-                value={registrationNotes}
-                onChange={(event) => setRegistrationNotes(event.target.value)}
-              />
-            </Field>
-            <Field label="详情正文" htmlFor="edit-content" hint="支持 Markdown">
-              <ActivityBodyEditor
-                id="edit-content"
-                value={content}
-                onChange={setContent}
-                activityId={activity.id}
-                imageUrls={activity.contentImageUrls}
-                onUploadStateChange={setUploadingImage}
-                disabled={busy}
-              />
-            </Field>
-            <Field label="活动标题" required htmlFor="edit-title" error={errors.title}>
-              <Input
-                id="edit-title"
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                invalid={!!errors.title}
-              />
-            </Field>
-            <ActivityTypeSelect
-              id="edit-type"
-              options={activityTypes}
-              value={activityTypeCode}
-              existing={{
-                code: activity.activityTypeCode,
-                label: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode),
-              }}
-              onChange={setActivityTypeCode}
-              error={errors.activityType}
-            />
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="开始时间" required htmlFor="edit-start" error={errors.time}>
-                <Input
-                  id="edit-start"
-                  type="datetime-local"
-                  value={startAt}
-                  onChange={(event) => setStartAt(event.target.value)}
-                  invalid={!!errors.time}
-                />
-              </Field>
-              <Field label="结束时间" required htmlFor="edit-end">
-                <Input
-                  id="edit-end"
-                  type="datetime-local"
-                  value={endAt}
-                  onChange={(event) => setEndAt(event.target.value)}
-                  invalid={!!errors.time}
-                />
-              </Field>
-            </div>
-
-            <Switch
-              label="线上活动"
-              checked={isOnline}
-              disabled={(detail.counts.sessions ?? 0) > 0}
-              description={
-                (detail.counts.sessions ?? 0) > 0 ? '已有场次，活动和场次须使用同一种参与方式。' : undefined
-              }
-              onChange={(value) => {
-                setOnline(value);
-                setLocation('');
-                setSupplement('');
-                setCoordinates(null);
-                setDefaultLocationRequired(false);
-                setDefaultRadius('');
-              }}
-            />
-            <MapPlaceField
-              key={String(isOnline)}
-              online={isOnline}
-              address={location}
-              point={coordinates}
-              supplement={supplement}
-              error={errors.location}
-              onPlace={(address, point, note) => {
-                setLocation(address);
-                setCoordinates(point);
-                setSupplement(note);
-                setErrors((old) => ({ ...old, location: '' }));
-              }}
-              onSupplement={setSupplement}
-            />
-            <Field
-              label="报名截止"
-              htmlFor="edit-registration-deadline"
-              error={errors.deadline}
-              hint="最晚可到活动开始，留空为不限"
-            >
-              <Input
-                type="datetime-local"
-                id="edit-registration-deadline"
-                value={registrationDeadline}
-                max={startAt || undefined}
-                onChange={(event) => setRegistrationDeadline(event.target.value)}
-              />
-            </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="名额" htmlFor="edit-capacity" error={errors.capacity} hint="留空为不限">
-                <Input
-                  id="edit-capacity"
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  value={capacity}
-                  onChange={(event) => setCapacity(event.target.value)}
-                  invalid={!!errors.capacity}
-                />
-              </Field>
-              <Field label="录取方式" htmlFor="edit-allocation">
-                <Select
-                  id="edit-allocation"
-                  value={allocationModeCode}
-                  onChange={(event) =>
-                    setAllocationModeCode(
-                      event.target.value as NonNullable<PatchAppManagedActivityDto['allocationModeCode']>,
-                    )
-                  }
-                >
-                  {Object.keys(ALLOCATION_MODE).map((code) => (
-                    <option key={code} value={code}>
-                      {labelOf(ALLOCATION_MODE, code)}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
-            <Field label="报名方式" htmlFor="edit-registration-mode">
-              <Select
-                id="edit-registration-mode"
-                value={registrationModeCode}
-                onChange={(event) =>
-                  setRegistrationModeCode(
-                    event.target.value as NonNullable<PatchAppManagedActivityDto['registrationModeCode']>,
-                  )
-                }
-              >
-                {Object.keys(REGISTRATION_MODE).map((code) => (
-                  <option key={code} value={code}>
-                    {labelOf(REGISTRATION_MODE, code)}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="活动可见范围" htmlFor="edit-visibility">
-              <Select
-                id="edit-visibility"
-                value={visibilityCode}
-                onChange={(event) =>
-                  setVisibilityCode(
-                    event.target.value as NonNullable<PatchAppManagedActivityDto['visibilityCode']>,
-                  )
-                }
-              >
-                {Object.entries(activityVisibility).map(([code, label]) => (
-                  <option key={code} value={code}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="性别限制" htmlFor="edit-gender">
-              <Select id="edit-gender" value={gender} onChange={(event) => setGender(event.target.value)}>
-                {Object.keys(GENDER_REQUIREMENT).map((code) => (
-                  <option key={code} value={code}>
-                    {labelOf(GENDER_REQUIREMENT, code)}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            {initialGrades ? (
-              <GradeLimit value={grades} onChange={setGrades} />
-            ) : (
-              <p className="text-sm text-ink-2">队员等级限制请在「报名 → 编辑资格条件」查看和修改。</p>
+            {issue && (
+              <p role="alert" className="mb-2 text-sm text-danger-ink">
+                {issue}
+              </p>
             )}
-            {!isOnline && (
-              <>
-                <Switch
-                  checked={defaultLocationRequired}
-                  onChange={setDefaultLocationRequired}
-                  label="要求定位签到"
-                  description="用于新建场次，已有场次可分别调整"
+            <div className="flex gap-2">
+              <Button variant="secondary" block onClick={dismiss} disabled={pending}>
+                取消
+              </Button>
+              {needsCheck ? (
+                <Button
+                  block
+                  onClick={() => void checkSave()}
+                  disabled={pending || verification === 'changed'}
+                  loading={checking}
+                >
+                  核对保存结果
+                </Button>
+              ) : (
+                <Button block onClick={() => void submit()} disabled={pending || conflict} loading={busy}>
+                  保存
+                </Button>
+              )}
+            </div>
+          </>
+        }
+      >
+        {unsavedText && (
+          <div className="mb-4 space-y-1 rounded-control bg-surface-2 p-3">
+            <p className="text-sm text-ink-2">长按复制未保存的文字</p>
+            <p className="whitespace-pre-wrap wrap-anywhere select-text">{unsavedText}</p>
+          </div>
+        )}
+        <fieldset ref={form} disabled={busy || checking || needsCheck || conflict} className="min-w-0 space-y-4">
+          {published ? (
+            <Field label="活动说明" htmlFor="edit-description" hint="列表上的简短说明，用纯文本">
+              <Textarea
+                id="edit-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="集合安排、装备要求、注意事项"
+              />
+            </Field>
+          ) : (
+            <>
+              {detail.publishReview.status === 'returned' && detail.publishReview.reviewNote && (
+                <p className="rounded-control bg-warn-tint px-3 py-2 text-sm wrap-anywhere text-warn-ink">
+                  <strong className="mr-2">退回意见</strong>
+                  {detail.publishReview.reviewNote}
+                </p>
+              )}
+              <Field label="活动标题" required htmlFor="edit-title" error={errors.title}>
+                <Input
+                  id="edit-title"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  invalid={!!errors.title}
                 />
-                {defaultLocationRequired && (
-                  <Field label="默认允许距离（米）" htmlFor="edit-radius" error={errors.radius}>
+              </Field>
+              <MapPlaceField
+                key={String(isOnline)}
+                online={isOnline}
+                address={location}
+                point={coordinates}
+                supplement={supplement}
+                error={errors.location}
+                onPlace={(address, point, note) => {
+                  setLocation(address);
+                  setCoordinates(point);
+                  setSupplement(note);
+                  setErrors((old) => ({ ...old, location: '' }));
+                }}
+                onSupplement={setSupplement}
+              />
+              <Switch
+                label="线上活动"
+                checked={isOnline}
+                disabled={(detail.counts.sessions ?? 0) > 0}
+                description={
+                  (detail.counts.sessions ?? 0) > 0 ? '已有场次，活动和场次须使用同一种参与方式。' : undefined
+                }
+                onChange={(value) => {
+                  setOnline(value);
+                  setLocation('');
+                  setSupplement('');
+                  setCoordinates(null);
+                  setDefaultLocationRequired(false);
+                  setDefaultRadius('');
+                }}
+              />
+              <details className="border-t border-hairline">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between py-3 font-medium text-ink">
+                  活动时间与类型
+                  <ChevronDown size={16} strokeWidth={1.8} aria-hidden className="in-open:rotate-180" />
+                </summary>
+                <div className="space-y-3">
+                  <ActivityTypeSelect
+                    id="edit-type"
+                    options={activityTypes}
+                    value={activityTypeCode}
+                    existing={{
+                      code: activity.activityTypeCode,
+                      label: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode),
+                    }}
+                    onChange={setActivityTypeCode}
+                    error={errors.activityType}
+                  />
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="开始时间" required htmlFor="edit-start" error={errors.time}>
+                      <Input
+                        id="edit-start"
+                        type="datetime-local"
+                        value={startAt}
+                        onChange={(event) => setStartAt(event.target.value)}
+                        invalid={!!errors.time}
+                      />
+                    </Field>
+                    <Field label="结束时间" required htmlFor="edit-end">
+                      <Input
+                        id="edit-end"
+                        type="datetime-local"
+                        value={endAt}
+                        onChange={(event) => setEndAt(event.target.value)}
+                        invalid={!!errors.time}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              </details>
+              <details className="border-t border-hairline">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between py-3 font-medium text-ink">
+                  报名、名额与签到要求
+                  <ChevronDown size={16} strokeWidth={1.8} aria-hidden className="in-open:rotate-180" />
+                </summary>
+                <div className="space-y-3">
+                  <Field
+                    label="报名截止"
+                    htmlFor="edit-registration-deadline"
+                    error={errors.deadline}
+                    hint="最晚可到活动开始，留空为不限"
+                  >
                     <Input
-                      id="edit-radius"
-                      type="number"
-                      min={50}
-                      max={10000}
-                      value={defaultRadius}
-                      onChange={(event) => setDefaultRadius(event.target.value)}
+                      type="datetime-local"
+                      id="edit-registration-deadline"
+                      value={registrationDeadline}
+                      max={startAt || undefined}
+                      onChange={(event) => setRegistrationDeadline(event.target.value)}
                     />
                   </Field>
-                )}
-              </>
-            )}
-            <Switch
-              checked={requiresInsurance}
-              onChange={setRequiresInsurance}
-              label="要求有效保险"
-              description="报名时会校验保险是否覆盖活动日期"
-            />
-          </>
-        )}
-      </div>
-      {!!error && !(error instanceof IdentityChangedError) && (
-        <p role="alert" className="mt-5 text-sm text-danger-ink">
-          {conflict
-            ? '草稿已更新或正在审核，这次没有保存。你填写的内容仍在这里。请先复制要保留的文字，再关闭编辑查看最新状态。'
-            : errorMessage(error)}
-        </p>
-      )}
-      <div className="mt-5 flex gap-2">
-        <Button variant="secondary" block onClick={onCancel} disabled={busy}>
-          取消
-        </Button>
-        <Button block onClick={() => void submit()} disabled={uploadingImage || conflict} loading={busy}>
-          保存
-        </Button>
-      </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="名额" htmlFor="edit-capacity" error={errors.capacity} hint="留空为不限">
+                      <Input
+                        id="edit-capacity"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        value={capacity}
+                        onChange={(event) => setCapacity(event.target.value)}
+                        invalid={!!errors.capacity}
+                      />
+                    </Field>
+                    <Field label="录取方式" htmlFor="edit-allocation">
+                      <Select
+                        id="edit-allocation"
+                        value={allocationModeCode}
+                        onChange={(event) =>
+                          setAllocationModeCode(
+                            event.target.value as NonNullable<
+                              PatchAppManagedActivityDto['allocationModeCode']
+                            >,
+                          )
+                        }
+                      >
+                        {Object.keys(ALLOCATION_MODE).map((code) => (
+                          <option key={code} value={code}>
+                            {labelOf(ALLOCATION_MODE, code)}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  </div>
+                  <Field label="报名方式" htmlFor="edit-registration-mode">
+                    <Select
+                      id="edit-registration-mode"
+                      value={registrationModeCode}
+                      onChange={(event) =>
+                        setRegistrationModeCode(
+                          event.target.value as NonNullable<
+                            PatchAppManagedActivityDto['registrationModeCode']
+                          >,
+                        )
+                      }
+                    >
+                      {Object.keys(REGISTRATION_MODE).map((code) => (
+                        <option key={code} value={code}>
+                          {labelOf(REGISTRATION_MODE, code)}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="活动可见范围" htmlFor="edit-visibility">
+                    <Select
+                      id="edit-visibility"
+                      value={visibilityCode}
+                      onChange={(event) =>
+                        setVisibilityCode(
+                          event.target.value as NonNullable<PatchAppManagedActivityDto['visibilityCode']>,
+                        )
+                      }
+                    >
+                      {Object.entries(activityVisibility).map(([code, label]) => (
+                        <option key={code} value={code}>
+                          {label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="性别限制" htmlFor="edit-gender">
+                    <Select
+                      id="edit-gender"
+                      value={gender}
+                      onChange={(event) => setGender(event.target.value)}
+                    >
+                      {Object.keys(GENDER_REQUIREMENT).map((code) => (
+                        <option key={code} value={code}>
+                          {labelOf(GENDER_REQUIREMENT, code)}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  {initialGrades ? (
+                    <GradeLimit value={grades} onChange={setGrades} />
+                  ) : (
+                    <p className="text-sm text-ink-2">队员等级限制请在「报名 → 编辑资格条件」查看和修改。</p>
+                  )}
+                  {!isOnline && (
+                    <>
+                      <Switch
+                        checked={defaultLocationRequired}
+                        onChange={setDefaultLocationRequired}
+                        label="要求定位签到"
+                        description="用于新建场次，已有场次可分别调整"
+                      />
+                      {defaultLocationRequired && (
+                        <Field label="默认允许距离（米）" htmlFor="edit-radius" error={errors.radius}>
+                          <Input
+                            id="edit-radius"
+                            type="number"
+                            min={50}
+                            max={10000}
+                            value={defaultRadius}
+                            onChange={(event) => setDefaultRadius(event.target.value)}
+                          />
+                        </Field>
+                      )}
+                    </>
+                  )}
+                  <Switch
+                    checked={requiresInsurance}
+                    onChange={setRequiresInsurance}
+                    label="要求有效保险"
+                    description="报名时会校验保险是否覆盖活动日期"
+                  />
+                </div>
+              </details>
+              <details
+                className="border-t border-hairline"
+                onToggle={(e) => {
+                  if (e.currentTarget.open) setShowBody(true);
+                }}
+              >
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between py-3 font-medium text-ink">
+                  活动说明、报名说明与正文
+                  <ChevronDown size={16} strokeWidth={1.8} aria-hidden className="in-open:rotate-180" />
+                </summary>
+                <div className="space-y-3">
+                  <Field label="活动说明" htmlFor="edit-description" hint="列表上的简短说明，用纯文本">
+                    <Textarea
+                      id="edit-description"
+                      value={description}
+                      onChange={(event) => setDescription(event.target.value)}
+                      placeholder="集合安排、装备要求、注意事项"
+                    />
+                  </Field>
+                  <Field label="报名说明" htmlFor="edit-registration-notes">
+                    <Textarea
+                      id="edit-registration-notes"
+                      value={registrationNotes}
+                      onChange={(event) => setRegistrationNotes(event.target.value)}
+                    />
+                  </Field>
+                  {showBody && (
+                    <Field label="详情正文" htmlFor="edit-content" hint="支持 Markdown">
+                      <ActivityBodyEditor
+                        id="edit-content"
+                        value={content}
+                        onChange={setContent}
+                        activityId={activity.id}
+                        imageUrls={activity.contentImageUrls}
+                        onUploadStateChange={setUploadingImage}
+                        disabled={busy || conflict}
+                      />
+                    </Field>
+                  )}
+                </div>
+              </details>
+            </>
+          )}
+        </fieldset>
+      </Sheet>
+      <ConfirmDialog
+        open={discarding}
+        title="放弃未保存的修改？"
+        description="放弃后将丢失这次填写的内容。"
+        cancelLabel="继续编辑"
+        confirmLabel="放弃修改"
+        danger
+        onConfirm={onCancel}
+        onCancel={() => setDiscarding(false)}
+      />
     </>
   );
 }
@@ -960,49 +1316,78 @@ function ReasonForm({
 
 // ───────────────────────── 责任关系 ─────────────────────────
 
-function CandidatePicker({
-  activityId,
-  forInitiator = false,
-  value,
-  onChange,
-}: {
-  activityId: string;
-  forInitiator?: boolean;
-  value: string;
-  onChange: (memberId: string) => void;
-}) {
+function useCandidatePicker(activityId: string) {
   const [keyword, setKeyword] = useState('');
-  const debounced = useDebouncedValue(keyword, 300);
+  const [memberId, setMemberId] = useState('');
+  const query = keyword.trim();
+  const debounced = useDebouncedValue(query, 300);
   const options = useCollaboratorOptions(activityId, debounced);
+  // 保留原选择，只允许提交与当前搜索词匹配、仍在这份名单中的队员。
+  const loading = query !== debounced || options.isFetching || options.isPending;
+  const candidates = loading || options.isError ? [] : options.data;
+  const selected = candidates.find((candidate) => candidate.id === memberId);
+  return { keyword, setKeyword, setMemberId, loading, options, candidates, selected };
+}
+
+function CandidatePicker({
+  picker,
+  forInitiator = false,
+}: {
+  picker: ReturnType<typeof useCandidatePicker>;
+  forInitiator?: boolean;
+}) {
+  const { keyword, setKeyword, setMemberId, loading, options, candidates, selected } = picker;
+  const searching = !!keyword.trim();
+  const input = useRef<HTMLInputElement>(null);
   return (
     <div className="space-y-3">
-      <Field label="搜索队员" htmlFor="candidate-keyword" hint="按姓名或队员编号搜索">
-        <Input
-          id="candidate-keyword"
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-          placeholder="输入姓名或队员编号"
-        />
-      </Field>
-      {options.isPending ? (
+      {(searching || loading || candidates.length > 0) && (
+        <Field label="搜索队员" htmlFor="candidate-keyword">
+          <Input
+            ref={input}
+            id="candidate-keyword"
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+            placeholder="输入姓名或队员编号"
+          />
+        </Field>
+      )}
+      {loading ? (
         <SkeletonList rows={3} />
       ) : options.isError ? (
-        <p className="text-sm text-ink-2">{forInitiator ? '读不到可接手草稿的正式队员。请返回活动查看当前状态。' : '读不到候选名单：只有活动负责人可以查询可协办人员。'}</p>
-      ) : options.data.length === 0 ? (
+        <ErrorState
+          title="暂时读不到候选名单"
+          error={options.error}
+          onRetry={readDenied(options.error) ? undefined : () => void options.refetch()}
+          className="py-4"
+        />
+      ) : candidates.length === 0 ? (
         <EmptyState
-          title="没有符合条件的队员"
-          description={forInitiator ? '候选人须是本活动组织内的其他有效正式队员。' : '候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。'}
-          className="py-6"
+          title={searching ? '没有匹配的队员' : forInitiator ? '暂时没有可接手的队员' : '暂时没有符合条件的队员'}
+          description={searching
+            ? '换个姓名或队员编号试试。'
+            : forInitiator
+              ? '接手人须是本组织其他有效正式队员。'
+              : '候选人须为本活动报名通过者或活动组织成员，且尚未承担责任。'}
+          action={searching ? (
+            <Button variant="secondary" onClick={() => { setKeyword(''); input.current?.focus(); }}>
+              清空搜索
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={() => void options.refetch()}>重新加载</Button>
+          )}
+          className="px-1! py-4!"
         />
       ) : (
         <div role="radiogroup" aria-label="候选队员" className="space-y-1">
-          {options.data.map((candidate) => (
+          {candidates.map((candidate) => (
             <Radio
               key={candidate.id}
               name="candidate"
+              className="min-h-11"
               value={candidate.id}
-              checked={value === candidate.id}
-              onChange={() => onChange(candidate.id)}
+              checked={selected?.id === candidate.id}
+              onChange={() => setMemberId(candidate.id)}
               label={candidate.label}
               description={`${candidate.memberNo} · ${candidate.eligibilitySource === 'participant' ? '本活动报名通过者' : '活动组织成员'}`}
             />
@@ -1029,7 +1414,8 @@ function AddCollaboratorForm({
     reason: string;
   }) => Promise<boolean>;
 }) {
-  const [memberId, setMemberId] = useState('');
+  const picker = useCandidatePicker(activityId);
+  const memberId = picker.selected?.id;
   const [canManageRegistrations, setCanManageRegistrations] = useState(true);
   const [canManageAttendance, setCanManageAttendance] = useState(false);
   const [reason, setReason] = useState('');
@@ -1050,7 +1436,7 @@ function AddCollaboratorForm({
   return (
     <>
       <div className="space-y-4">
-        <CandidatePicker activityId={activityId} value={memberId} onChange={setMemberId} />
+        <CandidatePicker picker={picker} />
         <div className="space-y-3 border-t border-hairline pt-3">
           <p className="text-sm font-medium text-ink">协办权限</p>
           <Checkbox
@@ -1080,7 +1466,7 @@ function AddCollaboratorForm({
         <Button variant="secondary" block onClick={onCancel} disabled={busy}>
           取消
         </Button>
-        <Button block onClick={() => void submit()} loading={busy}>
+        <Button block onClick={() => void submit()} disabled={!memberId} loading={busy}>
           添加协办
         </Button>
       </div>
@@ -1097,57 +1483,75 @@ function TransferForm({
   onSubmit,
 }: {
   activityId: string;
-  roleLabel: string;
+  roleLabel: '发起人' | '负责人';
   showRetain: boolean;
   busy: boolean;
   onCancel: () => void;
   onSubmit: (value: { memberId: string; reason: string; retain: boolean }) => Promise<boolean>;
 }) {
-  const [memberId, setMemberId] = useState('');
+  const picker = useCandidatePicker(activityId);
+  const { candidates, selected } = picker;
   const [reason, setReason] = useState('');
   const [retain, setRetain] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
-    if (!memberId) {
-      setError('请选择一位队员');
-      return;
-    }
+    if (!selected || busy) return;
     if (!reason.trim()) {
       setError('请填写移交原因');
       return;
     }
     setError(null);
-    if (await onSubmit({ memberId, reason: reason.trim(), retain })) onCancel();
+    if (await onSubmit({ memberId: selected.id, reason: reason.trim(), retain })) onCancel();
   };
   return (
     <>
       <div className="space-y-4">
-        <CandidatePicker activityId={activityId} forInitiator={roleLabel === '发起人'} value={memberId} onChange={setMemberId} />
-        <Field label="移交原因" required htmlFor="transfer-reason" error={error}>
-          <Textarea
-            id="transfer-reason"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="例如：负责人调整分工"
-            invalid={!!error}
-          />
-        </Field>
-        {showRetain && (
-          <Checkbox
-            checked={retain}
-            onChange={setRetain}
-            label="保留原负责人为协办"
-            description="保留后原负责人仍可管理报名与考勤"
-          />
+        <CandidatePicker picker={picker} forInitiator={!showRetain} />
+        {(candidates.length > 0 || reason || retain) && (
+          <>
+            <Field label="移交原因" required htmlFor="transfer-reason" error={error}>
+              <Textarea
+                id="transfer-reason"
+                rows={2}
+                value={reason}
+                onChange={(event) => { setReason(event.target.value); setError(null); }}
+                placeholder="如本周临时调班"
+                invalid={!!error}
+              />
+            </Field>
+            {showRetain && (
+              <Checkbox
+                checked={retain}
+                onChange={setRetain}
+                className="min-h-11"
+                label="保留原负责人为协办"
+                description="勾选后可继续管理报名和考勤。"
+              />
+            )}
+          </>
         )}
       </div>
-      <div className="mt-5 flex gap-2">
+      {selected && (
+        <div role="status" className="mt-4 border-t border-hairline pt-3 text-sm wrap-anywhere text-ink-2">
+          <p className="flex flex-wrap items-baseline gap-x-2">
+            <span>新{roleLabel}</span>
+            <strong className="text-base text-ink">{selected.label}</strong>
+            <span className="tabular">{selected.memberNo}</span>
+          </p>
+          <p>{showRetain
+            ? retain ? '你将保留协办身份。' : '你将不再担任负责人，不保留协办身份。'
+            : '移交后你将无法查看这份草稿。'}</p>
+        </div>
+      )}
+      <div className="mt-4 flex gap-2">
         <Button variant="secondary" block onClick={onCancel} disabled={busy}>
           取消
         </Button>
-        <Button block onClick={() => void submit()} loading={busy}>
-          移交{roleLabel}
-        </Button>
+        {candidates.length > 0 && (
+          <Button block onClick={() => void submit()} disabled={!selected} loading={busy}>
+            移交{roleLabel}
+          </Button>
+        )}
       </div>
     </>
   );
@@ -1169,7 +1573,8 @@ function ResponsibilitiesCard({
   const data = responsibilities.data;
   const isInitiator = !!data?.initiator && data.initiator.id === meId;
   const isOwner = data?.owner?.memberId === meId;
-  const canTransferInitiator = isInitiator && status === 'draft' && !reviewPending && (!data?.owner || isOwner);
+  const canTransferInitiator =
+    isInitiator && status === 'draft' && !reviewPending && (!data?.owner || isOwner);
   return (
     <Card className="space-y-3">
       <CardHeader
@@ -1202,7 +1607,11 @@ function ResponsibilitiesCard({
           <List>
             <ListRow
               title={data.initiator?.label ?? '未指定'}
-              subtitle={`发起人${data.initiator ? ` · ${data.initiator.memberNo}` : ''}`}
+              subtitle={
+                <>
+                  发起人{data.initiator && <span className="block tabular">{data.initiator.memberNo}</span>}
+                </>
+              }
               leading={<Avatar name={data.initiator?.label ?? '？'} />}
               chevron={false}
               trailing={
@@ -1210,17 +1619,19 @@ function ResponsibilitiesCard({
                   <Button
                     variant="ghost"
                     size="sm"
-                    icon={<ArrowRightLeft size={15} />}
+                    className="px-1! text-navy!"
                     onClick={() => onOpen({ kind: 'transfer-initiator' })}
                   >
-                    移交
+                    移交发起人
                   </Button>
                 ) : undefined
               }
             />
             <ListRow
               title={data.owner?.member.label ?? '未指定'}
-              subtitle={`负责人${data.owner ? ` · ${data.owner.member.memberNo}` : ''}`}
+              subtitle={
+                <>负责人{data.owner && <span className="block tabular">{data.owner.member.memberNo}</span>}</>
+              }
               leading={<Avatar name={data.owner?.member.label ?? '？'} />}
               chevron={false}
               trailing={
@@ -1228,10 +1639,10 @@ function ResponsibilitiesCard({
                   <Button
                     variant="ghost"
                     size="sm"
-                    icon={<ArrowRightLeft size={15} />}
+                    className="px-1! text-navy!"
                     onClick={() => onOpen({ kind: 'transfer-owner' })}
                   >
-                    移交
+                    移交负责人
                   </Button>
                 ) : undefined
               }
@@ -1479,38 +1890,50 @@ function needsSettlement({ activity, closure }: Detail, now: Date) {
     (activity.statusCode === 'published' && (closure.status === 'closed' || Date.parse(activity.endAt) < now.getTime()));
 }
 
-interface FirstReviewAttempt {
-  activityId: string;
-  previousRequestId: string | null;
-  operationKey: string;
-  identityVersion: number;
-}
-
 // ───────────────────────── 页面 ─────────────────────────
 
 export default function ManagedActivityPage() {
-  const { hash, state } = useLocation();
+  const { activityId } = useParams();
+  const viewer = useManagementScope();
+  return <ManagedActivity key={viewer.key + activityId} />;
+}
+
+function ManagedActivity() {
+  const location = useLocation();
+  const { hash, state } = location;
+  const viewer = useManagementScope();
   const { activityId } = useParams<{ activityId: string }>();
   const navigate = useNavigate();
   const me = useMe();
   const meId = asText(me?.memberId) ?? '';
   const now = useNow(60_000);
   const [search, setSearch] = useSearchParams();
-  const returnToManagement=useManagementReturn(activityId??'');
+  const returnToManagement = useManagementReturn(activityId ?? '');
+  const [leaving, setLeaving] = useState<TransferNotice | null>(null);
+  const [checkingOwner, setCheckingOwner] = useState(false);
+  const queryClient = useQueryClient();
+  const returnedAfterTransfer = useRef(false);
+  useEffect(() => {
+    // 浏览器后退是异步的。写请求结束与缓存更新可能让本页多次渲染，只退一级。
+    if (!leaving || returnedAfterTransfer.current || viewer.version !== authBridge.getIdentityVersion()) return;
+    returnedAfterTransfer.current = true;
+    // 移交结果只交给本身份返回的管理列表。退出、重登后不沿用原来的提示。
+    queryClient.setQueryData(manageKeys.transferNotice(viewer.key), leaving);
+    const draft = leaving === 'draft' || leaving === 'draft-unknown';
+    if (returnToManagement) returnToManagement();
+    else navigate('/manage' + (draft ? '?listStatus=draft' : managedReturnSearch(search)), { replace: true });
+  }, [leaving, navigate, queryClient, returnToManagement, search, viewer.key, viewer.version]);
   const listBack = search.get('from') === 'detail' && activityId ? () => navigate(`/activities/${encodeURIComponent(activityId)}`, {
     replace: true, state: { activityListReturnTo: activityListReturnPath(state) },
   }) : returnToManagement?? `/manage${managedActivityFilterSearch(readManagedActivityFilter(search))}`;
-  const [dialog, setDialog] = useState<DialogState>(() => ({
-    kind: 'none',
-  }));
+  const resumeDraft = state?.resumeDraft === true && state.managementListId === activityId;
+  const [dialog, setDialog] = useState<DialogState>(() =>
+    resumeDraft ? { kind: 'edit', draftOnly: true } : { kind: 'none' },
+  );
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
-  const queryClient = useQueryClient();
-  const [unconfirmedReview, setUnconfirmedReview] = useState<FirstReviewAttempt | null>(null);
-  const recovery = unconfirmedReview?.activityId === activityId &&
-    unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
-
   const detail = useManagedActivity(activityId, true);
+  const firstReview = useInitialReview(activityId ?? '', detail, () => setDialog({ kind: 'none' }));
   useEffect(() => {
     if (hash === '#activity-actions' && detail.isSuccess) {
       const panel = document.getElementById('activity-actions');
@@ -1532,20 +1955,30 @@ export default function ManagedActivityPage() {
       toast.success(notice.status === 'cancelled' ? '活动已取消' : '活动已终止');
     }
   }, [activityId, detail.data, detail.isError]);
-  const responsibilities = useResponsibilities(activityId);
   // 只信本次进入后取回的当前活动详情，不从发起人身份或别的活动推断权限。
   const scope =
-    detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
+    !firstReview.locked && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
       ? detail.data
       : undefined;
-  const readRegistrations = scope?.canReadRegistrations === true;
-  const readWorkbench = scope?.canReadEndingWorkbench === true;
+  const currentOwner = !!meId && scope?.myResponsibility?.responsibilityType === 'owner' && scope.owner?.id === meId;
+  const showResponsibilities = !!scope && (currentOwner || (!!meId && scope.initiator?.id === meId)) &&
+    !(scope.activity.statusCode === 'draft' && awaitingReview(scope));
+  const responsibilities = useResponsibilities(showResponsibilities ? activityId : undefined);
+  const ownerTools = currentOwner && showResponsibilities;
+  const readyToEdit = !!scope && ownDraft(scope, meId) && !awaitingReview(scope);
+  useEffect(() => {
+    if (resumeDraft) navigate(location, { replace: true, state: { ...state, resumeDraft: false } });
+  }, [location, navigate, resumeDraft, state]);
+  const sentDraft = scope?.activity.statusCode === 'draft' && awaitingReview(scope);
+  const readRegistrations = !sentDraft && scope?.canReadRegistrations === true;
+  const readWorkbench = !sentDraft && scope?.canReadEndingWorkbench === true;
   const workbench = useEndingWorkbench(activityId, readWorkbench);
   const organizations = useOrganizationOptions();
   const registrations = useRegistrationCount(activityId, readRegistrations);
   const passed = useRegistrationCount(activityId, readRegistrations, 'pass');
-  const timePolicy = useTimePolicyReadiness(dialog.kind === 'submit-review' ? activityId : undefined);
-  const reviewActivityId = dialog.kind === 'submit-review' && !recovery ? activityId : undefined;
+  const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && !scope.publishReview.emergencyDraft;
+  const reviewActivityId = reviewOpen ? activityId : undefined;
+  const timePolicy = useTimePolicyReadiness(reviewActivityId);
   const contributionPolicy = useContributionPolicySelection(reviewActivityId, true);
   let contributionReview: 'checking' | 'unknown' | 'position-override' | undefined;
   if (contributionPolicy.isFetching) {
@@ -1556,46 +1989,22 @@ export default function ManagedActivityPage() {
     contributionReview = 'position-override';
   }
 
+  const writeLock = useRef(false);
   const command = useAppMutation({
+    networkMode: 'always',
     showErrorToast: dialog.kind !== 'edit',
-    mutationFn: (run: () => Promise<unknown>) => run(),
-    onSuccess: () => void invalidate(),
+    mutationFn: (run: () => Promise<unknown>) => {
+      if (!navigator.onLine) throw new Error('网络已断开，请联网后再试。');
+      if (activityId && scope?.activity.statusCode === 'draft') {
+        assertReviewWritable(reviewKey(activityId, viewer.userId, viewer.memberId));
+      }
+      return run();
+    },
     onError: (error) => {
-      if (dialog.kind === 'edit' && isDraftEditConflict(error)) void detail.refetch();
+      if (readDenied(error) || (dialog.kind === 'edit' && isDraftEditConflict(error))) void detail.refetch();
     },
   });
-  const firstReview = useAppMutation({
-    mutationFn: async ({ attempt, checkOnly }: { attempt: FirstReviewAttempt; checkOnly: boolean }) => {
-      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-      if (!checkOnly) {
-        try {
-          await api.app.AppManagedActivitiesControllerCreatePublishReview(attempt.activityId, {
-            operationKey: attempt.operationKey,
-            confirmation: true,
-          });
-          return 'submitted';
-        } catch (error) {
-          if (!isResultUnknown(error)) throw error;
-        }
-      }
-      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-      try {
-        const { data: current } = await api.app.AppManagedActivitiesControllerDetail(attempt.activityId);
-        if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-        const review = current.publishReview;
-        const requestId = asText(review.latestRequestId);
-        if (current.activity.id !== attempt.activityId) return 'unknown';
-        queryClient.setQueryData(manageKeys.detail(attempt.activityId), current);
-        if (review.requestType === 'initial' && requestId && requestId !== attempt.previousRequestId && review.status) {
-          return 'observed';
-        }
-      } catch (error) {
-        if (error instanceof IdentityChangedError) throw error;
-      }
-      return 'unknown';
-    },
-  });
-  const busy = command.isPending || firstReview.isPending;
+  const busy = command.isPending || firstReview.busy;
   const close = () => {
     if (dialog.kind === 'change-review') command.reset();
     setDialog({ kind: 'none' });
@@ -1606,53 +2015,58 @@ export default function ManagedActivityPage() {
     }
   };
 
-  const run = async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
+  const run = async (
+    action: () => Promise<unknown>,
+    success?: string,
+    refresh: 'all' | 'rechecked' = 'all',
+  ): Promise<boolean> => {
+    if (writeLock.current || busy || !scope) return false;
+    writeLock.current = true;
     try {
       await command.mutateAsync(action);
+      if (viewer.version !== authBridge.getIdentityVersion()) return false;
+      if (refresh === 'all') void invalidate();
       if (success) toast.success(success);
       return true;
     } catch {
       // 基本信息保存失败时在表单内提示，其他操作沿用浮层。
       return false;
+    } finally {
+      writeLock.current = false;
     }
   };
 
-  const submitFirstReview = async () => {
-    if (!activityId || !detail.data || busy) return;
-    if (!recovery && (contributionReview === 'checking' || contributionReview === 'position-override')) return;
-    const attempt = recovery ?? {
-      activityId,
-      previousRequestId: asText(detail.data.publishReview.latestRequestId),
-      operationKey: commandKey.next(`submit-review:${activityId}`),
-      identityVersion: authBridge.getIdentityVersion(),
-    };
-    try {
-      const outcome = await firstReview.mutateAsync({ attempt, checkOnly: recovery !== null });
-      if (attempt.identityVersion !== authBridge.getIdentityVersion()) return;
-      if (outcome === 'unknown') {
-        setUnconfirmedReview(attempt);
-        return;
-      }
-      setUnconfirmedReview(null);
-      commandKey.reset();
-      if (outcome === 'submitted') {
-        toast.success('已提交发布审核');
-        void invalidate();
-      } else {
-        toast.success('已核对发布审核状态');
-      }
-      close();
-    } catch {
-      // useAppMutation reports a definite rejection, or ignores a changed identity.
-    }
+  const submitFirstReview = () => {
+    if (busy || !reviewOpen || writeLock.current || timePolicy.isFetching ||
+      contributionReview === 'checking' || contributionReview === 'position-override') return;
+    void firstReview.run();
   };
 
   const perform = async (action: Action): Promise<boolean> => {
     const id = activityId;
     if (!id) return false;
     switch (action.kind) {
-      case 'withdraw-review':
-        return run(() => api.app.AppManagedActivitiesControllerWithdrawPublishReview(id), '已撤回审核');
+      case 'withdraw-review': {
+        const request = scope?.publishReview;
+        if (request?.status !== 'pending') return false;
+        return run(async () => {
+          try {
+            const { data: receipt } = await api.app.AppManagedActivitiesControllerWithdrawPublishReview(id);
+            if (receipt?.activityId === id && receipt.status === 'withdrawn' &&
+              (!request.latestRequestId || request.latestRequestId === receipt.id) &&
+              (!request.requestType || request.requestType === receipt.requestType)) return;
+          } catch (error) {
+            if (!isResultUnknown(error)) throw error;
+          }
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          const fresh = await detail.refetch();
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          const review = fresh.isSuccess ? fresh.data.publishReview : undefined;
+          if (!request.latestRequestId || review?.latestRequestId !== request.latestRequestId || review.status !== 'withdrawn') {
+            throw new Error('未能确认撤回结果，请先刷新进度。');
+          }
+        }, '已撤回审核');
+      }
       case 'change-review': {
         const operationKey = commandKey.next(`change-review:${id}:${JSON.stringify(action.proposal)}`);
         const ok = await run(async () => {
@@ -1682,7 +2096,7 @@ export default function ManagedActivityPage() {
             throw new Error('活动状态无法确认，请刷新详情核对。');
           }
           // 先用已确认的回执关闭原操作，取消旧读请求，再由统一的成功处理重读完整详情。
-          const key = manageKeys.detail(id);
+          const key = [...manageKeys.detail(id), viewer.key];
           await queryClient.cancelQueries({ queryKey: key, exact: true });
           if (version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
           endingNotice.current = { id, status: cancelling ? 'cancelled' : 'terminated', version };
@@ -1731,7 +2145,15 @@ export default function ManagedActivityPage() {
         return ok;
       }
       case 'edit':
-        return run(() => api.app.AppManagedActivitiesControllerUpdate(id, action.patch), '基本信息已保存');
+        return run(async () => {
+          const { data: saved } = await api.app.AppManagedActivitiesControllerUpdate(id, action.patch);
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          if (saved?.activity?.id !== id) throw new UnconfirmedSave('未能确认保存结果，请刷新活动核对。');
+          if (scope?.activity.statusCode === 'draft' && (!ownDraft(saved, meId) || awaitingReview(saved))) {
+            void detail.refetch();
+            throw new UnconfirmedSave('活动状态已变化，请核对当前草稿。');
+          }
+        }, '基本信息已保存');
       case 'clear-cover':
         return run(
           () => api.app.AppManagedActivitiesControllerSetCover(id, { attachmentId: null }),
@@ -1759,24 +2181,55 @@ export default function ManagedActivityPage() {
           '协办人已移除',
         );
       case 'transfer-owner':
-        return run(
-          () =>
-            api.app.AppManagedActivityResponsibilitiesControllerTransferOwner(id, {
+        if (!ownerTools || action.memberId === meId) return false;
+        return run(async () => {
+          let confirmed = false;
+          try {
+            const { data: receipt } = await api.app.AppManagedActivityResponsibilitiesControllerTransferOwner(id, {
               newOwnerMemberId: action.memberId,
               reason: action.reason,
               retainPreviousOwnerAsCollaborator: action.retain,
-            }),
-          '负责人已移交',
-        );
+            });
+            const owner = receipt?.owner;
+            confirmed = receipt?.activityId === id && owner?.activityId === id &&
+              owner.memberId === action.memberId && owner.member?.id === action.memberId &&
+              owner.responsibilityType === 'owner' && owner.status === 'active';
+          } catch (error) {
+            if (!isResultUnknown(error)) throw error;
+          }
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          close();
+          setCheckingOwner(true);
+          const current = await releaseManagedActivity(queryClient, viewer, id, 'owner');
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          const data = current?.data;
+          if (data && (!confirmed || data.owner?.id === action.memberId) &&
+              (data.myResponsibility || data.initiator?.id === meId)) {
+            setCheckingOwner(false);
+            if (!confirmed) throw new Error('未能确认负责人移交结果，请先核对当前责任关系。');
+            toast.success('负责人已移交');
+          } else {
+            setLeaving(!confirmed ? 'unknown' : readDenied(current?.error) ? 'left' : 'unverified');
+          }
+        }, undefined, 'rechecked');
       case 'transfer-initiator':
-        return run(
-          () =>
-            api.app.AppManagedActivityResponsibilitiesControllerTransferInitiator(id, {
+        if (!readyToEdit || action.memberId === meId) return false;
+        return run(async () => {
+          let confirmed = false;
+          try {
+            const { data: receipt } = await api.app.AppManagedActivityResponsibilitiesControllerTransferInitiator(id, {
               newInitiatorMemberId: action.memberId,
               reason: action.reason,
-            }),
-          '发起人已移交',
-        );
+            });
+            confirmed = receipt?.activityId === id && receipt.initiator?.id === action.memberId;
+          } catch (error) {
+            if (!isResultUnknown(error)) throw error;
+          }
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          await releaseManagedActivity(queryClient, viewer, id, 'initiator');
+          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+          setLeaving(confirmed ? 'draft' : 'draft-unknown');
+        });
     }
   };
 
@@ -1801,7 +2254,33 @@ export default function ManagedActivityPage() {
     );
   }
 
-  if (detail.isPending || (detail.isSuccess && !detail.isFetchedAfterMount)) {
+  // 回执未核实时只保留核对和离开，编辑器、图片上传、移交和再次送审均不挂载。
+  if (firstReview.locked && !accessDenied(detail.error)) {
+    const modal = dialog.kind === 'submit-review';
+    const checking = firstReview.busy || detail.isFetching;
+    return (
+      <div>
+        <TopBar title="送审进度" back={listBack} />
+        <div className="space-y-4 px-4 pt-3">
+          {detail.data && ((detail.isSuccess && detail.isFetchedAfterMount) || firstReview.startedHere) && ownDraft(detail.data, meId) && (
+            <ReviewSummary activity={detail.data.activity} />
+          )}
+          {modal ? (
+            <TimePolicyPublishDialog open awaitingReceipt received={firstReview.received} busy={checking}
+              checking={false} error={false} revision={undefined} setupPath={`/manage/activities/${activityId}/setup`}
+              onConfirm={() => void firstReview.run()} onClose={close} />
+          ) : (
+            <>
+              <ReviewNotice busy={checking} received={firstReview.received} />
+              <Button block loading={checking} onClick={() => void firstReview.run()}>核对审核状态</Button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (leaving || checkingOwner || detail.isPending || (detail.isSuccess && !detail.isFetchedAfterMount)) {
     return (
       <div>
         <TopBar title="活动详情" back={listBack} />
@@ -1814,7 +2293,10 @@ export default function ManagedActivityPage() {
     );
   }
 
-  if (detail.isError || !detail.data || detail.data.activity.id !== activityId) {
+  // 已打开编辑时收到版本冲突，随后重读断网也要让本人能复制输入。失权或换人仍立即退出。
+  const keepConflict = dialog.kind === 'edit' && isDraftEditConflict(command.error) &&
+    detail.isRefetchError && !accessDenied(detail.error) && ownDraft(detail.data, meId);
+  if ((detail.isError && !keepConflict) || !detail.data || detail.data.activity.id !== activityId) {
     return (
       <div>
         <TopBar title="活动详情" back={listBack} />
@@ -1842,18 +2324,12 @@ export default function ManagedActivityPage() {
   const ownerMemberId = data.myResponsibility?.responsibilityType === 'owner' ? data.owner?.id : undefined;
   const isInitiator = !!data.initiator && data.initiator.id === meId;
   const isOwner = !!meId && ownerMemberId === meId;
-  const reviewPending = data.publishReview.status === 'pending';
+  const reviewPending = awaitingReview(data);
   const changeReviewOpen =
     dialog.kind === 'change-review' && isOwner && activity.statusCode === 'published' && !reviewPending;
   const editable = activity.statusCode === 'draft' || activity.statusCode === 'published';
   const canEdit = isInitiator && editable && !(activity.statusCode === 'draft' && reviewPending);
-  const editHint = !isInitiator
-    ? undefined
-    : activity.statusCode === 'draft' && reviewPending
-      ? '审核中，撤回审核后才能修改'
-      : activity.statusCode === 'published'
-        ? '此处只修改活动说明'
-        : undefined;
+  const editHint = isInitiator && activity.statusCode === 'published' ? '此处只修改活动说明' : undefined;
   const duty = isInitiator
     ? '发起人'
     : isOwner
@@ -1913,8 +2389,12 @@ export default function ManagedActivityPage() {
       canArchive={canArchive}
       now={now}
       busy={busy}
-      onOpen={setDialog}
+      onOpen={(next) => {
+        if (next.kind === 'edit') command.reset();
+        setDialog(next);
+      }}
       onClone={() => void clone()}
+      draftTools={activity.statusCode === 'draft' ? links : null}
       onRefreshReview={() => void invalidate()}
       refreshingReview={detail.isFetching}
     />
@@ -1922,7 +2402,7 @@ export default function ManagedActivityPage() {
 
   return (
     <div className="pb-8">
-      <TopBar title={activity.title} back={listBack} />
+      <TopBar title={activity.statusCode === 'draft' ? (reviewPending ? '送审进度' : '我的草稿') : activity.title} back={listBack} />
       <div className="space-y-3 px-4 pt-3">
 
         {isInitiator && !isOwner && !data.myResponsibility && activity.statusCode !== 'draft' && <p>你是发起人。报名和考勤由负责人或对应协办办理，请联系负责人分配职责。</p>}
@@ -1938,15 +2418,19 @@ export default function ManagedActivityPage() {
             />
           </Suspense>
         )}
+        {firstReview.retry && ownDraft(data, meId) && (
+          <p role="status" className="px-1 text-sm text-ink-2">目前仍是草稿。再次送审前请核对内容。</p>
+        )}
         <OverviewCard
           detail={data}
           registrations={showRegistrations ? registrations : undefined}
           passed={showRegistrations ? passed : undefined}
-          schedule={editable && !reviewPending && !ended ? <EffectiveAction key={activityId} id={activityId} /> : undefined}
+          schedule={activity.statusCode === 'published' && !reviewPending && !ended ? <EffectiveAction key={activityId} id={activityId} /> : undefined}
         />
 
+        {activity.statusCode === 'draft' && <Card>{actions}</Card>}
         <div>
-        {links}
+        {activity.statusCode !== 'draft' && links}
         {ended && (isOwner || attendanceAssistant) && <p className="text-sm text-ink-2">锁定考勤后核对逐人结果。送审、审核和入账是不同步骤，结算写入受开放范围限制，请以实际回执为准。</p>}
 
 
@@ -1956,7 +2440,7 @@ export default function ManagedActivityPage() {
             <summary className="min-h-11 cursor-pointer px-1 py-3 text-sm text-ink-2">{ended?'更多操作':'变更与管理'}</summary>
             {actions}
           </details>
-        ) : activity.statusCode==='draft'||reviewPending?actions:null}
+        ) : activity.statusCode !== 'draft' && reviewPending ? actions : null}
 
         </div>
 
@@ -1973,7 +2457,7 @@ export default function ManagedActivityPage() {
           }}
         />
 
-        {(isOwner || isInitiator) && <ResponsibilitiesCard
+        {showResponsibilities && <ResponsibilitiesCard
           responsibilities={responsibilities}
           meId={meId}
           status={activity.statusCode}
@@ -2018,10 +2502,10 @@ export default function ManagedActivityPage() {
             <p className="mt-1 whitespace-pre-line text-ink">{activity.registrationNotes}</p></div>}
         {canEdit && activity.statusCode === 'draft' && (
           <div className="flex flex-wrap gap-2">
-            <ButtonLink to={`/manage/activities/${activity.id}/setup?tab=form`} variant="secondary">
+            <ButtonLink state={{ managedDetailId: activity.id }} to={`/manage/activities/${activity.id}/setup?tab=form`} variant="secondary">
               编辑报名题目
             </ButtonLink>
-            <ButtonLink to={`/manage/activities/${activity.id}/setup?tab=rules`} variant="secondary">
+            <ButtonLink state={{ managedDetailId: activity.id }} to={`/manage/activities/${activity.id}/setup?tab=rules`} variant="secondary">
               编辑资格条件
             </ButtonLink>
           </div>
@@ -2041,8 +2525,9 @@ export default function ManagedActivityPage() {
       </div>
 
       <TimePolicyPublishDialog
+        activity={activity}
         visibilityCode={activity.visibilityCode}
-        open={dialog.kind === 'submit-review'}
+        open={reviewOpen}
         checking={timePolicy.isFetching}
         error={timePolicy.isError}
         revision={timePolicy.data?.revision}
@@ -2050,14 +2535,19 @@ export default function ManagedActivityPage() {
         contributionReview={contributionReview}
         setupPath={`${base}/setup${contributionReview === 'position-override' ? '?tab=policy' : ''}`}
         busy={busy}
-        awaitingReceipt={recovery !== null}
-        onConfirm={() => void submitFirstReview()}
+        onConfirm={submitFirstReview}
         onClose={close}
       />
       <ConfirmDialog
-        open={dialog.kind === 'withdraw-review'}
+        open={dialog.kind === 'withdraw-review' && reviewPending}
         title="撤回审核"
-        description="撤回后审核请求作废。草稿可继续修改；已发布的活动不会被改动。"
+        description={
+          data.publishReview.requestType === 'initial'
+            ? '撤回后，这场活动会回到「我的草稿」。修改后需要重新提交审核。'
+            : data.publishReview.requestType === 'change'
+              ? '本次变更将停止审核，已发布的活动保持原样。'
+              : '本次申请将停止审核。请确认是否撤回。'
+        }
         confirmLabel="确认撤回审核"
         loading={busy}
         onConfirm={() => void perform({ kind: 'withdraw-review' }).then((ok) => ok && close())}
@@ -2113,24 +2603,15 @@ export default function ManagedActivityPage() {
         onCancel={close}
       />
 
-      <Sheet
-        open={dialog.kind === 'edit'}
-        onClose={close}
-        title="编辑基本信息"
-        description={
-          activity.statusCode === 'published' ? '这里只保存活动说明' : '修改后立即保存到草稿'
-        }
-      >
-        {dialog.kind === 'edit' && (
-          <EditForm
-            detail={data}
-            busy={busy}
-            error={command.error}
-            onCancel={close}
-            onSubmit={(patch) => perform({ kind: 'edit', patch })}
-          />
-        )}
-      </Sheet>
+      {dialog.kind === 'edit' && isInitiator && editable && (!dialog.draftOnly || activity.statusCode === 'draft') && (
+        <StartedEdit
+          detail={data}
+          busy={busy || detail.isFetching}
+          error={command.error}
+          onCancel={close}
+          onSubmit={(patch) => canEdit ? perform({ kind: 'edit', patch }) : Promise.resolve(false)}
+        />
+      )}
       <Sheet
         open={changeReviewOpen}
         onClose={() => {
@@ -2153,12 +2634,12 @@ export default function ManagedActivityPage() {
         )}
       </Sheet>
       <Sheet
-        open={dialog.kind === 'add-collaborator'}
+        open={ownerTools && dialog.kind === 'add-collaborator'}
         onClose={close}
         title="添加协办"
         description="协办人可以帮助管理报名或考勤"
       >
-        {dialog.kind === 'add-collaborator' && (
+        {ownerTools && dialog.kind === 'add-collaborator' && (
           <AddCollaboratorForm
             activityId={activityId}
             busy={busy}
@@ -2168,12 +2649,14 @@ export default function ManagedActivityPage() {
         )}
       </Sheet>
       <Sheet
-        open={dialog.kind === 'transfer-owner'}
+        open={ownerTools && dialog.kind === 'transfer-owner'}
         onClose={close}
         title="移交负责人"
-        description="移交后由新负责人管理这个活动"
+        description={activity.statusCode === 'draft'
+          ? '新负责人接手活动管理职责。草稿仍归原发起人，新负责人不能据此查看草稿。'
+          : '新负责人接手活动管理，发起人不变。'}
       >
-        {dialog.kind === 'transfer-owner' && (
+        {ownerTools && dialog.kind === 'transfer-owner' && (
           <TransferForm
             activityId={activityId}
             roleLabel="负责人"
@@ -2185,12 +2668,19 @@ export default function ManagedActivityPage() {
         )}
       </Sheet>
       <Sheet
-        open={dialog.kind === 'transfer-initiator'}
+        open={readyToEdit && dialog.kind === 'transfer-initiator'}
         onClose={close}
         title="移交发起人"
-        description={data.publishReview.emergencyDraft ? '移交后由新发起人继续完善应急草稿，仍不能发布' : '移交后由新发起人继续完善草稿，由本组织有发布权限的人发布'}
+        description={
+          <>
+            移交后你将无法查看这份草稿。{data.owner && '负责人不变。'}
+            {data.publishReview.emergencyDraft
+              ? '新发起人可继续完善应急草稿，仍不能发布。'
+              : '新发起人可继续编辑，发布仍需核对权限。'}
+          </>
+        }
       >
-        {dialog.kind === 'transfer-initiator' && (
+        {readyToEdit && dialog.kind === 'transfer-initiator' && (
           <TransferForm
             activityId={activityId}
             roleLabel="发起人"

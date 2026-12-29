@@ -1,7 +1,7 @@
 import { activityListReturnPath } from '../activities/navigation';
 import { attendancePriority } from './attendance-priority';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, ClipboardList } from 'lucide-react';
 import { useNow } from '@/lib/hooks';
 import { useCapabilities, useMe } from '@/auth/session';
 import { isApiError } from '@/api/errors';
@@ -13,9 +13,13 @@ export function ManagementEntry() {
   if (!capabilities?.managed.canViewManagedActivities) return null;
   return (
     <div className="mb-3 px-4">
-      <Link to="/manage" className="flex min-h-11 items-center justify-between gap-2 rounded-control bg-surface px-3 py-2 text-sm font-medium text-navy active:bg-surface-2">
-        我负责或协办的活动
-        <ChevronRight size={16} aria-hidden="true" />
+      <Link to="/manage" className="flex min-h-11 items-center gap-2.5 rounded-control bg-surface px-3.5 py-3 active:bg-surface-2">
+        <ClipboardList size={19} strokeWidth={1.8} className="shrink-0 text-navy" aria-hidden />
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold text-ink">管理活动</span>
+          <span className="block text-sm text-ink-2">我的草稿、送审进度和负责的活动</span>
+        </span>
+        <ChevronRight size={17} strokeWidth={1.8} className="shrink-0 text-ink-2" aria-hidden />
       </Link>
     </div>
   );

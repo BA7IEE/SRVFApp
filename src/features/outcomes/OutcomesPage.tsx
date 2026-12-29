@@ -38,6 +38,9 @@ import {
 } from '@/ui';
 import { useManagedActivity } from '@/features/manage/api';
 import { ActivityImageInput, uploadActivityImage } from '@/features/manage/activity-media';
+import { useNeedsReviewCheck } from '@/features/manage/initial-review';
+import { accessDenied } from '@/features/manage/managed-access';
+import { ReviewCheckLink } from '@/features/manage/TimePolicyPublishWarning';
 import { MetricCandidatesSection } from './MetricCandidatesSection';
 import {
   outcomeKeys,
@@ -332,8 +335,21 @@ function OutcomeEditor({
 
 export default function OutcomesPage() {
   const { activityId = '' } = useParams();
+  const activity = useManagedActivity(activityId, true);
+  const needsCheck = useNeedsReviewCheck(activityId);
+  if (needsCheck && !accessDenied(activity.error)) return <ReviewCheckLink activityId={activityId} />;
+  if (activity.isError) return (
+    <>
+      <TopBar title="成果" back="/manage" />
+      <ErrorState title="读不到这个活动" error={activity.error} onRetry={() => void activity.refetch()} />
+    </>
+  );
+  if (!activity.isFetchedAfterMount || !activity.data) return <Skeleton className="h-20" />;
+  return <ActivityOutcomes key={activityId} activityId={activityId} title={activity.data.activity.title} />;
+}
+
+function ActivityOutcomes({ activityId, title }: { activityId: string; title: string }) {
   const queryClient = useQueryClient();
-  const activity = useManagedActivity(activityId);
   const report = useOutcomeReport(activityId);
   const confirmed = useConfirmedOutcome(activityId);
   const selection = useMetricSelection(activityId);
@@ -537,7 +553,7 @@ export default function OutcomesPage() {
   };
 
   const header = (
-    <TopBar title="成果" subtitle={activity.data?.activity.title} back={`/manage/activities/${activityId}`} />
+    <TopBar title="成果" subtitle={title} back={`/manage/activities/${activityId}`} />
   );
 
   if (report.isPending || confirmed.isPending) {

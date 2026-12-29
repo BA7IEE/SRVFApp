@@ -1,3 +1,5 @@
+import { managedDetailReader } from '@/features/manage/api';
+import { useManagementScope } from '@/features/manage/managed-access';
 import { immediateWrite, isUncertainSave, usePreparationReceipts } from './preparation-receipts';
 import { onsiteKeys } from './onsite-api';
 import { useCallback, useMemo } from 'react';
@@ -80,13 +82,12 @@ function useInvalidation(activityId: string, keepMemberOptions = false) {
 
 /** 我管理的活动详情：录取方式、标题、状态。 */
 export function useManagedActivity(activityId: string | undefined) {
+  const viewer = useManagementScope();
   return useQuery({
-    queryKey: managePeopleKeys.activity(activityId ?? ''),
-    queryFn: async ({ signal }) =>
-      withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(activityId ?? '')).then(
-        (r) => r.data,
-      ),
+    queryKey: [...managePeopleKeys.activity(activityId ?? ''), viewer.key],
+    queryFn: managedDetailReader(activityId ?? '', viewer),
     enabled: !!activityId,
+    gcTime: 0,
   });
 }
 

@@ -7,68 +7,106 @@ import {
   type ConfirmEffectiveDto,
 } from '@/api/client';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
-import { useMe } from '@/auth/session';
+import { useCapabilities } from '@/auth/session';
+import { authBridge } from '@/api/auth-bridge';
+import { withSignal } from '@/api/transport';
+import type { AppManagedActivityDetailDto as Detail } from '@/api/generated/app/types';
+import { useAppMutation } from '@/lib/query';
+import { useCommandKey } from './api';
+import {
+  accessDenied,
+  awaitingReview,
+  ownDraft,
+  readManagedDetail,
+  useManagementScope,
+} from './managed-access';
 import { Button, Sheet, Input, Select, Field } from '@/ui';
 import { toast } from '@/ui/Toast';
 import { MapPlaceField } from './MapPlaceField';
 import { audience, comparison, linked, editSchedule, requestFor } from './effective-schedule';
 
-export function EffectiveAction({ id }: { id?: string }) {
-  const me = useMe();
+export function EffectiveAction({
+  id,
+  draft,
+  onSubmitReview,
+  busy,
+}: {
+  id: string;
+  draft?: Detail;
+  onSubmitReview?: () => void;
+  busy?: boolean;
+}) {
+  const scope = useManagementScope();
+  const capabilities = useCapabilities();
+  const status = draft ? 'draft' : 'published';
+  const emphasis = draft?.publishReview.status === 'returned' ? 'secondary' : 'primary';
+  const eligible =
+    !draft ||
+    (draft.activity.id === id &&
+      ownDraft(draft, scope.memberId) &&
+      !awaitingReview(draft) &&
+      !draft.publishReview.emergencyDraft);
+  const checkTarget = eligible && (!draft || capabilities?.activities?.canDirectPublishOwnActivity === true);
   const q = useQuery({
-    queryKey: ['effective', me?.userId, id],
-    enabled: !!me,
+    queryKey: ['effective', scope.key, id, status],
+    enabled: !!scope.memberId && checkTarget,
     retry: false,
     gcTime: 0,
-    queryFn: async () => {
-      const a = api.app;
-      return (
-        await (id
-          ? a.AppManagedActivitiesControllerGetEffectiveTarget(id)
-          : a.AppManagedActivitiesControllerListEffectiveDrafts())
-      ).data.items;
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const { data } = await withSignal(signal, () =>
+        api.app.AppManagedActivitiesControllerGetEffectiveTarget(id),
+      );
+      if (scope.version !== authBridge.getIdentityVersion()) return null;
+      return data.items.find((row) => row.activityId === id && row.statusCode === status) ?? null;
     },
   });
   const [selected, set] = useState<EffectiveTargetDto>();
   const client = useQueryClient();
-  const list = q.data ?? [];
-  if (!selected && (q.isError || !list.length)) return null;
-  const buttons = list.map((row) => (
-    <Button
-      key={row.activityId}
-      variant={id && row.statusCode === 'draft' ? 'primary' : 'ghost'}
-      size={id && row.statusCode === 'draft' ? 'md' : 'sm'}
-      className={id && row.statusCode === 'draft' ? undefined : 'justify-start px-0 text-left text-navy'}
-      block={!id}
-      onClick={() => set(row)}
-    >
-      {!id ? row.title : row.statusCode === 'draft' ? '核对并发布' : '调整时间、地点或名额'}
-    </Button>
-  ));
+  const refresh = () => {
+    set(undefined);
+    void client.invalidateQueries();
+  };
+  if (!eligible || !scope.memberId) return null;
+  if (checkTarget && q.isError) {
+    return draft ? (
+      <Button variant="secondary" onClick={() => void q.refetch()}>
+        重新核对发布权限
+      </Button>
+    ) : null;
+  }
+  if (checkTarget && (!q.isFetchedAfterMount || q.isFetching)) {
+    return draft ? (
+      <p role="status" className="text-sm text-ink-2">
+        正在核对发布权限…
+      </p>
+    ) : null;
+  }
+  const target = checkTarget ? q.data : undefined;
+  if (!target)
+    return draft && onSubmitReview ? (
+      <Button variant={emphasis} disabled={busy} onClick={onSubmitReview}>
+        提交发布审核
+      </Button>
+    ) : null;
   return (
     <>
-      {id ? (
-        buttons
-      ) : (
-        <details className="px-4">
-          <summary className="cursor-pointer py-3 font-medium">可发布的草稿 · {list.length}</summary>
-          <div className="space-y-2">{buttons}</div>
-        </details>
-      )}
-      {selected && (
-        <Editor
-          key={selected.activityId}
-          target={selected}
-          close={() => set(undefined)}
-          done={() => {
-            set(undefined);
-            void client.invalidateQueries();
-          }}
-        />
+      <Button
+        variant={draft ? emphasis : 'ghost'}
+        size={draft ? 'md' : 'sm'}
+        className={draft ? undefined : 'justify-start px-0 text-left text-navy'}
+        disabled={busy}
+        onClick={() => set(target)}
+      >
+        {draft ? '核对并发布' : '调整时间、地点或名额'}
+      </Button>
+      {selected === target && (
+        <Editor key={scope.key + id} target={target} close={() => set(undefined)} done={refresh} />
       )}
     </>
   );
 }
+
 function Editor({
   target: t,
   close,
@@ -78,6 +116,17 @@ function Editor({
   close: () => void;
   done: () => void;
 }) {
+  const scope = useManagementScope();
+  const key = useCommandKey();
+  const confirm = useAppMutation({
+    networkMode: 'always',
+    showErrorToast: false,
+    gcTime: 0,
+    mutationFn: async (command: ConfirmEffectiveDto) => {
+      const { data } = await api.app.AppManagedActivitiesControllerConfirmEffective(t.activityId, command);
+      return data?.activityId === t.activityId && !!data.receiptId;
+    },
+  });
   const [id, select] = useState('');
   const [v, set] = useState(() => editSchedule(t, ''));
   const [review, show] = useState<{ data: EffectiveComparisonDto; command: ConfirmEffectiveDto }>();
@@ -92,31 +141,79 @@ function Editor({
   }
   async function proceed() {
     if (lock.current) return;
+    if (!navigator.onLine) {
+      fail('网络已断开，请联网后再试。');
+      return;
+    }
+    const version = scope.version;
+    if (version !== authBridge.getIdentityVersion()) return;
     lock.current = true;
     wait(true);
     fail('');
     try {
+      if (initial && unknown) {
+        const current = await readManagedDetail(t.activityId, scope);
+        if (version !== authBridge.getIdentityVersion()) return;
+        if (current.activity.statusCode === 'published') {
+          toast.success('已核对，活动已发布');
+          done();
+          return;
+        }
+        if (
+          ownDraft(current, scope.memberId) &&
+          !awaitingReview(current) &&
+          !current.publishReview.emergencyDraft
+        ) {
+          const { data } = await api.app.AppManagedActivitiesControllerGetEffectiveTarget(t.activityId);
+          if (version !== authBridge.getIdentityVersion()) return;
+          if (data.items.some((row) => row.activityId === t.activityId && row.statusCode === 'draft')) {
+            uncertain(false);
+            fail('活动仍是草稿。请核对内容，确认后再尝试发布。');
+            return;
+          }
+        }
+        toast.error('活动状态或发布权限已变化，请重新核对。');
+        done();
+        return;
+      }
       if (!review) {
         const dto = requestFor(t, id, v);
         const data = (await api.app.AppManagedActivitiesControllerPreviewEffective(t.activityId, dto)).data;
+        if (version !== authBridge.getIdentityVersion()) return;
+        if (data?.activityId !== t.activityId || data.statusCode !== t.statusCode || !data.snapshotHash) {
+          fail('活动已变化，请关闭后重新核对。');
+          return;
+        }
         show({
           data,
           command: {
             ...dto,
             confirmation: true,
-            operationKey: crypto.randomUUID(),
+            operationKey: key.next(JSON.stringify([t.activityId, dto, data.snapshotHash])),
             expectedSnapshotHash: data.snapshotHash,
           },
         });
       } else {
-        await api.app.AppManagedActivitiesControllerConfirmEffective(t.activityId, review.command);
+        const confirmed = await confirm.mutateAsync(review.command);
+        if (version !== authBridge.getIdentityVersion()) return;
+        if (!confirmed) {
+          uncertain(true);
+          fail('尚未收到本场活动的回执，请核对结果。');
+          return;
+        }
         toast.success(initial ? '活动已发布' : '安排已生效');
         done();
       }
     } catch (e) {
-      if (review && isResultUnknown(e)) {
+      if (version !== authBridge.getIdentityVersion()) return;
+      if (accessDenied(e)) {
+        toast.error('当前无法操作，请核对活动和权限。');
+        done();
+      } else if (initial && unknown) {
+        fail('暂时无法核对发布结果，请联网后再核对。');
+      } else if (review && isResultUnknown(e)) {
         uncertain(true);
-        fail('结果未确认。可用原操作重试，系统会先查回执。');
+        fail(initial ? '没有收到发布回执，请先核对结果。' : '结果未确认。可用原操作重试，系统会先查回执。');
       } else {
         uncertain(false);
         if (isApiError(e) && e.code === 20144) {
@@ -160,7 +257,9 @@ function Editor({
               {busy
                 ? '处理中…'
                 : unknown
-                  ? '用原操作重试'
+                  ? initial
+                    ? '核对发布结果'
+                    : '用原操作重试'
                   : review
                     ? initial
                       ? '确认直接发布'
@@ -200,7 +299,7 @@ function Editor({
             ))}
             <p>
               {initial
-                ? '确认后立即发布，保留原发起人。'
+                ? '确认后将立即发布这场活动。'
                 : `确认后立即生效。按时间或地点变化通知 ${review.data.recipientCount} 名受影响的报名者（含待审和候补），保留已有报名。`}
             </p>
           </>

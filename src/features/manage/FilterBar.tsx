@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 
 type Option<T extends string> = { value: T; label: string; count?: number | null };
@@ -10,7 +10,9 @@ export function FilterBar<T extends string>({
   onChange,
   disabled,
   primary,
+  children,
 }: {
+  children?: ReactNode;
   label: string;
   options: readonly Option<T>[];
   value: T;
@@ -62,7 +64,7 @@ export function FilterBar<T extends string>({
         }
       }}
     >
-      <div className="flex items-stretch justify-between gap-x-1 border-b border-hairline">
+      <div className="flex flex-wrap items-stretch justify-between gap-x-1 border-b border-hairline">
         {main.map(option)}
         <button
           type="button"
@@ -77,8 +79,9 @@ export function FilterBar<T extends string>({
         </button>
       </div>
       {open && (
-        <div className="flex flex-wrap justify-around gap-x-3 rounded-control bg-surface">
-          {extra.map(option)}
+        <div className="rounded-control bg-surface">
+          <div className="flex flex-wrap justify-around gap-x-3">{extra.map(option)}</div>
+          {children}
         </div>
       )}
     </div>

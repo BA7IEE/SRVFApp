@@ -6,7 +6,7 @@ import ActivitySetupPage from '@/features/manage/ActivitySetupPage';
 
 const review = vi.hoisted(() => ({ status: 'pending' }));
 vi.mock('@/features/manage/setup-api', () => ({
-  useSetupActivity: () => ({ data: {
+  useSetupActivity: () => ({ isSuccess: true, isFetchedAfterMount: true, data: {
     activity: { allocationModeCode:'first_come',title: '送审中的活动', statusCode: 'draft', startAt: '2026-12-16T01:00:00Z', endAt: '2026-12-16T03:00:00Z' },
     publishReview: { status: review.status },
   } }),
@@ -38,6 +38,8 @@ function show(tab: string, client: QueryClient) {
 it('待审稿保留报名表可读性，不显示已被服务拒绝的编辑与保存操作', () => {
   render(show('form', new QueryClient()));
   expect(screen.getByText('集合备注')).toBeInTheDocument();
+  expect(screen.getByText('发布审核中')).toBeVisible();
+  expect(screen.queryByText('草稿')).toBeNull();
   expect(screen.queryByRole('button', { name: '保存报名表' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '编辑「集合备注」' })).not.toBeInTheDocument();
   expect(screen.getByText(/报名表.*撤回/)).toBeInTheDocument();
@@ -58,10 +60,14 @@ it('编辑期间进入待审须停用修改，撤回后仍可以编辑', () => {
   expect(screen.getByRole('button', { name: '保存报名表' })).toBeInTheDocument();
 });
 
-it('待审期间资格仍可改，提示需要重新提审', () => {
-  render(show('rules', new QueryClient()));
-  expect(screen.getByRole('button', { name: '保存资格条件' })).toBeInTheDocument();
+it('待审核时只读资格条件，提示撤回后修改，重新提审前保留编辑能力', () => {
+  const client = new QueryClient();
+  const view = render(show('rules', client));
+  expect(screen.queryByRole('button', { name: '保存资格条件' })).toBeNull();
   expect(screen.getByText(/资格条件.*重新提审/)).toBeInTheDocument();
+  review.status = 'withdrawn';
+  view.rerender(show('rules', client));
+  expect(screen.getByRole('button', { name: '保存资格条件' })).toBeInTheDocument();
 });
 
 it('普通草稿七种报名条件都可以选，换成性别条件时不误用等级码', async () => {

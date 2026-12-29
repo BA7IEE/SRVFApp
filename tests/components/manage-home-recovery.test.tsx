@@ -13,7 +13,7 @@ const reloadIdentity = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('@/auth/session', () => ({
   useSession: (selector: (s: { reloadIdentity: typeof reloadIdentity }) => unknown) =>
     selector({ reloadIdentity }),
-  useMe: () => ({ userId: 'managed-test' }),
+  useMe: () => ({ userId: 'managed-test', memberId: 'self' }),
   useCapabilities: () => rights,
 }));
 const requests = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), control: vi.fn() }));
@@ -39,8 +39,14 @@ const draft: AppManagedActivityListItemDto = {
   staleDraft: false,
 };
 const archived = { ...draft, activityId: 'archive-1', title: '合成归档活动', statusCode: 'archived' };
-const detail = (status: string) => ({
-  data: { canReadRegistrations:true, closure: { status }, counts: { waitlistedRegistrations: 2 } },
+const detail = (status: string, id = draft.activityId) => ({
+  data: {
+    activity: { id, statusCode: status === 'published' ? 'completed' : 'draft' },
+    initiator: { id: 'self' },
+    canReadRegistrations: true,
+    closure: { status },
+    counts: { waitlistedRegistrations: 2 },
+  },
 });
 
 function renderPage(
@@ -66,7 +72,7 @@ function renderPage(
 }
 
 function selectTab(name: string) {
-  if (name === '已归档'||name==='待审核') fireEvent.click(within(screen.getByRole('group',{name:'按状态筛选'})).getByRole('button',{name:'更多'}));
+  if (name === '已归档'||name==='已结束') fireEvent.click(within(screen.getByRole('group',{name:'按状态筛选'})).getByRole('button',{name:'更多'}));
   fireEvent.click(within(screen.getByRole('group', { name: '按状态筛选' })).getByRole('button', { name }));
 }
 
@@ -113,7 +119,7 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
   renderPage([draft, confirmed], []);
   requests.detail.mockImplementation(async (id) => {
     if (id === draft.activityId) throw new Error('synthetic detail failure');
-    return detail('draft');
+    return detail('draft', id);
   });
   const first = await screen.findByRole('button', { name: '核对进度 · 合成活动甲' });
   expect(requests.detail).not.toHaveBeenCalled();
@@ -124,11 +130,12 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
     'href',
     '/manage/activities/draft-1',
   );
-  selectTab('草稿');
+  selectTab('我的草稿');
   expect(screen.queryByRole('link', { name: /合成活动甲/ })).not.toBeInTheDocument();
   expect(await screen.findByRole('link', { name: /合成活动乙/ })).toBeInTheDocument();
-  selectTab('待审核');
+  selectTab('已送审');
   expect(screen.queryByText('没有待审核的活动')).not.toBeInTheDocument();
+  expect(screen.queryByText('还没有送审的活动')).not.toBeInTheDocument();
   requests.detail.mockResolvedValueOnce(detail('publish-review-pending'));
   fireEvent.click(screen.getByRole('button', { name: '重试加载活动详情' }));
   const card = await screen.findByRole('link', { name: /合成活动甲/ });
@@ -140,7 +147,7 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
   expect(card.querySelector('a,button')).toBeNull();
   expect(requests.detail.mock.calls.filter(([id]) => id === confirmed.activityId)).toHaveLength(1);
   expect(requests.list).toHaveBeenCalledOnce();
-  selectTab('草稿');
+  selectTab('我的草稿');
   expect(screen.queryByRole('link', { name: /合成活动甲/ })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: /合成活动乙/ })).toBeInTheDocument();
 });
