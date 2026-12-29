@@ -152,18 +152,18 @@ export default function FeedbackPage() {
                           setRatingError(null);
                         }}
                         className={cn(
-                          'flex h-12 items-center justify-center rounded-control border text-md font-semibold transition-colors',
+                          'flex h-13 flex-col items-center justify-center rounded-[14px] border text-md font-bold transition-all duration-150 active:scale-95',
                           active
-                            ? 'border-ink bg-ink text-surface'
-                            : 'border-hairline-strong bg-surface text-ink active:bg-surface-3',
+                            ? 'border-brand bg-brand text-white shadow-btn'
+                            : 'border-hairline-strong bg-surface-2/60 text-ink active:bg-surface-3',
                         )}
                       >
-                        {item.value}
+                        <span>{item.value}</span>
                       </button>
                     );
                   })}
                 </div>
-                <p className="text-sm text-ink-2">
+                <p className="text-sm font-medium text-ink-2">
                   {selected ? `${selected.value} 分 · ${selected.label}` : '1 分最低，5 分最高'}
                 </p>
               </Field>

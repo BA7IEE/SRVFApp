@@ -1,4 +1,4 @@
-import { MapPin } from 'lucide-react';
+import { Clock, MapPin, Users } from 'lucide-react';
 import type { AppActivityDetailSessionDto, AppActivityQualificationDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { asNumber, asText } from '@/lib/nullable';
@@ -22,25 +22,32 @@ export function SessionList({
   shown?: AppActivityQualificationDto;
 }) {
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       {sessions.map((session) => {
         const capacity = asNumber(session.capacity);
         return (
           <Card key={session.id}>
             <div className="flex items-start justify-between gap-2">
-              <h4 className="text-base font-medium text-ink">{session.name}</h4>
+              <h4 className="text-base font-semibold text-ink">{session.name}</h4>
               <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
                 {capacity !== null && <Tag>场次名额 {capacity} 人</Tag>}
                 <Tag>{session.locationRequired ? '需定位签到' : '无需定位'}</Tag>
               </div>
             </div>
-            <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(session.startAt, session.endAt)}</p>
-            <p className="mt-1 flex items-center gap-1.5 text-sm text-ink-2">
-              <MapPin aria-hidden size={14} className="shrink-0 text-ink-3" />
-              {session.locationText || '地点待定'}
-            </p>
+            <div className="mt-2 space-y-1 text-sm text-ink-2">
+              <p className="flex items-center gap-1.5 tabular">
+                <Clock aria-hidden size={14} className="shrink-0 text-ink-3" />
+                <span>{fmtRange(session.startAt, session.endAt)}</span>
+              </p>
+              <p className="flex items-start gap-1.5">
+                <MapPin aria-hidden size={14} className="mt-0.5 shrink-0 text-ink-3" />
+                <span className="wrap-anywhere">{session.locationText || '地点待定'}</span>
+              </p>
+            </div>
             {session.locationText && session.locationSupplement && (
-              <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {session.locationSupplement}</p>
+              <p className="mt-2 rounded-control bg-surface-2 px-3 py-1.5 text-sm wrap-anywhere text-ink-2">
+                具体集合点：{session.locationSupplement}
+              </p>
             )}
             <QualificationNotice
               qualification={session.qualification}
@@ -50,20 +57,27 @@ export function SessionList({
             />
 
             {session.positions.length > 0 && (
-              <ul className="mt-3 divide-y divide-hairline border-t border-hairline">
+              <ul className="mt-3 space-y-2 border-t border-hairline pt-3">
                 {session.positions.map((position) => {
                   const positionCapacity = asNumber(position.capacity);
+                  const remaining = asNumber(position.remainingCapacity);
+                  const isFull = positionCapacity !== null && remaining !== null && remaining <= 0;
                   const gender = asText(position.genderRequirementCode);
                   const startAt = asText(position.startAt);
                   const endAt = asText(position.endAt);
                   const description = asText(position.description);
                   const equipment = asText(position.equipmentNotes);
                   return (
-                    <li key={position.id} className="py-3 first:pt-3 last:pb-0">
+                    <li key={position.id} className="rounded-[12px] bg-surface-2/80 p-3 ring-1 ring-inset ring-hairline">
                       <div className="flex items-baseline justify-between gap-3">
-                        <span className="text-sm font-medium text-ink">{position.name}</span>
-                        <span className="shrink-0 text-sm text-ink-2 tabular">
-                          {remainingLabel(positionCapacity, asNumber(position.remainingCapacity))}
+                        <span className="text-sm font-semibold text-ink">{position.name}</span>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 text-xs font-semibold tabular ${
+                            isFull ? 'text-ink-3' : 'text-ok-ink'
+                          }`}
+                        >
+                          <Users aria-hidden size={12} />
+                          {remainingLabel(positionCapacity, remaining)}
                         </span>
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -74,7 +88,7 @@ export function SessionList({
                         )}
                       </div>
                       {description && <p className="mt-1.5 text-sm text-ink-2">{description}</p>}
-                      {equipment && <p className="mt-1 text-sm text-ink-2">装备：{equipment}</p>}
+                      {equipment && <p className="mt-1 text-xs text-ink-2">装备要求：{equipment}</p>}
                       <QualificationNotice
                         qualification={position.qualification}
                         inherited={session.qualification}

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Check, Minus } from 'lucide-react';
+import { Check, ChevronRight, Minus } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button, ButtonLink, Card } from '@/ui';
 import { asText } from '@/lib/nullable';
@@ -29,14 +29,14 @@ function ReturnReason({ activityId, versionId }: { activityId: string; versionId
   const version = query.data?.version;
   const reason = version?.id === versionId ? asText(version.returnReason) : null;
   return (
-    <div className="rounded-control bg-warn-tint px-3 py-2 text-sm text-warn-ink" role="alert">
-      <p className="font-medium">审核已退回</p>
+    <div className="rounded-[14px] border border-warn/25 bg-warn-tint px-3.5 py-2.5 text-sm text-warn-ink" role="alert">
+      <p className="font-semibold">审核已退回</p>
       {query.isError ? (
         <Button variant="ghost" onClick={() => void query.refetch()}>
           重新读取退回原因
         </Button>
       ) : (
-        <p className="whitespace-pre-wrap wrap-anywhere">
+        <p className="mt-1 whitespace-pre-wrap wrap-anywhere">
           {query.isPending
             ? '正在读取退回原因…'
             : reason?.trim() || '审核人未填写退回原因，请联系审核人核对。'}
@@ -48,8 +48,12 @@ function ReturnReason({ activityId, versionId }: { activityId: string; versionId
 
 function OutcomeLink({ activityId }: { activityId: string }) {
   return (
-    <Link className="block min-h-11 py-3 text-sm text-navy" to={`/manage/activities/${activityId}/outcomes`}>
-      这场活动还有成果待填写或确认，去处理
+    <Link
+      className="flex min-h-11 items-center justify-between rounded-[12px] bg-brand-tint/60 px-3.5 py-2.5 text-sm font-semibold text-navy"
+      to={`/manage/activities/${activityId}/outcomes`}
+    >
+      <span>这场活动还有成果待填写或确认，去处理</span>
+      <ChevronRight size={16} aria-hidden className="shrink-0" />
     </Link>
   );
 }
@@ -91,14 +95,27 @@ export function CloseoutGuideCard({
 }) {
   const { step, message, action, finished, terminated } = guide;
   return (
-    <Card id="closeout-guide" role="region" aria-label="活动收尾" tabIndex={-1} className="space-y-3">
+    <Card
+      id="closeout-guide"
+      role="region"
+      aria-label="活动收尾"
+      tabIndex={-1}
+      className={finished ? 'space-y-3.5 border-ok/30' : 'space-y-3.5 border-brand/25'}
+    >
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-md font-semibold text-ink">{finished ? '收尾已完成' : '收尾进度'}</h2>
-        <span className={finished ? 'text-sm text-ok-ink' : 'text-sm text-navy tabular'}>
+        <h2 className="text-md font-bold tracking-tight text-ink">{finished ? '收尾已完成' : '收尾进度'}</h2>
+        <span
+          className={
+            finished
+              ? 'inline-flex h-6 items-center rounded-full bg-ok-tint px-2.5 text-xs font-semibold text-ok-ink'
+              : 'inline-flex h-6 items-center rounded-full bg-brand-tint px-2.5 text-xs font-semibold text-navy tabular'
+          }
+        >
           {finished ? (terminated ? '已提前终止' : '已完结') : `第 ${step} / 5 步`}
         </span>
       </div>
-      <ol className="grid grid-cols-5" aria-label="收尾进度">
+
+      <ol className="grid grid-cols-5 pt-1" aria-label="收尾进度">
         {steps.map(([label, meaning], index) => {
           const number = index + 1;
           const skipped = number === 5 && !!terminated;
@@ -110,41 +127,62 @@ export function CloseoutGuideCard({
               aria-current={current ? 'step' : undefined}
               aria-label={`${number} ${meaning}，${skipped ? '无需完结' : done ? '已完成' : current ? '当前步骤' : '待处理'}`}
               title={skipped ? '无需完结' : meaning}
-              className="relative flex min-w-0 flex-col items-center gap-1 text-center"
+              className="relative flex min-w-0 flex-col items-center gap-1.5 text-center"
             >
               {number < 5 && (
                 <span
                   aria-hidden
-                  className={`absolute left-[calc(50%+14px)] top-3 h-0.5 w-[calc(100%-28px)] ${done ? 'bg-ok' : 'bg-hairline'}`}
+                  className={`absolute top-3.5 left-[calc(50%+15px)] h-[2px] w-[calc(100%-30px)] rounded-full ${
+                    done ? 'bg-ok' : 'bg-hairline-strong'
+                  }`}
                 />
               )}
               <span
-                className={`flex size-6 items-center justify-center rounded-full text-sm font-semibold tabular ${current ? 'bg-brand text-white' : done ? 'bg-ok-tint text-ok-ink' : 'bg-surface-3 text-ink-2'}`}
+                className={`relative z-10 flex size-7 items-center justify-center rounded-full text-xs font-bold tabular transition-all ${
+                  current
+                    ? 'bg-brand text-white ring-4 ring-brand-tint'
+                    : done
+                      ? 'bg-ok text-white'
+                      : 'bg-surface-3 text-ink-2'
+                }`}
               >
-                {skipped ? <Minus size={14} /> : done ? <Check size={15} strokeWidth={2.5} /> : number}
+                {skipped ? <Minus size={14} /> : done ? <Check size={14} strokeWidth={2.75} /> : number}
               </span>
-              <span className={`text-xs leading-4 ${current ? 'font-semibold text-navy' : 'text-ink-2'}`}>
+              <span className={`text-xs leading-4 ${current ? 'font-bold text-navy' : 'font-medium text-ink-2'}`}>
                 {skipped ? '跳过' : label}
               </span>
             </li>
           );
         })}
       </ol>
+
       {returnedVersionId && <ReturnReason activityId={activityId} versionId={returnedVersionId} />}
-      <p role="status" className="text-base leading-relaxed text-ink">
+
+      <p
+        role="status"
+        className="rounded-[14px] bg-surface-2/85 px-3.5 py-2.5 text-sm leading-relaxed font-medium text-ink"
+      >
         {message}
       </p>
+
       {children}
+
       {action &&
         (typeof action.run === 'string' ? (
-          <ButtonLink variant="ghost" className="px-0 text-navy" to={action.run}>
+          <ButtonLink
+            variant="secondary"
+            block
+            iconRight={<ChevronRight size={16} />}
+            to={action.run}
+          >
             {action.label}
           </ButtonLink>
         ) : (
-          <Button block onClick={action.run} disabled={action.disabled} loading={action.loading}>
+          <Button block size="lg" onClick={action.run} disabled={action.disabled} loading={action.loading}>
             {action.label}
           </Button>
         ))}
+
       {finished &&
         !terminated &&
         (outcomeDue === undefined ? (

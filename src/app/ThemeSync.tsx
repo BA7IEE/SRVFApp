@@ -9,7 +9,7 @@ export function ThemeSync() {
     const apply = () => {
       const dark = resolveDark(theme);
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0a111f' : '#f3f4f6');
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0a101d' : '#f2f5f9');
     };
     apply();
     if (theme !== 'system') return;

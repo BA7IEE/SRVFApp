@@ -195,22 +195,27 @@ function InsuranceCard({
   const start = asText(item.coverageStart);
   return (
     <Card>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="text-base font-medium text-ink">{item.insurerName}</h3>
-          <p className="mt-0.5 text-sm text-ink-2 tabular">保单号 {item.policyNumber}</p>
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-[11px] bg-ok-tint text-ok-ink">
+            <ShieldCheck size={18} aria-hidden />
+          </span>
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-ink">{item.insurerName}</h3>
+            <p className="mt-0.5 text-xs text-ink-2 tabular">保单号 {item.policyNumber}</p>
+          </div>
         </div>
         <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
       </div>
       <KeyValue
-        className="mt-2"
+        className="mt-3 border-t border-hairline pt-1"
         items={[
           { label: '起保日期', value: start ? insuranceDay(start) : '未填写' },
           { label: '到期日期', value: item.coverageEnd ? insuranceDay(item.coverageEnd) : '—' },
         ]}
       />
-      {state.hint && <p className="mt-2 text-sm text-ink-2">{state.hint}</p>}
-      <div className="mt-3 flex gap-2">
+      {state.hint && <p className="mt-2 rounded-control bg-surface-2 px-3 py-1.5 text-xs text-ink-2">{state.hint}</p>}
+      <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
         <Button variant="secondary" size="sm" onClick={onEdit}>
           修改保单
         </Button>

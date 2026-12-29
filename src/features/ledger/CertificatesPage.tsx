@@ -58,21 +58,25 @@ function CertificateRow({ certificate }: { certificate: AppMyCertificateDto }) {
   ];
   if (note) items.push({ label: '核验意见', value: note });
   return (
-    <div className="px-4 py-3.5">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-medium text-ink">
-              {certificate.standardName}
-            </h3>
-            {certificate.isInternal && <Tag>队内</Tag>}
+    <div className="px-4 py-4">
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-[11px] bg-gold-tint text-gold-ink">
+            <Award size={18} aria-hidden />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 className="text-base font-semibold text-ink">{certificate.standardName}</h3>
+              {certificate.isInternal && <Tag>队内</Tag>}
+            </div>
+            {hint && <p className={`mt-0.5 text-xs font-medium ${hint.className}`}>{hint.text}</p>}
           </div>
         </div>
         <StatusBadge tone={toneOf(CERT_STATUS, certificate.certStatusCode)}>
           {labelOf(CERT_STATUS, certificate.certStatusCode)}
         </StatusBadge>
       </div>
-      <KeyValue className="mt-2" items={items} />
+      <KeyValue className="mt-3 border-t border-hairline pt-1" items={items} />
     </div>
   );
 }

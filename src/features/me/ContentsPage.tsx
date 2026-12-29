@@ -27,26 +27,30 @@ function ContentRow({ item }: { item: ContentReadListItemDto }) {
   const summary = asText(item.summary);
   const publishedAt = asText(item.publishedAt);
   return (
-    <Link to={`/contents/${item.id}`} className="flex items-start gap-3 px-4 py-3.5 active:bg-surface-2">
+    <Link to={`/contents/${item.id}`} className="flex items-start gap-3.5 px-4 py-4 transition-colors active:bg-surface-2">
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge tone={toneOf(CONTENT_TYPE, item.contentTypeCode)}>
             {labelOf(CONTENT_TYPE, item.contentTypeCode)}
           </StatusBadge>
           {item.pinned && <Tag>置顶</Tag>}
         </div>
-        <h3 className="mt-1.5 text-base font-medium text-ink">{item.title}</h3>
-        {summary && <p className="mt-0.5 line-clamp-2 text-sm text-ink-2">{summary}</p>}
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
+        <h3 className="mt-2 text-base font-semibold leading-snug text-ink">{item.title}</h3>
+        {summary && <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-ink-2">{summary}</p>}
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
           {publishedAt && <span className="tabular">{fmtDate(publishedAt)}</span>}
           <span className="tabular">阅读 {fmtNumber(item.viewCount)}</span>
           {item.tags.map((tag) => (
-            <span key={tag}>#{tag}</span>
+            <span key={tag} className="text-navy/80">#{tag}</span>
           ))}
         </div>
       </div>
       {item.coverImageUrl && (
-        <img src={item.coverImageUrl} alt="" className="size-16 shrink-0 rounded-[8px] object-cover" />
+        <img
+          src={item.coverImageUrl}
+          alt=""
+          className="size-19 shrink-0 rounded-[12px] object-cover ring-1 ring-hairline"
+        />
       )}
     </Link>
   );

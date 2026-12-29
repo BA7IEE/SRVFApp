@@ -13,21 +13,26 @@ export function activityWhen(startAt: string, endAt: string): string {
   return year + fmtRange(startAt, endAt);
 }
 
-export function ActivityFacts({ startAt, endAt, location }: {
+export function ActivityFacts({
+  startAt,
+  endAt,
+  location,
+}: {
   startAt: string;
   endAt: string;
   location: string;
 }) {
   return (
-    <div className="space-y-1 text-sm text-ink-2">
-      <div className="flex items-start gap-1.5">
-        <Clock aria-hidden size={15} className="mt-0.5 shrink-0" />
+    <div className="space-y-1.5 text-sm text-ink-2">
+      <div className="flex items-start gap-2">
+        <Clock aria-hidden size={15} className="mt-0.5 shrink-0 text-ink-3" />
         <span className="min-w-0 tabular wrap-anywhere">
-          {activityWhen(startAt, endAt)} <span className="inline-block">{fmtWeekday(startAt)}</span>
+          {activityWhen(startAt, endAt)}{' '}
+          <span className="inline-block text-ink-3">{fmtWeekday(startAt)}</span>
         </span>
       </div>
-      <div className="flex items-start gap-1.5">
-        <MapPin aria-hidden size={15} className="mt-0.5 shrink-0" />
+      <div className="flex items-start gap-2">
+        <MapPin aria-hidden size={15} className="mt-0.5 shrink-0 text-ink-3" />
         <span className="min-w-0 wrap-anywhere">{location || '地点待定'}</span>
       </div>
     </div>

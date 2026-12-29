@@ -114,25 +114,29 @@ function NotificationRow({ item }: { item: NotificationReadListItemDto }) {
   return (
     <ListRow
       to={`/notifications/${item.id}`}
+      className={cn(!item.read && 'bg-brand-tint/25')}
       leading={
         <span
           aria-hidden
-          className={cn('size-2 rounded-full', item.read ? 'border border-hairline-strong' : 'bg-brand')}
+          className={cn(
+            'size-2.5 rounded-full',
+            item.read ? 'border border-hairline-strong bg-transparent' : 'bg-danger ring-4 ring-danger-tint',
+          )}
         />
       }
       title={
         <>
           {!item.read && <span className="sr-only">未读：</span>}
-          <span className={cn(item.read && 'font-normal text-ink-2')}>{item.title}</span>
+          <span className={cn(item.read ? 'font-normal text-ink-2' : 'font-semibold text-ink')}>{item.title}</span>
         </>
       }
       subtitle={
-        <span className="flex items-center gap-1.5">
+        <span className="mt-1 flex flex-wrap items-center gap-1.5">
           <Tag>{labelOf(NOTIFICATION_TYPE, item.notificationTypeCode)}</Tag>
           {item.pinned && <Tag>置顶</Tag>}
         </span>
       }
-      meta={fmtRelative(asText(item.publishedAt))}
+      meta={<span className="text-xs text-ink-3">{fmtRelative(asText(item.publishedAt))}</span>}
     />
   );
 }
@@ -160,16 +164,12 @@ export default function NotificationsPage() {
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 animate-rise">
       <TopBar
         title="通知"
         subtitle={unread === 0 ? '全部已读' : unread !== undefined && `${unread} 条未读`}
         back="/me"
       />
-
-      <div className="px-4">
-        <SubscriptionCard />
-      </div>
 
       <div className="px-4">
         <Segmented
@@ -187,11 +187,13 @@ export default function NotificationsPage() {
         {notifications.isPending ? (
           <SkeletonList rows={5} />
         ) : notifications.isError && !notifications.data ? (
-          <ErrorState
-            title="通知加载失败"
-            error={notifications.error}
-            onRetry={() => void notifications.refetch()}
-          />
+          <Card>
+            <ErrorState
+              title="通知加载失败"
+              error={notifications.error}
+              onRetry={() => void notifications.refetch()}
+            />
+          </Card>
         ) : visible.length === 0 ? (
           <Card>
             {onlyUnread && isFetchNextPageError ? (
@@ -235,6 +237,10 @@ export default function NotificationsPage() {
             )}
           </>
         )}
+      </div>
+
+      <div className="px-4">
+        <SubscriptionCard />
       </div>
     </div>
   );

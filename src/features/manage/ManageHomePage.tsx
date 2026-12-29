@@ -6,24 +6,27 @@ import { ManagementRefresh } from './ManagementRefresh';
 import { useCapabilities, useSession } from '@/auth/session';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useQueries } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { ChevronRight, Clock, Plus, RefreshCw, Search, X } from 'lucide-react';
 import type { AppManagedActivityDetailDto, AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { fmtRange } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
 import { ACTIVITY_STATUS, closureBadge, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
+import { cn } from '@/lib/cn';
 import {
   Button,
   ButtonLink,
   Card,
   EmptyState,
   ErrorState,
+  IconButton,
   Input,
   LoadMore,
   PageHeader,
   Skeleton,
   SkeletonList,
   StatusBadge,
+  Tag,
 } from '@/ui';
 import { PhaseBadge } from '@/features/activities/components/ActivityCard';
 import { OutcomeReportSearch } from '@/features/outcomes/OutcomeReportSearch';
@@ -117,59 +120,94 @@ function ManagedActivityCard({
   const base = '/manage/activities/' + item.activityId;
   const state = { managementListId: item.activityId };
   const canSeeQueue = item.relationship === 'owner' || detail?.canReadRegistrations;
+  const hasPending = (item.pendingRegistrations ?? 0) > 0;
+  const liveToday = item.statusCode === 'published' && isToday(item.startAt, item.endAt, now);
+
   return (
-    <article aria-label={item.title} className="rounded-card border border-hairline bg-surface px-3.5">
+    <article
+      aria-label={item.title}
+      className={cn(
+        'overflow-hidden rounded-card border bg-surface shadow-card transition-colors',
+        liveToday ? 'border-brand/30' : 'border-hairline',
+      )}
+    >
       <Link
         onClick={remember}
         to={{ pathname: base, search: listSearch }}
         state={state}
-        className="block pt-3 active:bg-surface-2"
+        className="block px-4 pt-3.5 pb-3 transition-colors active:bg-surface-2"
       >
-        <div className="flex items-start justify-between gap-2">
-          <h3 className="min-w-0 break-words text-md font-semibold leading-snug text-ink">{item.title}</h3>
-          {item.statusCode !== 'published' &&
-            (item.statusCode !== 'draft' ||
-              (closureStatus && closureStatus !== 'publish-review-pending')) && (
+        {/* 统一卡头规范：左侧稳定展示状态与收尾徽标，右侧固定展示本人职责 */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {item.statusCode === 'published' ? (
+              <PhaseBadge startAt={item.startAt} endAt={item.endAt} />
+            ) : item.statusCode !== 'draft' || closureStatus !== 'publish-review-pending' ? (
               <StatusBadge tone={toneOf(ACTIVITY_STATUS, item.statusCode)}>
                 {labelOf(ACTIVITY_STATUS, item.statusCode)}
               </StatusBadge>
-            )}
+            ) : null}
+            {badge ? (
+              closureStatus !== item.statusCode &&
+              !(item.statusCode === 'terminated' && closureStatus === 'cancelled') && (
+                <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
+              )
+            ) : detailPending ? (
+              <Skeleton className="h-6 w-16 rounded-full" />
+            ) : null}
+          </div>
+          <Tag>{RELATIONSHIP[item.relationship]}</Tag>
         </div>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          {item.statusCode === 'published' && <PhaseBadge startAt={item.startAt} endAt={item.endAt} />}
-          {badge ? (
-            closureStatus !== item.statusCode &&
-            !(item.statusCode === 'terminated' && closureStatus === 'cancelled') && (
-              <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
-            )
-          ) : detailPending ? (
-            <Skeleton className="h-5 w-20" />
-          ) : null}
-          <span className="text-sm text-ink-2">{RELATIONSHIP[item.relationship]}</span>
+
+        <h3 className="mt-2 break-words text-md font-bold leading-snug tracking-tight text-ink">
+          {item.title}
+        </h3>
+
+        <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-2">
+          <span className="inline-flex items-center gap-1.5 tabular">
+            <Clock size={13} aria-hidden className="shrink-0 text-ink-3" />
+            {fmtRange(item.startAt, item.endAt)}
+          </span>
           {detail?.counts?.sessions != null && (
-            <span className="text-sm text-ink-2">· {detail.counts.sessions} 个场次</span>
+            <span className="text-ink-3">· {detail.counts.sessions} 个场次</span>
           )}
         </div>
-        <p className="mt-1 text-sm text-ink-2 tabular">{fmtRange(item.startAt, item.endAt)}</p>
+
         {item.staleDraft && closureStatus && closureStatus !== 'publish-review-pending' && (
-          <p className="mt-2 text-sm text-warn-ink">长期未处理的草稿，可以在详情页归档</p>
+          <p className="mt-2 rounded-control bg-warn-tint px-2.5 py-1.5 text-xs font-medium text-warn-ink">
+            长期未处理的草稿，可以在详情页归档
+          </p>
         )}
       </Link>
-      <div className="flex flex-wrap items-center gap-x-2 text-sm">
-        <span className="min-w-0 break-words text-ink-2">
+
+      {/* 底部统一操作条：左待办队列，右规范操作入口 */}
+      <div className="flex flex-wrap items-center gap-2 border-t border-hairline bg-surface-2/45 px-4 py-1.5 text-sm">
+        <span className="min-w-0 break-words text-xs text-ink-2">
           {canSeeQueue ? (
-            <>
-              待审报名 <strong className={item.pendingRegistrations ? 'text-warn-ink' : undefined}>{item.pendingRegistrations ?? '—'}</strong>
-              {waitlisted > 0 && <> · 候补 <strong>{waitlisted}</strong></>}
-            </>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full px-2.5 py-1',
+                hasPending ? 'bg-warn-tint font-semibold text-warn-ink' : 'text-ink-2',
+              )}
+            >
+              待审报名 <strong className="tabular">{item.pendingRegistrations ?? '—'}</strong>
+              {waitlisted > 0 && (
+                <>
+                  {' '}
+                  · 候补 <strong className="tabular">{waitlisted}</strong>
+                </>
+              )}
+            </span>
           ) : null}
         </span>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3">
+
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {verify && (
             <Button
               variant="ghost"
               size="sm"
-              className="min-w-11 px-1 text-navy"
+              className="min-w-11 px-2 text-xs text-ink-2"
+              icon={<RefreshCw size={13} />}
               aria-label={`核对进度 · ${item.title}`}
               onClick={verify}
             >
@@ -178,16 +216,21 @@ function ManagedActivityCard({
           )}
           {(!verify || task) && (
             <Link
-              className="flex min-h-11 min-w-11 items-center justify-end font-medium text-navy"
+              className={cn(
+                'inline-flex min-h-11 min-w-11 items-center justify-end gap-0.5 rounded-control px-2.5 text-sm font-semibold transition-colors active:bg-brand-tint',
+                task ? 'text-navy' : 'text-ink-2',
+              )}
               state={state}
               onClick={remember}
               to={task ? base + '/' + task.path : base + listSearch}
             >
-              {task?.label ??
-                (item.statusCode === 'draft' && item.relationship === 'initiator' && closureStatus === 'draft'
-                  ? '继续编辑'
-                  : '管理详情')}{' '}
-              ›
+              <span>
+                {task?.label ??
+                  (item.statusCode === 'draft' && item.relationship === 'initiator' && closureStatus === 'draft'
+                    ? '继续编辑'
+                    : '管理详情')}
+              </span>
+              <ChevronRight size={15} aria-hidden />
             </Link>
           )}
         </div>
@@ -200,12 +243,17 @@ export default function ManageHomePage() {
   const capabilities = useCapabilities();
   if (!capabilities?.managed.canViewManagedActivities)
     return (
-      <div className="space-y-2">
+      <div className="space-y-3 animate-rise">
         <PageHeader title="活动管理" />
-        <EmptyState
-          title="暂时没有你负责的活动"
-          description="要找活动或报名，请去「活动」。如果需要帮忙管报名或签到，请联系负责人把你加为协办。"
-        />
+        <div className="px-4">
+          <Card>
+            <EmptyState
+              title="暂时没有你负责的活动"
+              description="要找活动或报名，请去「活动」。如果需要帮忙管报名或签到，请联系负责人把你加为协办。"
+              className="py-6"
+            />
+          </Card>
+        </div>
         <EffectiveAction />
         <ManagementRefresh />
         <div className="mx-4">
@@ -217,6 +265,7 @@ export default function ManageHomePage() {
     );
   return <ManagedList canCreate={capabilities.activities.canInitiateActivity} />;
 }
+
 function ManagedList({ canCreate }: { canCreate: boolean }) {
   const account = useSession((x) => x.me?.userId ?? '');
   const { key } = useLocation();
@@ -275,17 +324,17 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
   const tabLabel = MANAGED_ACTIVITY_FILTERS.find((entry) => entry.value === tab)?.label ?? '';
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3 animate-rise">
       <PageHeader
         title="活动管理"
         subtitle="我发起、负责或协办"
         actions={
           !canCreate ? null : creationAvailability === 'unavailable' ? (
-            <Button size="sm" disabled icon={<Plus size={16} />}>
+            <Button size="sm" disabled icon={<Plus size={16} />} className="rounded-full px-3.5">
               新建活动
             </Button>
           ) : (
-            <ButtonLink to="/manage/activities/new" size="sm" icon={<Plus size={16} />}>
+            <ButtonLink to="/manage/activities/new" size="sm" icon={<Plus size={16} />} className="rounded-full px-3.5">
               新建活动
             </ButtonLink>
           )
@@ -295,7 +344,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
       {canCreate && controlPlane.data && creationAvailability !== 'enabled' && (
         <div
           role="status"
-          className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
+          className="mx-4 rounded-card border border-warn/25 bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
         >
           {creationAvailability === 'unavailable'
             ? '暂时不能新建活动。你仍可以管理已有的活动。'
@@ -304,14 +353,33 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
       )}
 
       <div className="px-4">
-        <Input
-          type="search"
-          aria-label="搜索已加载的活动"
-          placeholder="搜索已加载的活动名称"
-          value={term}
-          onChange={(e) => setTerm(e.target.value)}
-        />
+        <div className="relative">
+          <Search
+            aria-hidden
+            size={17}
+            className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-3"
+          />
+          <Input
+            type="search"
+            aria-label="搜索已加载的活动"
+            placeholder="搜索活动名称（当前已加载）"
+            value={term}
+            onChange={(e) => setTerm(e.target.value)}
+            className="rounded-full bg-surface pr-10 pl-10 shadow-card [&::-webkit-search-cancel-button]:appearance-none"
+          />
+          {term && (
+            <IconButton
+              label="清除搜索"
+              size="sm"
+              onClick={() => setTerm('')}
+              className="absolute top-1/2 right-1 -translate-y-1/2"
+            >
+              <X size={16} />
+            </IconButton>
+          )}
+        </div>
       </div>
+
       <FilterBar
         label="按状态筛选"
         options={MANAGED_ACTIVITY_FILTERS}
@@ -321,51 +389,58 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
       />
 
       {source.isPending ? (
-        <div className="space-y-4 px-4">
-          <Card>
-            <Skeleton className="h-4 w-28" />
-            <Skeleton className="mt-2 h-12 w-24" />
-          </Card>
+        <div className="space-y-3 px-4">
+          <Skeleton className="h-28 rounded-card" />
           <SkeletonList rows={4} />
         </div>
       ) : source.isError && !source.data ? (
-        <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
+        <div className="px-4">
+          <Card>
+            <ErrorState title="读不到你管理的活动" error={source.error} onRetry={() => void source.refetch()} />
+          </Card>
+        </div>
       ) : tab === 'all' && items.length === 0 && !source.hasNextPage ? (
-        <EmptyState
-          title="还没有管理的活动"
-          description={
-            canCreate && creationAvailability !== 'unavailable'
-              ? '点右上角「新建活动」，或请负责人把你加为协办。想报名请去「活动」。'
-              : '想报名请去「活动」。需要帮忙管理，请联系负责人把你加为协办。'
-          }
-        />
+        <div className="px-4">
+          <Card>
+            <EmptyState
+              title="还没有管理的活动"
+              description={
+                canCreate && creationAvailability !== 'unavailable'
+                  ? '点右上角「新建活动」，或请负责人把你加为协办。想报名请去「活动」。'
+                  : '想报名请去「活动」。需要帮忙管理，请联系负责人把你加为协办。'
+              }
+            />
+          </Card>
+        </div>
       ) : (
         <>
           {source.isError && !source.isFetchNextPageError && (
             <div className="px-4">
-              <ErrorState
-                title="活动列表暂未更新"
-                description="已显示的活动可以继续查看。"
-                error={source.error}
-                onRetry={() => void source.refetch()}
-              />
+              <Card>
+                <ErrorState
+                  title="活动列表暂未更新"
+                  description="已显示的活动可以继续查看。"
+                  error={source.error}
+                  onRetry={() => void source.refetch()}
+                />
+              </Card>
             </div>
           )}
 
           {unchecked.length > 0 && (
             <div className="space-y-2 px-4">
-              <p>以下草稿的审核状态待核对，尚未计入筛选。</p>
-              <div className="divide-y divide-hairline rounded-card bg-surface">
+              <p className="text-xs font-medium text-ink-2">以下草稿的审核状态待核对，尚未计入筛选：</p>
+              <div className="divide-y divide-hairline overflow-hidden rounded-card border border-hairline bg-surface shadow-card">
                 {unchecked.map(({ item, query }) => (
                   <button
                     type="button"
                     key={item.activityId}
                     aria-label={`核对进度 · ${item.title}`}
-                    className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm active:bg-surface-2"
+                    className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors active:bg-surface-2"
                     onClick={() => void query.refetch()}
                   >
-                    <span className="min-w-0 wrap-anywhere text-ink">{item.title}</span>
-                    <span className="shrink-0 font-medium text-navy">核对进度</span>
+                    <span className="min-w-0 font-medium wrap-anywhere text-ink">{item.title}</span>
+                    <span className="shrink-0 font-semibold text-navy">核对进度</span>
                   </button>
                 ))}
               </div>
@@ -403,14 +478,18 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
                   : `已加载的活动里没有${tabLabel}的，继续加载更多看看。`}
               </p>
             ) : closureIncomplete ? null : (
-              <EmptyState
-                title={term.trim() ? '没有匹配的活动' : `没有${tabLabel}的活动`}
-                description="换一个筛选看看。"
-                className="py-8"
-              />
+              <div className="px-4">
+                <Card>
+                  <EmptyState
+                    title={term.trim() ? '没有匹配的活动' : `没有${tabLabel}的活动`}
+                    description="换一个筛选看看。"
+                    className="py-8"
+                  />
+                </Card>
+              </div>
             )
           ) : (
-            <div className="space-y-2.5 px-4">
+            <div className="space-y-3 px-4">
               {filtered.map(({ item, detail, query }) => (
                 <ManagedActivityCard
                   key={item.activityId}
@@ -460,7 +539,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
         </>
       )}
       {source.data && (
-        <p className="px-4 text-sm text-ink-2">
+        <p className="px-4 text-center text-xs text-ink-3 tabular">
           {tab === 'archived' ? '已归档' : '我管理的活动'} · 共 {source.data.pages[0]?.total ?? '—'} 场
         </p>
       )}

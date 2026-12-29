@@ -214,14 +214,14 @@ function SessionProbe({
 
 function StepTitle({ index, children }: { index: number; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2.5">
       <span
         aria-hidden
-        className="flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-3 text-xs font-semibold text-ink-2"
+        className="flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-tint text-xs font-bold text-navy tabular"
       >
         {index}
       </span>
-      <h4 className="text-sm font-medium text-ink">{children}</h4>
+      <h4 className="text-sm font-semibold text-ink">{children}</h4>
     </div>
   );
 }
@@ -555,9 +555,14 @@ function PunchPanel({
   return (
     <div className="space-y-3">
       {receipt && <div role="status" aria-live="polite"><PunchReceiptCard receipt={receipt} /></div>}
-      <Card>
+      <Card
+        className={cn(
+          state.isPresent && !stateConflict && 'border-ok/30',
+          stateConflict && 'border-warn/35',
+        )}
+      >
         <div className="flex items-start justify-between gap-2">
-          <h3 className="text-base font-medium text-ink">{session.name}</h3>
+          <h3 className="text-base font-semibold text-ink">{session.name}</h3>
           {!stateConflict && <Tag>{locationRequired ? '需定位签到' : '无需定位'}</Tag>}
         </div>
         <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(session.startAt, session.endAt)}</p>
@@ -573,7 +578,14 @@ function PunchPanel({
           <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {session.locationSupplement}</p>
         )}
         <HeroFigure
-          className="mt-4 border-t border-hairline pt-4"
+          className={cn(
+            'mt-4 rounded-[14px] p-3.5',
+            state.isPresent && !stateConflict
+              ? 'bg-ok-tint/60'
+              : stateConflict
+                ? 'bg-warn-tint/60'
+                : 'bg-surface-2/90',
+          )}
           label="当前状态"
           value={statusLabel}
           caption={
@@ -590,9 +602,9 @@ function PunchPanel({
           }
         />
         {!awaitingState && (statusLabel === '已签退' || statusLabel === '提前离场') && (availablePunchTime(state.lastCheckInAt) || availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt)) && (
-          <dl className="mt-3 space-y-1.5 text-sm text-ink-2">
-            <div><dt className="inline">签到时间：</dt><dd className="inline tabular">{availablePunchTime(state.lastCheckInAt) ?? '暂无'}</dd></div>
-            <div><dt className="inline">{state.attendanceStatus === 'early_departed' ? '结束时间：' : '签退时间：'}</dt><dd className="inline tabular">{availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt) ?? '暂无'}</dd></div>
+          <dl className="mt-3 space-y-1.5 rounded-[12px] bg-surface-2/70 px-3 py-2.5 text-sm text-ink-2">
+            <div><dt className="inline">签到时间：</dt><dd className="inline font-medium text-ink tabular">{availablePunchTime(state.lastCheckInAt) ?? '暂无'}</dd></div>
+            <div><dt className="inline">{state.attendanceStatus === 'early_departed' ? '结束时间：' : '签退时间：'}</dt><dd className="inline font-medium text-ink tabular">{availablePunchTime(state.attendanceStatus === 'early_departed' ? state.lastEndedAt : state.lastCheckOutAt) ?? '暂无'}</dd></div>
           </dl>
         )}
       </Card>
@@ -611,17 +623,17 @@ function PunchPanel({
       )}
       {(windowBlocked || awaitingState) && !stateConflict && (!confirmedCompletion || resultUnknown) && <Button variant="secondary" size="sm" onClick={refreshState}>刷新考勤状态</Button>}
       {stateConflict && (
-        <div role="alert" className="rounded-control bg-warn-tint px-3 py-2.5 text-sm text-warn-ink">
-          <p>考勤状态不一致，请刷新状态后再扫码。</p>
-          <Button variant="secondary" size="sm" className="mt-2" onClick={refreshState}>刷新状态</Button>
+        <div role="alert" className="rounded-[14px] border border-warn/25 bg-warn-tint px-3.5 py-3 text-sm text-warn-ink">
+          <p className="font-medium">考勤状态不一致，请刷新状态后再扫码。</p>
+          <Button variant="secondary" size="sm" className="mt-2.5" onClick={refreshState}>刷新状态</Button>
         </div>
       )}
 
       {failure && (
-        <div role="alert" className="rounded-control bg-danger-tint px-3 py-2.5 text-sm text-danger-ink">
-          <p className="font-medium">{failure.message}</p>
+        <div role="alert" className="rounded-[14px] border border-danger/25 bg-danger-tint px-3.5 py-3 text-sm text-danger-ink">
+          <p className="font-semibold">{failure.message}</p>
           <p className="mt-1">{failure.next}</p>
-          <div className="mt-2 flex flex-wrap gap-2">
+          <div className="mt-2.5 flex flex-wrap gap-2">
             {failure.relocate && (
               <Button variant="secondary" size="sm" icon={<LocateFixed size={15} />} onClick={requestGeo}>
                 重新定位
@@ -653,10 +665,10 @@ function PunchPanel({
           <ButtonLink to="/ledger" variant="secondary" block>查看参与与工时记录</ButtonLink>
         </>
       )}
-      {!stateConflict && !attendanceEnded && <Card className="space-y-5">
+      {!stateConflict && !attendanceEnded && <Card className="space-y-4">
         <div>
           <StepTitle index={1}>定位</StepTitle>
-          <p className="mt-1.5 pl-7 text-sm text-ink-2">
+          <p className="mt-1.5 pl-8 text-sm text-ink-2">
             {locationRequired && locationInvalid
               ? '定位信息无效，请重新定位。'
               : position && !locationMissing
@@ -670,7 +682,7 @@ function PunchPanel({
                       : '本次考勤无需定位。'}
           </p>
           {locationRequired && (
-            <div className="mt-2 flex flex-wrap gap-2 pl-7">
+            <div className="mt-2.5 flex flex-wrap gap-2 pl-8">
               <Button
                 variant="secondary"
                 size="sm"
@@ -691,17 +703,18 @@ function PunchPanel({
 
         <div className="border-t border-hairline pt-4">
           <StepTitle index={2}>扫码</StepTitle>
-          <p className="mt-1.5 pl-7 text-sm text-ink-2">
+          <p className="mt-1.5 pl-8 text-sm text-ink-2">
             {windowBlocked || awaitingState
               ? '请先核对考勤状态。'
               : intent ? `已识别${actionLabel}二维码。`
                 : canReturn ? '只有重新到场才需要再次签到。' : `请扫描现场负责人展示的${actionLabel}二维码。`}
           </p>
-          <div className="mt-2 pl-7">
+          <div className="mt-3 pl-8">
             <Button
-              variant="secondary"
-              size="sm"
-              icon={<ScanLine size={15} />}
+              variant={scanBlocked ? 'secondary' : 'primary'}
+              size="lg"
+              block
+              icon={<ScanLine size={18} />}
               onClick={openScanner}
               disabled={scanBlocked}
             >
@@ -712,7 +725,7 @@ function PunchPanel({
 
         <div className="border-t border-hairline pt-4">
           <StepTitle index={3}>打卡结果</StepTitle>
-          <p className="mt-1.5 pl-7 text-sm text-ink-2">
+          <p className="mt-1.5 pl-8 text-sm text-ink-2">
             {resultUnknown
               ? '结果尚未确认或浏览器无法安全保存状态，请先刷新状态核对，或联系现场负责人。'
               : windowBlocked || awaitingState
@@ -728,7 +741,7 @@ function PunchPanel({
                       : `扫码后自动${actionLabel}，成功后显示打卡结果。`}
           </p>
           {resultUnknown && (
-            <Button variant="secondary" className="mt-3" onClick={refreshState}>
+            <Button variant="secondary" className="mt-3 ml-8" onClick={refreshState}>
               刷新状态
             </Button>
           )}
@@ -908,15 +921,17 @@ export default function ScanPunchPage() {
                         aria-pressed={active}
                         onClick={() => { clearDirectScan(); if (!active) setLastReceipt(null); setSelected(session.id); }}
                         className={cn(
-                          'flex w-full items-center justify-between gap-3 rounded-card border px-4 py-3 text-left transition-colors',
-                          active ? 'border-ink bg-surface' : 'border-hairline bg-surface active:bg-surface-2',
+                          'flex w-full items-center justify-between gap-3 rounded-card border px-4 py-3 text-left shadow-card transition-all duration-150',
+                          active
+                            ? 'border-brand/60 bg-brand-tint/35 ring-2 ring-brand/15'
+                            : 'border-hairline bg-surface active:bg-surface-2',
                         )}
                       >
                         <span className="min-w-0">
-                          <span className="block truncate text-base font-medium text-ink">
+                          <span className="block truncate text-base font-semibold text-ink">
                             {session.name}
                           </span>
-                          <span className="mt-0.5 block truncate text-sm text-ink-2 tabular">
+                          <span className="mt-0.5 block truncate text-xs text-ink-2 tabular">
                             {fmtRange(session.startAt, session.endAt)}
                           </span>
                         </span>

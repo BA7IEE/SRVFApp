@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { cn } from '@/lib/cn';
 
 type Option<T extends string> = { value: T; label: string; count?: number | null };
 
@@ -26,10 +27,11 @@ export function FilterBar<T extends string>({
   const content = (o: Option<T>) => (
     <span className="inline-flex flex-wrap items-center justify-center gap-x-1">
       <span className="whitespace-nowrap">{o.label}</span>
-      {o.count != null && <span className="text-xs tabular">{o.count}</span>}
+      {o.count != null && <span className="text-xs opacity-75 tabular">{o.count}</span>}
     </span>
   );
-  function option(o: Option<T>) {
+
+  function option(o: Option<T>, inMenu = false) {
     const chosen = o.value === value;
     return (
       <button
@@ -39,7 +41,18 @@ export function FilterBar<T extends string>({
         aria-description={o.value === '' && o.count != null ? String(o.count) + ' 条报名' : undefined}
         disabled={disabled}
         aria-pressed={chosen}
-        className={`min-h-11 min-w-11 border-b-2 text-sm disabled:opacity-50 ${chosen ? 'border-brand font-semibold text-navy' : 'border-transparent text-ink-2'}`}
+        className={cn(
+          'relative min-h-11 min-w-11 px-2 text-sm transition-colors disabled:opacity-50',
+          inMenu
+            ? cn(
+                'rounded-[10px] px-3',
+                chosen ? 'bg-brand-tint font-semibold text-navy' : 'text-ink-2 active:bg-surface-2',
+              )
+            : cn(
+                'border-b-2',
+                chosen ? 'border-brand font-semibold text-navy' : 'border-transparent font-medium text-ink-2',
+              ),
+        )}
         onClick={() => {
           if (!primary.includes(o.value)) more.current?.focus();
           setOpen(false);
@@ -50,6 +63,7 @@ export function FilterBar<T extends string>({
       </button>
     );
   }
+
   return (
     <div
       role="group"
@@ -63,22 +77,29 @@ export function FilterBar<T extends string>({
       }}
     >
       <div className="flex items-stretch justify-between gap-x-1 border-b border-hairline">
-        {main.map(option)}
+        {main.map((item) => option(item, false))}
         <button
           type="button"
           ref={more}
           aria-expanded={open}
           disabled={disabled}
-          className={`inline-flex min-h-11 min-w-11 items-center justify-center border-b-2 text-sm ${active ? 'border-brand font-semibold text-navy' : 'border-transparent text-ink-2'}`}
+          className={cn(
+            'inline-flex min-h-11 min-w-11 items-center justify-center gap-0.5 border-b-2 px-1.5 text-sm transition-colors',
+            active ? 'border-brand font-semibold text-navy' : 'border-transparent font-medium text-ink-2',
+          )}
           onClick={() => setOpen(!open)}
         >
           {active ? content(active) : '更多'}
-          <ChevronDown size={14} aria-hidden />
+          <ChevronDown
+            size={14}
+            aria-hidden
+            className={cn('transition-transform duration-150', open && 'rotate-180')}
+          />
         </button>
       </div>
       {open && (
-        <div className="flex flex-wrap justify-around gap-x-3 rounded-control bg-surface">
-          {extra.map(option)}
+        <div className="mt-2 flex flex-wrap gap-1.5 rounded-card border border-hairline bg-surface p-2 shadow-elevated">
+          {extra.map((item) => option(item, true))}
         </div>
       )}
     </div>

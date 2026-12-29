@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Filter, ScrollText } from 'lucide-react';
+import { Calendar, ChevronRight, Clock, Filter, ScrollText, Sparkles } from 'lucide-react';
 import type {
   AppParticipationLedgerEntryDto,
   AppParticipationTimeProofResponseDto,
@@ -97,17 +97,21 @@ function CategoryComposition({ proof }: { proof: AppParticipationTimeProofRespon
   const total = segments.reduce((sum, segment) => sum + segment.value, 0);
   if (total <= 0) {
     return (
-      <p className="text-sm text-ink-2">这段时间还没有认定时长。活动结算入账后，分类时长会出现在这里。</p>
+      <p className="text-sm leading-relaxed text-ink-2">
+        这段时间还没有认定时长。活动结算入账后，分类时长会出现在这里。
+      </p>
     );
   }
   return (
     <div>
-      <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
-        <span className="text-sm text-ink-2">{segments.filter((segment) => segment.value !== 0).length} 个类别有记录</span>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
+        <span className="text-xs font-medium text-ink-2">
+          {segments.filter((segment) => segment.value !== 0).length} 个类别有记录
+        </span>
         <button
           type="button"
           onClick={() => setTable((value) => !value)}
-          className="min-h-11 px-1 text-sm font-medium text-navy"
+          className="min-h-11 px-1 text-sm font-semibold text-navy"
         >
           {table ? '返回图表' : '表格视图'}
         </button>
@@ -116,15 +120,15 @@ function CategoryComposition({ proof }: { proof: AppParticipationTimeProofRespon
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-hairline text-left text-ink-2">
-              <th className="py-2 font-normal">类别</th>
-              <th className="py-2 text-right font-normal">时长（小时）</th>
+              <th className="py-2 font-medium">类别</th>
+              <th className="py-2 text-right font-medium">时长（小时）</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-hairline">
             {segments.map((segment) => (
               <tr key={segment.key}>
-                <td className="py-2 text-ink">{segment.label}</td>
-                <td className="py-2 text-right text-ink tabular">{fmtDecimal(segment.value)}</td>
+                <td className="py-2.5 text-ink">{segment.label}</td>
+                <td className="py-2.5 text-right font-medium text-ink tabular">{fmtDecimal(segment.value)}</td>
               </tr>
             ))}
           </tbody>
@@ -152,21 +156,20 @@ function EntryRow({
 }) {
   const pointsEntry = entry.entryTypeCode === 'contribution_credit' || entry.entryTypeCode === 'contribution_reversal';
   const negative = entry.serviceHoursDelta < 0 || entry.creditedPointsDelta < 0;
-  const amountClass = cn('text-md font-semibold', negative ? 'text-danger-ink' : 'text-ink');
+  const amountClass = cn('text-md font-bold', negative ? 'text-danger-ink' : 'text-ok-ink');
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="flex min-h-11 w-full items-center gap-3 px-4 py-3.5 text-left active:bg-surface-2"
+      className="flex min-h-11 w-full items-center gap-3 px-4 py-3.5 text-left transition-colors active:bg-surface-2"
     >
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge tone={toneOf(LEDGER_ENTRY_TYPE, entry.entryTypeCode)}>
             {labelOf(LEDGER_ENTRY_TYPE, entry.entryTypeCode)}
           </StatusBadge>
-          <span className="text-sm text-ink-2 tabular">{entry.ledgerDate}</span>
         </div>
-        <div className="mt-1 truncate text-base text-ink">{title}</div>
+        <div className="mt-1.5 truncate text-base font-medium text-ink">{title}</div>
         {entry.cappedOutPointsDelta !== 0 && (
           <div className="mt-0.5 text-xs text-ink-3">
             {entry.cappedOutPointsDelta < 0
@@ -183,7 +186,7 @@ function EntryRow({
           <div className={amountClass}>{signed(entry.creditedPointsDelta)} 分</div>
         )}
       </div>
-      <ChevronRight size={18} className="shrink-0 text-ink-3" aria-hidden />
+      <ChevronRight size={17} className="shrink-0 text-ink-3" aria-hidden />
     </button>
   );
 }
@@ -228,37 +231,38 @@ function EntryDetail({
             ]}
           />
           {current.entryTypeCode.startsWith('service_') && (
-            <p className="text-sm text-ink-2">
+            <p className="rounded-control bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-ink-2">
               这里保留每次入账和扣回的原值。当前服务时长以更正后的认定结果为准，培训、组织和不计分时长单独统计。
             </p>
           )}
           {current.entryTypeCode === 'service_credit' && (
             <div>
-              <h3 className="text-md font-semibold text-ink">出勤时间</h3>
+              <h3 className="mb-1.5 text-sm font-semibold text-ink">出勤时间</h3>
               {segments.length ? (
                 <>
                   {segments.map((segment, index) => (
-                    <KeyValue
-                      key={index}
-                      items={[
-                        {
-                          label: segment.closeKind === 'adjusted' ? '结算开始时间' : '签到时间',
-                          value: bj(segment.checkInAt).format('YYYY-MM-DD HH:mm:ss'),
-                        },
-                        {
-                          label:
-                            segment.closeKind === 'adjusted'
-                              ? '结算结束时间'
-                              : segment.closeKind === 'early_departure_close'
-                                ? '提前结束'
-                                : '签退时间',
-                          value: bj(segment.checkOutAt).format('YYYY-MM-DD HH:mm:ss'),
-                        },
-                        { label: '出勤间隔', value: elapsedTime(segment.checkInAt, segment.checkOutAt) },
-                      ]}
-                    />
+                    <div key={index} className="mb-2 rounded-[14px] bg-surface-2/80 px-3.5 py-1 ring-1 ring-hairline">
+                      <KeyValue
+                        items={[
+                          {
+                            label: segment.closeKind === 'adjusted' ? '结算开始时间' : '签到时间',
+                            value: bj(segment.checkInAt).format('YYYY-MM-DD HH:mm:ss'),
+                          },
+                          {
+                            label:
+                              segment.closeKind === 'adjusted'
+                                ? '结算结束时间'
+                                : segment.closeKind === 'early_departure_close'
+                                  ? '提前结束'
+                                  : '签退时间',
+                            value: bj(segment.checkOutAt).format('YYYY-MM-DD HH:mm:ss'),
+                          },
+                          { label: '出勤间隔', value: elapsedTime(segment.checkInAt, segment.checkOutAt) },
+                        ]}
+                      />
+                    </div>
                   ))}
-                  <p className="mt-2 text-sm text-ink-2">这里保留原来的出勤时段和明细。更正后的认定时长请查看「时长明细」。</p>
+                  <p className="mt-2 text-xs text-ink-2">这里保留原来的出勤时段和明细。更正后的认定时长请查看「时长明细」。</p>
                 </>
               ) : (
                 <p className="mt-2 text-sm text-ink-2">这笔工时暂无可核对的签到、签退时间。</p>
@@ -300,7 +304,7 @@ function FilterSheet({
       title="筛选明细记录"
       description="从所有已入账的记录中筛选。"
       footer={
-        <div className="flex gap-2">
+        <div className="flex gap-2.5">
           <Button variant="secondary" block onClick={() => setDraft(NO_FILTERS)}>
             重置
           </Button>
@@ -404,63 +408,107 @@ export default function LedgerPage() {
   const committedPoints = asNumber(totals?.committedContributionPoints) ?? 0;
   const inFlightHours = asNumber(totals?.inFlightServiceHours) ?? 0;
   const inFlightPoints = asNumber(totals?.inFlightContributionPoints) ?? 0;
-  const entriesLoading = entries.isPending ||
-    (!isFetchNextPageError && (entries.isCatchingUp || (filtering && hasMore)));
+  const entriesLoading =
+    entries.isPending || (!isFetchNextPageError && (entries.isCatchingUp || (filtering && hasMore)));
 
   return (
-    <div className="space-y-4">
-      <PageHeader title="时长与贡献明细" className="pb-0" />
+    <div className="space-y-5 animate-rise">
+      <PageHeader
+        title="时长与贡献"
+        className="pb-0"
+        actions={
+          <ButtonLink
+            to="/ledger/proof"
+            variant="secondary"
+            size="sm"
+            icon={<ScrollText size={15} className="text-navy" />}
+            className="rounded-full px-3.5"
+          >
+            时长明细
+          </ButtonLink>
+        }
+      />
 
+      {/* 盾标深蓝官方时长汇总卡：清晰区分已入账与审核中 */}
       <div className="px-4">
-        <Card>
-          {summary.isPending ? (
+        {summary.isPending ? (
+          <Card>
             <div className="space-y-3">
               <Skeleton className="h-4 w-28" />
-              <Skeleton className="h-12 w-44" />
-              <Skeleton className="h-3 w-56" />
+              <Skeleton className="h-10 w-44" />
+              <Skeleton className="h-14 w-full rounded-[12px]" />
             </div>
-          ) : summary.isError ? (
+          </Card>
+        ) : summary.isError ? (
+          <Card>
             <ErrorState
               title="时长汇总加载失败"
               error={summary.error}
               onRetry={() => void summary.refetch()}
               className="py-6"
             />
-          ) : (
+          </Card>
+        ) : (
+          <Card variant="hero" className="relative overflow-hidden">
             <section aria-label="服务时长与贡献分">
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+              <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <dt className="text-sm text-ink-2">已入账服务时长</dt>
-                  <dd className="text-xl font-semibold tabular wrap-anywhere">
-                    {committedHours == null ? '—' : fmtDecimal(committedHours)} <span className="text-sm font-normal">小时</span>
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-white/75">
+                    <Sparkles size={13} aria-hidden className="text-[#f2d280]" />
+                    <span>已入账服务时长</span>
+                  </p>
+                  <p className="mt-1.5 flex items-baseline gap-1 tabular wrap-anywhere">
+                    <strong className="text-3xl font-bold tracking-tight text-white">
+                      {committedHours == null ? '—' : fmtDecimal(committedHours)}
+                    </strong>
+                    <span className="text-sm font-medium text-white/80">小时</span>
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-white/75">已入账贡献分</p>
+                  <p className="mt-1.5 flex items-baseline gap-1 tabular wrap-anywhere">
+                    <strong className="text-3xl font-bold tracking-tight text-white">
+                      {fmtDecimal(committedPoints)}
+                    </strong>
+                    <span className="text-sm font-medium text-white/80">分</span>
+                  </p>
+                </div>
+              </div>
+
+              <dl className="mt-4 grid grid-cols-2 divide-x divide-white/15 rounded-[14px] bg-white/10 py-2.5 backdrop-blur-xs">
+                <div className="px-3">
+                  <dt className="flex items-center gap-1 text-[11px] text-white/72">
+                    <Clock size={12} aria-hidden />
+                    <span>审核中时长</span>
+                  </dt>
+                  <dd className="mt-0.5 text-base font-semibold text-white tabular wrap-anywhere">
+                    {fmtDecimal(inFlightHours)} 小时
                   </dd>
                 </div>
-                <div>
-                  <dt className="text-sm text-ink-2">已入账贡献分</dt>
-                  <dd className="text-xl font-semibold tabular wrap-anywhere">{fmtDecimal(committedPoints)}</dd>
-                </div>
-                <div>
-                  <dt className="text-sm text-ink-2">审核中时长</dt>
-                  <dd className="text-md font-medium tabular wrap-anywhere">{fmtDecimal(inFlightHours)} 小时</dd>
-                </div>
-                <div>
-                  <dt className="text-sm text-ink-2">审核中贡献分</dt>
-                  <dd className="text-md font-medium tabular wrap-anywhere">{fmtDecimal(inFlightPoints)}</dd>
+                <div className="px-3">
+                  <dt className="text-[11px] text-white/72">审核中贡献分</dt>
+                  <dd className="mt-0.5 text-base font-semibold text-white tabular wrap-anywhere">
+                    {fmtDecimal(inFlightPoints)}
+                  </dd>
                 </div>
               </dl>
-              <p className="mt-2 border-t border-hairline pt-2 text-sm text-ink-2">
-                来自 {summary.data.activityCount} 场活动，共 {summary.data.recordCount} 条按天统计的记录（含更正）
+
+              <p className="mt-3 text-xs text-white/75">
+                来自 {summary.data.activityCount} 场活动 · 共 {summary.data.recordCount} 条按天汇总记录（含更正）
               </p>
             </section>
-          )}
-        </Card>
+          </Card>
+        )}
       </div>
 
       <Section
         title="分类时长构成"
         hint={`本年（${yearStart} 至 ${today}）`}
         action={
-          <Link to="/ledger/proof" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-0.5 font-medium text-navy">
+          <Link
+            to="/ledger/proof"
+            className="inline-flex min-h-11 min-w-11 items-center justify-end gap-0.5 font-medium text-navy"
+          >
             其他范围
             <ChevronRight size={15} />
           </Link>
@@ -487,13 +535,16 @@ export default function LedgerPage() {
 
       <Section
         title="明细记录"
-        hint="含每次入账和扣回，合计见上方。"
+        hint="含每次入账与扣回变动，点开可核对出勤时段。"
         action={
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
-            className="px-1 text-navy"
-            icon={<Filter size={15} />}
+            className={cn(
+              'rounded-full px-3',
+              activeCount > 0 && 'border-brand/35 bg-brand-tint/70 text-navy',
+            )}
+            icon={<Filter size={14} />}
             onClick={() => setFilterOpen(true)}
           >
             筛选{activeCount > 0 ? `（${activeCount}）` : ''}
@@ -501,22 +552,31 @@ export default function LedgerPage() {
         }
       >
         {filtering && (
-          <div className="mb-2.5 flex flex-wrap items-center gap-2 text-sm text-ink-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-control bg-brand-tint/55 px-3 py-1.5 text-sm text-navy">
             <span>
               {filters.type ? labelOf(LEDGER_ENTRY_TYPE, filters.type) : '全部类型'}
               {filters.from || filters.to ? ` · ${filters.from || '最早'} 至 ${filters.to || '最新'}` : ''}
             </span>
-            <button type="button" onClick={() => setFilters(NO_FILTERS)} className="min-h-11 px-1 font-medium text-navy">
+            <button type="button" onClick={() => setFilters(NO_FILTERS)} className="min-h-11 px-1 font-semibold">
               清除筛选
             </button>
           </div>
         )}
         {isFetchNextPageError && (entries.isCatchingUp || filtering) ? (
-          <ErrorState title="明细记录加载失败" description="没有读取到完整结果，请重试。" error={entries.error} onRetry={() => void fetchNextPage()} />
+          <Card>
+            <ErrorState
+              title="明细记录加载失败"
+              description="没有读取到完整结果，请重试。"
+              error={entries.error}
+              onRetry={() => void fetchNextPage()}
+            />
+          </Card>
         ) : entriesLoading ? (
           <SkeletonList rows={4} />
         ) : entries.isError && !isFetchNextPageError ? (
-          <ErrorState title="明细记录加载失败" error={entries.error} onRetry={() => void entries.refetch()} />
+          <Card>
+            <ErrorState title="明细记录加载失败" error={entries.error} onRetry={() => void entries.refetch()} />
+          </Card>
         ) : groups.length === 0 ? (
           <Card>
             {filtering ? (
@@ -546,10 +606,13 @@ export default function LedgerPage() {
           </Card>
         ) : (
           <>
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               {groups.map(([date, items]) => (
                 <div key={date}>
-                  <h3 className="mb-1.5 px-1 text-xs font-medium text-ink-3 tabular">{date}</h3>
+                  <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-xs font-semibold text-ink-2 tabular">
+                    <Calendar size={13} aria-hidden className="text-ink-3" />
+                    {date}
+                  </h3>
                   <List>
                     {items.map((entry) => (
                       <EntryRow
@@ -582,12 +645,6 @@ export default function LedgerPage() {
           </>
         )}
       </Section>
-
-      <div className="px-4">
-        <ButtonLink to="/ledger/proof" variant="ghost" className="text-navy" icon={<ScrollText size={17} />}>
-          查看时长明细
-        </ButtonLink>
-      </div>
 
       {filterOpen && (
         <FilterSheet filters={filters} onApply={setFilters} onClose={() => setFilterOpen(false)} />

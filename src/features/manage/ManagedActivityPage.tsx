@@ -10,7 +10,18 @@ import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  ChevronDown,
+  ClipboardCheck,
+  Clock,
+  MapPin,
+  Pencil,
+  QrCode,
+  Settings,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
 import { api } from '@/api/client';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
@@ -138,32 +149,97 @@ function ManagementLinks({
     ? { detailActivityId: activityId, activityListReturnTo: activityListReturnPath(location.state) }
     : undefined;
   const pages = priority ? [DAILY_PAGES[1], DAILY_PAGES[0], DAILY_PAGES[2]] : DAILY_PAGES;
+  const iconFor = (path: string) =>
+    path === 'onsite' ? (
+      <span className="flex size-9 items-center justify-center rounded-[11px] bg-ok-tint text-ok-ink">
+        <QrCode size={18} aria-hidden />
+      </span>
+    ) : path === 'registrations' ? (
+      <span className="flex size-9 items-center justify-center rounded-[11px] bg-brand-tint text-navy">
+        <ClipboardCheck size={18} aria-hidden />
+      </span>
+    ) : (
+      <span className="flex size-9 items-center justify-center rounded-[11px] bg-surface-2 text-ink-2">
+        <Settings size={18} aria-hidden />
+      </span>
+    );
   return (
-    <section className="space-y-2" aria-label="活动管理">
-      {stage==='draft'&&<h2 className="px-1 text-base font-medium text-ink">日常常用</h2>}
+    <section className="space-y-2.5" aria-label="活动管理">
+      {stage === 'draft' && <h2 className="px-1 text-base font-semibold text-ink">日常常用</h2>}
       <List>
-        {pages.filter((page) =>
-          page.path === 'onsite' ? attendance : page.path === 'setup' ? setup && stage === 'draft' : showRegistrations,
-        ).map((page) => (
-          page.path === 'registrations' && pending > 0
-            ? <ListRow key={page.path} state={back} title={registrationViewOnly ? `查看报名 · 待审 ${pending} 人` : `处理待审报名 · ${pending} 人`} to={`${base}/registrations${trail ? trail + '&' : '?'}status=pending`} />
-            : page.path === 'onsite' && priority
-              ? <ListRow key={page.path} state={back} title={priority==='live'?'现场考勤':'核对异常考勤'} to={`${base}/onsite${trail ? trail + '&' : '?'}tab=proxy`} />
-              : <ListRow key={page.path} state={back} meta={stage!=='draft'&&page.path==='registrations'&&waiting>0?'待审 '+waiting+' 人':undefined} title={page.path === 'registrations' && registrationViewOnly ? '查看报名' : page.label} to={`${base}/${page.path}${page.path === 'setup' ? '' : trail}`} />
-        ))}
+        {pages
+          .filter((page) =>
+            page.path === 'onsite' ? attendance : page.path === 'setup' ? setup && stage === 'draft' : showRegistrations,
+          )
+          .map((page) =>
+            page.path === 'registrations' && pending > 0 ? (
+              <ListRow
+                key={page.path}
+                state={back}
+                leading={iconFor(page.path)}
+                title={registrationViewOnly ? `查看报名 · 待审 ${pending} 人` : `处理待审报名 · ${pending} 人`}
+                trailing={
+                  <span className="inline-flex h-6 items-center rounded-full bg-warn-tint px-2.5 text-xs font-bold text-warn-ink tabular">
+                    {pending}
+                  </span>
+                }
+                to={`${base}/registrations${trail ? trail + '&' : '?'}status=pending`}
+              />
+            ) : page.path === 'onsite' && priority ? (
+              <ListRow
+                key={page.path}
+                state={back}
+                leading={iconFor(page.path)}
+                title={priority === 'live' ? '现场考勤' : '核对异常考勤'}
+                to={`${base}/onsite${trail ? trail + '&' : '?'}tab=proxy`}
+              />
+            ) : (
+              <ListRow
+                key={page.path}
+                state={back}
+                leading={iconFor(page.path)}
+                meta={
+                  stage !== 'draft' && page.path === 'registrations' && waiting > 0 ? (
+                    <span className="inline-flex h-6 items-center rounded-full bg-warn-tint px-2 text-xs font-semibold text-warn-ink tabular">
+                      待审 {waiting} 人
+                    </span>
+                  ) : undefined
+                }
+                title={page.path === 'registrations' && registrationViewOnly ? '查看报名' : page.label}
+                to={`${base}/${page.path}${page.path === 'setup' ? '' : trail}`}
+              />
+            ),
+          )}
       </List>
-      {(owner || (setup && stage !== 'draft') || showWorkbench || showRegistrations) && <details>
-        <summary className="min-h-11 cursor-pointer px-1 py-3 text-sm text-ink-2">{stage==='draft'?'其他工具（非必填）':'设置与其他工具'}</summary>
-        <List>
-          {setup && stage !== 'draft'&&<ListRow title="活动设置" to={base+'/setup'}/>}
-          {OTHER_TOOLS.filter((page) => page.path === 'outcomes' ? showWorkbench : page.path === 'guests' || page.path === 'allocation' ? showRegistrations : owner).map((page) => (
-            <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
-          ))}
-        </List>
-        {showWorkbench && workbench.isError && (
-          <ErrorState title="活动成果读取失败" error={workbench.error} onRetry={() => void workbench.refetch()} />
-        )}
-      </details>}
+      {(owner || (setup && stage !== 'draft') || showWorkbench || showRegistrations) && (
+        <details className="group overflow-hidden rounded-card border border-hairline bg-surface shadow-card">
+          <summary className="disclosure-summary flex min-h-12 cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold text-ink active:bg-surface-2">
+            <span>{stage === 'draft' ? '其他工具（非必填）' : '设置与其他工具'}</span>
+            <ChevronDown
+              size={17}
+              aria-hidden
+              className="text-ink-3 transition-transform duration-200 group-open:rotate-180"
+            />
+          </summary>
+          <div className="border-t border-hairline">
+            <List className="rounded-none border-0 shadow-none">
+              {setup && stage !== 'draft' && <ListRow title="活动设置" to={base + '/setup'} />}
+              {OTHER_TOOLS.filter((page) =>
+                page.path === 'outcomes'
+                  ? showWorkbench
+                  : page.path === 'guests' || page.path === 'allocation'
+                    ? showRegistrations
+                    : owner,
+              ).map((page) => (
+                <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
+              ))}
+            </List>
+          </div>
+          {showWorkbench && workbench.isError && (
+            <ErrorState title="活动成果读取失败" error={workbench.error} onRetry={() => void workbench.refetch()} />
+          )}
+        </details>
+      )}
     </section>
   );
 }
@@ -237,12 +313,19 @@ function CountValue({ query }: { query: CountQuery }) {
   return <>{query.data ?? '—'}</>;
 }
 
-function memberLine(member: { label: string; memberNo: string } | null | undefined): string {
+function memberLine(member: { label: string; memberNo: string } | null | undefined): ReactNode {
   if (!member) return '未指定';
   const name = member.label?.trim();
   const number = member.memberNo?.trim();
   if (!name) return '姓名未提供';
-  return number ? `${name}（${number}）` : name;
+  return number ? (
+    <span className="inline-flex flex-wrap items-baseline justify-end gap-x-1">
+      <span>{name}</span>
+      <span className="whitespace-nowrap text-sm text-ink-2 tabular">（{number}）</span>
+    </span>
+  ) : (
+    name
+  );
 }
 
 // ───────────────────────── 概览 ─────────────────────────
@@ -261,20 +344,65 @@ function OverviewCard({
   const { activity, closure, counts } = detail;
   const badge = closureBadge(activity.statusCode, closure.status);
   return (
-    <section aria-label="活动概览" className="space-y-1 px-1">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      {activity.statusCode==='published'?<PhaseBadge startAt={activity.startAt} endAt={activity.endAt}/>:<StatusBadge tone={toneOf(ACTIVITY_STATUS,activity.statusCode)}>{labelOf(ACTIVITY_STATUS,activity.statusCode)}</StatusBadge>}
-      {closure.status!==String(activity.statusCode)&&!(activity.statusCode==='terminated'&&closure.status==='cancelled')&&<span className="text-sm text-ink-2">{badge.label}</span>}
-      <span className="text-sm tabular">{fmtRange(activity.startAt,activity.endAt)}</span>
+    <Card aria-label="活动概览" role="region" className="space-y-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {activity.statusCode === 'published' ? (
+          <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
+        ) : (
+          <StatusBadge tone={toneOf(ACTIVITY_STATUS, activity.statusCode)}>
+            {labelOf(ACTIVITY_STATUS, activity.statusCode)}
+          </StatusBadge>
+        )}
+        {closure.status !== String(activity.statusCode) &&
+          !(activity.statusCode === 'terminated' && closure.status === 'cancelled') && (
+            <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
+          )}
+        {counts.sessions != null && <Tag>{counts.sessions} 个场次</Tag>}
       </div>
-      <p className="break-words text-sm text-ink-2">{activity.isOnline && activity.location && '线上参与方式 · '}{activity.location || (activity.isOnline ? '线上活动' : '地点待确认')}{counts.sessions!=null&&' · '+counts.sessions+' 个场次'}</p>
-      {registrations&&<p className="flex flex-wrap gap-x-3 text-sm text-ink-2">
-      <span><span>报名数</span> <strong><CountValue query={registrations}/></strong></span>
-      {passed&&<span><span>已通过报名</span> <strong><CountValue query={passed}/></strong></span>}
-      {!!counts.waitlistedRegistrations&&<span>候补 {counts.waitlistedRegistrations}</span>}
-      </p>}
+
+      <div className="space-y-1.5 text-sm text-ink-2">
+        <p className="flex items-start gap-2 tabular">
+          <Clock size={15} aria-hidden className="mt-0.5 shrink-0 text-ink-3" />
+          <span className="min-w-0 wrap-anywhere">{fmtRange(activity.startAt, activity.endAt)}</span>
+        </p>
+        <p className="flex items-start gap-2">
+          <MapPin size={15} aria-hidden className="mt-0.5 shrink-0 text-ink-3" />
+          <span className="min-w-0 break-words">
+            {activity.isOnline && activity.location && '线上参与方式 · '}
+            {activity.location || (activity.isOnline ? '线上活动' : '地点待确认')}
+          </span>
+        </p>
+      </div>
+
+      {registrations && (
+        <dl className="grid grid-cols-3 divide-x divide-hairline rounded-[14px] bg-surface-2/85 py-2.5 text-center ring-1 ring-inset ring-hairline">
+          <div className="px-2">
+            <dt className="text-xs text-ink-2">报名数</dt>
+            <dd className="mt-0.5 text-lg font-bold text-ink tabular">
+              <CountValue query={registrations} />
+            </dd>
+          </div>
+          {passed ? (
+            <div className="px-2">
+              <dt className="text-xs text-ink-2">已通过报名</dt>
+              <dd className="mt-0.5 text-lg font-bold text-ok-ink tabular">
+                <CountValue query={passed} />
+              </dd>
+            </div>
+          ) : (
+            <div className="px-2">
+              <dt className="text-xs text-ink-2">场次数</dt>
+              <dd className="mt-0.5 text-lg font-bold text-ink tabular">{counts.sessions ?? '—'}</dd>
+            </div>
+          )}
+          <div className="px-2">
+            <dt className="text-xs text-ink-2">候补</dt>
+            <dd className="mt-0.5 text-lg font-bold text-navy tabular">{counts.waitlistedRegistrations ?? 0}</dd>
+          </div>
+        </dl>
+      )}
       {schedule}
-    </section>
+    </Card>
   );
 }
 
@@ -376,9 +504,17 @@ function LifecycleCard({
         )}
 
       </div>
-      {(canArchive||canClone||isOwner||isInitiator)&&<details open={status!=='draft'||undefined}>
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-navy">{status==='draft'?'更多管理操作':'复用、归档与结束'}</summary>
-        <div className="flex flex-wrap gap-2">
+      {(canArchive || canClone || isOwner || isInitiator) && (
+        <details open={status !== 'draft' || undefined} className="group">
+          <summary className="disclosure-summary flex min-h-11 cursor-pointer list-none items-center justify-between py-2 text-sm font-semibold text-navy">
+            <span>{status === 'draft' ? '更多管理操作' : '复用、归档与结束'}</span>
+            <ChevronDown
+              size={16}
+              aria-hidden
+              className="transition-transform duration-200 group-open:rotate-180"
+            />
+          </summary>
+          <div className="mt-1 flex flex-wrap gap-2">
         {canArchive && (
           <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
             归档
@@ -427,7 +563,8 @@ function LifecycleCard({
       {status === 'cancelled' && (
         <p className="text-sm text-ink-2">已取消的活动不能归档；需要复用配置时可以克隆为新草稿。</p>
       )}
-      </details>}
+      </details>
+      )}
     </div>
   );
 }
@@ -1153,6 +1290,19 @@ function TransferForm({
   );
 }
 
+function roleSubtitle(role: string, memberNo?: string) {
+  if (!memberNo) return role;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1">
+      <span>{role}</span>
+      <span aria-hidden className="text-ink-3">
+        ·
+      </span>
+      <span className="whitespace-nowrap tabular">{memberNo}</span>
+    </span>
+  );
+}
+
 function ResponsibilitiesCard({
   responsibilities,
   meId,
@@ -1199,10 +1349,11 @@ function ResponsibilitiesCard({
         />
       ) : (
         <>
-          <List>
+          <List className="bg-surface-2/40 shadow-none">
             <ListRow
+              className="px-3.5 py-3"
               title={data.initiator?.label ?? '未指定'}
-              subtitle={`发起人${data.initiator ? ` · ${data.initiator.memberNo}` : ''}`}
+              subtitle={roleSubtitle('发起人', data.initiator?.memberNo)}
               leading={<Avatar name={data.initiator?.label ?? '？'} />}
               chevron={false}
               trailing={
@@ -1219,8 +1370,9 @@ function ResponsibilitiesCard({
               }
             />
             <ListRow
+              className="px-3.5 py-3"
               title={data.owner?.member.label ?? '未指定'}
-              subtitle={`负责人${data.owner ? ` · ${data.owner.member.memberNo}` : ''}`}
+              subtitle={roleSubtitle('负责人', data.owner?.member.memberNo)}
               leading={<Avatar name={data.owner?.member.label ?? '？'} />}
               chevron={false}
               trailing={
@@ -1236,39 +1388,50 @@ function ResponsibilitiesCard({
                 ) : undefined
               }
             />
-            {data.collaborators.map((collaborator) => (
-              <ListRow
-                key={collaborator.id}
-                title={collaborator.member.label}
-                subtitle={`协办 · ${collaborator.member.memberNo}`}
-                leading={<Avatar name={collaborator.member.label} />}
-                chevron={false}
-                meta={
-                  <span className="flex flex-wrap justify-end gap-1">
-                    {collaborator.canManageRegistrations && <Tag>报名管理</Tag>}
-                    {collaborator.canManageAttendance && <Tag>考勤管理</Tag>}
-                  </span>
-                }
-                trailing={
-                  isOwner ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<Trash2 size={15} />}
-                      onClick={() =>
-                        onOpen({
-                          kind: 'remove-collaborator',
-                          assignmentId: collaborator.id,
-                          name: collaborator.member.label,
-                        })
-                      }
-                    >
-                      移除
-                    </Button>
-                  ) : undefined
-                }
-              />
-            ))}
+            {data.collaborators.map((collaborator) => {
+              const hasPerms = collaborator.canManageRegistrations || collaborator.canManageAttendance;
+              return (
+                <div key={collaborator.id} className="space-y-2 px-3.5 py-3">
+                  <div className="flex items-center gap-3">
+                    <div className="shrink-0">
+                      <Avatar name={collaborator.member.label} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="line-clamp-2 text-base font-medium wrap-anywhere text-ink">
+                        {collaborator.member.label}
+                      </div>
+                      <div className="mt-0.5 text-sm text-ink-2">
+                        {roleSubtitle('协办', collaborator.member.memberNo)}
+                      </div>
+                    </div>
+                    {isOwner && (
+                      <div className="shrink-0">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={<Trash2 size={15} />}
+                          onClick={() =>
+                            onOpen({
+                              kind: 'remove-collaborator',
+                              assignmentId: collaborator.id,
+                              name: collaborator.member.label,
+                            })
+                          }
+                        >
+                          移除
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  {hasPerms && (
+                    <div className="flex flex-wrap gap-1.5 pl-[52px]">
+                      {collaborator.canManageRegistrations && <Tag>报名管理</Tag>}
+                      {collaborator.canManageAttendance && <Tag>考勤管理</Tag>}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </List>
           {data.collaborators.length === 0 && (
             <p className="text-sm text-ink-2">还没有协办人；负责人可以添加协办人来分担报名与考勤。</p>
@@ -1945,19 +2108,34 @@ export default function ManagedActivityPage() {
           schedule={editable && !reviewPending && !ended ? <EffectiveAction key={activityId} id={activityId} /> : undefined}
         />
 
-        <div>
-        {links}
-        {ended && (isOwner || attendanceAssistant) && <p className="text-sm text-ink-2">锁定考勤后核对逐人结果。送审、审核和入账是不同步骤，结算写入受开放范围限制，请以实际回执为准。</p>}
+        <div className="space-y-3">
+          {links}
+          {ended && (isOwner || attendanceAssistant) && (
+            <p className="rounded-[12px] bg-surface-2 px-3 py-2 text-xs leading-relaxed text-ink-2">
+              锁定考勤后核对逐人结果。送审、审核和入账是不同步骤，结算写入受开放范围限制，请以实际回执为准。
+            </p>
+          )}
 
-
-        {ended || (activity.statusCode!=='draft'&&!reviewPending&&(isOwner||canArchive)) ? (
-          <details id="activity-actions" className="scroll-mt-16 [@media(min-height:640px)]:scroll-mt-[23rem]"
-            open={hash === '#activity-actions' || undefined} tabIndex={-1}>
-            <summary className="min-h-11 cursor-pointer px-1 py-3 text-sm text-ink-2">{ended?'更多操作':'变更与管理'}</summary>
-            {actions}
-          </details>
-        ) : activity.statusCode==='draft'||reviewPending?actions:null}
-
+          {ended || (activity.statusCode !== 'draft' && !reviewPending && (isOwner || canArchive)) ? (
+            <details
+              id="activity-actions"
+              className="group scroll-mt-16 overflow-hidden rounded-card border border-hairline bg-surface shadow-card [@media(min-height:640px)]:scroll-mt-[23rem]"
+              open={hash === '#activity-actions' || undefined}
+              tabIndex={-1}
+            >
+              <summary className="disclosure-summary flex min-h-12 cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold text-ink active:bg-surface-2">
+                <span>{ended ? '更多操作' : '变更与管理'}</span>
+                <ChevronDown
+                  size={17}
+                  aria-hidden
+                  className="text-ink-3 transition-transform duration-200 group-open:rotate-180"
+                />
+              </summary>
+              <div className="border-t border-hairline p-4">{actions}</div>
+            </details>
+          ) : activity.statusCode === 'draft' || reviewPending ? (
+            actions
+          ) : null}
         </div>
 
         <BasicInfoCard

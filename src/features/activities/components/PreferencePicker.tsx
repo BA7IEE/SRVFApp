@@ -74,16 +74,21 @@ export function PreferencePicker({
 
   return (
     <Field error={error ?? undefined}>
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         {sessions.some((session) => session.positions.length > 1 && value[session.id] !== undefined) && (
-          <p className="text-sm text-ink-2">同一场次按勾选顺序记录志愿。取消后重新勾选，岗位会排到最后。</p>
+          <p className="rounded-control bg-brand-tint/60 px-3 py-2 text-xs text-navy">
+            同一场次按勾选顺序记录志愿；取消后重新勾选会排到最后。
+          </p>
         )}
         {sessions.map((session) => {
           const joined = value[session.id] !== undefined;
           const sessionBlocked = session.qualification.resultCode === 'fail';
           const selectedPositions = value[session.id] ?? [];
           return (
-            <Card key={session.id} className={joined ? 'border-hairline-strong' : undefined}>
+            <Card
+              key={session.id}
+              className={joined ? 'border-brand/45 ring-2 ring-brand/12' : undefined}
+            >
               <Checkbox
                 checked={joined}
                 disabled={sessionBlocked && !joined}
@@ -93,26 +98,34 @@ export function PreferencePicker({
               />
               <QualificationNotice qualification={session.qualification} compact className="mt-2.5" />
               {joined && session.positions.length > 0 && (
-                <div className="mt-3 space-y-2.5 border-t border-hairline pt-3">
+                <div className="mt-3 space-y-2 border-t border-hairline pt-3">
                   {session.positions.map((position) => {
                     const blocked = sessionBlocked || position.qualification.resultCode === 'fail';
                     const gender = asText(position.genderRequirementCode);
                     const preferenceIndex = selectedPositions.indexOf(position.id);
+                    const isPicked = preferenceIndex >= 0;
                     return (
-                      <div key={position.id}>
+                      <div
+                        key={position.id}
+                        className={`rounded-[12px] p-3 transition-colors ${
+                          isPicked ? 'bg-brand-tint/55 ring-1 ring-brand/25' : 'bg-surface-2/75 ring-1 ring-hairline'
+                        }`}
+                      >
                         <Checkbox
-                          checked={preferenceIndex >= 0}
-                          disabled={blocked && preferenceIndex < 0}
+                          checked={isPicked}
+                          disabled={blocked && !isPicked}
                           onChange={(checked) => {
                             if (!checked || !blocked) togglePosition(session.id, position.id, checked);
                           }}
                           label={
-                            <>
-                              {position.name}
-                              {session.positions.length > 1 && preferenceIndex >= 0 && (
-                                <Tag className="ml-2">第 {preferenceIndex + 1} 志愿</Tag>
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <span>{position.name}</span>
+                              {session.positions.length > 1 && isPicked && (
+                                <span className="inline-flex h-5 items-center rounded-full bg-brand px-2 text-[11px] font-semibold text-white">
+                                  第 {preferenceIndex + 1} 志愿
+                                </span>
                               )}
-                            </>
+                            </span>
                           }
                           description={remainingLabel(
                             asNumber(position.capacity),

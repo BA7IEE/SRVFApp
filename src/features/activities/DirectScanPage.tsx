@@ -102,20 +102,23 @@ export default function DirectScanPage() {
   }, [navigate, queryClient, initialHash]);
 
   return (
-    <div>
+    <div className="animate-rise">
       <TopBar title="扫码考勤" back={() => navigate('/activities', { replace: true })} />
       <div className="px-4 pt-6">
-        <Card>
+        <Card className="p-5">
           {error ? (
-            <>
-              <p role="alert">{error}</p>
-              <Button className="mt-4" onClick={() => navigate('/activities', { replace: true })}>
+            <div className="space-y-4">
+              <p role="alert" className="text-base leading-relaxed text-ink">
+                {error}
+              </p>
+              <Button block onClick={() => navigate('/activities', { replace: true })}>
                 返回活动
               </Button>
-            </>
+            </div>
           ) : (
-            <p role="status">
-              <Spinner size={16} /> 正在确认场次…
+            <p role="status" className="flex items-center justify-center gap-2.5 py-6 text-sm font-medium text-ink-2">
+              <Spinner size={18} className="text-brand" />
+              <span>正在确认场次…</span>
             </p>
           )}
         </Card>

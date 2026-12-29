@@ -152,9 +152,16 @@ function ScannerScreen({
           </div>
         ) : (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="relative aspect-square w-[68%] max-w-[280px]">
-              <span aria-hidden className="absolute inset-0 rounded-[20px] border-2 border-white/90" />
-              <span aria-hidden className="absolute inset-x-4 top-1/2 h-[2px] bg-brand-bright" />
+            <div className="relative aspect-square w-[68%] max-w-[268px]">
+              <span aria-hidden className="absolute inset-0 rounded-[22px] border border-white/25" />
+              <span aria-hidden className="absolute top-0 left-0 size-8 rounded-tl-[22px] border-t-[3px] border-l-[3px] border-white" />
+              <span aria-hidden className="absolute top-0 right-0 size-8 rounded-tr-[22px] border-t-[3px] border-r-[3px] border-white" />
+              <span aria-hidden className="absolute bottom-0 left-0 size-8 rounded-bl-[22px] border-b-[3px] border-l-[3px] border-white" />
+              <span aria-hidden className="absolute right-0 bottom-0 size-8 rounded-br-[22px] border-r-[3px] border-b-[3px] border-white" />
+              <span
+                aria-hidden
+                className="absolute inset-x-4 top-1/2 h-[2px] rounded-full bg-gradient-to-r from-transparent via-brand-bright to-transparent animate-[scan-beam_2.4s_ease-in-out_infinite]"
+              />
             </div>
           </div>
         )}

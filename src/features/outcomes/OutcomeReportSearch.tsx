@@ -4,6 +4,7 @@ import { api } from '@/api/client';
 import { isApiError } from '@/api/errors';
 import type { AppManagedActivityListItemDto } from '@/api/generated/app/types';
 import { withSignal } from '@/api/transport';
+import { ChevronDown } from 'lucide-react';
 import { Button, ButtonLink, Card, ErrorState, Skeleton } from '@/ui';
 
 export function OutcomeReportSearch({ activities }: { activities: AppManagedActivityListItemDto[] }) {
@@ -29,8 +30,15 @@ export function OutcomeReportSearch({ activities }: { activities: AppManagedActi
 
   return (
     <Card className="mx-4">
-      <details>
-        <summary className="min-h-11 cursor-pointer py-2 font-medium text-ink">跨活动查成果</summary>
+      <details className="group">
+        <summary className="disclosure-summary flex min-h-11 cursor-pointer list-none items-center justify-between py-1 text-sm font-semibold text-ink">
+          <span>跨活动查成果</span>
+          <ChevronDown
+            size={17}
+            aria-hidden
+            className="text-ink-3 transition-transform duration-200 group-open:rotate-180"
+          />
+        </summary>
         <form
           className="space-y-3"
           onSubmit={(event) => {

@@ -1167,11 +1167,11 @@ export function CloseoutFlow({
   );
   if (overview)
     return (
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         {summary}
         {controls}
         {!assisting && typeof guide.action?.run !== 'string' && !guide.finished && !generationInProgress && (
-          <ButtonLink variant="ghost" block to={main}>
+          <ButtonLink variant="secondary" block to={main}>
             {selected ? '查看逐人结果' : '查看考勤记录'}
           </ButtonLink>
         )}

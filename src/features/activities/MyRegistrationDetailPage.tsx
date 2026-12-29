@@ -198,16 +198,26 @@ export default function MyRegistrationDetailPage() {
             <Card>
               <ul className="divide-y divide-hairline">
                 {sessionResults.map((result) => (
-                  <li key={result.sessionId} className="flex items-start justify-between gap-3 py-2">
+                  <li key={result.sessionId} className="flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
                     <div>
-                      <p className="text-sm font-medium text-ink">
+                      <p className="text-sm font-semibold text-ink">
                         {asText(result.sessionName) || sessionsById.get(result.sessionId)?.name || '场次名称暂不可用'}
                       </p>
                       {result.statusCode === 'allocated' && asText(result.positionName) && (
-                        <p className="mt-1 text-sm text-ink-2">岗位：{result.positionName}</p>
+                        <p className="mt-1 text-xs text-ink-2">岗位：{result.positionName}</p>
                       )}
                     </div>
-                    <span className="shrink-0 text-sm text-ink-2">{SESSION_RESULT_LABELS[result.statusCode]}</span>
+                    <StatusBadge
+                      tone={
+                        result.statusCode === 'allocated'
+                          ? 'ok'
+                          : result.statusCode === 'waitlisted'
+                            ? 'navy'
+                            : 'neutral'
+                      }
+                    >
+                      {SESSION_RESULT_LABELS[result.statusCode]}
+                    </StatusBadge>
                   </li>
                 ))}
               </ul>

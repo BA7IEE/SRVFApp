@@ -270,10 +270,10 @@ function RegisterForm({
       )}
 
       <div className="px-4">
-        <Button type="submit" variant="primary" block loading={pending}>
+        <Button type="submit" variant="primary" size="lg" block loading={pending}>
           {invitation ? '接受邀请并提交报名' : '提交报名'}
         </Button>
-        <p className="mt-2 text-center text-sm text-ink-2">
+        <p className="mt-2.5 text-center text-xs text-ink-2">
           提交后可在「我的报名」查看结果。
         </p>
       </div>

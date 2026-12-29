@@ -7,13 +7,18 @@ import { Card, KeyValue } from '@/ui';
 export function PunchReceiptCard({ receipt }: { receipt: AppActivityPunchReceiptDto }) {
   const isCheckIn = receipt.eventTypeCode === 'check_in';
   return (
-    <Card className="border-hairline-strong">
-      <div className="flex items-center gap-2 text-ok-ink">
-        <CheckCircle2 aria-hidden size={18} />
-        <h3 className="text-md font-semibold">{isCheckIn ? '签到已记录' : '签退已记录'}</h3>
+    <Card className="border-ok/30 bg-ok-tint/35">
+      <div className="flex items-center gap-2.5 text-ok-ink">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-ok text-white">
+          <CheckCircle2 aria-hidden size={18} />
+        </span>
+        <div>
+          <h3 className="text-md font-bold">{isCheckIn ? '签到已记录' : '签退已记录'}</h3>
+          <p className="text-xs text-ok-ink/80">服务端已确认本次出勤回执</p>
+        </div>
       </div>
       <KeyValue
-        className="mt-3 border-t border-hairline"
+        className="mt-3 border-t border-ok/15"
         items={[
           { label: '发生时间', value: <span className="tabular">{fmtDateTime(receipt.occurredAt)}</span> },
           {

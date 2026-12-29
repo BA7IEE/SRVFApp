@@ -16,7 +16,7 @@ export function KeyValue({ items, className }: { items: KeyValueItem[]; classNam
       {items.map((item, index) => (
         <div key={index} className="flex items-start justify-between gap-4 py-2.5">
           <dt className="shrink-0 text-sm text-ink-2">{item.label}</dt>
-          <dd className="min-w-0 text-right text-base wrap-anywhere text-ink">{item.value}</dd>
+          <dd className="min-w-0 text-right text-base font-medium wrap-anywhere text-ink">{item.value}</dd>
         </div>
       ))}
     </dl>
@@ -56,8 +56,8 @@ export function Stat({
     <div className={cn('min-w-0', className)}>
       <div className="text-sm text-ink-2">{label}</div>
       <div className="mt-1 flex items-baseline gap-1">
-        <span className="text-2xl font-semibold tracking-tight text-ink">{value}</span>
-        {unit && <span className="text-sm text-ink-2">{unit}</span>}
+        <span className="text-2xl font-bold tracking-tight text-ink">{value}</span>
+        {unit && <span className="text-sm font-medium text-ink-2">{unit}</span>}
       </div>
       {delta && (
         <div className={cn('mt-1 flex items-center gap-1 text-xs font-medium', deltaTone)}>
@@ -91,10 +91,10 @@ export function HeroFigure({
     <div className={cn('min-w-0', className)}>
       <div className="text-sm font-medium text-ink-2">{label}</div>
       <div className="mt-1 flex items-baseline gap-1.5">
-        <span className="text-hero font-semibold tracking-tight text-ink">{value}</span>
+        <span className="text-hero font-bold tracking-tight text-ink">{value}</span>
         {unit && <span className="text-md font-medium text-ink-2">{unit}</span>}
       </div>
-      {caption && <div className="mt-2 text-sm text-ink-2">{caption}</div>}
+      {caption && <div className="mt-2 text-sm leading-relaxed text-ink-2">{caption}</div>}
       {action && <div className="mt-3">{action}</div>}
     </div>
   );
@@ -145,7 +145,7 @@ export function Meter({
       {(label || valueLabel) && (
         <div className="mb-1.5 flex items-baseline justify-between gap-2">
           <span className="text-sm text-ink-2">{label}</span>
-          <span className="text-sm font-medium text-ink tabular">{valueLabel}</span>
+          <span className="text-sm font-semibold text-ink tabular">{valueLabel}</span>
         </div>
       )}
       <div
@@ -154,9 +154,12 @@ export function Meter({
         aria-valuemin={0}
         aria-valuemax={max}
         aria-label={typeof label === 'string' ? label : undefined}
-        className={cn('w-full overflow-hidden rounded-full', size === 'sm' ? 'h-1' : 'h-1.5', METER_TRACK[tone])}
+        className={cn('w-full overflow-hidden rounded-full', size === 'sm' ? 'h-1.5' : 'h-2', METER_TRACK[tone])}
       >
-        <div className={cn('h-full rounded-full transition-[width] duration-300', METER_FILL[tone])} style={{ width: `${ratio * 100}%` }} />
+        <div
+          className={cn('h-full rounded-full transition-[width] duration-300', METER_FILL[tone])}
+          style={{ width: `${ratio * 100}%` }}
+        />
       </div>
     </div>
   );
@@ -177,7 +180,7 @@ export interface BarSegment {
 /**
  * 一个整体拆成若干部分。
  * - thin：8px、无文字，旁边的列表已经给出每部分的名称和数值。
- * - tall：28px、段内印占比，另附名称图例。
+ * - tall：26px 圆润分段条，段内印占比，下方附清晰带数值的图例。
  */
 export function SegmentedBar({
   segments,
@@ -200,7 +203,7 @@ export function SegmentedBar({
 
   if (variant === 'thin') {
     return (
-      <div role="img" aria-label={summary} className={cn('flex h-2 w-full gap-[2px] overflow-hidden rounded-full', className)}>
+      <div role="img" aria-label={summary} className={cn('flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full', className)}>
         {visible.map((segment) => (
           <div
             key={segment.key}
@@ -215,10 +218,9 @@ export function SegmentedBar({
 
   return (
     <div className={className}>
-      <div role="img" aria-label={summary} className="flex h-7 w-full gap-[2px]">
+      <div role="img" aria-label={summary} className="flex h-7 w-full gap-[3px] overflow-hidden rounded-[9px]">
         {visible.map((segment) => {
           const share = segment.value / total;
-          // 放不下就不印，数值留在图例 / 提示里。
           const text = share >= 0.16 ? `${Math.round(share * 100)}%` : null;
           return (
             <div
@@ -226,18 +228,19 @@ export function SegmentedBar({
               tabIndex={0}
               title={describe(segment)}
               style={{ width: `${share * 100}%`, background: segment.color, color: segment.ink ?? '#ffffff' }}
-              className="flex items-center rounded-[4px] px-2 text-xs font-semibold"
+              className="flex items-center px-2.5 text-xs font-semibold first:rounded-l-[9px] last:rounded-r-[9px]"
             >
               {text}
             </div>
           );
         })}
       </div>
-      <ul className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1">
+      <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
         {segments.map((segment) => (
           <li key={segment.key} className="flex items-center gap-1.5 text-sm text-ink-2">
-            <span aria-hidden className="size-2 rounded-[2px]" style={{ background: segment.color }} />
-            {segment.label}
+            <span aria-hidden className="size-2.5 rounded-[3px]" style={{ background: segment.color }} />
+            <span>{segment.label}</span>
+            {formatValue && <span className="font-medium text-ink tabular">{formatValue(segment.value)}</span>}
           </li>
         ))}
       </ul>
@@ -264,11 +267,6 @@ function niceMax(max: number, ticks: number): { max: number; step: number } {
   return { max: Math.ceil(max / step) * step, step };
 }
 
-/**
- * 单序列柱状图（强调形式：一根主色，其余灰色）。
- * 柱宽 ≤ 24px、顶端 4px 圆角、基线平直；网格是实线发丝；只给强调柱直接标值；
- * 悬停 / 聚焦出提示；右上角可切表格视图。
- */
 export function ColumnChart({
   data,
   unit = '',
@@ -361,7 +359,7 @@ export function ColumnChart({
                   className="group relative flex h-full min-w-0 flex-1 flex-col items-center justify-end focus-visible:outline-none"
                 >
                   {isActive && (
-                    <span className="pointer-events-none absolute bottom-full z-10 mb-1 flex -translate-y-1 items-baseline gap-1 rounded-[6px] bg-ink px-2 py-1 text-xs whitespace-nowrap text-surface shadow-pop">
+                    <span className="pointer-events-none absolute bottom-full z-10 mb-1 flex -translate-y-1 items-baseline gap-1 rounded-[8px] bg-ink px-2.5 py-1 text-xs whitespace-nowrap text-surface shadow-pop">
                       <strong className="font-semibold">{formatValue(point.value)}</strong>
                       <span className="text-surface/75">
                         {unit ? `${unit} · ` : ''}
@@ -374,7 +372,7 @@ export function ColumnChart({
                   )}
                   <span
                     className={cn(
-                      'w-full max-w-[24px] rounded-t-[4px] transition-opacity',
+                      'w-full max-w-[24px] rounded-t-[5px] transition-opacity',
                       point.emphasis ? 'bg-series-1' : 'bg-series-other',
                       active !== null && !isActive && 'opacity-60',
                     )}
@@ -388,7 +386,10 @@ export function ColumnChart({
       </div>
       <div className="mt-1.5 flex gap-[2px] pl-8">
         {data.map((point, index) => (
-          <span key={point.key} className={cn('min-w-0 flex-1 text-center text-[11px] text-ink-2 tabular', dense && index % 2 === 1 && 'invisible')}>
+          <span
+            key={point.key}
+            className={cn('min-w-0 flex-1 text-center text-[11px] text-ink-2 tabular', dense && index % 2 === 1 && 'invisible')}
+          >
             {point.label}
           </span>
         ))}

@@ -52,7 +52,7 @@ export function QrCode({
       src={`data:image/svg+xml;utf8,${encodeURIComponent(source)}`}
       width={size}
       height={size}
-      className={cn('rounded-[12px] bg-white p-3', className)}
+      className={cn('rounded-[16px] bg-white p-3 shadow-xs ring-1 ring-black/8', className)}
     />
   );
 }

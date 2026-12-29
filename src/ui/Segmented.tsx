@@ -7,7 +7,7 @@ export interface SegmentOption<T extends string> {
   disabled?: boolean;
 }
 
-/** 分段控件：同一层级的互斥视图切换（列表的「可报名 / 我的 / 全部」）。 */
+/** 分段控件：同一层级的互斥视图切换（列表的「开放报名 / 我的 / 全部」）。 */
 export function Segmented<T extends string>({
   options,
   value,
@@ -22,7 +22,14 @@ export function Segmented<T extends string>({
   className?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={ariaLabel} className={cn('grid auto-cols-fr grid-flow-col gap-1 rounded-[12px] bg-surface-3 p-1', className)}>
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={cn(
+        'grid auto-cols-fr grid-flow-col gap-1 rounded-[14px] border border-hairline bg-surface-3/85 p-1',
+        className,
+      )}
+    >
       {options.map((option) => {
         const selected = option.value === value;
         return (
@@ -34,12 +41,16 @@ export function Segmented<T extends string>({
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              'min-h-11 min-w-0 rounded-[9px] px-1.5 py-1.5 text-sm leading-snug font-medium transition-colors disabled:opacity-40',
-              selected ? 'bg-surface text-ink shadow-[0_1px_2px_rgb(10_20_38/0.12)]' : 'text-ink-2 active:bg-surface-2',
+              'min-h-11 min-w-0 rounded-[10px] px-2 py-1.5 text-sm leading-snug transition-all duration-150 disabled:opacity-40',
+              selected
+                ? 'bg-surface font-semibold text-ink shadow-[0_1px_3px_rgb(13_24_41/0.12),0_1px_1px_rgb(13_24_41/0.06)]'
+                : 'font-medium text-ink-2 active:bg-surface/60',
             )}
           >
             {option.label}
-            {option.count !== undefined && <span className={cn('ml-1 text-xs tabular', selected ? 'text-ink-2' : 'text-ink-3')}>{option.count}</span>}
+            {option.count !== undefined && (
+              <span className={cn('ml-1 text-xs tabular', selected ? 'text-navy' : 'text-ink-3')}>{option.count}</span>
+            )}
           </button>
         );
       })}
@@ -62,7 +73,11 @@ export function Tabs<T extends string>({
   className?: string;
 }) {
   return (
-    <div role="group" aria-label={ariaLabel} className={cn('no-scrollbar flex overflow-x-auto border-b border-hairline', className)}>
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      className={cn('no-scrollbar flex overflow-x-auto border-b border-hairline bg-surface/60 px-1', className)}
+    >
       {options.map((option) => {
         const selected = option.value === value;
         return (
@@ -73,13 +88,23 @@ export function Tabs<T extends string>({
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              'relative min-h-11 shrink-0 px-4 py-3 text-base font-medium whitespace-nowrap transition-colors disabled:opacity-40',
-              selected ? 'text-ink' : 'text-ink-2',
+              'relative min-h-11 shrink-0 px-4 py-3 text-base whitespace-nowrap transition-colors disabled:opacity-40',
+              selected ? 'font-semibold text-navy' : 'font-medium text-ink-2 active:text-ink',
             )}
           >
             {option.label}
-            {option.count !== undefined && <span className="ml-1 text-xs text-ink-3 tabular">{option.count}</span>}
-            <span aria-hidden className={cn('absolute inset-x-3 bottom-0 h-[2px] rounded-full', selected ? 'bg-brand' : 'bg-transparent')} />
+            {option.count !== undefined && (
+              <span className={cn('ml-1 text-xs tabular', selected ? 'text-navy' : 'text-ink-3')}>
+                {option.count}
+              </span>
+            )}
+            <span
+              aria-hidden
+              className={cn(
+                'absolute inset-x-3.5 bottom-0 h-[2.5px] rounded-full transition-colors',
+                selected ? 'bg-brand' : 'bg-transparent',
+              )}
+            />
           </button>
         );
       })}

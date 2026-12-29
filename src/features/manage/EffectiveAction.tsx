@@ -8,7 +8,8 @@ import {
 } from '@/api/client';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import { useMe } from '@/auth/session';
-import { Button, Sheet, Input, Select, Field } from '@/ui';
+import { ChevronDown } from 'lucide-react';
+import { Button, Card, Sheet, Input, Select, Field } from '@/ui';
 import { toast } from '@/ui/Toast';
 import { MapPlaceField } from './MapPlaceField';
 import { audience, comparison, linked, editSchedule, requestFor } from './effective-schedule';
@@ -50,10 +51,21 @@ export function EffectiveAction({ id }: { id?: string }) {
       {id ? (
         buttons
       ) : (
-        <details className="px-4">
-          <summary className="cursor-pointer py-3 font-medium">可发布的草稿 · {list.length}</summary>
-          <div className="space-y-2">{buttons}</div>
-        </details>
+        <div className="px-4">
+          <Card>
+            <details className="group">
+              <summary className="disclosure-summary flex min-h-11 cursor-pointer list-none items-center justify-between py-1 text-sm font-semibold text-ink">
+                <span>可发布的草稿 · {list.length}</span>
+                <ChevronDown
+                  size={17}
+                  aria-hidden
+                  className="text-ink-3 transition-transform duration-200 group-open:rotate-180"
+                />
+              </summary>
+              <div className="mt-2 space-y-2 border-t border-hairline pt-2">{buttons}</div>
+            </details>
+          </Card>
+        </div>
       )}
       {selected && (
         <Editor
