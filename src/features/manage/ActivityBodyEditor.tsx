@@ -18,6 +18,7 @@ interface Props {
 
 export function ActivityBodyEditor(props: Props) {
   const { id, disabled } = props;
+  const fallback = useRef<HTMLTextAreaElement>(null);
   const element = useRef<HTMLDivElement>(null);
   const editor = useRef<Vditor | null>(null);
   const latest = useRef(props);
@@ -66,6 +67,9 @@ export function ActivityBodyEditor(props: Props) {
         return reason;
       }
       if (latest.current.disabled || uploading.pending) return '请等待当前操作完成';
+      const input = fallback.current;
+      const cursor = input?.selectionEnd;
+      const original = latest.current.value;
       uploading.pending = true;
       latest.current.onUploadStateChange?.(true);
       try {
@@ -76,7 +80,21 @@ export function ActivityBodyEditor(props: Props) {
         if (!active || latest.current.activityId !== activityId) return '';
         const instance = initialized ? editor.current : null;
         let body: string;
-        if (instance) {
+        if (input && cursor !== undefined) {
+          const text = latest.current.value;
+          const offset = original === text ? cursor : input.selectionEnd;
+          const image = offset === text.length
+            ? `${text ? '\n\n' : ''}![](attachment:${id})`
+            : `\n![](attachment:${id})\n`;
+          body = text.slice(0, offset) + image + text.slice(offset);
+          if (body.length > ACTIVITY_MARKDOWN_LIMIT) throw new Error('插图后正文超出长度限制，请缩短正文再试。');
+          if (instance) instance.setValue(displayBody(body));
+          else window.requestAnimationFrame(() => {
+            if (!active || input !== fallback.current || input.value !== body) return;
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(offset + image.length, offset + image.length);
+          });
+        } else if (instance) {
           const localUrl = URL.createObjectURL(file);
           previews.set(id, localUrl);
           instance.insertMD(`\n![](${localUrl})\n`);
@@ -185,6 +203,7 @@ export function ActivityBodyEditor(props: Props) {
       <div ref={element} hidden={!ready} className="activity-body-editor" />
       {!ready && (
         <Textarea
+          ref={fallback}
           id={id}
           rows={5}
           value={props.value}

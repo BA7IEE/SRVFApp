@@ -125,8 +125,10 @@ describe('扫码后的企微登录回跳', () => {
     state.result.scanGeneration = 'closed:cookie';
     state.login.mockResolvedValueOnce({ bindingRequired: true, scanFragment: fragmentOf(target) });
     render(<MemoryRouter initialEntries={['/callback']}><Routes><Route path="/callback" element={<WecomCallbackPage />} /><Route path="/login" element={<LoginDestination />} /></Routes></MemoryRouter>);
-    expect(await screen.findByRole('alert')).toHaveTextContent('尚未绑定');
-    fireEvent.click(screen.getByRole('button', { name: '返回登录页' }));
+    expect(await screen.findByRole('heading', { name: '企业微信还未绑定' })).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent('队员账号登录即可返回原页面');
+    expect(screen.queryByRole('button', { name: '重新发起授权' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '暂不绑定，用队员账号登录' }));
     expect(await screen.findByTestId('login-destination')).toHaveTextContent('/attendance/scan');
   });
 
@@ -387,4 +389,31 @@ describe('扫码后的企微登录回跳', () => {
     expect(state.adopt).not.toHaveBeenCalled();
     expect(pendingFragment()).toBeUndefined();
   });
+});
+
+it.each(['back','link'])('绑定页退出经 %s 返回原活动登录，避免企微自动再跳', async (action) => {
+  function Destination() {
+    const { state: saved } = useLocation();
+    return <output>{JSON.stringify(saved)}</output>;
+  }
+  render(<MemoryRouter initialEntries={[{pathname:'/auth/bind',state:{mode:'wecom',returnPath:'/activities/act-01',bindingTicket:'fixture'}}]}>
+    <Routes><Route path="/auth/bind" element={<BindPage />} /><Route path="/login" element={<Destination />} /></Routes>
+  </MemoryRouter>);
+  fireEvent.click(action==='back' ? screen.getByRole('button',{name:'返回'}) : screen.getByText('返回登录'));
+  expect(JSON.parse((await screen.findByRole('status')).textContent ?? '{}')).toEqual({from:'/activities/act-01',skipWecomAutoLogin:true});
+});
+
+it('企微授权失败手动返回登录时保留本场，不自动重发', async () => {
+  state.result={intent:'login', code:'fixture', state:'fixture',returnTo:'/activities/act-01'};
+  state.login.mockRejectedValueOnce(new Error('授权已过期'));
+  function Destination() {
+    const { state: saved } = useLocation();
+    return <output>{JSON.stringify(saved)}</output>;
+  }
+  render(<MemoryRouter initialEntries={['/auth/wecom/callback']}><Routes>
+    <Route path="/auth/wecom/callback" element={<WecomCallbackPage />} />
+    <Route path="/login" element={<Destination />} />
+  </Routes></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button',{name:'返回登录页'}));
+  expect(JSON.parse((await screen.findByRole('status')).textContent ?? '{}')).toEqual({from:'/activities/act-01',skipWecomAutoLogin:true});
 });

@@ -124,7 +124,7 @@ it('其他设备已补录时，返回整理同步当前场次名单并保留仍�
   const first = await panel.findByRole('checkbox', { name: /队员2/ });
   fireEvent.click(first);
   expect(first).toBeChecked();
-  expect(panel.getByRole('button', { name: '按纸质表录入到离时间' })).toBeVisible();
+  expect(panel.getByRole('button', { name: '补录到场和离开（需纸质表）' })).toBeVisible();
 
   roster.mockImplementation(async (_id, session) =>
     session === 'a'
@@ -135,7 +135,7 @@ it('其他设备已补录时，返回整理同步当前场次名单并保留仍�
   expect(await dialog.findByText(/下午场 1 人/)).toBeVisible();
   expect(dialog.queryByText(/上午场/)).toBeNull();
   fireEvent.click(dialog.getByRole('button', { name: '去考勤整理' }));
-  await waitFor(() => expect(panel.queryByRole('button', { name: '按纸质表录入到离时间' })).toBeNull());
+  await waitFor(() => expect(panel.queryByRole('button', { name: '补录到场和离开（需纸质表）' })).toBeNull());
   expect(panel.getByRole('checkbox', { name: /队员2/ })).toBeChecked();
   expect(panel.getByLabelText('核对场次')).toHaveValue('a');
   expect(roster.mock.calls.filter(([, session]) => session === 'b')).toHaveLength(1);
@@ -163,7 +163,7 @@ it('整理区首次读取比封场核对还慢，迟到的旧名单不能覆盖�
     await first;
   });
   expect(await screen.findByText(/未签到 0 人/)).toBeVisible();
-  expect(screen.queryByRole('button', { name: '按纸质表录入到离时间' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '补录到场和离开（需纸质表）' })).toBeNull();
   expect(seal).not.toHaveBeenCalled();
 });
 

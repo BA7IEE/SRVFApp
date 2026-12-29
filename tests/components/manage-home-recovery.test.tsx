@@ -13,12 +13,14 @@ const reloadIdentity = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('@/auth/session', () => ({
   useSession: (selector: (s: { reloadIdentity: typeof reloadIdentity }) => unknown) =>
     selector({ reloadIdentity }),
+  useMe: () => ({ userId: 'managed-test' }),
   useCapabilities: () => rights,
 }));
 const requests = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), control: vi.fn() }));
 vi.mock('@/api/client', () => ({
   api: {
     app: {
+      AppManagedActivitiesControllerListEffectiveDrafts: async () => ({ data: { items: [] } }),
       AppManagedActivitiesControllerList: requests.list,
       AppManagedActivitiesControllerDetail: requests.detail,
       AppManagedActivityControlPlaneControllerStatus: requests.control,
@@ -38,7 +40,7 @@ const draft: AppManagedActivityListItemDto = {
 };
 const archived = { ...draft, activityId: 'archive-1', title: '合成归档活动', statusCode: 'archived' };
 const detail = (status: string) => ({
-  data: { closure: { status }, counts: { waitlistedRegistrations: 2 } },
+  data: { canReadRegistrations:true, closure: { status }, counts: { waitlistedRegistrations: 2 } },
 });
 
 function renderPage(
@@ -64,6 +66,7 @@ function renderPage(
 }
 
 function selectTab(name: string) {
+  if (name === '已归档'||name==='待审核') fireEvent.click(within(screen.getByRole('group',{name:'按状态筛选'})).getByRole('button',{name:'更多'}));
   fireEvent.click(within(screen.getByRole('group', { name: '按状态筛选' })).getByRole('button', { name }));
 }
 
@@ -112,7 +115,11 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
     if (id === draft.activityId) throw new Error('synthetic detail failure');
     return detail('draft');
   });
-  await screen.findByText('详情状态暂不可用');
+  const first = await screen.findByRole('button', { name: '核对进度 · 合成活动甲' });
+  expect(requests.detail).not.toHaveBeenCalled();
+  fireEvent.click(first);
+  fireEvent.click(screen.getByRole('button', { name: '核对进度 · 合成活动乙' }));
+  await screen.findByText('部分活动详情暂不可用。');
   expect(screen.getByRole('link', { name: /合成活动甲/ })).toHaveAttribute(
     'href',
     '/manage/activities/draft-1',
@@ -126,7 +133,11 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
   fireEvent.click(screen.getByRole('button', { name: '重试加载活动详情' }));
   const card = await screen.findByRole('link', { name: /合成活动甲/ });
   expect(within(card).getByText('发布审核中')).toBeInTheDocument();
-  expect(within(card).getByText('2')).toBeInTheDocument();
+  const activity = screen.getByRole('article', { name: '合成活动甲' });
+  expect(activity).toContainElement(card);
+  expect(within(activity).getByText(/待审报名/)).toHaveTextContent(/待审报名\s*0\s*·\s*候补\s*2/);
+  expect(within(activity).getByText('2')).toBeVisible();
+  expect(card.querySelector('a,button')).toBeNull();
   expect(requests.detail.mock.calls.filter(([id]) => id === confirmed.activityId)).toHaveLength(1);
   expect(requests.list).toHaveBeenCalledOnce();
   selectTab('草稿');
@@ -173,6 +184,13 @@ it.each(['terminated', 'completed'])('已结束的 %s 不再把未闭环的结�
   renderPage([{ ...draft, statusCode }], []);
   requests.detail.mockResolvedValue(detail('published'));
   const item = await screen.findByRole('link', { name: /合成活动甲/ });
+  expect(requests.detail).not.toHaveBeenCalled();
+  const card = screen.getByRole('article', { name: '合成活动甲' });
+  const verify = within(card).getByRole('button', { name: '核对进度 · 合成活动甲' });
+  expect(verify).toHaveTextContent(/^核对进度$/);
+  expect(verify.closest('a')).toBeNull();
+  expect(within(card).queryByText('管理详情')).toBeNull();
+  fireEvent.click(verify);
   expect(await within(item).findByText('结算未闭环')).toBeVisible();
   expect(item).not.toHaveTextContent('已发布');
 });
@@ -201,4 +219,12 @@ it('新加协办后可以在管理页主动更新权限，不提前请求无权�
   expect(reloadIdentity).toHaveBeenCalledTimes(1);
   expect(requests.list).not.toHaveBeenCalled();
   await screen.findByRole('button', { name: /刷新看看/ });
+});
+
+it('已取消的活动即使过期也不显示核对进度，仍能去管理详情', async () => {
+  renderPage([{ ...draft, statusCode: 'cancelled', startAt: '2020-01-01T00:00:00Z', endAt: '2020-01-01T01:00:00Z' }], []);
+  const card = within(await screen.findByRole('article', { name: draft.title }));
+  expect(card.queryByRole('button', { name: /核对进度/ })).toBeNull();
+  expect(card.getByRole('link', { name: /管理详情/ })).toHaveAttribute('href', '/manage/activities/draft-1');
+  expect(requests.detail).not.toHaveBeenCalled();
 });

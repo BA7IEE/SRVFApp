@@ -30,6 +30,7 @@ import {
   StatusBadge,
   Textarea,
 } from '@/ui';
+import { SettlementActions } from './SettlementActions';
 import { AllocationDetailSheet } from './AllocationDetailSheet';
 import { useAllocateTime, useTimeSources } from './api';
 import { TIME_SOURCE_BLOCKER, TIME_SOURCE_RESULT } from './dict';
@@ -179,10 +180,7 @@ function AllocationSheet({
         ),
       )}`}
       footer={
-        <>
-          <Button variant="secondary" block onClick={onClose} disabled={busy}>
-            取消
-          </Button>
+        <SettlementActions onCancel={onClose} busy={busy}>
           <Button
             variant="primary"
             block
@@ -192,7 +190,7 @@ function AllocationSheet({
           >
             按政策自动认定
           </Button>
-        </>
+        </SettlementActions>
       }
     >
       <div className="space-y-4">

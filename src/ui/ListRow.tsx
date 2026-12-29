@@ -18,6 +18,7 @@ export interface ListRowProps {
   /** 右侧：补充信息（在箭头之前）。 */
   trailing?: ReactNode;
   to?: string;
+  state?: unknown;
   onClick?: () => void;
   chevron?: boolean;
   disabled?: boolean;
@@ -25,7 +26,7 @@ export interface ListRowProps {
 }
 
 /** 标准列表行：左信息、右状态，整行可点。 */
-export function ListRow({ title, subtitle, leading, meta, trailing, to, onClick, chevron, disabled, className }: ListRowProps) {
+export function ListRow({ title, subtitle, leading, meta, trailing, to, state, onClick, chevron, disabled, className }: ListRowProps) {
   const base = cn('flex w-full items-center gap-2 px-4 py-3.5 text-left transition-colors', !disabled && (to || onClick) && 'active:bg-surface-2', disabled && 'opacity-50', className);
   const showChevron = chevron ?? (!!to || !!onClick);
   const body = (
@@ -43,7 +44,7 @@ export function ListRow({ title, subtitle, leading, meta, trailing, to, onClick,
 
   if (to && !disabled) {
     return (
-      <Link to={to} className={base}>
+      <Link to={to} state={state} className={base}>
         {body}
       </Link>
     );

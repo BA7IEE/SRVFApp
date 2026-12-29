@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { labelOf, TIME_CATEGORY } from '@/lib/labels';
 import { Button, Card, Field, Input, Select, Sheet, SkeletonList, Textarea } from '@/ui';
+import { SettlementActions } from './SettlementActions';
 import type { CorrectionSubmitVars } from './api';
 import {
   beijingInput, editBoundary, fromBeijingInput, planSegments, prettyInstant,
@@ -85,8 +86,7 @@ export function SegmentEditor({ context, available, loading, targets, identityId
       description={prior ? '重提后，原申请作废，生成一张新的待审申请。' : '按北京时间修改实际时段，保留已核定的贡献分。'}
       onClose={() => { if (!pending) onClose(); }}
       footer={
-        <>
-          <Button variant="secondary" block disabled={pending} onClick={onClose}>取消</Button>
+        <SettlementActions onCancel={onClose} busy={pending}>
           <Button variant="primary" block loading={pending} disabled={!ready}
             onClick={() => {
               if (!ready || !plan?.requestedChangeJson) return;
@@ -98,7 +98,7 @@ export function SegmentEditor({ context, available, loading, targets, identityId
             }}>
             {prior ? '确认重新提交' : '提交逐段更正'}
           </Button>
-        </>
+        </SettlementActions>
       }
     >
       <div className="space-y-4">

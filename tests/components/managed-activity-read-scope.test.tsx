@@ -270,9 +270,10 @@ it('先到先得可直接修改资格，日常和其他工具指向当前活动�
   const base = '/manage/activities/' + draft;
   const section = within(await screen.findByRole('region', { name: '活动管理' }));
   expect(section.getByText('日常常用')).toBeVisible();
+  expect(section.queryByRole('link', { name: '现场签到' })).toBeNull();
   for (const [name, path] of [
     ['报名与审核', 'registrations'],
-    ['现场签到', 'onsite'],
+
     ['活动设置', 'setup'],
   ]) {
     expect(section.getByRole('link', { name })).toHaveAttribute('href', base + '/' + path);
@@ -321,7 +322,7 @@ it.each([
           canManageAttendance: true,
           canManageRegistrations: false,
         },
-        activity: { ...item.data.activity, registrationModeCode, isPublicRegistration },
+        activity: { ...item.data.activity, statusCode: 'published', registrationModeCode, isPublicRegistration },
       },
     } as never);
     mount();
@@ -359,4 +360,58 @@ it('有提醒也有未通过条件时，缺少文案的必备条件仍有独立�
   expect(screen.getByRole('alert')).not.toHaveTextContent('队员等级与建议不符');
   expect(screen.getByText('报名资格提示')).toBeVisible();
   expect(screen.getByText('队员等级与建议不符。')).toBeVisible();
+});
+
+it('只读报名的协办可查看名单，人员只返回标识时不展示内部字段', async () => {
+  const { scope, detail, reads } = await fixture();
+  const record = scope(true, false);
+  reads.list.mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { items: [], page: 1, pageSize: 1, total: 2 },
+  });
+  vi.spyOn(api.app, 'AppManagedActivityResponsibilitiesControllerList').mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { owner: null, collaborators: [] },
+  } as never);
+  detail.mockResolvedValue({
+    ...record,
+    data: {
+      ...record.data,
+      activity: { ...record.data.activity, statusCode: 'published', startAt: '2099-01-01T01:00:00Z', endAt: '2099-01-01T06:00:00Z' },
+      counts: { ...record.data.counts, pendingRegistrations: 2 },
+      initiator: { id: 'private-member' },
+      owner: { id: 'private-member' },
+      myResponsibility: { responsibilityType: 'collaborator', canManageAttendance: true, canManageRegistrations: false },
+    },
+  } as never);
+  const { client } = mount();
+  await screen.findByText('基本信息');
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const links = within(screen.getByRole('region', { name: '活动管理' }));
+  expect(document.body).not.toHaveTextContent(/undefined|private-member/);
+  expect(links.getByRole('link', { name: /查看报名/ }).getAttribute('href')).toContain('/registrations');
+  expect(links.queryByText(/处理待审报名|报名与审核|审核报名/)).toBeNull();
+  expect(reads.list).toHaveBeenCalledTimes(2);
+});
+
+it('只有发起人身份时说明如何分工，不展示报名和考勤入口', async () => {
+  const { scope, detail, reads } = await fixture();
+  const item = scope(false, false);
+  detail.mockResolvedValue({
+    ...item,
+    data: {
+      ...item.data,
+      owner: { id: 'another-owner' },
+      myResponsibility: null,
+      activity: { ...item.data.activity, statusCode: 'published' },
+    },
+  } as never);
+  mount();
+  expect(await screen.findByText(/报名和考勤由负责人或对应协办办理/)).toBeVisible();
+  const tools = await screen.findByRole('region', { name: '活动管理' });
+  expect(tools.querySelector('a[href*="/registrations"],a[href*="/onsite"]')).toBeNull();
+  expect(reads.list).not.toHaveBeenCalled();
+  expect(reads.ending).not.toHaveBeenCalled();
 });

@@ -112,6 +112,9 @@ describe('活动可见性', () => {
       ).items.map((a) => a.id);
     const detail = async () => (await call('GET', path + '/act-01')).data;
     expect(await ids(path)).toContain('act-01');
+    expect(await ids(path + '/available')).not.toContain('act-01');
+    expect(await detail()).toMatchObject({ visibilityCode: 'internal', publicRegistrationOpen: false });
+    activity.registrationDeadline = null;
     expect(await ids(path + '/available')).toContain('act-01');
     expect(await detail()).toMatchObject({ visibilityCode: 'internal', publicRegistrationOpen: false });
     await expectCode(call('GET', path + '/act-03'), 20001);

@@ -7,11 +7,11 @@ import { useEndingWorkbench, useManagedActivity } from '@/features/manage/api';
 import { useSettlementVersion } from './api';
 
 const steps = [
-  ['核对考勤', '并锁定'],
-  ['核对每人', '结果'],
-  ['提交', '审核'],
-  ['完成结算', '发时长'],
-  ['完结', '开放评价'],
+  ['考勤', '核对考勤并锁定'],
+  ['核定', '核对每人结果'],
+  ['送审', '提交审核'],
+  ['结算', '完成结算发时长'],
+  ['完结', '完结开放评价'],
 ] as const;
 
 export type GuideStep = 1 | 2 | 3 | 4 | 5;
@@ -99,17 +99,18 @@ export function CloseoutGuideCard({
         </span>
       </div>
       <ol className="grid grid-cols-5" aria-label="收尾进度">
-        {steps.map(([first, last], index) => {
+        {steps.map(([label, meaning], index) => {
           const number = index + 1;
           const skipped = number === 5 && !!terminated;
           const done = (finished || number < step) && !skipped;
           const current = number === step && !finished && !skipped;
           return (
             <li
-              key={first}
+              key={label}
               aria-current={current ? 'step' : undefined}
-              aria-label={`${number} ${first}${last}，${skipped ? '无需完结' : done ? '已完成' : current ? '当前步骤' : '待处理'}`}
-              className="relative flex flex-col items-center gap-1 text-center"
+              aria-label={`${number} ${meaning}，${skipped ? '无需完结' : done ? '已完成' : current ? '当前步骤' : '待处理'}`}
+              title={skipped ? '无需完结' : meaning}
+              className="relative flex min-w-0 flex-col items-center gap-1 text-center"
             >
               {number < 5 && (
                 <span
@@ -123,9 +124,7 @@ export function CloseoutGuideCard({
                 {skipped ? <Minus size={14} /> : done ? <Check size={15} strokeWidth={2.5} /> : number}
               </span>
               <span className={`text-xs leading-4 ${current ? 'font-semibold text-navy' : 'text-ink-2'}`}>
-                {first}
-                <br />
-                {skipped ? '无需操作' : last}
+                {skipped ? '跳过' : label}
               </span>
             </li>
           );
@@ -138,7 +137,7 @@ export function CloseoutGuideCard({
       {children}
       {action &&
         (typeof action.run === 'string' ? (
-          <ButtonLink block to={action.run}>
+          <ButtonLink variant="ghost" className="px-0 text-navy" to={action.run}>
             {action.label}
           </ButtonLink>
         ) : (

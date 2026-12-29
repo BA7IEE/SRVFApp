@@ -1,3 +1,5 @@
+import { RegistrationStatusFilter } from './components/RegistrationStatusFilter';
+import { ManagementEntry } from '@/features/manage/ActivityEntry';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CalendarX2, Search, SlidersHorizontal, X } from 'lucide-react';
@@ -18,7 +20,6 @@ import { cn } from '@/lib/cn';
 import {
   Button,
   ButtonLink,
-  Chip,
   EmptyState,
   ErrorState,
   Field,
@@ -59,7 +60,6 @@ const TABS = [
   { value: 'all', label: '全部' },
 ] as const;
 
-const MINE_STATUSES = ['pass', 'pending', 'waitlisted', 'reject', 'cancelled'] as const;
 
 const TYPE_GROUPS = Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
   parent,
@@ -179,10 +179,15 @@ export default function ActivitiesPage() {
   }, [tab, type, q, mine.data, available.data, directory.data]);
 
   const filterCount = (type ? 1 : 0) + (date && tab === 'all' ? 1 : 0);
+  const hasQuery = !!(q.trim() || type || (tab === 'all' && date) || (tab === 'mine' && status));
+  const clearQuery = () => {
+    setSearch('');
+    update({ q: undefined, type: undefined, ...(tab === 'all' && { date: undefined }), ...(tab === 'mine' && { status: undefined }) });
+  };
   const emptyTitle =
-    tab === 'available' ? '暂时没有开放报名的活动' : tab === 'mine' ? '还没有报名记录' : '没有符合条件的活动';
+    hasQuery ? '没有符合条件的活动' : tab === 'available' ? '暂时没有开放报名的活动' : tab === 'mine' ? '还没有报名记录' : '没有符合条件的活动';
   const emptyDescription =
-    q || type
+    hasQuery
       ? '换个关键词或类型再试试。'
       : tab === 'mine'
         ? '去「开放报名」看看有什么活动。'
@@ -202,6 +207,7 @@ export default function ActivitiesPage() {
         }
       />
 
+      <ManagementEntry />
       <div className="space-y-3 px-4">
         <Segmented
           options={TABS}
@@ -220,9 +226,9 @@ export default function ActivitiesPage() {
             type="search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜索活动名称"
+            placeholder="搜活动名称"
             aria-label="搜索活动名称"
-            className="pr-10 pl-10"
+            className="pr-10 pl-10 [&::-webkit-search-cancel-button]:appearance-none"
           />
           {search && (
             <IconButton
@@ -237,28 +243,23 @@ export default function ActivitiesPage() {
         </div>
 
         {tab === 'mine' && (
-          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">
-            <Chip selected={!status} onClick={() => update({ status: undefined })}>
-              全部
-            </Chip>
-            {MINE_STATUSES.map((code) => (
-              <Chip key={code} selected={status === code} onClick={() => update({ status: code })}>
-                {labelOf(REGISTRATION_STATUS, code)}
-              </Chip>
-            ))}
-          </div>
+          <RegistrationStatusFilter value={status} onChange={(next) => update({ status: next || undefined })} />
         )}
 
-        {type && (
-          <div className="flex items-center gap-2 text-sm text-ink-2">
-            <span>类型：{labelOf(ACTIVITY_TYPE_NAMES, type)}</span>
-            <button
-              type="button"
-              onClick={() => update({ type: undefined })}
-              className="font-medium text-navy"
-            >
-              清除
-            </button>
+        {(type || (tab === 'all' && date)) && (
+          <div className="flex flex-wrap items-center gap-x-2 text-sm text-ink-2">
+            {type && (
+              <Button variant="ghost" size="sm" className="px-1" iconRight={<X size={14} />}
+                aria-label="清除类型筛选" onClick={() => update({ type: undefined })}>
+                {labelOf(ACTIVITY_TYPE_NAMES, type)}
+              </Button>
+            )}
+            {tab === 'all' && date && (
+              <Button variant="ghost" size="sm" className="px-1" iconRight={<X size={14} />}
+                aria-label="清除日期筛选" onClick={() => update({ date: undefined })}>
+                {date}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -281,6 +282,7 @@ export default function ActivitiesPage() {
             {items.length === 0 && (
               <EmptyState
                 icon={<CalendarX2 size={22} />}
+                action={hasQuery && <Button variant="ghost" onClick={clearQuery}>清除查询条件</Button>}
                 title={partiallyFiltered && active.hasNextPage ? '已加载的活动中没有匹配项' : emptyTitle}
                 description={partiallyFiltered && active.hasNextPage ? '可以继续加载，查找更多活动。' : emptyDescription}
               />
@@ -313,9 +315,9 @@ export default function ActivitiesPage() {
                   footer={
                     item.stopLabel && item.registrationStatusCode ? (
                       <span className="text-xs text-ink-2">原报名{labelOf(REGISTRATION_STATUS, item.registrationStatusCode)}</span>
-                    ) : tab === 'available' && (item.capacity || item.deadline) ? (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
-                        {item.capacity ? <span>名额 {item.capacity} 人</span> : null}
+                    ) : tab === 'available' && (item.capacity !== null || item.deadline) ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-2">
+                        {item.capacity !== null ? <span>名额 {item.capacity} 人</span> : null}
                         {item.deadline ? <span>报名截止 {fmtDateTimeShort(item.deadline)}</span> : null}
                       </div>
                     ) : undefined
@@ -342,7 +344,7 @@ export default function ActivitiesPage() {
                   type="button"
                   disabled={active.isFetchingNextPage}
                   onClick={() => void active.fetchNextPage()}
-                  className="mt-2 font-medium underline disabled:opacity-50"
+                  className="mt-2 min-h-11 min-w-11 font-medium underline disabled:opacity-50"
                 >
                   {active.isFetchingNextPage ? '加载中' : '重试加载'}
                 </button>

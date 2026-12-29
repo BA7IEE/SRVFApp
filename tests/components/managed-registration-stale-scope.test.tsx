@@ -70,6 +70,7 @@ test('冲突后失效同活动其他筛选的真实 QueryClient 缓存', async (
   const client = setup();
   client.setQueryData(['manage', 'people', 'b', 'registrations', 'reject'], { pages: [], pageParams: [] });
   await screen.findByRole('button', { name: /甲队员/ });
+  fireEvent.click(within(screen.getByRole('group', { name: '按报名状态筛选' })).getByRole('button', { name: '更多' }));
   fireEvent.click(within(screen.getByRole('group', { name: '按报名状态筛选' })).getByRole('button', { name: /未通过/ }));
   await waitFor(() => expect(client.getQueryData(['manage', 'people', 'a', 'registrations', 'reject'])).toBeDefined());
   fireEvent.click(screen.getByRole('button', { name: '全部' }));
@@ -80,6 +81,7 @@ test('冲突后失效同活动其他筛选的真实 QueryClient 缓存', async (
   await screen.findByText('报名状态已变化，名单和统计已更新，请核对。');
   expect(client.getQueryState(['manage', 'people', 'a', 'registrations', 'reject'])).toBeUndefined();
   expect(client.getQueryState(['manage', 'people', 'b', 'registrations', 'reject'])?.isInvalidated).toBe(false);
+  fireEvent.click(within(screen.getByRole('group', { name: '按报名状态筛选' })).getByRole('button', { name: '更多' }));
   fireEvent.click(within(screen.getByRole('group', { name: '按报名状态筛选' })).getByRole('button', { name: /未通过/ }));
   expect(await screen.findByRole('button', { name: /甲队员/ })).toHaveTextContent('未通过');
 });

@@ -508,6 +508,18 @@ function activityOperationMessage(error: ApiError): string | undefined {
   if (code === 40000) return '填写的内容有误，请检查后再提交';
 }
 
+// 只拆分已经过请求方法、路径、状态、业务码和逐项固定理由校验的整批拒绝。
+export function attendanceItemFailures(error: unknown) {
+  if (!isApiError(error) || isResultUnknown(error)) return;
+  const message = activityOperationMessage(error);
+  const prefix = '整批未保存。';
+  if (!message?.startsWith(prefix)) return;
+  return message.slice(prefix.length).split('；').map((item) => {
+    const [index, reason] = item.split('：');
+    return { position: Number(index.slice(1, -1)), reason };
+  });
+}
+
 /** 面向用户的错误文案：优先保留结果未确认、网络和业务码的提示，最后才采用可读的中文。 */
 export function errorMessage(error: unknown): string {
   if (isApiError(error)) {

@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   MANAGED_ACTIVITY_FILTERS,
+  managedReturnSearch,
   managedActivityFilterSearch,
   readManagedActivityFilter,
 } from '@/features/manage/managed-activity-filter';
@@ -22,3 +23,8 @@ test.each(['', '?changeReview=1', '?listStatus=missing', '?listStatus=%2Fmy'])(
     expect(managedActivityFilterSearch(filter)).toBe('');
   },
 );
+
+test('现场与报名返回仅保留当前管理筛选', () => {
+  expect(managedReturnSearch(new URLSearchParams('listStatus=published&sessionId=x&changeReview=1'))).toBe('?listStatus=published');
+  expect(managedReturnSearch(new URLSearchParams('listStatus=//outside&next=/login'))).toBe('');
+});

@@ -106,11 +106,12 @@ export const activityRoutes: RouteDef[] = [
   }),
 
   route('GET', '/api/app/v1/activities/available', (ctx) => {
-    // 本人可见且公开报名、未结束的活动。报名资格另行核对。
+    // 本人可见且公开报名、未过报名截止和活动结束时间的活动。报名资格另行核对。
     const member = requireMember(ctx);
     const items = ctx.db.activities
       .filter((activity) => visibleTo(ctx.db, activity, member, ctx.now))
       .filter((activity) => activity.isPublicRegistration && Date.parse(activity.endAt) >= ctx.now.getTime())
+      .filter((activity) => !activity.registrationDeadline || Date.parse(activity.registrationDeadline) >= ctx.now.getTime())
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return pageOf(
       items.map((activity) => toAvailableItem(activity, ctx.db, member)),

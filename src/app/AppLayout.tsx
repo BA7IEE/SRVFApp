@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { OverlayBackGuard } from '@/ui/Overlay';
+import { useContext, useEffect, useRef } from 'react';
 import { normalizeEncodedScanHash } from './scan-hash-compat';
-import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, Navigate, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
 import { showDataSourceSettings } from '@/api/settings';
@@ -109,6 +110,9 @@ export function RequireAuth() {
 export function AppLayout() {
   const capabilities = useCapabilities();
   const location = useLocation();
+  // 路由只允许一个 blocker。新建页已有未保存和上传保护，保留它的退出判断。
+  const router = useContext(UNSAFE_DataRouterContext);
+  const guardBack = router && !/^\/manage\/activities\/new\/?$/i.test(location.pathname);
   const showTabs = TAB_ROOTS.includes(location.pathname);
   const reloadIdentity = useSession((state) => state.reloadIdentity);
   // 负责人可能在别处加了协办。返回应用时重读本人资料和权限，不改登录方式。
@@ -129,9 +133,45 @@ export function AppLayout() {
 
   const unread = useUnreadCount();
 
+  const navigation = useNavigationType();
+  const list = useRef<{ search: string; top: number } | null>(null);
+  const priorPath = useRef('');
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [location.pathname]);
+    const previous = priorPath.current;
+    const path = location.pathname;
+    priorPath.current = path;
+    if (path !== '/activities') {
+      if (!/^\/(?:manage\/)?activities\/[^/]+(?:\/.*)?$/.test(path)) list.current = null;
+      if (previous !== path) window.scrollTo(0, 0);
+      return;
+    }
+    // 顶栏返回使用 replace，不会触发浏览器原有的历史滚动恢复。
+    const top = previous !== path && navigation !== 'PUSH' && list.current?.search === location.search
+      ? list.current.top : 0;
+    if (previous !== path) window.scrollTo(0, top);
+    const remember = () => { list.current = { search: location.search, top: window.scrollY }; };
+    remember();
+    window.addEventListener('scroll', remember, { passive: true });
+    if (!top || window.scrollY >= top || typeof ResizeObserver === 'undefined') {
+      return () => window.removeEventListener('scroll', remember);
+    }
+    const observer = new ResizeObserver(() => {
+      window.scrollTo(0, top);
+      if (window.scrollY >= top) observer.disconnect();
+    });
+    const stop = () => observer.disconnect();
+    observer.observe(document.body);
+    const timer = window.setTimeout(stop, 2000);
+    window.addEventListener('touchstart', stop, { once: true });
+    window.addEventListener('wheel', stop, { once: true });
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+      window.removeEventListener('scroll', remember);
+      window.removeEventListener('touchstart', stop);
+      window.removeEventListener('wheel', stop);
+    };
+  }, [location.pathname, location.search, navigation]);
 
   return (
     <div
@@ -142,6 +182,7 @@ export function AppLayout() {
           : 'pb-[calc(1.5rem+var(--safe-bottom))]',
       )}
     >
+      {guardBack && <OverlayBackGuard />}
       <Outlet />
       {showTabs && (
         <TabBar unread={unread} showManagement={!!capabilities?.managed.canViewManagedActivities} />

@@ -26,6 +26,7 @@ type Props = {
   detail: AppManagedActivityDetailDto;
   busy: boolean;
   canUploadImage?: boolean;
+  separateSchedule?: boolean;
   reviewExpired: boolean;
   onRefresh: () => void;
   onCancel: () => void;
@@ -151,6 +152,7 @@ function ProposalEditor({
   positions,
   busy,
   canUploadImage = false,
+  separateSchedule = false,
   reviewExpired,
   onRefresh,
   onCancel,
@@ -294,17 +296,19 @@ function ProposalEditor({
       <p className="text-sm text-ink-2">
         批准前，队员仍看到原活动。取消场次的申请也会取消其下岗位；撤回审核不会改动原活动。
       </p>
-      <Field label="变更后的活动说明" htmlFor="change-description">
-        <Textarea
-          id="change-description"
-          value={description}
-          disabled={locked}
-          onChange={(event) => {
-            setDescription(event.target.value);
-            setConfirmed(false);
-          }}
-        />
-      </Field>
+      {!separateSchedule && (
+        <Field label="变更后的活动说明" htmlFor="change-description">
+          <Textarea
+            id="change-description"
+            value={description}
+            disabled={locked}
+            onChange={(event) => {
+              setDescription(event.target.value);
+              setConfirmed(false);
+            }}
+          />
+        </Field>
+      )}
       <Field label="变更后的详情正文" htmlFor="change-content" hint="支持 Markdown，审核通过后生效">
         <ActivityBodyEditor
           id="change-content"
@@ -346,7 +350,7 @@ function ProposalEditor({
             )}
             {staged && <EditDiff edit={staged} />}
             <div className="flex flex-wrap gap-2">
-              {!session.cancelled && (
+              {!session.cancelled && (!separateSchedule || !session.original) && (
                 <Button
                   variant="secondary"
                   disabled={locked}

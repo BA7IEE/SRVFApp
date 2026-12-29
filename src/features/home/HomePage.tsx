@@ -1,14 +1,16 @@
+import { ManagementEntry } from '@/features/manage/ActivityEntry';
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useParticipationSummary } from '@/features/ledger/api';
 import { Award, Bell, ChevronRight, ClipboardCheck, QrCode, ScrollText, ShieldCheck } from 'lucide-react';
 import { useMe } from '@/auth/session';
 import { useUnreadCount } from '@/app/AppLayout';
-import { bj, fmtDecimal, fmtRange } from '@/lib/format';
+import { bj, fmtDecimal } from '@/lib/format';
 import { asNumber, asText } from '@/lib/nullable';
 import { MEMBER_GRADE, labelOf, toneOf } from '@/lib/labels';
-import { Button, ButtonLink, Card, EmptyState, ErrorState, HeroFigure, IconButton, PageHeader, Section, Skeleton, Stat, StatusBadge } from '@/ui';
+import { Button, ButtonLink, Card, EmptyState, ErrorState, IconButton, PageHeader, Section, Skeleton, StatusBadge } from '@/ui';
 import { useAvailableActivities, useMyActivities } from '@/features/activities/api';
+import { ActivityFacts } from '@/features/activities/components/ActivityFacts';
 import { ActivityCard, PhaseBadge, phaseOf } from '@/features/activities/components/ActivityCard';
 
 const QUICK_ACTIONS = [
@@ -47,7 +49,9 @@ export default function HomePage() {
 
   const name = asText(me?.realName) || asText(me?.nickname) || me?.username || '';
   const grade = asText(me?.gradeCode);
+  const gradeLabel = grade ? labelOf(MEMBER_GRADE, grade) : null;
   const memberLabel = asText(me?.memberLabel);
+  const affiliation = name && memberLabel?.startsWith(`${name} · `) ? memberLabel.slice(name.length + 3).trim() : null;
   const totals = summary.data?.ledgerTotals;
   const committed = asNumber(summary.data?.totalServiceHours);
   const inFlight = asNumber(totals?.inFlightServiceHours) ?? 0;
@@ -55,13 +59,14 @@ export default function HomePage() {
   const upcoming = available.data?.pages[0]?.items.slice(0, 3) ?? [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
+        className="pb-0"
         title={`${greeting(bj().hour())}${name ? `，${name}` : ''}`}
         subtitle={
           <span className="mt-1 flex flex-wrap items-center gap-2">
-            {grade && <StatusBadge tone={toneOf(MEMBER_GRADE, grade)}>{labelOf(MEMBER_GRADE, grade)}</StatusBadge>}
-            {memberLabel && <span className="text-sm text-ink-2">{memberLabel}</span>}
+            {grade && <StatusBadge tone={toneOf(MEMBER_GRADE, grade)}>{gradeLabel}</StatusBadge>}
+            {affiliation && affiliation !== name && affiliation !== gradeLabel && <span className="text-sm text-ink-2 wrap-anywhere">{affiliation}</span>}
           </span>
         }
         actions={
@@ -77,53 +82,6 @@ export default function HomePage() {
           </IconButton>
         }
       />
-
-      {/* 主数字：全页只有这一个 */}
-      <div className="px-4">
-        <Card>
-          {summary.isPending ? (
-            <div className="space-y-3">
-              <Skeleton className="h-4 w-28" />
-              <Skeleton className="h-12 w-44" />
-              <Skeleton className="h-3 w-56" />
-            </div>
-          ) : summary.isError ? (
-            <div>
-              <p className="text-sm font-medium text-ink-2">累计服务时长</p>
-              <p className="mt-2 text-sm text-ink-2">暂时无法查看时长，请稍后再试。</p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Button variant="secondary" size="sm" loading={summary.isFetching} onClick={() => void summary.refetch()}>
-                  重试
-                </Button>
-                <ButtonLink to="/ledger" variant="ghost" size="sm" iconRight={<ChevronRight size={15} />}>
-                  查看时长
-                </ButtonLink>
-              </div>
-            </div>
-          ) : (
-            <>
-              <HeroFigure
-                label="累计服务时长"
-                value={committed == null ? '—' : fmtDecimal(committed)}
-                unit="小时"
-                caption={
-                  inFlight > 0 ? `另有 ${fmtDecimal(inFlight)} 小时在审核中` : '以最新认定结果为准'
-                }
-                action={
-                  <ButtonLink to="/ledger" variant="ghost" size="sm" className="-ml-3" iconRight={<ChevronRight size={15} />}>
-                    查看时长
-                  </ButtonLink>
-                }
-              />
-              <div className="mt-4 grid grid-cols-3 gap-3 border-t border-hairline pt-4">
-                <Stat label="参与活动" value={summary.data.activityCount} unit="场" />
-                <Stat label="服务记录" value={summary.data.recordCount} unit="条" />
-                <Stat label="贡献分" value={fmtDecimal(asNumber(summary.data.contributionPoints) ?? 0)} />
-              </div>
-            </>
-          )}
-        </Card>
-      </div>
 
       {mine.isError && !mine.data && (
         <Section title="我的活动">
@@ -143,45 +101,96 @@ export default function HomePage() {
         >
           {!next ? <p className="text-sm text-ink-2">还有其他活动，点“全部”查看。</p> : <Card>
             <div className="flex items-start justify-between gap-2">
-              <h3 className="text-md font-semibold text-ink">{next.title}</h3>
+              <h3 className="min-w-0 text-md font-semibold text-ink wrap-anywhere">{next.title}</h3>
               <PhaseBadge startAt={next.startAt} endAt={next.endAt} />
             </div>
-            <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(next.startAt, next.endAt)}</p>
-            <p className="mt-1 text-sm text-ink-2">{next.location}</p>
+            <div className="mt-2">
+              <ActivityFacts startAt={next.startAt} endAt={next.endAt} location={next.location} />
+            </div>
             {mine.hasNextPage && <p className="mt-2 text-sm text-ink-2">还有其他活动，点“全部”查看。</p>}
-            <div className="mt-3.5 flex gap-2">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2">
+              <ButtonLink to={`/activities/${next.activityId}`} variant="ghost" className="px-1 text-navy" iconRight={<ChevronRight size={16} />}>
+                活动详情
+              </ButtonLink>
               {nextOngoing && (
-                <ButtonLink to={`/activities/${next.activityId}/scan`} variant="primary" block icon={<QrCode size={18} />}>
+                <ButtonLink to={`/activities/${next.activityId}/scan`} icon={<QrCode size={18} />}>
                   扫码考勤
                 </ButtonLink>
               )}
-              <ButtonLink to={`/activities/${next.activityId}`} variant={nextOngoing ? 'secondary' : 'primary'} block>
-                活动详情
-              </ButtonLink>
             </div>
           </Card>}
         </Section>
       )}
 
-      <Section title="常用">
-        <div className="grid grid-cols-4 gap-2">
+      <Section>
+        <nav aria-label="常用" className="grid grid-cols-4 rounded-card border border-hairline bg-surface p-1">
           {QUICK_ACTIONS.map((action) => {
             const Icon = action.icon;
             return (
               <Link
                 key={action.to}
                 to={action.to}
-                className="flex flex-col items-center gap-2 rounded-card border border-hairline bg-surface py-3.5 transition-colors active:bg-surface-2"
+                className="flex min-h-11 flex-col items-center justify-center gap-1 rounded-control py-2 text-center transition-colors active:bg-surface-2"
               >
-                <span className="flex size-10 items-center justify-center rounded-[12px] bg-surface-2 text-ink">
+                <span className="flex size-7 items-center justify-center text-navy">
                   <Icon size={20} />
                 </span>
                 <span className="text-xs font-medium text-ink">{action.label}</span>
               </Link>
             );
           })}
-        </div>
+        </nav>
       </Section>
+
+      <ManagementEntry />
+
+      <div className="px-4">
+        <Card>
+          {summary.isPending ? (
+            <div className="space-y-3">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-7 w-44" />
+              <Skeleton className="h-3 w-56" />
+            </div>
+          ) : summary.isError ? (
+            <div>
+              <p className="text-sm font-medium text-ink-2">累计服务时长</p>
+              <p className="mt-2 text-sm text-ink-2">暂时无法查看时长，请稍后再试。</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button variant="ghost" size="sm" loading={summary.isFetching} onClick={() => void summary.refetch()}>
+                  重试
+                </Button>
+                <ButtonLink to="/ledger" variant="ghost" size="sm" iconRight={<ChevronRight size={15} />}>
+                  查看时长
+                </ButtonLink>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-x-3">
+                <div>
+                  <p className="text-sm text-ink-2">累计服务时长</p>
+                  <p className="tabular wrap-anywhere">
+                    <strong className="text-xl font-semibold">{committed == null ? '—' : fmtDecimal(committed)}</strong>
+                    <span className="ml-1 text-sm text-ink-2">小时</span>
+                  </p>
+                </div>
+                <ButtonLink to="/ledger" variant="ghost" size="sm" className="px-1 text-navy" iconRight={<ChevronRight size={15} />}>
+                  查看时长
+                </ButtonLink>
+              </div>
+              <p className="mt-1 text-sm text-ink-2">
+                {inFlight > 0 ? `另有 ${fmtDecimal(inFlight)} 小时在审核中` : '以最新认定结果为准'}
+              </p>
+              <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 border-t border-hairline pt-2 text-sm text-ink-2">
+                <div className="flex gap-1"><dt>参与活动</dt><dd className="tabular text-ink">{summary.data.activityCount} 场</dd></div>
+                <div className="flex gap-1"><dt>服务记录</dt><dd className="tabular text-ink">{summary.data.recordCount} 条</dd></div>
+                <div className="flex gap-1"><dt>贡献分</dt><dd className="tabular text-ink">{fmtDecimal(asNumber(summary.data.contributionPoints) ?? 0)}</dd></div>
+              </dl>
+            </>
+          )}
+        </Card>
+      </div>
 
       <Section
         title="开放报名"

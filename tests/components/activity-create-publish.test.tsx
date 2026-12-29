@@ -246,7 +246,8 @@ it('套模板创建失败有表内说明，同意图重试成功只留成功反�
   expect(save.mock.calls[0][0]).not.toHaveProperty('confirmedCapacity');
   expect(save.mock.calls[0][0]).toHaveProperty('useActivityScheduleForSimpleTemplate', true);
   expect(await screen.findByRole('alert')).toHaveTextContent('操作结果暂时无法确认');
-  submit();
+  expect(screen.queryByRole('button', { name: '上一步' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '按原内容继续确认' }));
   expect(await screen.findByText('进入活动草稿')).toBeVisible();
   expect(save).toHaveBeenCalledTimes(2);
   expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0]);
@@ -314,4 +315,95 @@ it('只返回一个授权组织时，自动带入但仍显示选择框', async (
   const field = await screen.findByRole('combobox', { name: /活动组织/ });
   expect(field).toBeEnabled();
   expect(field).toHaveValue('org-only');
+});
+
+it('首次选封面可换可移除，绑定失败后沿用同一草稿和已确认附件', async () => {
+  await login();
+  const create = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreate');
+  const media = await import('@/features/manage/activity-media');
+  const upload = vi.spyOn(media, 'uploadActivityImage').mockResolvedValue('cover-a');
+  const bind = vi.spyOn(api.app, 'AppManagedActivitiesControllerSetCover')
+    .mockRejectedValueOnce(new Error('断开')).mockResolvedValueOnce({ data: {} } as never);
+  const original = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  URL.createObjectURL = () => 'blob:preview';
+  URL.revokeObjectURL = () => {};
+  try {
+    mount();
+    const input = await screen.findByLabelText('选择活动封面');
+    const pick = (name:string) => fireEvent.change(input, { target: { files: [new File(['image'], name, {type:'image/png'})] } });
+    pick('first.png');
+    expect(await screen.findByAltText('封面预览')).toBeVisible();
+    fireEvent.click(screen.getByText('移除选择'));
+    expect(screen.queryByAltText('封面预览')).toBeNull();
+    pick('second.png');
+    pick('last.png');
+    expect(upload).not.toHaveBeenCalled();
+    const field = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name, { exact: false }), { target: { value } });
+    field('活动标题', '保留标题');
+    field('活动组织', 'org-city');
+    await waitFor(() => expect(screen.getByLabelText(/活动类型/)).not.toBeDisabled());
+    field('活动类型', 'team_training');
+    field('开始时间', '2030-01-02T20:00');
+    field('结束时间', '2030-01-03T05:00');
+    fireEvent.click(screen.getByRole('button', { name: '地图选点' }));
+    fireEvent.click(screen.getByRole('button', { name: '创建草稿' }));
+    fireEvent.click(await screen.findByText('保存封面'));
+    fireEvent.click(await screen.findByText('重试保存封面'));
+    expect(await screen.findByText('封面已保存')).toBeVisible();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(upload.mock.calls[0][1].name).toBe('last.png');
+    expect(bind.mock.calls[0]).toEqual(bind.mock.calls[1]);
+    expect(getDb().activities.find(row=>row.id===bind.mock.calls[0][0])?.title).toBe('保留标题');
+  } finally {
+    cleanup();
+    URL.createObjectURL = original;
+    URL.revokeObjectURL = revoke;
+  }
+});
+
+it('相册只向创建成功的草稿上传，部分失败保留附件并重试，整组只绑定一次', async () => {
+  await login();
+  const create = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreate');
+  const media = await import('@/features/manage/activity-media');
+  const upload = vi.spyOn(media, 'uploadActivityImage')
+    .mockResolvedValueOnce('a').mockRejectedValueOnce(new Error('断开')).mockResolvedValueOnce('b');
+  const bind = vi.spyOn(api.app, 'AppManagedActivitiesControllerSetGallery')
+    .mockImplementation(async (id) => ({code: 0, data: {activity: {id}}}) as never);
+  const original = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  URL.createObjectURL = () => 'blob:preview';
+  URL.revokeObjectURL = () => {};
+  try {
+    mount();
+    const input = await screen.findByLabelText('选择相册图片');
+    const files = ['a','b'].map((name) => new File(['pic'], name, {type:'image/png'}));
+    fireEvent.change(input, {target: {files}});
+    fireEvent.change(input, {target: {files: []}});
+    expect(screen.getAllByAltText(/相册预览/)).toHaveLength(2);
+    expect(upload).not.toHaveBeenCalled();
+    const field = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name, {exact:false}), {target:{value}});
+    field('活动标题', '相册保文');
+    field('活动组织', 'org-city');
+    await waitFor(() => expect(screen.getByLabelText(/活动类型/)).not.toBeDisabled());
+    field('活动类型', 'team_training');
+    field('开始时间', '2030-01-02T20:00');
+    field('结束时间', '2030-01-03T05:00');
+    fireEvent.click(screen.getByRole('button',{name:'地图选点'}));
+    fireEvent.click(screen.getByText('创建草稿'));
+    fireEvent.click(await screen.findByText('保存相册'));
+    expect(await screen.findByText(/已有 1 张附件确认/)).toBeVisible();
+    expect(bind).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('保存相册'));
+    expect(await screen.findByText('相册已保存')).toBeVisible();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(upload.mock.calls.map(([,file])=>file.name)).toEqual(['a','b','b']);
+    expect(new Set(upload.mock.calls.map(([owner])=>owner)).size).toBe(1);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(bind).toHaveBeenCalledWith(upload.mock.calls[0][0], {attachmentIds:['a','b']});
+  } finally {
+    URL.createObjectURL = original;
+    URL.revokeObjectURL = revoke;
+  }
 });

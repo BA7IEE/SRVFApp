@@ -1,5 +1,6 @@
+import { registrationFilterQuery } from './navigation';
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useSettings } from '@/api/settings';
 import { RegistrationAttachments } from './RegistrationAttachments';
 import { errorMessage, isApiError, isSelfCancelConflict, SELF_CANCEL_CLOSED } from '@/api/errors';
@@ -48,6 +49,8 @@ function DetailSkeleton() {
 }
 
 export default function MyRegistrationDetailPage() {
+  const [params] = useSearchParams();
+  const listBack = '/my/registrations' + registrationFilterQuery(params.get('fromStatus'), 'status');
   const { registrationId = '' } = useParams();
   const source = useSettings((settings) => settings.source);
   const registration = useMyRegistration(registrationId);
@@ -86,7 +89,7 @@ export default function MyRegistrationDetailPage() {
   ) {
     return (
       <div>
-        <TopBar title="报名详情" back="/my/registrations" />
+        <TopBar title="报名详情" back={listBack} />
         <DetailSkeleton />
       </div>
     );
@@ -96,7 +99,7 @@ export default function MyRegistrationDetailPage() {
     const missing = isApiError(registration.error) && registration.error.isNotFound;
     return (
       <div>
-        <TopBar title="报名详情" back="/my/registrations" />
+        <TopBar title="报名详情" back={listBack} />
         <ErrorState
           title={missing ? '报名记录不存在' : '加载失败'}
           description={missing ? '这条报名可能已被删除，或者不属于当前账号。' : undefined}
@@ -141,7 +144,7 @@ export default function MyRegistrationDetailPage() {
 
   return (
     <div>
-      <TopBar title="报名详情" back="/my/registrations" />
+      <TopBar title="报名详情" back={listBack} />
 
       <div className="space-y-6 pt-4">
         <Section>
@@ -248,14 +251,14 @@ export default function MyRegistrationDetailPage() {
                   : '暂时无法确认活动开始时间，不能自行取消报名。请刷新后重试，或联系活动负责人。'}
               </p>
             )}
-            <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-2">
               {!checkingActivity && !activityUnavailable && !stopLabel && (
-                <ButtonLink to={`/activities/${record.activityId}`} variant="secondary" block>
+                <ButtonLink to={`/activities/${record.activityId}`} variant="ghost" className="px-1 text-navy">
                   查看活动
                 </ButtonLink>
               )}
               {canCancel && (
-                <Button variant="danger" block onClick={() => {
+                <Button variant="ghost" className="px-1 text-danger-ink" onClick={() => {
                   if (beforeStart()) setConfirming(record.id);
                 }}>
                   取消报名

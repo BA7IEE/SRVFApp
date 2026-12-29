@@ -8,7 +8,7 @@ import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
 import { assertScanGeneration, readScanGeneration, ScanIdentityChangedError } from '@/auth/scan-generation';
 import { DEMO_SMS_CODE } from '@/mock/demo';
-import { clearWecomScanReturn, resumeWecomScan, openWecom, safeWecomPath, wecomAuthorizeBody } from './wecom-flow';
+import { clearWecomScanReturn, resumeWecomScan, openWecom, safeWecomPath, wecomAuthorizeBody, wecomServerReturnPath } from './wecom-flow';
 import { Button, ButtonLink, Card, Field, Input, Segmented, toast, TopBar } from '@/ui';
 
 type BindMode = 'wecom' | 'wechat';
@@ -42,6 +42,9 @@ export default function BindPage() {
   const ticket = routeState?.bindingTicket ?? '';
   const returnPath = safeWecomPath(routeState?.returnPath);
   const scanGeneration = routeState?.scanGeneration;
+  // 用户选择改用其他方式登录时，不再自动发起企微授权，也不携带绑定票据。
+  const loginState = { from: wecomServerReturnPath(returnPath), skipWecomAutoLogin: true };
+  const returnToLogin = () => navigate('/login', { replace: true, state: loginState });
   const wechatUnavailable = mode === 'wechat' && source !== 'mock';
   const needsTicket = mode === 'wecom' && !ticket;
 
@@ -133,7 +136,7 @@ export default function BindPage() {
 
   return (
     <div>
-      <TopBar title="绑定账号" back="/login" />
+      <TopBar title="绑定账号" back={returnToLogin} />
 
       <div className="space-y-4 px-4 pt-4">
         {done ? (
@@ -150,7 +153,7 @@ export default function BindPage() {
                 </p>
               </div>
             </div>
-            <Button block className="mt-4" onClick={() => navigate('/login')}>
+            <Button block className="mt-4" onClick={returnToLogin}>
               去登录
             </Button>
           </Card>
@@ -267,7 +270,7 @@ export default function BindPage() {
 
         <p className="text-center text-sm text-ink-2">
           不想绑定？
-          <ButtonLink to="/login" variant="ghost" size="sm" className="ml-1">
+          <ButtonLink to="/login" replace state={loginState} variant="ghost" size="sm" className="ml-1">
             返回登录
           </ButtonLink>
         </p>

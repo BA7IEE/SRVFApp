@@ -15,6 +15,7 @@ import {
   Tag,
   Textarea,
 } from '@/ui';
+import { SettlementActions } from './SettlementActions';
 import { useUpdateDraftItem } from './api';
 import { EDITABLE_RESULT_CODES } from './dict';
 
@@ -164,14 +165,11 @@ export function EditItemSheet({
       title={item.member.label}
       description={`${item.session.name} · 草稿 第 ${draftVersion} 版`}
       footer={
-        <>
-          <Button variant="secondary" block onClick={onClose} disabled={update.isPending}>
-            取消
-          </Button>
+        <SettlementActions onCancel={onClose} busy={update.isPending}>
           <Button variant="primary" block onClick={submit} loading={update.isPending} disabled={invalid}>
             保存认定
           </Button>
-        </>
+        </SettlementActions>
       }
     >
       <div className="space-y-4">

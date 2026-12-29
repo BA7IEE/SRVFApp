@@ -16,7 +16,6 @@ import {
   Card,
   Checkbox,
   ConfirmDialog,
-  EmptyState,
   ErrorState,
   Field,
   Input,
@@ -35,6 +34,7 @@ import {
   TopBar,
   toast,
 } from '@/ui';
+import { SettlementActions } from './SettlementActions';
 import {
   isCorrectionCommitBaselineChanged,
   useCommitCorrection,
@@ -252,10 +252,7 @@ function CorrectionFormSheet({
       title={title}
       description={description}
       footer={
-        <>
-          <Button variant="secondary" block onClick={onClose} disabled={pending}>
-            取消
-          </Button>
+        <SettlementActions onCancel={onClose} busy={pending}>
           <Button
             variant="primary"
             block
@@ -274,7 +271,7 @@ function CorrectionFormSheet({
           >
             {submitLabel}
           </Button>
-        </>
+        </SettlementActions>
       }
     >
       <div className="space-y-4">
@@ -586,6 +583,7 @@ export default function TimeCorrectionsPage() {
   const pagesAligned = !!pages?.length && pages.every((page, i) =>
     page.page === i + 1 && page.pageSize === pages[0].pageSize && page.total === pages[0].total);
   useReadRemainingPages({
+    data: itemsQuery.data,
     hasNextPage: (needResults || needSegmentTargets) && pagesAligned && itemsQuery.hasNextPage,
     isFetching: itemsQuery.isFetching, isError: itemsQuery.isError, fetchNextPage: itemsQuery.fetchNextPage,
   });
@@ -668,6 +666,8 @@ export default function TimeCorrectionsPage() {
   const canCommit = !commitConflict && (backgroundDisabled || (queryBackgroundJobs && noBackgroundJob));
   const jobLinks = flattenPages(jobs.data?.pages);
   const jobsForbidden = isApiError(jobs.error) && [401, 403].includes(jobs.error.status);
+  const showJobs = queryBackgroundJobs && !reviewerOnly && !jobsForbidden &&
+    (jobs.isPending || jobs.isError || jobLinks.length > 0 || jobs.hasNextPage);
   const selectedStatus = selected?.statusCode ?? '';
   const reviewChange = selected?.requestedChangeJson?.timeCorrection as
     { baseTimeLedgerHash?: unknown; items?: unknown; reason?: unknown } | undefined;
@@ -776,16 +776,20 @@ export default function TimeCorrectionsPage() {
   }
 
   return (
-    <div className="space-y-6 pb-8">
-      <TopBar title="时长与贡献分更正" back={reviewerOnly ? "/" : `/manage/activities/${activityId}`} />
+    <div className="space-y-5 pb-8">
+      <TopBar
+        title="时长与贡献分更正"
+        subtitle={activity.data?.activity?.id === activityId ? activity.data?.activity?.title : undefined}
+        back={reviewerOnly ? '/' : `/manage/activities/${activityId}`}
+      />
 
-      <Section title="当前状态">
-        <Card className="space-y-3">
+      <Section title={canCreate ? '发起更正' : '当前状态'}>
+        <div className="space-y-3">
           <p className="text-sm text-ink-2">
             {canCreate && policyVersion
               ? segmentCorrectionNotice
               : canStart
-              ? '可以更正时长、出席结果或单名队员的贡献分。更正经审核生效后，原入账版本会被替换，需要重新关账。'
+              ? '更正经审核生效后，原入账版本会被替换，需要重新关账。'
               : baseVersionId && !isOwner
                 ? '本场更正由活动负责人发起。'
                 : baseVersionId
@@ -794,21 +798,29 @@ export default function TimeCorrectionsPage() {
                   : '活动已有入账记录，当前状态不能发起更正。'
                 : '活动还没有已入账的结算版本，现在不能发起更正。'}
           </p>
-          {canStart && (
-            <>
-              <Button variant="primary" block disabled={!rootsReady} onClick={() => startCorrection('time')}>
-                更正时长或出席
-              </Button>
-              <Button variant="secondary" block disabled={!rootsReady} onClick={() => startCorrection('points')}>
-                单独更正贡献分
-              </Button>
-            </>
-          )}
           {canCreate && (
-            <Button variant={policyVersion ? 'primary' : 'secondary'} block disabled={!rootsReady}
-              onClick={() => setEditor({ baseVersionId, baseHash, identityId: '' })}>
-              发起逐段更正
-            </Button>
+            <fieldset aria-label="选择更正内容" disabled={!rootsReady} className="min-w-0 disabled:opacity-50">
+              <List>
+                {canStart && (
+                  <>
+                    <ListRow
+                      title="更正时长或出席"
+                      onClick={() => startCorrection('time')}
+                    />
+                    <ListRow
+                      title="单独更正贡献分"
+                      onClick={() => startCorrection('points')}
+                    />
+                  </>
+                )}
+                <ListRow
+                  title="发起逐段更正"
+                  onClick={() => {
+                    if (rootsReady) setEditor({ baseVersionId, baseHash, identityId: '' });
+                  }}
+                />
+              </List>
+            </fieldset>
           )}
           {canCreate && !rootsReady && (
             <div className="space-y-2">
@@ -818,19 +830,15 @@ export default function TimeCorrectionsPage() {
               {!rootsLoading && <Button variant="secondary" onClick={rereadLedger}>重新读取入账记录</Button>}
             </div>
           )}
-        </Card>
+        </div>
       </Section>
 
-      {queryBackgroundJobs && !reviewerOnly && !jobsForbidden && (
+      {showJobs && (
         <Section title="我提交的后台更正任务">
           {jobs.isPending ? (
             <SkeletonList rows={1} />
           ) : jobs.isError && !jobs.isFetchNextPageError ? (
             <ErrorState title="后台更正任务加载失败" error={jobs.error} onRetry={() => void jobs.refetch()} />
-          ) : jobLinks.length === 0 ? (
-            <Card>
-              <EmptyState title="还没有后台更正任务" />
-            </Card>
           ) : (
             <>
               <List>
@@ -863,15 +871,9 @@ export default function TimeCorrectionsPage() {
         )}
       </Sheet>
 
-      <Section title="更正申请" hint={isOwner ? '全部申请' : '当前已入账版本的申请'}>
+      <Section title="更正申请" hint={isOwner ? undefined : baseVersionId ? '当前已入账版本的申请' : undefined}>
         {!listEnabled ? (
-          <Card>
-            <EmptyState
-              title="现在看不了更正申请"
-              description="负责人可以看全部申请；审核人要先有已入账的结算版本，才能按版本查看。"
-              className="py-8"
-            />
-          </Card>
+          <p className="text-sm text-ink-2"><span>现在看不了更正申请</span>。负责人可以看全部申请，审核人要等结算入账后才能按版本查看。</p>
         ) : list.isPending ? (
           <SkeletonList rows={4} />
         ) : list.isError ? (
@@ -879,15 +881,10 @@ export default function TimeCorrectionsPage() {
             <ErrorState title="更正申请加载失败" error={list.error} onRetry={() => void list.refetch()} />
           </Card>
         ) : requests.length === 0 ? (
-          <Card>
-            <EmptyState
-              title="还没有更正申请"
-              description={
-                canStart ? '时长、出席或贡献分需要修改时，在这里发起更正。' : baseVersionId ? '当前版本还没有更正申请。' : '等活动结算入账后再来。'
-              }
-              className="py-8"
-            />
-          </Card>
+          <p className="text-sm text-ink-2" role="status">
+            <span>还没有更正申请</span>
+            {!baseVersionId && '，结算入账后再来查看。'}
+          </p>
         ) : (
           <>
             <List>
@@ -1411,11 +1408,13 @@ function RequestRow({
   return (
     <ListRow
       title={`结算更正申请 · 第 ${request.requestVersion} 版`}
-      subtitle={`提交于 ${fmtDateTime(request.submittedAt)}`}
-      meta={
-        <StatusBadge tone={toneOf(TIME_CORRECTION_STATUS, request.statusCode)}>
-          {labelOf(TIME_CORRECTION_STATUS, request.statusCode)}
-        </StatusBadge>
+      subtitle={
+        <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <span className="tabular">{fmtDateTime(request.submittedAt)} 提交</span>
+          <StatusBadge tone={toneOf(TIME_CORRECTION_STATUS, request.statusCode)}>
+            {labelOf(TIME_CORRECTION_STATUS, request.statusCode)}
+          </StatusBadge>
+        </span>
       }
       onClick={onOpen}
     />

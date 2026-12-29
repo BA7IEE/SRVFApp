@@ -20,3 +20,8 @@ export function readManagedActivityFilter(search: URLSearchParams): ManagedActiv
 export function managedActivityFilterSearch(filter: ManagedActivityFilter): string {
   return filter === 'all' ? '' : `?${QUERY_KEY}=${filter}`;
 }
+
+/** 子页只带回经过核对的管理列表筛选，不透传其他业务参数。 */
+export function managedReturnSearch(search: URLSearchParams) {
+  return managedActivityFilterSearch(readManagedActivityFilter(search));
+}

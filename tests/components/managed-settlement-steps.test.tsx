@@ -69,8 +69,9 @@ it('已到期未封场，五步引导置顶，次要操作默认收起', async (
   expect(read).not.toHaveBeenCalled();
   const more = screen.getByText('更多操作').closest('details')!;
   expect(more).not.toHaveAttribute('open');
-  expect(screen.getByText('其他工具（非必填）').closest('details')).not.toHaveAttribute('open');
-  for (const text of ['终止活动','克隆为新草稿','提交变更审核']) expect(within(more).getByText(text)).not.toBeVisible();
+  expect(screen.getByText('设置与其他工具').closest('details')).not.toHaveAttribute('open');
+  expect(screen.queryByText('提交变更审核')).toBeNull();
+  for (const text of ['终止活动','克隆为新草稿']) expect(within(more).getByText(text)).not.toBeVisible();
   expect(document.querySelector('#closeout-guide')?.parentElement?.parentElement?.firstElementChild?.contains(
     screen.getByRole('region', {name:'活动收尾'}))).toBe(true);
 });

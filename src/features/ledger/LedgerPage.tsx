@@ -24,7 +24,6 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  HeroFigure,
   Input,
   KeyValue,
   List,
@@ -36,7 +35,6 @@ import {
   Sheet,
   Skeleton,
   SkeletonList,
-  Stat,
   StatusBadge,
   type BarSegment,
 } from '@/ui';
@@ -104,7 +102,8 @@ function CategoryComposition({ proof }: { proof: AppParticipationTimeProofRespon
   }
   return (
     <div>
-      <div className="mb-2 flex justify-end">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
+        <span className="text-sm text-ink-2">{segments.filter((segment) => segment.value !== 0).length} 个类别有记录</span>
         <button
           type="button"
           onClick={() => setTable((value) => !value)}
@@ -118,7 +117,7 @@ function CategoryComposition({ proof }: { proof: AppParticipationTimeProofRespon
           <thead>
             <tr className="border-b border-hairline text-left text-ink-2">
               <th className="py-2 font-normal">类别</th>
-              <th className="py-2 text-right font-normal">认定时长（小时）</th>
+              <th className="py-2 text-right font-normal">时长（小时）</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-hairline">
@@ -132,7 +131,7 @@ function CategoryComposition({ proof }: { proof: AppParticipationTimeProofRespon
         </table>
       ) : (
         <SegmentedBar
-          segments={segments}
+          segments={segments.filter((segment) => segment.value !== 0)}
           variant="tall"
           formatValue={(value) => `${fmtDecimal(value)} 小时`}
           ariaLabel="分类时长构成"
@@ -176,7 +175,7 @@ function EntryRow({
           </div>
         )}
       </div>
-      <div className="shrink-0 text-right tabular">
+      <div className="max-w-[45%] shrink-0 text-right tabular wrap-anywhere">
         {entry.serviceHoursDelta !== 0 && (
           <div className={amountClass}>{signed(entry.serviceHoursDelta)} 小时</div>
         )}
@@ -409,8 +408,8 @@ export default function LedgerPage() {
     (!isFetchNextPageError && (entries.isCatchingUp || (filtering && hasMore)));
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="时长与贡献明细" subtitle="已入账的服务时长与贡献分" />
+    <div className="space-y-4">
+      <PageHeader title="时长与贡献明细" className="pb-0" />
 
       <div className="px-4">
         <Card>
@@ -428,19 +427,31 @@ export default function LedgerPage() {
               className="py-6"
             />
           ) : (
-            <>
-              <HeroFigure
-                label="已入账服务时长"
-                value={committedHours == null ? '—' : fmtDecimal(committedHours)}
-                unit="小时"
-                caption={`来自 ${summary.data.activityCount} 场活动，共 ${summary.data.recordCount} 条按天统计的记录（含更正）`}
-              />
-              <div className="mt-4 grid grid-cols-3 gap-3 border-t border-hairline pt-4">
-                <Stat label="贡献分" value={fmtDecimal(committedPoints)} />
-                <Stat label="审核中时长" value={fmtDecimal(inFlightHours)} unit="小时" hint="已提交，等待入账" />
-                <Stat label="审核中贡献分" value={fmtDecimal(inFlightPoints)} hint="已提交，等待入账" />
-              </div>
-            </>
+            <section aria-label="服务时长与贡献分">
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+                <div>
+                  <dt className="text-sm text-ink-2">已入账服务时长</dt>
+                  <dd className="text-xl font-semibold tabular wrap-anywhere">
+                    {committedHours == null ? '—' : fmtDecimal(committedHours)} <span className="text-sm font-normal">小时</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-ink-2">已入账贡献分</dt>
+                  <dd className="text-xl font-semibold tabular wrap-anywhere">{fmtDecimal(committedPoints)}</dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-ink-2">审核中时长</dt>
+                  <dd className="text-md font-medium tabular wrap-anywhere">{fmtDecimal(inFlightHours)} 小时</dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-ink-2">审核中贡献分</dt>
+                  <dd className="text-md font-medium tabular wrap-anywhere">{fmtDecimal(inFlightPoints)}</dd>
+                </div>
+              </dl>
+              <p className="mt-2 border-t border-hairline pt-2 text-sm text-ink-2">
+                来自 {summary.data.activityCount} 场活动，共 {summary.data.recordCount} 条按天统计的记录（含更正）
+              </p>
+            </section>
           )}
         </Card>
       </div>
@@ -476,11 +487,12 @@ export default function LedgerPage() {
 
       <Section
         title="明细记录"
-        hint="这里列出每次增加和扣回的时长与贡献分。当前认定时长请看上方汇总。"
+        hint="含每次入账和扣回，合计见上方。"
         action={
           <Button
-            variant="secondary"
+            variant="ghost"
             size="sm"
+            className="px-1 text-navy"
             icon={<Filter size={15} />}
             onClick={() => setFilterOpen(true)}
           >
@@ -572,7 +584,7 @@ export default function LedgerPage() {
       </Section>
 
       <div className="px-4">
-        <ButtonLink to="/ledger/proof" variant="secondary" block icon={<ScrollText size={17} />}>
+        <ButtonLink to="/ledger/proof" variant="ghost" className="text-navy" icon={<ScrollText size={17} />}>
           查看时长明细
         </ButtonLink>
       </div>

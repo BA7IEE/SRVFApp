@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
@@ -8,7 +8,9 @@ import type {
   AppActivityDetailInvitationDto,
   AppActivityRegistrationCommandDto,
 } from '@/api/generated/app/types';
-import { fmtDateTime, fmtRange } from '@/lib/format';
+import { fmtDateTime } from '@/lib/format';
+import { ActivityFacts } from './components/ActivityFacts';
+import { activityListReturnPath } from './navigation';
 import { useNow } from '@/lib/hooks';
 import { asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
@@ -119,6 +121,7 @@ function RegisterForm({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (pending) return;
     attempted.current = true;
     const nextErrors = validateFields(fields, values);
     const preferenceIssue = activity.sessions.length > 0 ? validatePreferences(sessions, preferences) : null;
@@ -158,7 +161,7 @@ function RegisterForm({
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6 pt-4">
+    <form onSubmit={handleSubmit} className="space-y-4 pt-4">
       {(preferenceError || Object.keys(errors).length > 0) && (
         <RegistrationErrorBanner info={{
           section: 'form',
@@ -172,15 +175,14 @@ function RegisterForm({
         </Section>
       )}
 
-      <Section title="活动">
+      <Section>
         <Card>
-          <h2 className="text-md font-semibold text-ink">{activity.title}</h2>
-          <p className="mt-1.5 text-sm text-ink-2 tabular">{fmtRange(activity.startAt, activity.endAt)}</p>
-          <p className="mt-1 text-sm text-ink-2">{activity.location || '地点待定'}</p>
+          <h2 className="mb-2 text-md font-semibold text-ink wrap-anywhere">{activity.title}</h2>
+          <ActivityFacts startAt={activity.startAt} endAt={activity.endAt} location={activity.location} />
           {activity.location && activity.locationSupplement && (
             <p className="mt-1 break-words text-sm text-ink-2">具体集合点 {activity.locationSupplement}</p>
           )}
-          {deadline && <p className="mt-1 text-sm text-ink-2">报名截止 {fmtDateTime(deadline)}</p>}
+          {deadline && <p className="mt-2 border-t border-hairline pt-2 text-sm text-ink-2">报名截止 {fmtDateTime(deadline)}</p>}
           {asText(activity.registrationNotes) && (
             <p className="mt-3 border-t border-hairline pt-3 text-sm leading-relaxed whitespace-pre-line text-ink-2">
               {asText(activity.registrationNotes)}
@@ -268,11 +270,11 @@ function RegisterForm({
       )}
 
       <div className="px-4">
-        <Button type="submit" variant="primary" size="lg" block loading={pending}>
+        <Button type="submit" variant="primary" block loading={pending}>
           {invitation ? '接受邀请并提交报名' : '提交报名'}
         </Button>
-        <p className="mt-2 text-center text-xs text-ink-3">
-          提交后会生成一条报名记录，可以在「我的报名」里查看或取消。
+        <p className="mt-2 text-center text-sm text-ink-2">
+          提交后可在「我的报名」查看结果。
         </p>
       </div>
     </form>
@@ -295,6 +297,12 @@ export default function RegisterPage() {
 
 function RegisterActivity({ activityId, invitationId }: { activityId: string; invitationId: string | null }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const activityListReturnTo = activityListReturnPath(useLocation().state);
+  const backToActivity = () => navigate(`/activities/${activityId}`, {
+    replace: true,
+    state: { activityListReturnTo },
+  });
   const [insuranceOpen, setInsuranceOpen] = useState(false);
   const closeInsurance = () => {
     setInsuranceOpen(false);
@@ -317,7 +325,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
   if (detail.isPending) {
     return (
       <div>
-        <TopBar title="报名" back={`/activities/${activityId}`} />
+        <TopBar title="报名" back={backToActivity} />
         <FormSkeleton />
       </div>
     );
@@ -326,7 +334,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
   if (detail.isError || !activity) {
     return (
       <div>
-        <TopBar title="报名" back={`/activities/${activityId}`} />
+        <TopBar title="报名" back={backToActivity} />
         <ErrorState error={detail.error} onRetry={() => void detail.refetch()} className="pt-16" />
       </div>
     );
@@ -358,7 +366,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
   if (blocked) {
     return (
       <div>
-        <TopBar title="报名" back={`/activities/${activityId}`} />
+        <TopBar title="报名" back={backToActivity} />
         <div className="px-4 pt-16 text-center">
           {blocked.description === null ? (
             <QualificationNotice qualification={activity.qualification} className="text-left" />
@@ -385,7 +393,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
 
   return (
     <div>
-      <TopBar title={invitation ? '接受邀请' : '报名'} back={`/activities/${activityId}`} />
+      <TopBar title={invitation ? '接受邀请' : '报名'} back={backToActivity} />
       <RegisterForm
         key={invitation?.invitationId ?? 'self'}
         activity={activity}

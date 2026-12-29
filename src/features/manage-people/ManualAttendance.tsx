@@ -1,3 +1,4 @@
+import { AttendanceFailure } from './AttendanceFailure';
 import { useState } from 'react';
 import { errorMessage } from '@/api/errors';
 import type {
@@ -102,12 +103,13 @@ export function ManualAttendance({
   finish: () => void;
 }) {
   const save = useRecordManualAttendance(activityId, sessionId);
-  const keys = useIntentKey();
+  const keys = useIntentKey(save.receipts?.pending);
   const [initial] = useState(page);
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [common, setCommon] = useState(empty);
   const [edits, setEdits] = useState<Record<string, Times>>({});
+  const [filter,setFilter]=useState('');
   const [selected, setSelected] = useState<string[]>([]);
   if (hidden) {
     return save.isError ? (
@@ -187,7 +189,7 @@ export function ManualAttendance({
   return (
     <Sheet
       open
-      title={paper ? '按纸质表录入到离时间' : '转手工认定'}
+      title={paper ? '补录到场和离开（需纸质表）' : '转手工认定'}
       description="只记录实际时间。锁定考勤后，仍要由负责人认定时长和贡献分。"
       onClose={() => {
         if (!save.isPending) close();
@@ -217,7 +219,7 @@ export function ManualAttendance({
           </div>
         ) : (
           <>
-            <p>只列出没有打卡的人。请勾选实际到场者，缺席的留到结算时处理。每次最多 200 人。</p>
+            <p>只勾选没有打卡、且已按纸质表核实到场和离开时间的人。未到或依据不足的不要勾选。每次最多 200 人。</p>
             <p className="text-sm text-ink-2">
               多人时间相同可先填在这里，再逐人调整。个人时间优先，不会被覆盖。
               {lastArrival && lastArrival !== to && (
@@ -236,14 +238,16 @@ export function ManualAttendance({
                 setCommon(v);
               }}
             />
-            {rows.length > 1 && rows.length <= maximum && (
+            <Input type="search" aria-label="搜索未打卡人员" value={filter} onChange={e=>setFilter(e.target.value)} placeholder="搜索未打卡人员"/>
+            <p className="text-sm text-ink-2">已选 {selected.length} 人 · {filter.trim()?'包含搜索范围外的选择':'仅记录已核实到场者'}</p>
+            {!filter.trim() && rows.length > 1 && rows.length <= maximum && (
               <Checkbox
                 label="全选以下未打卡人员"
                 checked={selected.length === rows.length}
                 onChange={(on) => choose(on ? rows.map((r) => r.participationIdentityId) : [])}
               />
             )}
-            {rows.map((row) => {
+            {rows.filter(row=>row.memberLabel.toLowerCase().includes(filter.trim().toLowerCase())).map((row) => {
               const id = row.participationIdentityId;
               const checked = selected.includes(id);
               const times = edits[id] ?? common;
@@ -257,7 +261,8 @@ export function ManualAttendance({
                     onChange={(on) => choose(on ? [...selected, id] : selected.filter((k) => k !== id))}
                   />
                   {checked && (
-                    <>
+                    <details>
+                      <summary className="min-h-11 cursor-pointer py-2 text-sm text-navy">{edits[id]?'个人时间 · '+times.arrival+' 至 '+times.leave:'使用统一时间 · 单独调整'}</summary>
                       <TimeFields
                         id={id}
                         label={row.memberLabel + '的'}
@@ -289,7 +294,7 @@ export function ManualAttendance({
                           ）。离开要晚于到场，且不能晚于 {fmtDateTime(to)}。
                         </p>
                       )}
-                    </>
+                    </details>
                   )}
                 </div>
               );
@@ -333,9 +338,7 @@ export function ManualAttendance({
           </p>
         )}
         {save.isError && (
-          <p role="alert" className="text-danger">
-            {errorMessage(save.error)}
-          </p>
+          <AttendanceFailure error={save.error} submitted={save.variables?.items} rows={changed ? [] : page.items} form={target.mode} />
         )}
       </fieldset>
     </Sheet>

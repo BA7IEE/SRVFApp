@@ -448,7 +448,12 @@ describe('考勤整理与批量认定', () => {
     // 两场时间重合时仍要拒绝覆盖下午的出勤。正常时间下，忘记签退只补到本场截止。
     const morning = getDb().sessions.find(s => s.id === 's-04a')!;
     morning.endAt = at(-2,17,30);
-    await expect(complete(unfinished)).rejects.toThrow(/重叠/);
+    const priorCount = getDb().punchEvents.length;
+    await expect(complete(unfinished)).rejects.toMatchObject({
+      status: 409, code: 20224,
+      message: '整批未保存。第1项：这段时间与该队员在本活动的其他到场记录重叠，请核对实际到离时间。',
+    });
+    expect(getDb().punchEvents).toHaveLength(priorCount);
     morning.endAt = at(-2,12,0);
     await expect(complete(unfinished.map(row => ({...row,checkOutAt:at(-2,17,30)})))).rejects.toBeTruthy();
     expect((await complete(unfinished)).data).toMatchObject({ items: [{ occurredAt: morning.endAt }] });

@@ -65,3 +65,48 @@ it('封面从格式错误到大小超限再到重试成功只保留本次结果�
   expect(save).toHaveBeenCalledWith('act-07', { attachmentId: 'cover123' });
   client.clear();
 });
+
+it('草稿封面上传失败保留原图，重试校验版本，绑定结果未知时核对不重发', async () => {
+  const detail = await api.app.AppManagedActivitiesControllerDetail('act-07');
+  const file = new File(['photo'], 'cover.png', { type: 'image/png' });
+  const upload = vi.spyOn(media, 'uploadActivityImage')
+    .mockRejectedValueOnce(new Error('图片未上传成功，请重新选择文件'))
+    .mockResolvedValueOnce('attachment');
+  const bind = vi.spyOn(api.app, 'AppManagedActivitiesControllerSetCover')
+    .mockRejectedValueOnce(new TypeError('断开'));
+  const revoke = vi.fn();
+  vi.stubGlobal('URL', class extends URL {
+    static override createObjectURL = () => 'blob:local';
+    static override revokeObjectURL = revoke;
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/manage/activities/act-07']}>
+          <Routes>
+            <Route path="/manage/activities/:activityId" element={<ManagedActivityPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText(/^(上传|更换)封面$/), { target: { files: [file] } });
+    expect(await screen.findByAltText('本次选择的封面')).toHaveAttribute('src', 'blob:local');
+    expect(bind).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText('核对并重试'));
+    const check = await screen.findByText('核对当前封面');
+    expect(upload.mock.calls[1][1]).toBe(file);
+    expect(bind).toHaveBeenCalledWith('act-07', { attachmentId: 'attachment', expectedUpdatedAt: detail.data.activity.updatedAt });
+    fireEvent.click(check);
+    expect(await screen.findByText(/本次没有重传/)).toBeVisible();
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(upload).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByText('放弃选择'));
+    expect(screen.queryByAltText('本次选择的封面')).toBeNull();
+    expect(revoke).toHaveBeenCalledWith('blob:local');
+  } finally {
+    cleanup();
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});

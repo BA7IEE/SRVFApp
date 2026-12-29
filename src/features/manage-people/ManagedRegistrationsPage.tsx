@@ -1,7 +1,11 @@
+import { managedReturnSearch } from '../manage/managed-activity-filter';
+import {FilterBar} from '../manage/FilterBar';
+import { useDetailBack } from '../manage/useDetailBack';
+import {useManagementReturn} from '../manage/useManagementReturn';
 import { RegistrationAnswers } from './RegistrationAnswers';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useSettings } from '@/api/settings';
 import { errorMessage, friendlyText, isApiError, isResultUnknown } from '@/api/errors';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
@@ -17,12 +21,12 @@ import { flattenPages } from '@/lib/query';
 import {
   Button,
   Card,
-  Chip,
+
   ConfirmDialog,
   EmptyState,
   ErrorState,
   Field,
-  HeroFigure,
+
   Input,
   KeyValue,
   List,
@@ -195,9 +199,12 @@ export default function ManagedRegistrationsPage() {
 }
 
 function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
+  const [params] = useSearchParams();
+  const detailBack = useDetailBack(activityId);
   const source = useSettings((settings) => settings.source);
   const baseUrl = useSettings((settings) => settings.baseUrl);
   const accountId = useSession((session) => session.me?.userId ?? '');
+  const listBack=useManagementReturn(activityId);
   const pendingKey = accountId ? reviewPendingKey(source, baseUrl, accountId, activityId) : '';
   const queryClient = useQueryClient();
   const mounted = useRef(false);
@@ -229,7 +236,8 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
   const [showUnknownConfirmation, setShowUnknownConfirmation] = useState(false);
   const [confirmedRetrying, setConfirmedRetrying] = useState(false);
   const [confirmedRetryFailed, setConfirmedRetryFailed] = useState(false);
-  const [status, setStatus] = useState<RegistrationStatusCode | ''>('');
+  const [search] = useSearchParams();
+  const [status, setStatus] = useState<RegistrationStatusCode | ''>(() => search.get('status') === 'pending' ? 'pending' : '');
   const [keyword, setKeyword] = useState('');
   const debouncedKeyword = useDebouncedValue(keyword);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -608,7 +616,7 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
   if (recovery === 'refreshing' || recovery === 'failed') {
     return (
       <div className="pb-20">
-        <TopBar title="报名与审核" back={`/manage/activities/${activityId}`} />
+        <TopBar title="报名与审核" back={listBack ?? detailBack ?? `/manage/activities/${activityId}${managedReturnSearch(params)}`} />
         <div className="px-4 pt-3">
           <Card>
             <p role="alert" className="text-sm text-ink-2">
@@ -629,7 +637,7 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
 
   return (
     <div className="pb-20">
-      <TopBar title="报名与审核" back={`/manage/activities/${activityId}`} />
+      <TopBar title="报名与审核" back={listBack ?? detailBack ?? `/manage/activities/${activityId}${managedReturnSearch(params)}`} />
 
       {storedReview.key === pendingKey && storedReview.notice && (
         <p role="status" className="px-4 pt-3 text-sm text-ink-2">上次报名操作未通过：{storedReview.notice}</p>
@@ -668,77 +676,21 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
         </p>
       )}
       <div className="px-4 pt-3">
-        <Card>
-          {counts.isPending ? (
-            <div className="space-y-3">
-              <Skeleton className="h-4 w-20" />
-              <Skeleton className="h-12 w-24" />
-              <Skeleton className="h-3 w-56" />
-            </div>
-          ) : counts.isError ? (
-            <div>
-              <p className="text-sm font-medium text-ink-2">待审核</p>
-              <p className="mt-2 text-sm text-ink-2">暂时读不到报名统计，下面的列表不受影响。</p>
-              <Button variant="ghost" size="sm" className="mt-1 -ml-3" onClick={() => void counts.refetch()}>
-                重新读取
-              </Button>
-            </div>
-          ) : (
-            <HeroFigure
-              label="待审核"
-              value={counts.data.pending}
-              unit="条"
-              caption={`共 ${totalCount} 条报名 · 已通过 ${counts.data.pass} · 候补 ${counts.data.waitlisted} · 未通过 ${counts.data.reject}`}
-            />
-          )}
-        </Card>
+        <Input id="registration-search" aria-label="搜索报名" type="search" value={keyword}
+          placeholder="已加载 · 姓名/外号/编号" onChange={e=>setKeyword(e.target.value)}/>
+        {counts.isPending?<Skeleton className="mt-2 h-3 w-20"/>:counts.isError&&<div role="alert">
+          <span className="text-sm text-ink-2">暂时读不到报名统计，下面的列表不受影响。</span>
+          <Button variant="ghost" size="sm" onClick={()=>void counts.refetch()}>重新读取</Button>
+        </div>}
       </div>
-
-      <div
-        className="no-scrollbar mt-4 flex gap-2 overflow-x-auto px-4"
-        role="group"
-        aria-label="按报名状态筛选"
-      >
-        <Chip
-          selected={!status}
-          disabled={singleLoading || reopenLoading || confirmedRetrying}
-          onClick={() => {
-            if (hasCurrentReviewRequest()) return;
-            setStatus('');
-            setSelected([]);
-          }}
-        >
-          全部
-        </Chip>
-        {REGISTRATION_STATUS_CODES.map((code) => (
-          <Chip
-            key={code}
-            selected={status === code}
-            disabled={singleLoading || reopenLoading || confirmedRetrying}
-            count={counts.data?.[code]}
-            onClick={() => {
-              if (hasCurrentReviewRequest()) return;
-              setStatus(code);
-              setSelected([]);
-            }}
-          >
-            {labelOf(REGISTRATION_STATUS, code)}
-          </Chip>
-        ))}
-      </div>
-
-      <div className="mt-3 px-4">
-        <Field label="搜索报名" htmlFor="registration-search" hint="按姓名、外号或队员编号匹配已加载的报名">
-          <Input
-            id="registration-search"
-            type="search"
-            value={keyword}
-            placeholder="姓名或队员编号"
-            onChange={(event) => setKeyword(event.target.value)}
-          />
-        </Field>
-      </div>
-
+      <FilterBar<RegistrationStatusCode|''> label="按报名状态筛选" value={status}
+        primary={['','pending','pass']}
+        options={[{value:'',label:'全部',count:counts.isError?null:totalCount},...REGISTRATION_STATUS_CODES.map(code=>({value:code,label:labelOf(REGISTRATION_STATUS,code),count:counts.isError?null:counts.data?.[code]}))]}
+        disabled={singleLoading||reopenLoading||confirmedRetrying} onChange={next=>{
+          if(hasCurrentReviewRequest())return;
+          setStatus(next);
+          setSelected([]);
+        }}/>
       <div className="mt-3 px-4">
         {list.isPending || (unknownHere && snapshotKey !== '' && unknownSnapshot !== snapshotKey) ? (
           <SkeletonList rows={5} />
@@ -787,9 +739,9 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
                 const checked = selected.includes(id);
                 const note = notes[id];
                 return (
-                  <div key={id} className="px-4 py-3">
+                  <div key={id} className="px-4 py-2.5">
                     <div className="flex items-start gap-2">
-                      {selectable && (
+                      {selectable ? (
                         <label className="-ml-2 flex size-11 shrink-0 items-center justify-center">
                           <input
                             type="checkbox"
@@ -799,23 +751,20 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
                             className="size-5 accent-brand"
                           />
                         </label>
-                      )}
+                      ) : <span aria-hidden className="-ml-2 w-11 shrink-0" />}
                       <button
                         type="button"
                         aria-expanded={expanded}
                         onClick={() => setExpandedId(expanded ? null : id)}
-                        className="flex min-w-0 flex-1 items-start gap-2 py-1 text-left"
+                        className="grid min-h-11 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 py-1 text-left"
                       >
                         <span className="min-w-0 flex-1">
                           {/* 标题只放姓名：队员编号很长，放同一行会把名字挤掉（编号在展开详情里）。 */}
-                          <span className="block truncate text-base font-medium text-ink">
+                          <span className="block break-words text-base font-medium text-ink">
                             {item.member.realName ?? memberName(item)}
                           </span>
-                          <span className="mt-0.5 block truncate text-sm text-ink-2 tabular">
-                            {placedLabel(item)} · 报名于 {fmtDateTimeShort(item.registeredAt)}
-                          </span>
                         </span>
-                        <span className="flex shrink-0 items-center gap-1">
+                        <span className="flex max-w-36 flex-wrap items-center justify-end gap-1">
                           {item.statusCode === 'waitlisted' && item.waitlistPosition != null && (
                             <span className="text-xs text-ink-3 tabular">第 {item.waitlistPosition} 位</span>
                           )}
@@ -827,6 +776,9 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
                             size={16}
                             className={`text-ink-3 transition-transform ${expanded ? 'rotate-180' : ''}`}
                           />
+                        </span>
+                        <span className="col-span-2 break-words text-sm text-ink-2 tabular">
+                          {placedLabel(item)} · <span className="inline-block">报名于 {fmtDateTimeShort(item.registeredAt)}</span>
                         </span>
                       </button>
                     </div>
