@@ -1,3 +1,6 @@
+import { managedReturnSearch } from '../manage/managed-activity-filter';
+import { useDetailBack } from '../manage/useDetailBack';
+import {useManagementReturn} from '../manage/useManagementReturn';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useIsMutating } from '@tanstack/react-query';
 import { useParams, useSearchParams } from 'react-router-dom';
@@ -268,10 +271,15 @@ function SessionBrief({
   // 签退码可能比场次截止更早失效，提前结束时只在对应凭证上显示有效期。
   const endedEarly =
     (session.activityStatusCode ?? activityStatus) === 'terminated' || !!session.terminationCheckOutDeadline;
+  const sameWindow =
+    session.checkInOpenAt && session.checkInCloseAt &&
+    session.checkInOpenAt === session.checkOutOpenAt && session.checkInCloseAt === session.checkOutCloseAt;
   return (
-    <div className="mt-2 space-y-1 text-sm text-ink-2">
+    <div className="mt-1 space-y-1 text-sm text-ink-2">
       {endedEarly ? (
         <p>本场提前结束。请在「签到码」里查看签退码是否仍有效。</p>
+      ) : sameWindow && session.checkInOpenAt && session.checkInCloseAt ? (
+        <p>签到与签退：{fmtRange(session.checkInOpenAt, session.checkInCloseAt)}</p>
       ) : (
         <>
           {session.checkInOpenAt && session.checkInCloseAt && (
@@ -745,7 +753,7 @@ function RecordRow({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-base font-medium text-ink">{row.member.realName}</p>
-          <p className="mt-0.5 truncate text-sm text-ink-2">{row.member.label}</p>
+          {row.member.label!==row.member.realName&&<p className="mt-0.5 break-words text-sm text-ink-2">{row.member.label}</p>}
         </div>
         <StatusBadge tone={row.geoVerified ? 'ok' : row.outOfRange ? 'danger' : 'neutral'}>
           {row.geoVerified ? '定位已核验' : row.outOfRange ? '超出范围' : '未核验定位'}
@@ -781,7 +789,7 @@ function RecordRow({
         {late && <StatusBadge tone="warn">迟到</StatusBadge>}
         {earlyLeave && <StatusBadge tone="warn">早退</StatusBadge>}
         {corrected && <Tag>已更正</Tag>}
-        {events && (
+        {events && !events.frozen && (
           <Button className="ml-auto" size="sm" variant="ghost" onClick={onCorrect}>
             更正
           </Button>
@@ -940,14 +948,10 @@ function RecordsTab({
           />
         }
       >
-        <Card>
-          <HeroFigure
-            label="打卡记录"
-            value={checkIns.data?.pages[0]?.total ?? rows.length}
-            unit="条"
-            caption="包括已签到、未签退的记录"
-          />
-        </Card>
+        <div className="flex flex-wrap items-center justify-between gap-1 text-sm text-ink-2">
+          <span>打卡记录 <strong>{checkIns.data?.pages[0]?.total??'—'}</strong> 条</span>
+          <span>包括已签到、未签退的记录</span>
+        </div>
         <List>
           {rows.map((row) => {
             const events = demo.snapshot.segments[row.id];
@@ -976,7 +980,7 @@ function RecordsTab({
           />
         )}
       </PageState>
-      {target && demo.snapshot.segments[target.id] && (
+      {target && demo.snapshot.segments[target.id] && !demo.snapshot.segments[target.id].frozen && (
         <CorrectSheet
           activityId={activityId}
           row={target}
@@ -1113,6 +1117,9 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const [proxyReason, setProxyReason] = useState('');
   const [earlyId, setEarlyId] = useState('');
   const [earlyReason, setEarlyReason] = useState('');
+  const [term,setTerm]=useState('');
+  const [selectedOnly,setSelectedOnly]=useState(false);
+  const searchRef=useRef<HTMLInputElement>(null);
   const [bulkAction, setBulkAction] = useState<PunchAction>('check_in');
   const [bulkMode, setBulkMode] = useState<'selected' | 'session-all'>('selected');
   const [bulkReason, setBulkReason] = useState('');
@@ -1125,6 +1132,9 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const proxyAction = proxyTarget?.allowedAction;
   const bulkTargets = participants.filter((item) => item.allowedAction === bulkAction);
   const selected = bulkTargets.filter((item) => picked.includes(item.participationIdentityId));
+  const shown=participants.filter(row=>(!selectedOnly||selected.some(x=>x.participationIdentityId===row.participationIdentityId)) &&
+    [row.memberLabel,row.positionName].some(v=>v?.toLowerCase().includes(term.trim().toLowerCase())));
+  const hiddenCount=selected.filter(row=>!shown.includes(row)).length;
   const proxyLocation = useOnsiteLocation(session, proxyTarget?.locationRequired ?? session.locationRequired);
   const bulkLocation = useOnsiteLocation(
     session,
@@ -1469,7 +1479,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       )}
       {afterWindow && firstPage ? (
         <Card className="space-y-3">
-          <CardHeader title="考勤整理" subtitle={firstPage.canPostEndCheckout ? "打卡时间已过。核对实际离开时间后，可以为已签到的队员补签退。" : "打卡已截止，请核对本场名单。"} />
+          <CardHeader title="考勤整理" subtitle={firstPage.canPostEndCheckout ? "已过签退截止时间。核实后可补签退，未签到不代表未到。" : "打卡已截止，请核对本场名单。"} />
           <PostEndRoster
             key={context}
             activityId={activityId}
@@ -1477,6 +1487,9 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             readOnly={busy || !online || rechecking || !firstPage.canPostEndCheckout}
             source={{ firstPage, readAt: firstPage.readStartedAt ?? 0, error: roster.error, fetching: roster.fetchStatus !== 'idle', refetch: () => void roster.refetch() }}
           />
+          {firstPage.canPostEndCheckout && (
+            <p className="text-sm text-ink-2">名单外有人到场，请报名负责人在「分配」核对补录资格。补录名单不会生成打卡记录。</p>
+          )}
         </Card>
       ) : (
       <>
@@ -1487,7 +1500,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           action={
             <Button
               size="sm"
-              variant="secondary"
+              variant="ghost"
+              className="px-1 text-navy"
               disabled={roster.isFetching || busy || !online}
               onClick={() => void roster.refetch()}
             >
@@ -1495,6 +1509,36 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             </Button>
           }
         />
+        {!demo.available && (
+          <Segmented
+            className="mt-3"
+            ariaLabel="批量范围"
+            value={bulkMode}
+            options={[
+              { value: 'selected', label: '选择队员', disabled: busy },
+              { value: 'session-all', label: '整场次', disabled: busy },
+            ]}
+            onChange={(mode) => { setBulkMode(mode); setPicked([]);setSelectedOnly(false); }}
+          />
+        )}
+        <Segmented
+          className="mt-3"
+          ariaLabel="批量动作"
+          options={ACTION_OPTIONS.map((option) => ({ ...option, disabled: busy }))}
+          value={bulkAction}
+          onChange={(action) => {
+            setBulkAction(action);
+            setPicked([]);setSelectedOnly(false);
+          }}
+        />
+        <div className="mt-2 flex items-center gap-2">
+          <Input ref={searchRef} type="search" aria-label="搜索本场次名单" placeholder="姓名或岗位" value={term} onChange={e=>setTerm(e.target.value)}/>
+          {bulkMode==='selected'&&<button type="button" className="min-h-11 min-w-11 shrink-0 px-1 text-sm font-medium text-navy" aria-pressed={selectedOnly} onClick={()=>{setSelectedOnly(!selectedOnly);setTerm('')}}>{selectedOnly?'看全部':'看已选'}</button>}
+        </div>
+        <p role="status" className="my-2 text-sm text-ink-2">
+          {bulkMode==='session-all'?'整场次符合条件的人员，不受搜索限制':`批量${ACTION_LABEL[bulkAction]} · 已选 ${selected.length} 人${hiddenCount?'（筛选外 '+hiddenCount+' 人）':''}`}
+          {term.trim()&&' · 已加载中匹配 '+shown.length+' 人'}
+        </p>
         <PageState
           loading={loading}
           error={!roster.isFetchNextPageError ? roster.error : null}
@@ -1502,20 +1546,22 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           onRetry={() => void roster.refetch()}
           emptyState={<EmptyState title="本场次没有考勤名单" />}
         >
-          <List className="mt-3">
-            {participants.map((item) => (
-              <ListRow
-                key={item.participationIdentityId}
-                title={item.memberLabel}
-                subtitle={asText(item.positionName) ?? undefined}
-                meta={
-                  <StatusBadge tone={toneOf(PARTICIPANT_STATE, item.state)}>
-                    {labelOf(PARTICIPANT_STATE, item.state)}
-                  </StatusBadge>
-                }
-              />
-            ))}
-          </List>
+          <div className="divide-y divide-hairline">
+            {!shown.length&&<p className="py-3 text-sm text-ink-2">{selectedOnly?'暂无符合条件的已选人员':'已加载的名单里没有匹配人员'}</p>}
+            {shown.map(item=>{
+              const id=item.participationIdentityId;
+              const checked=selected.some(row=>row.participationIdentityId===id);
+              const canPick=bulkMode==='selected'&&item.allowedAction===bulkAction;
+              const state=labelOf(PARTICIPANT_STATE,item.state);
+              return <div key={id} className="flex min-h-11 items-center justify-between gap-2 py-1 text-sm">
+              {canPick?<Checkbox className="flex-1 min-h-11 py-2" checked={checked} disabled={!ready||busy||(!checked&&selected.length>=500)}
+                onChange={on=>{toggle(id,on);if(on&&term.trim()&&shown.length===1){setTerm('');searchRef.current?.focus()}}}
+                label={item.memberLabel} description={item.positionName??undefined}/>:
+                <span className="min-w-0 break-words py-1">{item.memberLabel}{item.positionName&&<span className="block text-xs text-ink-2">{item.positionName}</span>}</span>}
+                <StatusBadge tone={toneOf(PARTICIPANT_STATE,item.state)}>{state}</StatusBadge>
+              </div>
+            })}
+          </div>
         </PageState>
         {roster.isFetchNextPageError && (
           <ErrorState
@@ -1531,8 +1577,32 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             onClick={loadMore}
           />
         )}
+        <div className="mt-2 border-t border-hairline pt-2">
+        <h3 className="font-medium text-ink">批量打卡</h3>
+        <Field className="mt-3" label="批量原因" htmlFor="bulk-reason" required>
+          <Textarea
+            id="bulk-reason"
+            rows={2}
+            value={bulkReason}
+            onChange={(event) => setBulkReason(event.target.value)}
+            placeholder="例如：现场网络中断，统一补记签到"
+          />
+        </Field>
+        <LocationLine location={bulkLocation} />
+        <Button
+          className="mt-3"
+          variant="secondary"
+          block
+          loading={bulk.isPending}
+          disabled={!canBulk || busy}
+          onClick={() => setConfirm({ type: 'bulk', fingerprint: bulkFingerprint })}
+        >
+          {bulkMode === 'session-all' ? '为整场次' : `为所选 ${selected.length} 人`}批量{ACTION_LABEL[bulkAction]}
+        </Button>
+        </div>
       </Card>
-
+      <details className="space-y-2">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-navy">单人代签与提前离场闭合</summary>
       {!loading && proxyTargets.length > 0 && (
         <Card>
           <CardHeader title="代签" subtitle="队员不方便扫码时由你代为记录，会记入操作记录" />
@@ -1626,74 +1696,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         </Card>
       )}
 
-      <Card>
-        <CardHeader
-          title="批量打卡"
-          subtitle={bulkMode === 'session-all' ? '对本场次符合条件的人员发起' : '只能选择名单中符合条件的队员'}
-          action={bulkMode === 'selected' ? <span className="text-sm text-ink-2">已选 {selected.length} 人</span> : undefined}
-        />
-        {!demo.available && (
-          <Segmented
-            className="mt-3"
-            ariaLabel="批量范围"
-            value={bulkMode}
-            options={[
-              { value: 'selected', label: '选择队员', disabled: busy },
-              { value: 'session-all', label: '整场次', disabled: busy },
-            ]}
-            onChange={(mode) => { setBulkMode(mode); setPicked([]); }}
-          />
-        )}
-        <Segmented
-          className="mt-3"
-          ariaLabel="批量动作"
-          options={ACTION_OPTIONS.map((option) => ({ ...option, disabled: busy }))}
-          value={bulkAction}
-          onChange={(action) => {
-            setBulkAction(action);
-            setPicked([]);
-          }}
-        />
-        {bulkMode === 'selected' && (bulkTargets.length === 0 ? (
-          <p className="mt-3 text-sm text-ink-2">当前没有可批量{ACTION_LABEL[bulkAction]}的已加载队员。</p>
-        ) : (
-          <div className="mt-2 divide-y divide-hairline rounded-control border border-hairline">
-            {bulkTargets.map((item) => (
-              <Checkbox
-                key={item.participationIdentityId}
-                className="px-3 py-2.5"
-                checked={picked.includes(item.participationIdentityId)}
-                disabled={
-                  !ready || busy || (selected.length >= 500 && !picked.includes(item.participationIdentityId))
-                }
-                onChange={(checked) => toggle(item.participationIdentityId, checked)}
-                label={item.memberLabel}
-                description={labelOf(PARTICIPANT_STATE, item.state)}
-              />
-            ))}
-          </div>
-        ))}
-        <Field className="mt-3" label="批量原因" htmlFor="bulk-reason" required>
-          <Textarea
-            id="bulk-reason"
-            rows={2}
-            value={bulkReason}
-            onChange={(event) => setBulkReason(event.target.value)}
-            placeholder="例如：现场网络中断，统一补记签到"
-          />
-        </Field>
-        <LocationLine location={bulkLocation} />
-        <Button
-          className="mt-3"
-          variant="secondary"
-          block
-          loading={bulk.isPending}
-          disabled={!canBulk || busy}
-          onClick={() => setConfirm({ type: 'bulk', fingerprint: bulkFingerprint })}
-        >
-          {bulkMode === 'session-all' ? '为整场次' : `为所选 ${selected.length} 人`}批量{ACTION_LABEL[bulkAction]}
-        </Button>
-      </Card>
+      </details>
+
 
       </>
       )}
@@ -2857,28 +2861,32 @@ function ImportTab({
 
 export default function OnsitePage() {
   const { activityId = '' } = useParams();
+  const detailBack = useDetailBack(activityId);
   const preparing = useIsMutating({ mutationKey: onsiteKeys.preparationWrite(activityId) }) > 0;
   const accountId = useSession((state) => state.me?.userId ?? '');
   const source = useSettings((state) => state.source);
   const activity = useOnsiteActivity(activityId);
+  const listBack=useManagementReturn(activityId);
   const [params] = useSearchParams();
   const now = useNow(30_000).getTime();
   const [tab, setTab] = useState<TabKey>(() => {
     const target = params.get('tab');
-    return target === 'review' ? 'offline' : target === 'records' ? 'records' : 'qr';
+    return target === 'proxy' ? 'proxy' : target === 'review' ? 'offline' : target === 'records' ? 'records' : 'qr';
   });
   const sessionsQuery = useOnsiteSessions(activityId, tab === 'qr');
   // 临时断网时保留其他分区的未提交表单，停止展示无法确认的现场状态。
   const retryable = isApiError(sessionsQuery.error) && sessionsQuery.error.isRetryable;
   const sessions = sessionsQuery.isError && !retryable ? EMPTY_SESSIONS : sessionsQuery.data ?? EMPTY_SESSIONS;
-  const [pickedSessionId, setPickedSessionId] = useState('');
+  const [pickedSessionId, setPickedSessionId] = useState(() => params.get('sessionId') ?? '');
   const [unknownSessions, setUnknownSessions] = useState<Record<string, boolean>>({});
   // 分区第一次打开后保持挂载：切走再回来，表单与预览、任务进度都还在。
   const [visited, setVisited] = useState<Partial<Record<TabKey, boolean>>>(() => ({ [tab]: true }));
-  // 没选或选中的场次已不存在时，落在第一个场次上。
-  const session = sessions.find((item) => item.sessionId === pickedSessionId) ?? sessions[0];
+  // 仅在首次进入时按窗口推荐场次，过点不能自动切换未提交的表单。
+  const [enteredAt] = useState(now);
+  const session = pickedSessionId ? sessions.find((item) => item.sessionId === pickedSessionId) : sessions.find((item) => Date.parse(item.checkInOpenAt) <= enteredAt && enteredAt <= Date.parse(item.checkOutCloseAt)) ?? sessions[0];
   const sessionId = session?.sessionId ?? '';
   const demo = useDemoSnapshot(activityId, sessionId);
+  const checking=(activity.data?.activity?.statusCode==='terminated'||activity.data?.activity?.statusCode==='completed'||Date.parse(activity.data?.activity?.endAt??'')<now);
   const reviewEntry = useRef(params.get('tab') === 'review');
   useEffect(() => {
     if (!reviewEntry.current || !sessionId || tab !== 'offline') return;
@@ -2893,14 +2901,14 @@ export default function OnsitePage() {
   }, [sessionId, tab]);
 
   return (
-    <div className="space-y-4 pb-8">
+    <div className="space-y-2 pb-8">
       <TopBar
-        title="现场签到"
+        title={checking?'核对考勤':'现场签到'}
         subtitle={activity.data?.activity.title}
-        back={`/manage/activities/${activityId}`}
+        back={listBack ?? detailBack ?? `/manage/activities/${activityId}${managedReturnSearch(params)}`}
       />
 
-      <div className="animate-rise space-y-4">
+      <div className="animate-rise space-y-2">
         <div className="px-4">
           {sessionsQuery.isPending ? (
             <Skeleton className="h-11 w-full" />
@@ -2914,8 +2922,8 @@ export default function OnsitePage() {
           ) : sessions.length === 0 ? (
             <EmptyState
               title="这个活动还没有场次"
-              description="先在活动设置里添加场次，再回来处理签到。"
-              action={
+              description="请联系活动负责人核对场次安排。"
+              action={activity.data?.myResponsibility?.responsibilityType === 'owner' &&
                 <ButtonLink to={`/manage/activities/${activityId}/setup`} variant="secondary">
                   去活动设置
                 </ButtonLink>
@@ -2928,15 +2936,25 @@ export default function OnsitePage() {
                   id="onsite-session"
                   disabled={preparing}
                   value={sessionId}
-                  onChange={(event) => setPickedSessionId(event.target.value)}
+                  onChange={(event) => {
+                    const id = event.target.value;
+                    setPickedSessionId(id);
+                    const next = sessions.find((item) => item.sessionId === id);
+                    if (tab === 'qr' && next && Date.parse(next.checkOutCloseAt) < now) {
+                      setTab('proxy');
+                      setVisited((current) => ({ ...current, proxy: true }));
+                    }
+                  }}
                 >
+                  {!session && <option value="">场次已变更，请重新选择</option>}
                   {sessions.map((item) => (
                     <option key={item.sessionId} value={item.sessionId}>
-                      {item.name}（{fmtRange(item.startAt, item.endAt)}）
+                      {item.name}
                     </option>
                   ))}
                 </Select>
               </Field>
+              {session&&<p className="mt-1 break-words text-sm text-ink-2">{fmtRange(session.startAt,session.endAt)}</p>}
               {session && <SessionBrief session={session} activityStatus={activity.data?.activity.statusCode} />}
             </>
           )}
@@ -2945,7 +2963,8 @@ export default function OnsitePage() {
         {session && (
           <div className={sessionsQuery.isError ? 'hidden' : 'contents'}>
             <Tabs
-              options={TABS}
+              className="flex-wrap justify-around overflow-visible [&>button]:min-w-11 [&>button]:px-1 [&>button]:text-sm"
+              options={checking?TABS.map(opt=>opt.value==='proxy'?{...opt,label:'核对名单'}:opt):TABS}
               value={tab}
               onChange={(next) => {
                 if (next === 'qr' && tab !== next) void sessionsQuery.refetch();

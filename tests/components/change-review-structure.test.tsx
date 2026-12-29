@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AppManagedActivityDetailDto } from '@/api/generated/app/types';
 import { ChangeReviewForm, type ChangeProposal } from '@/features/manage/ChangeReviewForm';
@@ -136,7 +136,7 @@ describe('已发布活动结构变更', () => {
       expect(submit).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
 
-      confirmUpload('att-synthetic');
+      await act(async () => { confirmUpload('att-synthetic'); });
       await waitFor(() =>
         expect(screen.getByLabelText(/变更后的详情正文/)).toHaveValue(
           '# 修订正文\n\n![](attachment:att-synthetic)',
@@ -144,7 +144,7 @@ describe('已发布活动结构变更', () => {
       );
       expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
       fireEvent.click(screen.getByRole('checkbox'));
-      click('提交审核');
+      await act(async () => { click('提交审核'); });
       expect(submit).toHaveBeenCalledExactlyOnceWith({
         expectedWorkflowRevision: 7,
         activityPatch: {
@@ -216,7 +216,7 @@ describe('已发布活动结构变更', () => {
     click('保存到变更申请');
 
     fireEvent.click(screen.getByRole('checkbox'));
-    click('提交审核');
+    await act(async () => { click('提交审核'); });
     expect(submit).toHaveBeenCalledExactlyOnceWith({
       expectedWorkflowRevision: 7,
       activityPatch: {},

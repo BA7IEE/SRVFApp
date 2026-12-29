@@ -462,6 +462,9 @@ it.each(['gateway', 'identity'])('另一页不能确认正在写入的考勤，%
     await waitFor(() => expect(other.result.current.roster.isSuccess).toBe(true));
     act(() => other.result.current.guard.verified('one',other.result.current.roster.data!.readStartedAt));
     expect(await other.result.current.guard.hasPending()).toBe(true);
+    const edited = vi.fn(async () => 'edited');
+    await expect(other.result.current.guard.track('one', 'new-key', edited)).rejects.toThrow(/先核对/);
+    expect(edited).not.toHaveBeenCalled();
     await waitFor(() => expect(Date.now()).toBeGreaterThan(other.result.current.guard.pending[0].since));
     await act(async () => {
       const fresh=await other.result.current.roster.refetch();

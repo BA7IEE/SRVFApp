@@ -1,3 +1,4 @@
+import { AttendanceFailure } from './AttendanceFailure';
 import { ManualAttendance, type ManualTarget } from './ManualAttendance';
 import { useState } from 'react';
 import { errorMessage } from '@/api/errors';
@@ -23,8 +24,8 @@ export function departureError(start?: string | null, limit?: string, departure?
   return undefined;
 }
 
-function checkoutTime(raw: string | undefined, deadline: string | undefined) {
-  if (raw === undefined) return deadline;
+function checkoutTime(raw: string | undefined) {
+  if (!raw) return '';
   try {
     return fromDateTimeLocal(raw);
   } catch {
@@ -56,10 +57,12 @@ function PostEndList({
   onSaved?: () => void;
 }) {
   const checkout = usePostEndCheckouts(activityId, sessionId);
-  const keys = useIntentKey();
+  const keys = useIntentKey(checkout.receipts?.pending);
   const [manual, setManual] = useState<ManualTarget>();
+  const [missingOnly,setMissingOnly]=useState(false);
   const [selected, setSelected] = useState(new Map<string, string>());
   const [times, setTimes] = useState<Record<string, string>>({});
+  const [common, setCommon] = useState('');
   const [reason, setReason] = useState('');
   const manualForm = manual && (
     <ManualAttendance
@@ -135,6 +138,7 @@ function PostEndList({
     keys.reset();
     setSelected(new Map());
     setTimes({});
+    setCommon('');
   };
   const valid =
     picked.length > 0 &&
@@ -146,7 +150,7 @@ function PostEndList({
         !departureError(
           row.openCheckInAt,
           checkOutDeadline,
-          checkoutTime(times[row.participationIdentityId], checkOutDeadline),
+          checkoutTime(times[row.participationIdentityId]),
         ),
     );
   const save = () => {
@@ -158,7 +162,7 @@ function PostEndList({
         return {
           participationIdentityId,
           ...(openCheckInEventId ? { sourceCheckInEventId: openCheckInEventId } : {}),
-          ...(value === undefined ? {} : { checkOutAt: fromDateTimeLocal(value) }),
+          checkOutAt: fromDateTimeLocal(value),
         };
       }),
     };
@@ -170,6 +174,7 @@ function PostEndList({
           keys.reset();
           setSelected(new Map());
           setTimes({});
+          setCommon('');
           setReason('');
           onSaved?.();
         },
@@ -180,21 +185,13 @@ function PostEndList({
   return (
     <div className="space-y-3">
       {manualForm}
-      <Button
-        size="sm"
-        variant="secondary"
-        disabled={refreshing || checkout.isPending || !!manual}
-        onClick={onRefresh}
-      >
-        刷新名单
-      </Button>
       {uncertain.length > 0 && (
         <div className="space-y-2 text-sm">
           <p role="alert" className="text-danger">
             {savingElsewhere
               ? '考勤正在保存。请等保存结束再刷新名单。如果提交页面已关闭，请稍后重新核对。'
               : canVerify
-              ? '上次保存没收到确认结果。请核对下面的名单，漏记的先补齐，再确认这场考勤。'
+              ? '上次保存没收到确认结果。请核对最新名单，确认结果后再补漏记的人。'
               : '这场还有操作没收到确认结果，请先刷新名单。'}
           </p>
           <Button
@@ -211,14 +208,41 @@ function PostEndList({
           </Button>
         </div>
       )}
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
       <p className="text-sm text-ink-2">
         共 {items.length} 人 · 已签退 {items.filter((row) => row.state === 'checked_out').length} 人 · 未签到{' '}
         {items.filter((row) => row.state === 'not_checked_in').length} 人
       </p>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="shrink-0 px-1 text-navy"
+        disabled={refreshing || checkout.isPending || !!manual}
+        onClick={onRefresh}
+      >
+        刷新名单
+      </Button>
+      </div>
+      {hasMissingArrivals&&<button type="button" className="min-h-11 text-sm font-medium text-navy" aria-pressed={missingOnly} onClick={()=>setMissingOnly(!missingOnly)}>{missingOnly?'收起待核名单':'查看未签到人员 · 待核实'}</button>}
+      <details className="border-t border-hairline pt-3" open={missingOnly || !canPostEndCheckout || uncertain.length > 0}>
+        <summary className="min-h-11 cursor-pointer text-navy" onClick={()=>setMissingOnly(false)}>{missingOnly?'未签到不代表未到':'查看本场全部名单'}</summary>
+        <ul className="divide-y divide-hairline">
+          {items.filter(row=>!missingOnly||row.state==='not_checked_in').map((row) => (
+            <li key={row.participationIdentityId} className="flex justify-between gap-3 py-3 text-sm">
+              <span>{row.memberLabel}</span>
+              <span className="shrink-0">
+                {row.manualAttendance === 'paper'
+                  ? '纸质表已录入'
+                  : row.manualAttendance === 'short'
+                    ? '已转手工认定'
+                    : { present: '未签退', checked_out: '已签退', not_checked_in: '未签到' }[row.state]}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </details>
       {checkout.isError && !(selectionClosed && uncertain.length > 0) && (
-        <p role="alert" className="text-sm text-danger">
-          {errorMessage(checkout.error)}
-        </p>
+        <AttendanceFailure error={checkout.error} submitted={checkout.variables?.items} rows={changed || readOnly ? [] : picked} form="checkout" />
       )}
       {changed && !selectionClosed && (
         <div role="alert" className="space-y-2">
@@ -229,14 +253,16 @@ function PostEndList({
         </div>
       )}
       {readOnly ? (
-        <p role="status" className="text-sm text-ink-2">目前只能核对名单，不能修改考勤。</p>
+        <p role="status" className="text-sm text-ink-2">
+          目前只能核对名单，不能修改考勤。若已锁定，请联系结算负责人核对差异。已入账的时长需走时长更正流程。
+        </p>
       ) : !open.length ? (
         <p role="status">本场没有需要补签退的人。</p>
       ) : (
         <>
           <h3 className="font-semibold">已签到，未签退 · {open.length} 人</h3>
           <p className="text-sm text-ink-2">
-            签退截止 {fmtDateTime(checkOutDeadline)}。请按实际离开时间核对，提前走的要改时间。
+            签退截止 {fmtDateTime(checkOutDeadline)}。截止时间仅用于校验，请核实每人的实际离开时间。
           </p>
           {!canPostEndCheckout && (
             <p role="status" className="text-sm text-warn">
@@ -261,21 +287,45 @@ function PostEndList({
               />
             )}
             {open.length > maximum && <p className="text-sm">每次最多补签退 {maximum} 人，请分批处理。</p>}
+            {picked.length > 1 && (
+              <Field
+                label="统一填写空白离开时间"
+                htmlFor="common-checkout"
+                hint="只填已勾选且时间为空的人，填好后可逐人修改。"
+              >
+                <Input
+                  id="common-checkout"
+                  type="datetime-local"
+                  max={toDateTimeLocal(checkOutDeadline)}
+                  value={common}
+                  onChange={(event) => setCommon(event.target.value)}
+                />
+                <Button
+                  variant="secondary"
+                  disabled={!common || !picked.some((row) => !times[row.participationIdentityId])}
+                  onClick={() => {
+                    checkout.reset();
+                    const next = { ...times };
+                    for (const row of picked) next[row.participationIdentityId] ||= common;
+                    setTimes(next);
+                    setCommon('');
+                  }}
+                >
+                  填入空白时间
+                </Button>
+              </Field>
+            )}
             {open.map((row) => {
               const id = row.participationIdentityId;
               const checked = selected.has(id);
-              const shown = times[id] ?? toDateTimeLocal(checkOutDeadline);
-              const departure = checkoutTime(times[id], checkOutDeadline);
+              const shown = times[id] ?? '';
+              const departure = checkoutTime(times[id]);
               const distance = Date.parse(departure ?? '') - Date.parse(row.openCheckInAt ?? '');
               const short =
                 distance > 0 &&
                 distance < 30 * 60_000 &&
                 Date.parse(departure ?? '') <= Date.parse(checkOutDeadline ?? '');
-              const issue = departureError(
-                row.openCheckInAt,
-                checkOutDeadline,
-                checkoutTime(times[id], checkOutDeadline),
-              );
+              const issue = departureError(row.openCheckInAt, checkOutDeadline, checkoutTime(times[id]));
               return (
                 <div className="min-w-0 space-y-2 border-t border-hairline pt-3" key={id}>
                   <Checkbox
@@ -285,6 +335,7 @@ function PostEndList({
                     disabled={!checked && picked.length >= maximum}
                     onChange={(on) => {
                       checkout.reset();
+                      setCommon('');
                       const next = new Map(selected);
                       if (on) next.set(id, fingerprint(row));
                       else {
@@ -327,7 +378,7 @@ function PostEndList({
                 id="checkout-reason"
                 rows={2}
                 maxLength={500}
-                placeholder="如：按纸质签退表核实了离开时间"
+                placeholder="请说明核实方式和补签退原因"
                 value={reason}
                 onChange={(event) => {
                   checkout.reset();
@@ -347,38 +398,28 @@ function PostEndList({
           </fieldset>
         </>
       )}
-      {!readOnly && hasMissingArrivals && !canPostEndCheckout && checkOutDeadline && (
-        <p role="status" className="text-sm text-warn">
-          本场暂不能录入纸质表。签退截止时间为 {bj(checkOutDeadline).format('YYYY-MM-DD HH:mm:ss')}，截止后请点「刷新名单」。
+      {hasMissingArrivals && (
+        <p className="text-sm text-ink-2">
+          未签到不等于未到。已核实未到的请在结算时核对缺席。只有签退或依据不足的，请先核对打卡记录，不要按报名或计划补填。
         </p>
       )}
-      {canPostEndCheckout && hasMissingArrivals && (
+      {!readOnly && hasMissingArrivals && !canPostEndCheckout && checkOutDeadline && (
+        <p role="status" className="text-sm text-warn">
+          本场暂不能补录到离时间。签退截止时间为 {bj(checkOutDeadline).format('YYYY-MM-DD HH:mm:ss')}
+          ，截止后请点「刷新名单」。
+        </p>
+      )}
+      {!readOnly && canPostEndCheckout && hasMissingArrivals && (
         <Button
           variant="secondary"
           block
           disabled={refreshing || checkout.isPending}
           onClick={() => setManual({ mode: 'paper' })}
         >
-          按纸质表录入到离时间
+          补录到场和离开（需纸质表）
         </Button>
       )}
-      <details className="border-t border-hairline pt-3" open={!canPostEndCheckout || uncertain.length > 0}>
-        <summary className="cursor-pointer text-navy">查看本场全部名单</summary>
-        <ul className="divide-y divide-hairline">
-          {items.map((row) => (
-            <li key={row.participationIdentityId} className="flex justify-between gap-3 py-3 text-sm">
-              <span>{row.memberLabel}</span>
-              <span className="shrink-0">
-                {row.manualAttendance === 'paper'
-                  ? '纸质表已录入'
-                  : row.manualAttendance === 'short'
-                    ? '已转手工认定'
-                    : { present: '未签退', checked_out: '已签退', not_checked_in: '未签到' }[row.state]}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </details>
+
     </div>
   );
 }

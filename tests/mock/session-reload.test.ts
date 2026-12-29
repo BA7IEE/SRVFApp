@@ -1,5 +1,5 @@
 import type { H5SessionResponseDto } from '@/api/generated/auth/types';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const shared = vi.hoisted(() => ({ marker: 'active:existing' }));
 vi.mock('@/auth/generation', () => ({
@@ -8,7 +8,24 @@ vi.mock('@/auth/generation', () => ({
   onGenerationChanged: () => undefined,
 }));
 
+// vi.resetModules 会重新创建会话模块，但不会注销旧页面的频道。
+// 同一用例内保留真实的跨页消息，结束后关闭所有频道，避免干扰下一次启动。
+const tabChannels = new Set<BroadcastChannel>();
+beforeEach(() => {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const NativeChannel = BroadcastChannel;
+  const scope = crypto.randomUUID();
+  vi.stubGlobal('BroadcastChannel', class extends NativeChannel {
+    constructor(name: string) {
+      super(`${scope}:${name}`);
+      tabChannels.add(this);
+    }
+  });
+});
+
 afterEach(() => {
+  for (const channel of tabChannels) channel.close();
+  tabChannels.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

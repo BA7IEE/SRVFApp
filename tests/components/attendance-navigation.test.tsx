@@ -59,7 +59,12 @@ const state = vi.hoisted(() => {
   };
 });
 const noIdentityError = new ApiError({ code: 22076, status: 404, message: '没有参与身份' });
-vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
+vi.mock('@/auth/session', () => ({ useCapabilities: () => null, useMe: () => null }));
+vi.mock('@/features/manage/api', () => ({ useManagedActivity: () => ({}) }));
+vi.mock('@tanstack/react-query', () => ({ useQuery: ({enabled}:{enabled:boolean}) => {
+  if (enabled) throw new Error('未登录不应读取发布权限');
+  return { data: undefined };
+}, useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
 vi.mock('@/api/settings', () => ({
   useSettings: (fn: (v: { source: string }) => string) => fn({ source: 'real' }),
 }));
@@ -437,7 +442,7 @@ describe('考勤页面返回', () => {
     await screen.findByRole('heading', { name: '活动详情' });
     fireEvent.click(screen.getByRole('link', { name: '扫码考勤' }));
     await screen.findByRole('heading', { name: '扫码考勤' });
-    await router!.navigate('/activities/test'); // 模拟旧版本曾把详情压到扫码页之后
+    await act(async () => { await router!.navigate('/activities/test'); }); // 模拟旧版本曾把详情压到扫码页之后
     await screen.findByRole('heading', { name: '活动详情' });
     fireEvent.click(screen.getByRole('link', { name: '扫码考勤' }));
     await screen.findByRole('heading', { name: '扫码考勤' });

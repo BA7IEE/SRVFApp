@@ -107,7 +107,9 @@ it('token response from the previous identity cannot repopulate feedback cache',
   let pending!: Promise<unknown>;
   act(() => { pending = hook.result.current.mutateAsync({ rating: 5, comment: 'synthetic-A-private-comment' } as never); });
   const result = pending.catch((error: unknown) => error);
-  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  await act(async () => {
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  });
   hook.unmount();
   authBridge.invalidateIdentity();
   authBridge.setAccess('synthetic-B-access');

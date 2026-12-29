@@ -1,3 +1,4 @@
+import DutyRoute from '@/features/manage/DutyRoute';
 import { createBrowserRouter, createHashRouter, type RouteObject } from 'react-router-dom';
 import { AppLayout, BootScreen, NotFoundPage, RequireAuth } from './AppLayout';
 import { RouteFailure } from './ErrorBoundary';
@@ -54,23 +55,28 @@ const memberRoutes: RouteObject[] = [
   },
   {
     path: 'manage/activities/:activityId/registrations',
-    ...lazy(() => import('@/features/manage-people/ManagedRegistrationsPage')),
+    element: <DutyRoute kind="registration" />,
+    children: [{ index: true, ...lazy(() => import('@/features/manage-people/ManagedRegistrationsPage')), }],
   },
   {
     path: 'manage/activities/:activityId/guests',
-    ...lazy(() => import('@/features/manage-people/GuestsPage')),
+    element: <DutyRoute kind="registration" />,
+    children: [{ index: true, ...lazy(() => import('@/features/manage-people/GuestsPage')), }],
   },
   {
     path: 'manage/activities/:activityId/allocation',
-    ...lazy(() => import('@/features/manage-people/AllocationPage')),
+    element: <DutyRoute kind="registration" />,
+    children: [{ index: true, ...lazy(() => import('@/features/manage-people/AllocationPage')), }],
   },
   {
     path: 'manage/activities/:activityId/onsite',
-    ...lazy(() => import('@/features/manage-people/OnsitePage')),
+    element: <DutyRoute kind="attendance" />,
+    children: [{ index: true, ...lazy(() => import('@/features/manage-people/OnsitePage')), }],
   },
   {
     path: 'manage/activities/:activityId/settlement',
-    ...lazy(() => import('@/features/settlement/SettlementPage')),
+    element: <DutyRoute kind="settlement" />,
+    children: [{ index: true, ...lazy(() => import('@/features/settlement/SettlementPage')), }],
   },
   {
     path: 'manage/activities/:activityId/time-settlement',

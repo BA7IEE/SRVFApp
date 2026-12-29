@@ -10,7 +10,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => ({
   ...await importOriginal<typeof ReactQuery>(),
   useQuery: () => ({ isPending: false, isError: true }),
 }));
-vi.mock('@/auth/session', () => ({ useMe: () => null }));
+vi.mock('@/auth/session', () => ({ useMe: () => null, useCapabilities: () => null }));
 vi.mock('@/app/AppLayout', () => ({ useUnreadCount: () => 0 }));
 vi.mock('@/features/activities/api', () => ({
   useMyActivities: () => ({ isError: true, data: undefined, refetch: mocks.mineRetry }),

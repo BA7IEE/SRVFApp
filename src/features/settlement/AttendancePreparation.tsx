@@ -23,9 +23,11 @@ export function AttendancePreparation({
   const [adding, setAdding] = useState(false);
   const options = (sessions.data ?? []).filter(s => !verifyOnly || verifyOnly.includes(s.sessionId));
   const keepCached = sessions.isError && sessions.data && !isRosterAccessDenied(sessions.error);
-  const sessionId = options.some((s) => s.sessionId === picked) ? picked : options[0]?.sessionId;
+  const session = options.find((s) => s.sessionId === picked) ?? options[0];
+  const sessionId = session?.sessionId;
+  const time = session?.startAt && session.endAt ? fmtRange(session.startAt, session.endAt) : null;
   return (
-    <div id="attendance-preparation" className="scroll-mt-20 space-y-3 [@media(min-height:640px)]:scroll-mt-[22rem]" tabIndex={-1}>
+    <div id="attendance-preparation" className="scroll-mt-20 space-y-3 px-4" tabIndex={-1}>
       <Card className="space-y-3">
         <h2 className="text-base font-semibold">考勤整理</h2>
         {verifyOnly && <p className="text-sm text-ink-2">考勤已锁定，只能核对上次保存的结果。若记录不符，请联系结算负责人。</p>}
@@ -45,6 +47,7 @@ export function AttendancePreparation({
                 <Field label="核对场次" htmlFor="checkout-session">
                   <Select
                     id="checkout-session"
+                    aria-describedby={time ? 'checkout-session-time' : undefined}
                     value={sessionId}
                     onChange={(event) => {
                       setPicked(event.target.value);
@@ -53,11 +56,18 @@ export function AttendancePreparation({
                   >
                     {options.map((s) => (
                       <option key={s.sessionId} value={s.sessionId}>
-                        {s.name}{s.startAt && s.endAt && ' · ' + fmtRange(s.startAt, s.endAt)}
+                        {s.name}
+                        {options.some((other) => other !== s && other.name === s.name) &&
+                          s.startAt && s.endAt && ' · ' + fmtRange(s.startAt, s.endAt)}
                       </option>
                     ))}
                   </Select>
                 </Field>
+                {time && (
+                  <p id="checkout-session-time" className="text-sm tabular text-ink-2" aria-live="polite">
+                    {time}
+                  </p>
+                )}
                 <PostEndRoster
                   key={sessionId}
                   activityId={activityId}
@@ -82,7 +92,7 @@ export function AttendancePreparation({
         {access?.canAddOnsiteParticipation && (
           <>
             <p className="text-sm text-ink-2">
-              纸质表上有、名单里没有的人，先补录到场队员。没打卡的到场人员，锁定考勤前要录入实际到离时间。
+              名单外确实到场的队员，先核对资格再补录。补录占用名额，不会生成打卡记录。锁定前还需按依据核实到离时间。
             </p>
             <Button variant="secondary" block aria-expanded={adding} onClick={() => setAdding(!adding)}>
               {adding ? '收起补录表单' : '补录到场队员'}

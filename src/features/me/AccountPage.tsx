@@ -508,7 +508,8 @@ function PasswordSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
-function AvatarCard() {
+function AccountHeader() {
+  const [editingAvatar, setEditingAvatar] = useState(false);
   const queryClient = useQueryClient();
   const me = useMyAccount();
   const avatar = useMyAvatar();
@@ -552,34 +553,66 @@ function AvatarCard() {
 
   return (
     <Card>
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-3">
         {avatar.isPending ? (
           <Skeleton className="size-14 shrink-0 rounded-full" />
         ) : (
           <Avatar src={avatar.data?.accessUrl ?? null} name={name} size="lg" />
         )}
         <div className="min-w-0 flex-1">
-          <p className="text-base font-medium text-ink">头像</p>
-          <p className="mt-0.5 text-sm text-ink-2">用于活动名单与签到二维码；上传后会去掉拍摄位置等信息。</p>
+          <p className="wrap-anywhere text-md font-semibold text-ink">
+            <span className="sr-only">用户名</span>{name}
+          </p>
+          {me.data && (
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              <span className="sr-only">账号状态</span>
+              <StatusBadge tone={me.data.status === 'ACTIVE' ? 'ok' : 'neutral'}>
+                {me.data.status === 'ACTIVE' ? '正常' : '已停用'}
+              </StatusBadge>
+              {!me.data.canUseApp && (
+                <StatusBadge tone="warn">{labelOf(APP_ACCESS_REASON, me.data.appAccessReason)}</StatusBadge>
+              )}
+            </div>
+          )}
         </div>
-      </div>
-      <div className="mt-3 flex items-center gap-2">
-        <FilePicker
-          accept="image/*"
-          label="更换头像"
-          hint="图片，10 MB 以内"
-          disabled={upload.isPending}
-          onPick={pick}
-          className="flex-1"
-        />
         <Button
           variant="ghost"
-          icon={<Trash2 size={16} />}
-          disabled={!avatar.data?.accessUrl || clear.isPending}
-          onClick={() => setConfirmClear(true)}
+          size="sm"
+          className="shrink-0 px-1 text-navy"
+          aria-expanded={editingAvatar}
+          aria-controls="account-avatar-options"
+          disabled={upload.isPending || clear.isPending}
+          onClick={() => setEditingAvatar(!editingAvatar)}
         >
-          删除
+          {editingAvatar ? '收起头像操作' : '管理头像'}
         </Button>
+      </div>
+      <div id="account-avatar-options" hidden={!editingAvatar}>
+        {editingAvatar && (
+          <div className="mt-3 space-y-2 border-t border-hairline pt-3">
+            <p className="text-sm text-ink-2">头像用于活动名单与签到二维码，上传后会去掉拍摄位置等信息。</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <FilePicker
+                accept="image/*"
+                label="更换头像"
+                hint="图片，10 MB 以内"
+                disabled={upload.isPending || clear.isPending}
+                onPick={pick}
+                className="min-w-0 flex-1"
+              />
+              {avatar.data?.accessUrl && (
+                <Button
+                  variant="ghost"
+                  icon={<Trash2 size={16} />}
+                  disabled={upload.isPending || clear.isPending}
+                  onClick={() => setConfirmClear(true)}
+                >
+                  删除
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
       <ConfirmDialog
         open={confirmClear}
@@ -637,11 +670,7 @@ export default function AccountPage() {
   ) : wecom.isError ? (
     '读取失败'
   ) : wecom.data.bound ? (
-    asText(wecom.data.wecomUserIdMasked) ? (
-      `已绑定 · ${asText(wecom.data.wecomUserIdMasked)}`
-    ) : (
-      '已绑定'
-    )
+    '已绑定'
   ) : (
     '未绑定'
   );
@@ -659,43 +688,9 @@ export default function AccountPage() {
       ) : account.isError ? (
         <ErrorState title="读不到账号信息" error={account.error} onRetry={() => void account.refetch()} />
       ) : (
-        <div className="space-y-6 pt-4">
-          <Section title="账号">
-            <Card>
-              <KeyValue
-                items={[
-                  { label: '用户名', value: account.data.username },
-                  { label: '邮箱', value: asText(account.data.email) || '—' },
-                  {
-                    label: '账号状态',
-                    value: (
-                      <StatusBadge tone={account.data.status === 'ACTIVE' ? 'ok' : 'neutral'}>
-                        {account.data.status === 'ACTIVE' ? '正常' : '已停用'}
-                      </StatusBadge>
-                    ),
-                  },
-                  {
-                    label: '最近登录',
-                    value: <span className="tabular">{fmtDateTime(asText(account.data.lastLoginAt))}</span>,
-                  },
-                  { label: '关联队员', value: asText(account.data.linkedMemberId) ? '已关联' : '未关联' },
-                  {
-                    label: '队员端',
-                    value: account.data.canUseApp ? (
-                      <StatusBadge tone="ok">可用</StatusBadge>
-                    ) : (
-                      <StatusBadge tone="warn">
-                        {labelOf(APP_ACCESS_REASON, account.data.appAccessReason)}
-                      </StatusBadge>
-                    ),
-                  },
-                ]}
-              />
-            </Card>
-          </Section>
-
-          <Section title="头像">
-            <AvatarCard />
+        <div className="space-y-5 pt-4 pb-8">
+          <Section>
+            <AccountHeader />
           </Section>
 
           <Section title="登录与绑定">
@@ -720,12 +715,6 @@ export default function AccountPage() {
                     : maskedPhone && (account.data.phoneVerified ? '已验证' : '未验证')
                 }
                 onClick={() => setSheet('phone')}
-              />
-              <ListRow
-                title="核验管理员协助换号"
-                subtitle="已申请协助换号？由本人验证新号码"
-                leading={<ShieldCheck size={18} className="text-ink-2" />}
-                onClick={() => navigate('/phone-change', { state: { fromAccount: true } })}
               />
               <ListRow
                 title="微信"
@@ -758,7 +747,32 @@ export default function AccountPage() {
                   setSheet('wecom');
                 }}
               />
+              <ListRow
+                title="核验管理员协助换号"
+                subtitle="已申请协助换号？由本人验证新号码"
+                leading={<ShieldCheck size={18} className="text-ink-2" />}
+                onClick={() => navigate('/phone-change', { state: { fromAccount: true } })}
+              />
             </List>
+          </Section>
+
+          <Section title="账号资料">
+            <Card>
+              <KeyValue
+                items={[
+                  { label: '邮箱', value: asText(account.data.email) || '—' },
+                  {
+                    label: '最近登录',
+                    value: <span className="tabular">{fmtDateTime(asText(account.data.lastLoginAt))}</span>,
+                  },
+                  { label: '关联队员', value: asText(account.data.linkedMemberId) ? '已关联' : '未关联' },
+                  {
+                    label: '队员端',
+                    value: account.data.canUseApp ? <StatusBadge tone="ok">可用</StatusBadge> : '不可用',
+                  },
+                ]}
+              />
+            </Card>
           </Section>
         </div>
       )}

@@ -1,7 +1,12 @@
+import { DraftIllustration, type Illustration } from './DraftIllustration';
+import { DraftGallery } from './DraftGallery';
+import { DraftMediaGuard } from './DraftMediaGuard';
+import { DraftCover } from './DraftCover';
 import { GradeLimit, gradeLabel } from './GradeLimit';
 import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { CreateLeaveGuard } from './CreateLeaveGuard';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
@@ -635,8 +640,8 @@ function SaveDraftMetrics({
       <p>{selection.metricRequirementCode === 'required' ? '需要成果统计项目' : '无需成果统计项目'}</p>
       {denied && (
         <p role="alert" className="text-sm text-warn-ink">
-          草稿已经建立。当前账号没有这场草稿的统计项目配置权限，完成配置前无法提交审核。
-          请让超级管理员在电脑端打开这份草稿，选好成果要求。完成后回到这份草稿提交审核。
+          草稿已经建立。当前账号没有这场草稿的统计项目配置权限，完成配置前无法发布。
+          请让超级管理员在电脑端打开这份草稿，选好成果要求。完成后由本组织有发布权限的人发布。
         </p>
       )}
       <Button
@@ -980,13 +985,14 @@ function SessionEditor({
 
 export default function CreateActivityPage() {
   const capabilities = useCapabilities();
+  const identity = useMe();
   if (!capabilities?.activities.canInitiateActivity) return (
     <>
       <TopBar title="新建活动" back="/activities" />
       <p className="p-4 text-ink-2">只有正式队员可以发起活动。想参加活动，请回到「活动」报名。</p>
     </>
   );
-  return <ActivityCreationForm />;
+  return <ActivityCreationForm key={JSON.stringify([identity?.userId, identity?.memberId])} />;
 }
 function ActivityCreationForm() {
   const navigate = useNavigate();
@@ -996,10 +1002,16 @@ function ActivityCreationForm() {
   const [mode, setMode] = useState<Mode>('quick');
   const [step, setStep] = useState(0);
   const [expanded, setExpanded] = useState(false);
-  const [draftForm, setForm] = useState<FormState>(initialForm);
+  const [original] = useState(initialForm);
+  const [draftForm, setForm] = useState<FormState>(original);
+  const saved = useRef(false);
+  const submitting = useRef(false);
   const [errors, setErrors] = useState<Errors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const createStorageKey = me?.userId && memberId ? quickDraftStorageKey(me.userId, memberId) : null;
+  const commandStorage = createStorageKey && createStorageKey + ':structured';
+  const [unresolved, setUnresolved] = useState<string | null>(() => commandStorage && readQuickDraftKey(commandStorage));
+  const [originalCommand, setOriginalCommand] = useState<Payload | null>(null);
   const storedKey = useMemo(
     () => (createStorageKey ? readQuickDraftKey(createStorageKey) : null),
     [createStorageKey],
@@ -1020,6 +1032,12 @@ function ActivityCreationForm() {
     gcTime: 0,
   });
   const commandKey = useCommandKey();
+  const [illustration, setIllustration] = useState<Illustration | null>(null);
+  const [gallery, setGallery] = useState<File[]>([]);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [gallerySaved, setGallerySaved] = useState(false);
+  const [coverSaved, setCoverSaved] = useState(false);
+  const [cover, setCover] = useState<File | null>(null);
   const [draft, setDraft] = useState<{
     id: string;
     metric?: AppActivityMetricSelectionInputDto;
@@ -1179,9 +1197,14 @@ function ActivityCreationForm() {
   };
   const changeMode = (next: Mode) => {
     if (mode === next || create.isPending) return;
+    if (cover || gallery.length || illustration) {
+      setSubmitError('切换创建方式前，请先移除已选择的图片。');
+      return;
+    }
     setStep(0);
     setExpanded(false);
     setMode(next);
+
     setErrors({});
     setSubmitError(null);
     setForm((current) => {
@@ -1197,8 +1220,9 @@ function ActivityCreationForm() {
     metric: AppActivityMetricSelectionInputDto | undefined,
     qualification: boolean,
   ) => {
-    if (metric || qualification) setDraft({ id: activityId, metric, qualification });
-    else navigate(`/manage/activities/${activityId}`);
+    saved.current = true;
+    if (metric || qualification || cover || gallery.length || illustration) setDraft({ id: activityId, metric, qualification });
+    else navigate(`/manage/activities/${activityId}`, { replace: true });
   };
   const clearAttempt = () => {
     if (!createStorageKey || !pendingKey) return;
@@ -1208,6 +1232,35 @@ function ActivityCreationForm() {
   const create = useAppMutation({
     showErrorToast: false,
     mutationFn: async (payload: Payload) => {
+      if ((payload.mode === 'template' || payload.mode === 'professional') && commandStorage) {
+        const key = payload.body.operationKey;
+        const reserved = await reserveQuickDraftKey(commandStorage, key);
+        if (reserved !== key) {
+          setUnresolved(reserved);
+          setOriginalCommand(null);
+          return { id: null, pending: null };
+        }
+        try {
+          const id = await submitPayload(payload);
+          if (id) {
+            clearQuickDraftKey(commandStorage, key);
+            setUnresolved(null);
+            setOriginalCommand(null);
+            return { id, pending: null };
+          }
+        } catch (error) {
+          if (error instanceof IdentityChangedError) throw error;
+          // A later rejection cannot disprove an earlier successful write.
+          if (!unresolved && isApiError(error) && error.status >= 400 && error.status < 500 &&
+              error.status !== 408 && !isResultUnknown(error)) {
+            clearQuickDraftKey(commandStorage, key);
+            throw error;
+          }
+        }
+        setOriginalCommand(payload);
+        setUnresolved(key);
+        return { id: null, pending: null };
+      }
       if (payload.mode !== 'quick' || !createStorageKey)
         return { id: await submitPayload(payload), pending: null };
       const operationKey = createOperationKey();
@@ -1287,7 +1340,7 @@ function ActivityCreationForm() {
   };
 
   const submit = () => {
-    if (pendingKey || create.isPending) return;
+    if (pendingKey || create.isPending || submitting.current) return;
     if (mode === 'emergency' && !canCall) {
       setSubmitError('当前账号不能发起紧急呼叫，请换一种创建方式');
       return;
@@ -1310,6 +1363,11 @@ function ActivityCreationForm() {
           return;
         }
       }
+    if (illustration && illustration.original !== form.content) {
+      setSubmitError('正文已修改，请移除插图并重新选择位置。');
+      setStep(0);
+      return;
+    }
     if (!memberId) {
       setSubmitError('当前账号没有关联队员，无法发起活动');
       return;
@@ -1318,8 +1376,36 @@ function ActivityCreationForm() {
     setSubmitError(null);
     const payload = buildPayload(mode, form, '', memberId, catalog);
     if (payload.mode !== 'quick') payload.body.operationKey = commandKey.next(JSON.stringify(payload.body));
-    create.mutate(payload);
+    submitting.current = true;
+    create.mutate(payload, { onSettled: () => { submitting.current = false; } });
   };
+
+  if (unresolved && commandStorage && !pendingKey) {
+    return (
+      <>
+        <TopBar title="核对草稿" back="/manage" />
+        <CreateLeaveGuard dirty={!!originalCommand} busy={create.isPending} saved={saved} />
+        <div className="space-y-4 p-4">
+          <Card>
+            <p role="alert">操作结果暂时无法确认。请先核对已创建的活动，避免重复建稿。</p>
+            {originalCommand && <p className="mt-2 break-words">{form.title}</p>}
+          </Card>
+          {originalCommand && (
+            <Button block loading={create.isPending} onClick={() => {
+              if (submitting.current || create.isPending) return;
+              submitting.current = true;
+              create.mutate(originalCommand, { onSettled: () => { submitting.current = false; } });
+            }}>按原内容继续确认</Button>
+          )}
+          <Link className={buttonClass('secondary', 'md')} to="/manage">查看我管理的活动</Link>
+          {!originalCommand && <Button block variant="ghost" onClick={() => {
+            clearQuickDraftKey(commandStorage, unresolved);
+            setUnresolved(readQuickDraftKey(commandStorage));
+          }}>已核对，仍要另建活动</Button>}
+        </div>
+      </>
+    );
+  }
 
   if (pendingKey) {
     const recoveredActivityId = receipt.data;
@@ -1366,6 +1452,9 @@ function ActivityCreationForm() {
             block
             onClick={() => {
               clearAttempt();
+              setCover(null);
+              setGallery([]);
+              setIllustration(null);
               setForm(initialForm());
               setErrors({});
               setSubmitError(null);
@@ -1381,10 +1470,22 @@ function ActivityCreationForm() {
   }
 
   if (draft) {
+    const pendingGallery = gallery.length > 0 && !gallerySaved;
     return (
       <>
         <TopBar title="完善活动草稿" back={`/manage/activities/${draft.id}`} />
         <div className="space-y-3 px-4 py-4">
+          {((cover && !coverSaved) || pendingGallery || illustration) && <DraftMediaGuard busy={mediaBusy} />}
+          {cover && <DraftCover activityId={draft.id} file={cover} onChange={setCover} disabled={mediaBusy || pendingGallery}
+            onBusy={setMediaBusy} onSaved={() => setCoverSaved(true)} />}
+          {gallery.length > 0 && <DraftGallery activityId={draft.id} files={gallery} change={setGallery}
+            disabled={mediaBusy} onBusy={setMediaBusy} onSaved={() => setGallerySaved(true)} />}
+          {pendingGallery && (cover || illustration) && <p className="text-sm text-ink-2">请先保存相册或移除相册图片，再处理其他图片。</p>}
+          {illustration && <DraftIllustration activityId={draft.id} image={illustration} change={setIllustration}
+            body={form.content} disabled={mediaBusy || pendingGallery} onBusy={setMediaBusy} onSaved={() => {
+              setIllustration(null);
+              toast.success('正文插图已保存');
+            }} />}
           {draft.metric && <SaveDraftMetrics activityId={draft.id} selection={draft.metric} />}
           {draft.qualification && <h2 className="text-lg font-medium">资格条件</h2>}
         </div>
@@ -1403,6 +1504,12 @@ function ActivityCreationForm() {
       </>
     );
   }
+  const images = mode !== 'emergency' && (
+    <>
+      <DraftCover file={cover} onChange={setCover} disabled={create.isPending} />
+      <DraftGallery files={gallery} change={setGallery} disabled={create.isPending} />
+    </>
+  );
   const basic = (
     <>
       <Field label="活动标题" required htmlFor="title" error={errors.title}>
@@ -1537,12 +1644,15 @@ function ActivityCreationForm() {
               onChange={(event) => patch({ registrationNotes: event.target.value })}
             />
           </Field>
-          <Field label="详情正文" htmlFor="content" hint="支持 Markdown。活动建成草稿后可以插入图片。">
+          <Field label="详情正文" htmlFor="content" hint="支持 Markdown。可先选一张插图，创建草稿后确认保存。">
             <ActivityBodyEditor
               id="content"
+              disabled={create.isPending}
               value={form.content}
               onChange={(content) => patch({ content })}
             />
+            <DraftIllustration body={form.content} image={illustration} change={setIllustration} disabled={create.isPending} />
+            {illustration && illustration.original !== form.content && <p role="alert" className="text-sm text-danger">正文已修改，请移除插图并重新选择位置。</p>}
           </Field>
         </>
       )}
@@ -1822,6 +1932,7 @@ function ActivityCreationForm() {
   );
   return (
     <div className="pb-8">
+      <CreateLeaveGuard dirty={draftForm !== original || !!cover || gallery.length > 0 || !!illustration} busy={create.isPending} saved={saved} />
       <TopBar title="新建活动" back="/manage" />
       <div className="space-y-5 pt-4">
         <ModeSelector canCall={canCall} mode={mode} onChange={changeMode} />
@@ -1855,10 +1966,17 @@ function ActivityCreationForm() {
             description="需要成为正式队员并加入一个非根组织，才能发起活动。"
           />
         ) : (
-          <div className="space-y-4 px-4">
+          <fieldset className="min-w-0 space-y-4 px-4" disabled={create.isPending}>
             {mode === 'quick' ? (
               <>
                 {basic}
+                <p className="text-sm text-ink-2">
+                  发布审核决定活动能否公开。报名仍需符合资格。
+                  {form.allocationModeCode === 'first_come'
+                    ? '按先到先得分配时，各场次有名额可直接录取，满额可能候补。请逐场查看结果。'
+                    : '报名审核通过后还要按场次分配名额，请以最终录取结果为准。'}
+                </p>
+                {images}
                 {schedule}
                 {description}
                 {!expanded && form.visibilityCode !== 'internal' && (
@@ -1898,6 +2016,7 @@ function ActivityCreationForm() {
                 {step === 0 && (
                   <>
                     {basic}
+                    {images}
                     {mode !== 'template' && allocation}
                     {description}
                     {details}
@@ -2098,7 +2217,7 @@ function ActivityCreationForm() {
                     <p className="text-sm text-ink-2">
                       {mode === 'emergency'
                         ? '提交后生成应急草稿，站内通知会排队发送。补齐信息后仍不能发布。'
-                        : '提交后生成草稿，队员看不到；补齐信息并通过发布审核后才会公开。'}
+                        : '保存后仅为草稿。补齐信息后，由本组织有发布权限的人核对并发布。'}
                     </p>
                   </>
                 )}
@@ -2132,7 +2251,7 @@ function ActivityCreationForm() {
                 </Button>
               )}
             </div>
-          </div>
+          </fieldset>
         )}
       </div>
     </div>

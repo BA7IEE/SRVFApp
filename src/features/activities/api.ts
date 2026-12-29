@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { isResultUnknown } from '@/api/errors';
@@ -41,11 +41,36 @@ const PAGE_SIZE = 20;
 
 /** 报名开放的活动按本人可见范围返回，实际报名另行核对资格。 */
 export function useAvailableActivities(enabled = true) {
-  return useInfiniteList(
+  const query = useInfiniteList(
     activityKeys.available(),
     (page) => api.app.AppActivitiesControllerListAvailable({ page, pageSize: PAGE_SIZE }).then((response) => response.data),
     enabled,
   );
+  const { data, refetch, dataUpdatedAt } = query;
+  // 跨过截止时重新取所有已加载页。时间仅用来触发刷新，成员范围和总数仍由服务端决定。
+  useEffect(() => {
+    if (!enabled || !data) return;
+    let next = Infinity;
+    for (const page of data.pages) {
+      for (const row of page.items) {
+        for (const value of [row.endAt, row.registrationDeadline]) {
+          if (typeof value !== 'string') continue;
+          const at = Date.parse(value);
+          if (at >= dataUpdatedAt) next = Math.min(next, at);
+        }
+      }
+    }
+    if (!Number.isFinite(next)) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      const delay = next + 1 - Date.now();
+      if (delay <= 0) void refetch({ cancelRefetch: false });
+      else timer = setTimeout(schedule, Math.min(delay, 2_147_483_647));
+    };
+    schedule();
+    return () => clearTimeout(timer);
+  }, [enabled, data, dataUpdatedAt, refetch]);
+  return query;
 }
 
 /** 内部活动目录：q 匹配标题，type 为精确的活动子类型 code，date 为 UTC 自然日。 */

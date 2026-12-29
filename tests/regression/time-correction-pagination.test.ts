@@ -35,7 +35,16 @@ function prepare(
     .mockResolvedValue(envelope(page(reviewRequest ? [reviewRequest] : [])));
   if (reviewRequest) vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionControllerDetail').mockResolvedValue(envelope(reviewRequest));
   vi.spyOn(api.app, 'AppManagedActivityTimeCorrectionJobsControllerList').mockResolvedValue(envelope(page([])));
-  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockResolvedValue(envelope(page(rootRows.slice(0, 50).map((r) => ({ identityId: r.participationIdentityId, member: { label: r.participationIdentityId }, session: { name: 'synthetic session' } })), rootRows.length)));
+  vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementItems').mockImplementation(async (_activity, query) => {
+    const number = query?.page ?? 1;
+    const size = query?.pageSize ?? 50;
+    const items = rootRows.slice((number - 1) * size, number * size).map((row) => ({
+      identityId: row.participationIdentityId,
+      member: { label: row.participationIdentityId },
+      session: { name: 'synthetic session' },
+    }));
+    return envelope(page(items, rootRows.length, size, number));
+  });
   const ledger = vi.spyOn(api.app, 'AppManagedActivityTimeSettlementControllerLedger')
     .mockImplementation(async (_activity, _revision, query) => {
       const n = query?.page ?? 1;
@@ -59,21 +68,29 @@ function prepare(
       React.createElement(Routes, null, React.createElement(Route, { path: '/manage/activities/:activityId/corrections', element: React.createElement(TimeCorrectionsPage) })))));
   return { ui, ledger, report, submit, workbench, requests };
 }
-async function submitFirstEdit(ui: ReturnType<typeof render>) {
+async function submitFirstEdit(ui: ReturnType<typeof render>, count: number) {
   const button = await ui.findByRole('button', { name: '更正时长或出席' });
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(button);
   const sheet = within(ui.getByRole('dialog', { name: '发起时长更正' }));
+  const target = sheet.getByRole('combobox', { name: /更正目标/ }) as HTMLSelectElement;
+  await waitFor(() => expect(Array.from(target.options, (option) => option.value)).toEqual([
+    '', ...roots(count).map((row) => row.participationIdentityId),
+  ]));
   fireEvent.change(sheet.getAllByLabelText('认定时长（分钟）')[0], { target: { value: '20' } });
   fireEvent.change(sheet.getByLabelText(/变更说明/), { target: { value: '正常更正第一人的现场记录' } });
   fireEvent.change(sheet.getByLabelText(/申请理由/), { target: { value: '现场记录已核对' } });
-  fireEvent.click(sheet.getByRole('button', { name: '提交更正申请' }));
+  const submit = sheet.getByRole('button', { name: '提交更正申请' });
+  fireEvent.click(submit);
+  await waitFor(() => expect(submit).toHaveAttribute('aria-busy', 'true'));
+  expect(submit).toBeDisabled();
+  expect(sheet.getByRole('button', { name: '取消' })).toBeDisabled();
   return sheet;
 }
 
 test('101 root rows produce a complete 101-row correction request', async () => {
   const { ui, ledger, report, submit } = prepare(roots(101));
-  const sheet = await submitFirstEdit(ui);
+  const sheet = await submitFirstEdit(ui, 101);
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
   const body = submit.mock.calls[0][1];
   const change = body.requestedChangeJson as { timeCorrection: { items: { rootEntryId: string }[] } };
@@ -92,7 +109,7 @@ test('a 120-entry correction report preserves each of the 59 unedited effective 
     { id: `${root.id}-credit`, rootEntryId: root.id, entryTypeCode: 'credit', secondsDelta: 1800 },
   ]);
   const { ui, ledger, report, submit } = prepare(rowSet, fullReport, 120);
-  const sheet = await submitFirstEdit(ui);
+  const sheet = await submitFirstEdit(ui, rowSet.length);
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
   const body = submit.mock.calls[0][1];
   const change = body.requestedChangeJson as { timeCorrection: { items: { rootEntryId: string; recognizedSeconds: number }[] } };

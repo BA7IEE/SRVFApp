@@ -1,3 +1,4 @@
+import {EffectiveAction} from '@/features/manage/EffectiveAction';
 import { Link } from 'react-router-dom';
 import {
   Award,
@@ -26,12 +27,12 @@ import { useRosterChoices } from './roster-api';
 
 /** 分组入口：图标 + 名称 + 目标路由。 */
 const PARTICIPATION_ENTRIES = [
+  { to: '/my/credential', label: '我的签到二维码', hint: '现场出示给负责人扫码', icon: IdCard },
   { to: '/my/registrations', label: '我的报名', hint: '报名状态与审核结果', icon: ClipboardCheck },
-  { to: '/ledger', label: '时长与贡献明细', hint: '服务时长与贡献分', icon: BookOpen },
-  { to: '/ledger/proof', label: '时长明细', hint: '查看分类时长与记录', icon: ScrollText },
+  { to: '/ledger', label: '时长与贡献明细', hint: '查入账记录和审核进度', icon: BookOpen },
+  { to: '/ledger/proof', label: '时长明细', hint: '按日期查分类和时长', icon: ScrollText },
   { to: '/my/certificates', label: '证书', hint: '资质与核验状态', icon: Award },
   { to: '/my/insurances', label: '保险', hint: '自购保单与审核', icon: ShieldCheck },
-  { to: '/my/credential', label: '我的签到二维码', hint: '现场出示给负责人扫码', icon: IdCard },
 ] as const;
 
 const ACCOUNT_ENTRIES = [
@@ -57,15 +58,15 @@ function IdentityCard() {
 
   return (
     <div className="px-4">
-      <Link to="/me/profile" className="block rounded-card focus-visible:outline-none">
-        <Card className="flex items-center gap-4 transition-colors active:bg-surface-2">
+      <Link to="/me/profile" className="block rounded-card">
+        <Card className="flex flex-wrap items-center gap-3 transition-colors active:bg-surface-2">
           {avatar.isPending ? (
-            <Skeleton className="size-20 shrink-0 rounded-full" />
+            <Skeleton className="size-14 shrink-0 rounded-full" />
           ) : (
-            <Avatar src={avatar.data?.accessUrl ?? null} name={name} size="xl" />
+            <Avatar src={avatar.data?.accessUrl ?? null} name={name} size="lg" />
           )}
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-xl font-semibold tracking-tight text-ink">{name}</h2>
+            <h2 className="wrap-anywhere text-lg font-semibold tracking-tight text-ink">{name}</h2>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               {grade && (
                 <StatusBadge tone={toneOf(MEMBER_GRADE, grade)}>{labelOf(MEMBER_GRADE, grade)}</StatusBadge>
@@ -76,20 +77,20 @@ function IdentityCard() {
                 </StatusBadge>
               )}
             </div>
-            <dl className="mt-2.5 space-y-1 text-sm">
-              <div className="flex gap-2">
-                <dt className="shrink-0 text-ink-3">队员编号</dt>
-                <dd className="truncate text-ink-2 tabular">{memberNo || '—'}</dd>
-              </div>
-              {organization && (
-                <div className="flex gap-2">
-                  <dt className="shrink-0 text-ink-3">所属组织</dt>
-                  <dd className="truncate text-ink-2">{organization}</dd>
-                </div>
-              )}
-            </dl>
           </div>
           <ChevronRight aria-hidden size={16} className="shrink-0 text-ink-3" />
+          <dl className="w-full space-y-1 border-t border-hairline pt-2 text-sm">
+            <div className="flex gap-2">
+              <dt className="shrink-0 text-ink-2">队员编号</dt>
+              <dd className="min-w-0 wrap-anywhere text-ink-2 tabular">{memberNo || '—'}</dd>
+            </div>
+            {organization && (
+              <div className="flex gap-2">
+                <dt className="shrink-0 text-ink-2">所属组织</dt>
+                <dd className="min-w-0 wrap-anywhere text-ink-2">{organization}</dd>
+              </div>
+            )}
+          </dl>
         </Card>
       </Link>
     </div>
@@ -103,8 +104,8 @@ export default function MePage() {
   const source = useSettings((settings) => settings.source);
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="我的" />
+    <div className="space-y-4">
+      <PageHeader title="我的" className="pb-0" />
 
       <IdentityCard />
 
@@ -127,9 +128,10 @@ export default function MePage() {
               key={entry.to}
               to={entry.to}
               title={entry.label}
-              subtitle={entry.hint}
+              subtitle={entry.to.startsWith('/ledger') ? entry.hint : undefined}
+              className="min-h-11 py-2.5"
               leading={
-                <span className="flex size-9 items-center justify-center rounded-[10px] bg-surface-2 text-ink">
+                <span className="flex size-7 items-center justify-center text-navy">
                   <entry.icon size={18} />
                 </span>
               }
@@ -185,6 +187,7 @@ export default function MePage() {
           ))}
         </List>
       </Section>
+      {capabilities && !capabilities.managed.canViewManagedActivities && <EffectiveAction/>}
       {capabilities && !capabilities.managed.canViewManagedActivities && <ManagementRefresh />}
     </div>
   );

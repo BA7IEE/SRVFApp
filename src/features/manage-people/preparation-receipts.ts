@@ -6,6 +6,8 @@ import { IdentityChangedError } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
 import { onsiteWriteScope } from './onsite-write-guard';
 
+export class PreparationUnverifiedError extends Error {}
+
 export function isUncertainSave(error: unknown) {
   return isResultUnknown(error) || (isApiError(error) && (error.status === 408 || error.status >= 500));
 }
@@ -23,6 +25,8 @@ export function requireConnection() {
 // roster. Older positive markers are already waiting for a readback.
 const leaseMs = 90_000;
 type Pending = { sessionId: string; operationKey: string; since: number; marker: number };
+// 只在当前客户端内存中区分同场不同人的操作。跨页缺少明细时先查名单。
+const participants = new WeakMap<object, Map<string, Set<string>>>();
 const eventName = 'srvf:preparation-changed';
 function subscribe(notify: () => void) {
   window.addEventListener('storage', notify);
@@ -99,10 +103,26 @@ export function usePreparationReceipts(activityId: string) {
       operationKey: string,
       write: () => Promise<T>,
       guard?: (dispatch: () => Promise<T>) => Promise<T>,
+      identities: string[] = [],
     ) {
       requireConnection();
       const prefix = await getScope();
       const k = key(prefix, { sessionId, operationKey });
+      const known = participants.get(client) ?? new Map<string, Set<string>>();
+      participants.set(client, known);
+      let unresolved: Pending[];
+      try {
+        unresolved = read(prefix);
+      } catch {
+        throw new Error('无法读取核对标记，未提交。请检查浏览器存储设置。');
+      }
+      for (const row of unresolved) {
+        if (row.sessionId !== sessionId || row.operationKey === operationKey) continue;
+        const prior = known.get(key(prefix, row));
+        if (!prior?.size || !identities.length || identities.some((id) => prior.has(id))) {
+          throw new PreparationUnverifiedError('本场有操作尚未确认。请先核对最新名单，确认结果后再提交变更。');
+        }
+      }
       let reserved = -(Date.now() + leaseMs);
       let before: string | null;
       try {
@@ -113,6 +133,7 @@ export function usePreparationReceipts(activityId: string) {
       if (Number(before) < -Date.now()) throw new Error('这笔考勤还在保存，请等保存结束再核对。');
       try {
         change(k, reserved);
+        known.set(k, new Set(identities));
       } catch {
         throw new Error('无法保存核对标记，未提交。请检查浏览器存储设置。');
       }
@@ -134,7 +155,7 @@ export function usePreparationReceipts(activityId: string) {
       };
       try {
         const result = await (guard ? guard(dispatch) : dispatch());
-        if (owns()) change(k, null);
+        if (owns()) { change(k, null); known.delete(k); }
         return result;
       } catch (error) {
         // The response can become inaccessible when another tab signs out
@@ -142,6 +163,7 @@ export function usePreparationReceipts(activityId: string) {
         if (dispatched && (isUncertainSave(error) || error instanceof IdentityChangedError)) {
           if (owns() || localStorage.getItem(k) === null) change(k, Date.now());
         } else if (owns()) {
+          if (before === null) known.delete(k);
           change(k, before === null ? null : Math.abs(Number(before)));
         }
         throw error;
@@ -157,8 +179,10 @@ export function usePreparationReceipts(activityId: string) {
           row.sessionId === sessionId &&
           row.since < readAt &&
           localStorage.getItem(k) === String(row.marker)
-        )
+        ) {
           change(k, null);
+          participants.get(client)?.delete(k);
+        }
       }
     },
   };

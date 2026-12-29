@@ -1,15 +1,18 @@
 import { useEffect } from 'react';
 import { flattenPages } from '@/lib/query';
 
-export function useReadRemainingPages({ hasNextPage, isFetching, isError, fetchNextPage }: {
+export function useReadRemainingPages({ data, hasNextPage, isFetching, isError, fetchNextPage }: {
+  data?: { pages: readonly { page: number }[] } | undefined;
   hasNextPage: boolean;
   isFetching: boolean;
   isError: boolean;
   fetchNextPage: () => Promise<unknown>;
 }) {
+  // 快速响应时，React 可能合并开始和结束两次更新。即使加载标记没有变，也要随页码继续读。
+  const lastPage = data?.pages.at(-1)?.page;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isError) void fetchNextPage();
-  }, [hasNextPage, isFetching, isError, fetchNextPage]);
+  }, [lastPage, hasNextPage, isFetching, isError, fetchNextPage]);
 }
 
 export function completeSnapshot<T extends { id: string }, R extends { contentHash: string }>(

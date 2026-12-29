@@ -1,10 +1,9 @@
 import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Clock, MapPin } from 'lucide-react';
-import { bj, fmtRange, fmtWeekday } from '@/lib/format';
+import { ActivityFacts } from './ActivityFacts';
 import { ACTIVITY_PHASE, ACTIVITY_TYPE_NAMES, labelOf, toneOf } from '@/lib/labels';
 import { cn } from '@/lib/cn';
-import { StatusBadge, Tag } from '@/ui';
+import { StatusBadge } from '@/ui';
 
 export type ActivityPhase = 'upcoming' | 'ongoing' | 'ended';
 
@@ -36,7 +35,7 @@ export interface ActivityCardProps {
 }
 
 /**
- * 活动卡片：左侧日期块，右侧标题与要点。
+ * 活动卡片：全宽标题、状态、时间和地点。
  * 列表、首页、搜索结果共用；不要在这里塞业务判断。
  */
 export function ActivityCard({
@@ -52,7 +51,6 @@ export function ActivityCard({
   className,
 }: ActivityCardProps) {
   const locationState = useLocation();
-  const start = bj(startAt);
   const typeLabel = labelOf(ACTIVITY_TYPE_NAMES, activityTypeCode);
   return (
     <Link
@@ -63,44 +61,26 @@ export function ActivityCard({
           : undefined
       }
       className={cn(
-        'flex gap-3.5 rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2',
+        'block rounded-card border border-hairline bg-surface p-3.5 transition-colors active:bg-surface-2',
         className,
       )}
     >
-      {coverImageUrl ? (
-        <img
-          src={coverImageUrl}
-          alt=""
-          loading="lazy"
-          className="size-14 shrink-0 rounded-control object-cover"
-        />
-      ) : (
-        <div className="w-12 shrink-0 text-center">
-          <div className="text-2xl font-semibold leading-none text-ink">{start.date()}</div>
-          <div className="mt-1 text-xs text-ink-2">{start.month() + 1}月</div>
-          <div className="mt-0.5 text-xs text-ink-3">{fmtWeekday(startAt)}</div>
-        </div>
-      )}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <h3 className="line-clamp-2 text-base font-medium leading-snug text-ink">{title}</h3>
-          {status ?? <PhaseBadge startAt={startAt} endAt={endAt} />}
-        </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-          <Tag title={typeLabel}>{typeLabel}</Tag>
-        </div>
-        <div className="mt-2 space-y-1 text-sm text-ink-2">
-          <div className="flex items-center gap-1.5">
-            <Clock aria-hidden size={14} className="shrink-0 text-ink-3" />
-            <span className="truncate tabular">{fmtRange(startAt, endAt)}</span>
+      <div className="flex items-start gap-3">
+        {coverImageUrl && (
+          <img src={coverImageUrl} alt="" loading="lazy" className="size-12 shrink-0 rounded-control object-cover" />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-2">
+            {status ?? <PhaseBadge startAt={startAt} endAt={endAt} />}
+            <span className="wrap-anywhere">{typeLabel}</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <MapPin aria-hidden size={14} className="shrink-0 text-ink-3" />
-            <span className="truncate">{location || '地点待定'}</span>
-          </div>
+          <h3 className="text-md font-semibold leading-snug text-ink wrap-anywhere">{title}</h3>
         </div>
-        {footer && <div className="mt-2.5">{footer}</div>}
       </div>
+      <div className="mt-2">
+        <ActivityFacts startAt={startAt} endAt={endAt} location={location} />
+      </div>
+      {footer && <div className="mt-2">{footer}</div>}
     </Link>
   );
 }

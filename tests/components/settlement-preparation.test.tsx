@@ -218,10 +218,14 @@ it('封场被 20041 拦下可直达整理，按场次勾选未签退人员、改
   fireEvent.click(screen.getByLabelText('全选未签退人员'));
   expect(screen.queryByLabelText(/小吴的离开时间/)).toBeNull();
   const time = screen.getByLabelText(/小林的离开时间/);
-  expect(time).toHaveValue('2026-12-22T10:30');
+  expect(time).toHaveValue('');
   const submit = screen.getByRole('button', { name: '为 2 人补签退' });
   expect(submit).toBeDisabled();
   change(screen.getByLabelText(/补签退原因/), '  现场核实  ');
+  expect(submit).toBeDisabled();
+  change(screen.getByLabelText(/统一填写空白离开时间/), '2026-12-22T10:20');
+  fireEvent.click(screen.getByRole('button', { name: '填入空白时间' }));
+  expect(time).toHaveValue('2026-12-22T10:20');
   change(time, '2026-12-22T09:29');
   expect(screen.getByText(/改用结算手工认定/)).toBeVisible();
   expect(submit).toBeDisabled();
@@ -239,7 +243,7 @@ it('封场被 20041 拦下可直达整理，按场次勾选未签退人员、改
         sourceCheckInEventId: 'start-0',
         checkOutAt: '2026-12-22T01:30:00.000Z',
       },
-      { participationIdentityId: 'one-1', sourceCheckInEventId: 'start-1' },
+      { participationIdentityId: 'one-1', sourceCheckInEventId: 'start-1', checkOutAt: '2026-12-22T02:20:00.000Z' },
     ],
   });
   act(() => state.checkout.mock.calls[0][1].onSuccess());
@@ -447,7 +451,7 @@ it('提前终止的活动在签退宽限期内不能补记新到场，改到终�
   state.paper = true;
   state.paperDeadline = '2026-12-22T02:00:00.000Z';
   open();
-  fireEvent.click(screen.getByRole('button', { name: '按纸质表录入到离时间' }));
+  fireEvent.click(screen.getByRole('button', { name: '补录到场和离开（需纸质表）' }));
   const dialog = within(screen.getByRole('dialog'));
   fireEvent.click(dialog.getByLabelText(/全选以下未打卡人员/));
   const arrival = dialog.getByLabelText(/统一到场时间/);
@@ -470,7 +474,7 @@ it('提前终止的活动在签退宽限期内不能补记新到场，改到终�
 it('纸质表不假定实际时间，负责人可以统一填写后单人调整，改动后重新确认', () => {
   state.paper = true;
   open();
-  fireEvent.click(screen.getByRole('button', { name: '按纸质表录入到离时间' }));
+  fireEvent.click(screen.getByRole('button', { name: '补录到场和离开（需纸质表）' }));
   const dialog = within(screen.getByRole('dialog'));
   fireEvent.click(dialog.getByLabelText(/全选以下未打卡人员/));
   expect(dialog.queryByLabelText(/小吴的到场时间/)).toBeNull();
@@ -536,7 +540,7 @@ it('本页认定完后停在待认定筛选也能继续处理下一页', () => {
 it('纸质表不足半小时要单独核对，不能混在其他人中一起确认', () => {
   state.paper = true;
   open();
-  fireEvent.click(screen.getByRole('button', { name: '按纸质表录入到离时间' }));
+  fireEvent.click(screen.getByRole('button', { name: '补录到场和离开（需纸质表）' }));
   const dialog = within(screen.getByRole('dialog'));
   fireEvent.click(dialog.getByLabelText(/全选以下未打卡人员/));
   change(dialog.getByLabelText(/统一到场时间/), '2026-12-22T09:00');
@@ -563,6 +567,7 @@ it('重读场次失败保留原勾选和离开时间，重读成功才允许继�
   const page = open();
   fireEvent.click(screen.getByLabelText('全选未签退人员'));
   change(screen.getByLabelText(/补签退原因/), '纸质签退记录');
+  change(screen.getByLabelText(/小叶的离开时间/), '2026-12-22T10:30');
   change(screen.getByLabelText(/小林的离开时间/), '2026-12-22T09:45');
   state.sessionReadFailed = true;
   page.rerender(ui());
@@ -637,9 +642,9 @@ it('补录的队员未打卡且签退尚未截止，显示截止时间，刷新�
   state.paperDeadline = '2026-12-22T02:00:00.000Z';
   const page = open();
   expect(screen.getByText(/签退截止.*10:30.*刷新名单/)).toBeVisible();
-  expect(screen.queryByRole('button', { name: '按纸质表录入到离时间' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '补录到场和离开（需纸质表）' })).toBeNull();
   state.frozen = false;
   page.rerender(ui());
   expect(screen.queryByText(/签退截止.*刷新名单/)).toBeNull();
-  expect(screen.getByRole('button', { name: '按纸质表录入到离时间' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '补录到场和离开（需纸质表）' })).toBeEnabled();
 });

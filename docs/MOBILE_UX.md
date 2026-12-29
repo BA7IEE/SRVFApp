@@ -1,6 +1,6 @@
 # 队员端移动体验 · 任务和页面
 
-从[设计说明](DESIGN.md)查组件、字号、颜色和基础间距。本页列出不依赖业务候选的通用交互规则。只看本次任务涉及的小节。数字是 SRVF 的界面约定或测试样例，外部系统只作参考。
+从[设计说明](DESIGN.md)查组件、字号、颜色和基础间距。本页给交互决策和验收样例。只看本次任务涉及的小节。数字是 SRVF 的界面约定或测试样例，外部系统只作参考。
 
 ## 开工时说清楚
 
@@ -25,6 +25,7 @@
 
 ```sh
 pnpm test tests/regression/mobile-ux.test.ts tests/components/mobile-controls.test.tsx
+pnpm test tests/components/member-journey.test.tsx
 pnpm check
 ```
 
@@ -55,9 +56,32 @@ pnpm check
 | 17 救援现场 | 户外单手先识别活动、场次和对象。不同签到签退时段分开；完全相同可合写。提前结束时只依当前有效信息 | 换搜索词保留勾选和隐藏数，换场次清空旧选择。未签到不等于缺席。紧急、高风险操作避免与日常动作相邻 |
 | 18 验收 | 同数据、同角色、同状态、同宽度留存改前改后。查看完整任务链，记录实际分支、页面变动和未验项 | 自动检查拦结构和行为问题，版面主次与易懂程度单独复核。组合版合在一起再跑一次 |
 
+## 按页面复用
+
+| 页面 | 可照着实现的结构 | 要保留的分支 |
+| --- | --- | --- |
+| [活动管理列表](../src/features/manage/ManageHomePage.tsx) | 标题与创建入口、搜索、[筛选](../src/features/manage/FilterBar.tsx)、记录。卡内有标题和阶段，时间、职责、场次服从阅读顺序，计数靠近任务 | 读取失败可恢复；没有资格不推断任务。今天进行中的现场任务按[当前职责](../src/features/manage/management-task.ts)排序 |
+| [管理详情](../src/features/manage/ManagedActivityPage.tsx) | 概览只说一次时间与地点，首要任务用列表行。编辑说明放在资料旁，低频设置与变更可展开 | 草稿、进行中、结束、已归档分别看。候选发布方案另验，不能凭范例改变当前分支的送审判断 |
+| [报名审核](../src/features/manage-people/ManagedRegistrationsPage.tsx) | 查找范围与筛选固定在同一区域。姓名对齐，行首勾选，行内查看，批量结果按对象显示 | 点开一人不影响选择；已取消和可选状态分开；数量异常或请求失败不能假装成功 |
+| [现场签到](../src/features/manage-people/OnsitePage.tsx) | 当前场次、有效时段、定位要求、工作分区、名单。刷新弱化，主提交跟随选中范围 | 现场与[结束后核对](../src/features/manage-people/PostEndCheckout.tsx)分开。断网、换场次、提前结束与补录权限分别校验 |
+| [账号与安全](../src/features/me/AccountPage.tsx) | 账号、状态和头像同组，上传与删除按需展开。登录方式和绑定状态排在账号资料前 | 更换手机号与管理员协助换号分开。真实网页和演示身份能力不同。未知状态不能显示成未绑定 |
+| [收尾与核对](../src/features/settlement/SettlementPage.tsx) | 进度用短标签，说明保留完整阶段与下一步。长页滚动让出名单空间。[切换场次](../src/features/settlement/AttendancePreparation.tsx)后显示完整时间 | 同名场次保留时段以区分。送审版、核定值和入账结果明确区分，数值和单位相邻 |
+| [时长与贡献分更正](../src/features/settlement/TimeCorrectionsPage.tsx) | 同级更正方式用列表。空的后台任务区收起，保留申请进度。结算短表单用[底部操作](../src/features/settlement/SettlementActions.tsx)，左取消右提交，间隔 12 | 未入账提示原因。明细未读全时保留操作语义并禁用，失败可重试。用 [101 人跨三页](../tests/regression/time-correction-pagination.test.ts) 核对首尾、重复与遗漏。取消不写入，提交中不能重复点击 |
+
+## 队员操作与共用组件
+
+| 入口 | 具体做法 | 回归场景 |
+| --- | --- | --- |
+| [首页](../src/features/home/HomePage.tsx) | 先列当前或下一场。时间地点使用[活动摘要](../src/features/activities/components/ActivityFacts.tsx)，常用入口放在一行，累计时长在后 | 没有活动、时间跨年、地点超长、活动进行中。扫码和查看详情不能互相触发 |
+| [找活动](../src/features/activities/ActivitiesPage.tsx) | 一个搜索框只保留一个清除入口。显示当前筛选，空结果可清除。活动及报名记录共用[报名状态筛选](../src/features/activities/components/RegistrationStatusFilter.tsx)，六个状态含全部，用两行展示 | 360 宽、125% 字号下直接找到未通过和已取消。每项触控区至少 44 × 44 CSS 像素。详情返回保留可识别的状态 |
+| [报名](../src/features/activities/RegisterPage.tsx) | 先说明哪场、何时、何地与截止时间。资格不足说明原因。提交时防连点，结果页保留明确状态。取消报名需确认 | 先返回找活动，检查关键词未丢失。再完成报名并选择保留，检查列表。新报名直达和未知来源要有安全的兜底路径 |
+| [时长](../src/features/ledger/LedgerPage.tsx)与[我的](../src/features/me/MePage.tsx) | 姓名与队员编号可辨认，身份码可找到。认定、审核中及不同类别分开，分类中可能含不计入服务的时长 | 图表保留有效图例，表格可看零值。避免把所有分类直接相加当作认定服务时长 |
+
+用[队员流程测试](../tests/components/member-journey.test.tsx)验证主流程。涉及负责人和协办时，另外检查同一入口对普通队员不显示，读取职责失败或切换活动时不沿用旧权限。
+
 ## 复核时怎么做
 
-1. 取正式组件实现的页面，按上表选择本次受影响的路径。让未参与实现的人在没听过解释的情况下完成一次，记录找错入口、误点、犹豫和结果是否能被确认。失败给出复现步骤和对应画面。
+1. 取正式组件实现的页面，按上表选路径。让未参与实现的人在没听过解释的情况下完成一次，记录找错入口、误点、犹豫和结果是否能被确认。失败给出复现步骤和对应画面。
 2. 组件与行为跑仓库检查。Mac 配对项目可使用父目录的 Orca 本机检查入口。独立检出不依赖本机外部脚本。没有相关自动场景时用等价实操，交付明确标出未覆盖的范围。
 3. 代码合并前复核真实组合结果，尤其留意多出的整行操作、重复时间与地点、两个入口指向同一动作、滚动位置丢失。按首次复现的问题补一条能失败的测试。
 

@@ -957,7 +957,7 @@ function ensureNoOverlap(db: MockDb, activityId: string) {
   const spans = buildSegments(db, activityId).filter(
     (s) => (s.status === 'closed_valid' || s.status === 'open') && participants.has(s.participationIdentityId),
   );
-  return (person: MockParticipation, from: number, to: number) => {
+  return (person: MockParticipation, from: number, to: number, onConflict?: () => void) => {
     if (
       spans.some(
         (s) =>
@@ -968,9 +968,17 @@ function ensureNoOverlap(db: MockDb, activityId: string) {
             : s.participationIdentityId !== person.id && Date.parse(s.checkInAt) >= from),
       )
     ) {
+      if (onConflict) return onConflict();
       throw biz.badRequest('这段时间和该队员的其他打卡时间重叠，请核对实际到离时间。');
     }
   };
+}
+
+// 补录接口在写入前核对整批。回执只携带提交顺序和固定原因。
+function rejectOverlaps(positions: number[]) {
+  if (!positions.length) return;
+  const reason = '这段时间与该队员在本活动的其他到场记录重叠，请核对实际到离时间。';
+  throw new MockError(409, 20224, '整批未保存。' + positions.map((n) => `第${n}项：${reason}`).join('；'));
 }
 
 function canComplete(ctx: RouteContext, activity: MockActivity, session: MockSession) {
@@ -1068,6 +1076,7 @@ function recordManualAttendance(ctx: RouteContext) {
           .map((p) => p.participationIdentityId),
       );
       const replacedArrivals = new Set(facts.filter((p) => p.eventTypeCode === 'replace').map((p) => p.id));
+      const conflicts: number[] = [];
       const checkOverlap = ensureNoOverlap(ctx.db, activity.id);
       const deadline = Date.parse(checkoutDeadline(activity, session));
       const byIdentity = new Map(
@@ -1111,9 +1120,10 @@ function recordManualAttendance(ctx: RouteContext) {
           throw biz.badRequest();
         if (items.length > 1 && end - start < CHECK_OUT_MIN_MS)
           throw biz.badRequest('不足 30 分钟的纸质表记录请单独确认');
-        checkOverlap(participation, start, end);
+        checkOverlap(participation, start, end, () => conflicts.push(seen.size));
         return { participation, current, start, end };
       });
+      rejectOverlaps(conflicts);
       return {
         items: prepared.map(({ participation, current, start, end }, i) => {
           const eventKey = `post-end:${operationKey}:${i}`;
@@ -1189,6 +1199,7 @@ function postEndCheckouts(ctx: RouteContext) {
     conflict: biz.idempotencyConflict,
     run: () => {
       if (!canComplete(ctx, activity, session)) throw biz.activityStatusInvalid();
+      const conflicts: number[] = [];
       const checkOverlap = ensureNoOverlap(ctx.db, activity.id);
       const deadline = checkoutDeadline(activity, session);
       const openByIdentity = new Map(
@@ -1222,9 +1233,10 @@ function postEndCheckouts(ctx: RouteContext) {
           throw biz.badRequest();
         const now = new Date(at);
         assertCheckOutDelay(open.checkInAt, now);
-        checkOverlap(participation, Date.parse(open.checkInAt), now.getTime());
+        checkOverlap(participation, Date.parse(open.checkInAt), now.getTime(), () => conflicts.push(seen.size));
         return { participation, now };
       });
+      rejectOverlaps(conflicts);
       return {
         items: prepared.map(({ participation, now }, i) => {
           const event = recordPunch(ctx.db, {

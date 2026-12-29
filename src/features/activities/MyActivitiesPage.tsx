@@ -1,12 +1,12 @@
+import { RegistrationStatusFilter } from './components/RegistrationStatusFilter';
 import { useSearchParams } from 'react-router-dom';
 import { CalendarX2 } from 'lucide-react';
 import { REGISTRATION_STATUS, labelOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
-import { ButtonLink, Chip, EmptyState, ErrorState, LoadMore, SkeletonList, TopBar } from '@/ui';
+import { ButtonLink, EmptyState, ErrorState, LoadMore, SkeletonList, TopBar } from '@/ui';
 import { useMyActivities } from './api';
 import { MyActivityItem } from './components/MyActivityItem';
 
-const STATUS_FILTERS = ['pass', 'pending', 'waitlisted', 'reject', 'cancelled'] as const;
 
 export default function MyActivitiesPage() {
   const [params, setParams] = useSearchParams();
@@ -25,15 +25,8 @@ export default function MyActivitiesPage() {
     <div>
       <TopBar title="我的活动" back="/activities?tab=mine" />
 
-      <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto px-4">
-        <Chip selected={!status} onClick={() => update('')}>
-          全部
-        </Chip>
-        {STATUS_FILTERS.map((code) => (
-          <Chip key={code} selected={status === code} onClick={() => update(code)}>
-            {labelOf(REGISTRATION_STATUS, code)}
-          </Chip>
-        ))}
+      <div className="mt-3 px-4">
+        <RegistrationStatusFilter value={status} onChange={update} />
       </div>
 
       <div className="mt-3 px-4">

@@ -214,6 +214,7 @@ it('手机时钟偏快，只在最后一页有可代签队员时仍能选到', a
   const {read} = pagedRoster(true);
   await mount();
   await waitFor(()=>expect(read.mock.calls.some(c=>c[2]?.page===2 || c[2]?.pageSize===100)).toBe(true));
+  fireEvent.click(await screen.findByText('单人代签与提前离场闭合'));
   const member = await screen.findByRole('combobox',{name:/^队员/});
   await waitFor(()=>expect(member).toBeEnabled());
   expect(within(member).getByText(/名单队员51/)).toBeVisible();
@@ -328,7 +329,7 @@ it('现场操作没收到回执，截止后依然能查看已封场的名单，�
   expect(screen.getByText('测试成员乙')).not.toBeVisible();
   fireEvent.click(summary);
   expect(screen.getByText('测试成员乙')).toBeVisible();
-  expect(screen.queryByText(/按纸质表录入到离时间/)).toBeNull();
+  expect(screen.queryByText(/补录到场和离开（需纸质表）/)).toBeNull();
 });
 
 it('考勤整理保存期间锁定当前场次，失败后留在原表单', async () => {
@@ -341,6 +342,7 @@ it('考勤整理保存期间锁定当前场次，失败后留在原表单', asyn
     .mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
   await mount();
   fireEvent.click(await screen.findByRole('checkbox', { name: /测试成员乙/ }));
+  for (const field of screen.getAllByLabelText(/的离开时间/)) fireEvent.change(field, { target: { value: toDateTimeLocal(at) } });
   fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '纸质表核对' } });
   fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
@@ -364,13 +366,14 @@ it('仅负责考勤的协办在签退截止后可直接整理，不能误用零�
   await mount();
   expect(await screen.findByText('考勤整理')).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('checkbox', { name: /测试成员乙/ }));
+  for (const field of screen.getAllByLabelText(/的离开时间/)) fireEvent.change(field, { target: { value: toDateTimeLocal(at) } });
   fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '已核实签退时间' } });
   expect(screen.queryByText('按提前离场闭合')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
   expect(await screen.findByText('本场没有需要补签退的人。')).toBeInTheDocument();
   expect(saved).toHaveBeenCalledExactlyOnceWith('activity-one', 'session-one', {
     operationKey: expect.any(String), reason: '已核实签退时间',
-    items: [{ participationIdentityId: 'ineligible' }],
+    items: [{ participationIdentityId: 'ineligible', checkOutAt: new Date(at).toISOString() }],
   });
   expect(roster).toHaveBeenCalledTimes(2);
 });
@@ -392,7 +395,7 @@ it('纸质表回执和名单都未读回时，隐藏旧名单，恢复后同一�
     .mockResolvedValueOnce(roster)
     .mockResolvedValue(response({ ...roster.data, items: [{ ...row, state: 'checked_out', manualAttendance: 'paper' }] }));
   await mount();
-  fireEvent.click(await screen.findByRole('button', { name: '按纸质表录入到离时间' }));
+  fireEvent.click(await screen.findByRole('button', { name: '补录到场和离开（需纸质表）' }));
   const panel = within(screen.getByRole('dialog'));
   fireEvent.click(panel.getByRole('checkbox', { name: /测试成员甲/ }));
   fireEvent.change(panel.getByLabelText(/统一到场时间/), { target: { value: toDateTimeLocal(start) } });
@@ -430,10 +433,12 @@ it('其他负责人更正了同一人的签到，刷新名单要求重选，不�
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '清除选择' }));
   fireEvent.click(screen.getByRole('checkbox', { name: /测试成员乙/ }));
-  expect(screen.getByLabelText(/测试成员乙的离开时间/)).toHaveValue(toDateTimeLocal(at));
+  expect(screen.getByLabelText(/测试成员乙的离开时间/)).toHaveValue('');
+  expect(screen.getByRole('button', { name: '为 1 人补签退' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/测试成员乙的离开时间/), { target: { value: toDateTimeLocal(at) } });
   fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-  expect(save.mock.calls[0][2].items).toEqual([{participationIdentityId: 'ineligible', sourceCheckInEventId: 'e-2'}]);
+  expect(save.mock.calls[0][2].items).toEqual([{participationIdentityId: 'ineligible', sourceCheckInEventId: 'e-2', checkOutAt: new Date(at).toISOString()}]);
 });
 
 it('补签退回执丢失且名单读回失败时不展示旧名单，恢复后保留提交内容及原键', async () => {
@@ -450,6 +455,7 @@ it('补签退回执丢失且名单读回失败时不展示旧名单，恢复后�
     .mockResolvedValue(response({ ...roster.data, items: [{ ...open, state: 'checked_out', openCheckInAt: null }] }));
   await mount();
   fireEvent.click(await screen.findByRole('checkbox', { name: /测试成员乙/ }));
+  for (const field of screen.getAllByLabelText(/的离开时间/)) fireEvent.change(field, { target: { value: toDateTimeLocal(at) } });
   fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '纸质表复核' } });
   fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
   expect(await screen.findByText('名单读取失败')).toBeInTheDocument();
@@ -458,6 +464,11 @@ it('补签退回执丢失且名单读回失败时不展示旧名单，恢复后�
   expect(save).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: /重试|重新加载/ }));
   expect(await screen.findByLabelText(/补签退原因/)).toHaveValue('纸质表复核');
+  fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '修改了原因' } });
+  fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
+  expect(await screen.findByText(/请先核对最新名单/)).toBeVisible();
+  expect(save).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '纸质表复核' } });
   expect(screen.getByRole('checkbox', { name: /测试成员乙/ })).toBeChecked();
   fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
   expect(await screen.findByText('本场没有需要补签退的人。')).toBeInTheDocument();
@@ -475,6 +486,7 @@ it('补签退已保存但手机没收到结果，最新名单已全部签退时�
     .mockResolvedValue(response({ ...roster, items: [{ ...row, state: 'checked_out', openCheckInAt: null }] }));
   await mount();
   fireEvent.click(await screen.findByRole('checkbox', { name: /测试成员乙/ }));
+  for (const field of screen.getAllByLabelText(/的离开时间/)) fireEvent.change(field, { target: { value: toDateTimeLocal(at) } });
   fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '逐人核对离场时间' } });
   fireEvent.click(screen.getByRole('button', { name: '为 1 人补签退' }));
   expect(await screen.findByText('本场没有需要补签退的人。')).toBeVisible();
@@ -508,6 +520,7 @@ it('两人补签退丢失回执，刷新名单顺序变化也按原顺序、原�
     .mockResolvedValue(response({ ...roster, items: open.map((row) => ({ ...row, state: 'checked_out', openCheckInAt: null })) }));
   await mount();
   fireEvent.click(await screen.findByRole('checkbox', { name: '全选未签退人员' }));
+  for (const field of screen.getAllByLabelText(/的离开时间/)) fireEvent.change(field, { target: { value: toDateTimeLocal(at) } });
   fireEvent.change(screen.getByLabelText(/补签退原因/), { target: { value: '已核实离场时间' } });
   const submit = () => screen.getByRole('button', { name: '为 2 人补签退' });
   fireEvent.click(submit());
@@ -528,6 +541,7 @@ it('停留在现场页跨过签退截止，刷新权限后不再提供提前离�
     .mockResolvedValueOnce(response({...data,canPostEndCheckout:false}))
     .mockResolvedValue(response({...data,canPostEndCheckout:true}));
   await mount();
+  fireEvent.click(await screen.findByText('单人代签与提前离场闭合'));
   expect(await screen.findByRole('button',{name:'按提前离场闭合'})).toBeVisible();
   expect(await screen.findByText('考勤整理',undefined,{timeout:2500})).toBeVisible();
   await waitFor(()=>expect(read).toHaveBeenCalledTimes(2));
@@ -553,12 +567,14 @@ it('甲丢回执后乙单独转手工，重试甲仍用同一个键', async () =
     }));
   await mount();
   fireEvent.click(await screen.findByRole('checkbox',{name:/成员甲/}));
+  for (const field of screen.getAllByLabelText(/的离开时间/)) fireEvent.change(field, { target: { value: toDateTimeLocal(at) } });
   fireEvent.change(screen.getByLabelText(/补签退原因/),{target:{value:'甲按纸质表签退'}});
   const submit=()=>screen.getByRole('button',{name:'为 1 人补签退'});
   fireEvent.click(submit());
   await waitFor(()=>expect(read).toHaveBeenCalledTimes(2));
   await waitFor(()=>expect(submit()).toBeEnabled());
   fireEvent.click(screen.getByRole('checkbox',{name:/成员乙/}));
+  fireEvent.change(screen.getByLabelText(/成员乙的离开时间/), { target: { value: toDateTimeLocal(at) } });
   fireEvent.click(screen.getByRole('button',{name:'转手工认定'}));
   fireEvent.change(screen.getByLabelText(/转手工认定原因/),{target:{value:'乙本人确认到场15分钟'}});
   fireEvent.click(screen.getByLabelText(/我已核实离开时间/));
@@ -1159,6 +1175,7 @@ describe('真实数据源现场作业', () => {
     const submit = screen.getByRole('button', { name: '提交代签' });
     expect(submit).toBeDisabled();
     const notice = '当前未获取到定位，将以工作人员代签方式记录';
+  fireEvent.click(await screen.findByText('单人代签与提前离场闭合'));
     expect(screen.getByText(notice)).toBeVisible();
     fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '  已现场核对本人  ' } });
     fireEvent.click(submit);

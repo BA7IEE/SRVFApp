@@ -1,3 +1,5 @@
+import { registrationFilterQuery } from './navigation';
+import { RegistrationStatusFilter } from './components/RegistrationStatusFilter';
 import { useSearchParams } from 'react-router-dom';
 import { ClipboardList } from 'lucide-react';
 import { fmtDateShort, fmtRange } from '@/lib/format';
@@ -5,7 +7,6 @@ import { REGISTRATION_STATUS, labelOf, toneOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import {
   ButtonLink,
-  Chip,
   EmptyState,
   ErrorState,
   List,
@@ -17,7 +18,6 @@ import {
 } from '@/ui';
 import { useMyRegistrations } from './api';
 
-const STATUS_FILTERS = ['pending', 'pass', 'waitlisted', 'reject', 'cancelled'] as const;
 
 export default function MyRegistrationsPage() {
   const [params, setParams] = useSearchParams();
@@ -36,15 +36,8 @@ export default function MyRegistrationsPage() {
     <div>
       <TopBar title="我的报名" back="/me" />
 
-      <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto px-4">
-        <Chip selected={!status} onClick={() => update('')}>
-          全部
-        </Chip>
-        {STATUS_FILTERS.map((code) => (
-          <Chip key={code} selected={status === code} onClick={() => update(code)}>
-            {labelOf(REGISTRATION_STATUS, code)}
-          </Chip>
-        ))}
+      <div className="mt-3 px-4">
+        <RegistrationStatusFilter value={status} onChange={update} />
       </div>
 
       <div className="mt-3 px-4">
@@ -75,7 +68,7 @@ export default function MyRegistrationsPage() {
               {items.map((item) => (
                 <ListRow
                   key={item.id}
-                  to={`/my/registrations/${item.id}`}
+                  to={`/my/registrations/${item.id}${registrationFilterQuery(status, 'fromStatus')}`}
                   title={item.activityTitle}
                   subtitle={
                     <span className="tabular">

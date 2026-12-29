@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEMO_VENUE } from '@/mock/domain/punch';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
@@ -643,4 +643,47 @@ describe('活动评价', () => {
     await expectCode(call('GET', '/api/app/v1/my/activities/act-04/feedback'), 35030);
     await expectCode(call('GET', '/api/app/v1/my/activities/act-02/feedback'), 35030);
   });
+});
+
+it('开放报名先排除过期项再分页，未设截止仍可见，已截止活动可回看', async () => {
+  await login('linhai');
+  const base = activity('act-01');
+  const db = getDb();
+  const now = Date.now();
+  const rows = ['expired', 'open', 'no-limit'].map((id, index) => ({
+    ...base,
+    id,
+    createdAt: new Date(now - index * 1000).toISOString(),
+    registrationDeadline: index === 2 ? null : new Date(now + (index ? 60000 : -60000)).toISOString(),
+  }));
+  db.activities = rows;
+  for (const [index, id] of ['open', 'no-limit'].entries()) {
+    const result = await call('GET', '/api/app/v1/activities/available', undefined, { page: index + 1, pageSize: 1 });
+    expect(result.data).toMatchObject({ total: 2, items: [{ id }] });
+  }
+  expect((await call('GET', '/api/app/v1/activities/expired')).data).toMatchObject({ publicRegistrationOpen: false });
+});
+
+it('开放报名跨北京时间零点，截止和结束相等仍可见，后一毫秒按新总数翻页', async () => {
+  await login('linhai');
+  const base = activity('act-01');
+  const now = Date.parse('2026-12-29T00:00:00+08:00');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(now);
+    getDb().activities = ['expired', 'boundary', 'end', 'open'].map((id, index) => ({
+      ...base, id,
+      createdAt: new Date(now - index).toISOString(),
+      endAt: new Date(id === 'end' ? now : now + 60000).toISOString(),
+      registrationDeadline: index > 1 ? null : new Date(now + index - 1).toISOString(),
+    }));
+    const read = (page: number) => call('GET', '/api/app/v1/activities/available', undefined, { page, pageSize: 2 });
+    expect((await read(1)).data).toMatchObject({ total: 3, items: [{ id: 'boundary' }, { id: 'end' }] });
+    expect((await read(2)).data).toMatchObject({ total: 3, items: [{ id: 'open' }] });
+    vi.setSystemTime(now + 1);
+    expect((await read(1)).data).toMatchObject({ total: 1, items: [{ id: 'open' }] });
+    expect((await read(2)).data).toMatchObject({ total: 1, items: [] });
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -1,7 +1,13 @@
+import { activityListReturnPath } from '../activities/navigation';
+import { attendancePriority } from './attendance-priority';
+import { PublishedImages } from './PublishedImages';
+import {EffectiveAction} from './EffectiveAction';
+import {useManagementReturn} from './useManagementReturn';
+
 import { GradeLimit, gradeLabel } from './GradeLimit';
 import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowRightLeft, Pencil, Trash2, UserPlus } from 'lucide-react';
@@ -38,7 +44,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  HeroFigure,
+
   Input,
   KeyValue,
   List,
@@ -49,7 +55,7 @@ import {
   Sheet,
   Skeleton,
   SkeletonList,
-  Stat,
+
   StatusBadge,
   Switch,
   Tag,
@@ -78,7 +84,7 @@ import {
 import { useContributionPolicySelection, useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
 import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
-import { managedActivityFilterSearch, readManagedActivityFilter } from './managed-activity-filter';
+import { managedActivityFilterSearch, readManagedActivityFilter, managedReturnSearch } from './managed-activity-filter';
 
 type Detail = AppManagedActivityDetailDto;
 
@@ -100,39 +106,64 @@ const OTHER_TOOLS = [
 ] as const;
 
 function ManagementLinks({
+  priority,
+  pending,
   base,
   showRegistrations,
   showWorkbench,
   workbench,
-  attendanceOnly,
+  attendance,
+  setup,
+  owner,
+  registrationViewOnly,
+  stage,
+  waiting,
 }: {
+  registrationViewOnly: boolean;
+  stage: string;
+  waiting: number;
+  priority: ReturnType<typeof attendancePriority>;
+  pending: number;
   base: string;
   showRegistrations: boolean;
   showWorkbench: boolean;
   workbench: ReturnType<typeof useEndingWorkbench>;
-  attendanceOnly: boolean;
+  attendance: boolean; setup: boolean; owner: boolean;
 }) {
+  const [filters] = useSearchParams();
+  const trail = managedReturnSearch(filters);
+  const location = useLocation();
+  const { activityId } = useParams();
+  const back = new URLSearchParams(location.search).get('from') === 'detail'
+    ? { detailActivityId: activityId, activityListReturnTo: activityListReturnPath(location.state) }
+    : undefined;
+  const pages = priority ? [DAILY_PAGES[1], DAILY_PAGES[0], DAILY_PAGES[2]] : DAILY_PAGES;
   return (
     <section className="space-y-2" aria-label="活动管理">
-      <h2 className="px-1 text-lg font-semibold text-ink">日常常用</h2>
+      {stage==='draft'&&<h2 className="px-1 text-base font-medium text-ink">日常常用</h2>}
       <List>
-        {DAILY_PAGES.filter((page) =>
-          attendanceOnly ? page.path === 'onsite' : page.path !== 'registrations' || showRegistrations,
+        {pages.filter((page) =>
+          page.path === 'onsite' ? attendance : page.path === 'setup' ? setup && stage === 'draft' : showRegistrations,
         ).map((page) => (
-          <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
+          page.path === 'registrations' && pending > 0
+            ? <ListRow key={page.path} state={back} title={registrationViewOnly ? `查看报名 · 待审 ${pending} 人` : `处理待审报名 · ${pending} 人`} to={`${base}/registrations${trail ? trail + '&' : '?'}status=pending`} />
+            : page.path === 'onsite' && priority
+              ? <ListRow key={page.path} state={back} title={priority==='live'?'现场考勤':'核对异常考勤'} to={`${base}/onsite${trail ? trail + '&' : '?'}tab=proxy`} />
+              : <ListRow key={page.path} state={back} meta={stage!=='draft'&&page.path==='registrations'&&waiting>0?'待审 '+waiting+' 人':undefined} title={page.path === 'registrations' && registrationViewOnly ? '查看报名' : page.label} to={`${base}/${page.path}${page.path === 'setup' ? '' : trail}`} />
         ))}
       </List>
-      <details>
-        <summary className="min-h-11 cursor-pointer px-1 py-3 font-medium text-ink">其他工具（非必填）</summary>
+      {(owner || (setup && stage !== 'draft') || showWorkbench || showRegistrations) && <details>
+        <summary className="min-h-11 cursor-pointer px-1 py-3 text-sm text-ink-2">{stage==='draft'?'其他工具（非必填）':'设置与其他工具'}</summary>
         <List>
-          {OTHER_TOOLS.filter((page) => page.path !== 'outcomes' || showWorkbench).map((page) => (
+          {setup && stage !== 'draft'&&<ListRow title="活动设置" to={base+'/setup'}/>}
+          {OTHER_TOOLS.filter((page) => page.path === 'outcomes' ? showWorkbench : page.path === 'guests' || page.path === 'allocation' ? showRegistrations : owner).map((page) => (
             <ListRow key={page.path} title={page.label} to={`${base}/${page.path}`} />
           ))}
         </List>
         {showWorkbench && workbench.isError && (
           <ErrorState title="活动成果读取失败" error={workbench.error} onRetry={() => void workbench.refetch()} />
         )}
-      </details>
+      </details>}
     </section>
   );
 }
@@ -171,7 +202,6 @@ function isDraftEditConflict(error: unknown): boolean {
 
 type Action =
   | { kind: 'withdraw-review' }
-  | { kind: 'direct-publish' }
   | { kind: 'change-review'; proposal: ChangeProposal }
   | { kind: 'cancel'; reason: string }
   | { kind: 'terminate'; reason: string }
@@ -203,12 +233,16 @@ interface CountQuery {
 
 /** 数字位：加载中占位，读不到时显示「—」，不显示 0 冒充真实数据。 */
 function CountValue({ query }: { query: CountQuery }) {
-  if (query.isPending) return <Skeleton className="h-7 w-12" />;
+  if (query.isPending) return <span role="status" aria-label="正在读取人数" className="inline-block h-3 w-5 animate-pulse rounded bg-surface-3" />;
   return <>{query.data ?? '—'}</>;
 }
 
 function memberLine(member: { label: string; memberNo: string } | null | undefined): string {
-  return member ? `${member.label}（${member.memberNo}）` : '未指定';
+  if (!member) return '未指定';
+  const name = member.label?.trim();
+  const number = member.memberNo?.trim();
+  if (!name) return '姓名未提供';
+  return number ? `${name}（${number}）` : name;
 }
 
 // ───────────────────────── 概览 ─────────────────────────
@@ -217,7 +251,9 @@ function OverviewCard({
   detail,
   registrations,
   passed,
+  schedule,
 }: {
+  schedule?: ReactNode;
   detail: Detail;
   registrations: CountQuery | undefined;
   passed: CountQuery | undefined;
@@ -225,35 +261,20 @@ function OverviewCard({
   const { activity, closure, counts } = detail;
   const badge = closureBadge(activity.statusCode, closure.status);
   return (
-    <Card className="space-y-4">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <StatusBadge tone={toneOf(ACTIVITY_STATUS, activity.statusCode)}>
-          {labelOf(ACTIVITY_STATUS, activity.statusCode)}
-        </StatusBadge>
-        {(activity.statusCode === 'published' || activity.statusCode === 'draft') && (
-          <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
-        )}
-        {/* 收尾状态与活动状态同名时不重复展示（例如都叫「已发布」）。 */}
-        {closure.status !== String(activity.statusCode) && (
-          <StatusBadge tone={badge.tone}>
-            {badge.label}
-          </StatusBadge>
-        )}
+    <section aria-label="活动概览" className="space-y-1 px-1">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      {activity.statusCode==='published'?<PhaseBadge startAt={activity.startAt} endAt={activity.endAt}/>:<StatusBadge tone={toneOf(ACTIVITY_STATUS,activity.statusCode)}>{labelOf(ACTIVITY_STATUS,activity.statusCode)}</StatusBadge>}
+      {closure.status!==String(activity.statusCode)&&!(activity.statusCode==='terminated'&&closure.status==='cancelled')&&<span className="text-sm text-ink-2">{badge.label}</span>}
+      <span className="text-sm tabular">{fmtRange(activity.startAt,activity.endAt)}</span>
       </div>
-      {passed && (
-        <HeroFigure
-          label="已通过报名"
-          value={<CountValue query={passed} />}
-          unit="人"
-        />
-      )}
-      <div className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-hairline pt-3">
-        {registrations && <Stat label="报名数" value={<CountValue query={registrations} />} unit="人" />}
-        <Stat label="待审报名" value={counts.pendingRegistrations} unit="人" />
-        <Stat label="候补" value={counts.waitlistedRegistrations} unit="人" />
-        <Stat label="场次" value={counts.sessions ?? '—'} unit="个" />
-      </div>
-    </Card>
+      <p className="break-words text-sm text-ink-2">{activity.isOnline && activity.location && '线上参与方式 · '}{activity.location || (activity.isOnline ? '线上活动' : '地点待确认')}{counts.sessions!=null&&' · '+counts.sessions+' 个场次'}</p>
+      {registrations&&<p className="flex flex-wrap gap-x-3 text-sm text-ink-2">
+      <span><span>报名数</span> <strong><CountValue query={registrations}/></strong></span>
+      {passed&&<span><span>已通过报名</span> <strong><CountValue query={passed}/></strong></span>}
+      {!!counts.waitlistedRegistrations&&<span>候补 {counts.waitlistedRegistrations}</span>}
+      </p>}
+      {schedule}
+    </section>
   );
 }
 
@@ -275,7 +296,6 @@ function LifecycleCard({
   busy,
   onOpen,
   onClone,
-  onDirectPublish,
   onRefreshReview,
   refreshingReview,
 }: {
@@ -288,7 +308,6 @@ function LifecycleCard({
   busy: boolean;
   onOpen: (dialog: DialogState) => void;
   onClone: () => void;
-  onDirectPublish: () => void;
   onRefreshReview: () => void;
   refreshingReview: boolean;
 }) {
@@ -296,20 +315,20 @@ function LifecycleCard({
   const status = activity.statusCode;
   const reviewPending = publishReview.status === 'pending';
   const isInitiator = !!detail.initiator && detail.initiator.id === meId;
-  const isOwner = ownerMemberId === meId;
+  const isOwner = !!meId && ownerMemberId === meId;
   const started = Date.parse(activity.startAt) <= now.getTime();
   const settlementDue = needsSettlement(detail, now);
   const reviewDue = canReadRegistrations && status === 'published' && detail.counts.pendingRegistrations > 0;
-  const primaryStep = settlementDue ? null : reviewDue ? 'registrations' : 'review';
+
   const canClone = status === 'draft' ? isInitiator : isOwner;
   const reviewText =
-    publishReview.status && publishReview.requestType
+    publishReview.status && publishReview.requestType && publishReview.status!=='approved'
       ? `${publishReview.requestType === 'initial' ? '发布审核' : '变更审核'}：${REVIEW_STATUS[publishReview.status] ?? publishReview.status}`
       : null;
 
   return (
-    <Card className="space-y-3">
-      {!settlementDue && <CardHeader title="下一步" subtitle={closure.nextAction ?? '当前没有待办'} />}
+    <div className="space-y-3">
+      {status==='draft' && !settlementDue && !reviewDue && <CardHeader title="下一步" subtitle={status==='draft'&&!reviewPending&&!publishReview.emergencyDraft?'保存草稿后，由本组织有发布权限的人核对并发布。':closure.nextAction ?? '当前没有待办'} />}
       {reviewText && (
         <div className="rounded-control bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
           <p className="text-ink">{reviewText}</p>
@@ -338,49 +357,16 @@ function LifecycleCard({
       {status === 'draft' && publishReview.emergencyDraft && (
         <p className="text-sm text-ink-2">紧急呼叫只用于通知。可以补充场次和岗位，本草稿不能发布。</p>
       )}
-      {status === 'draft' && !publishReview.emergencyDraft && !isInitiator && (
-        <p className="text-sm text-ink-2">
-          草稿由发起人修改和送审。
-        </p>
-      )}
       {status !== 'draft' && !isOwner && !isInitiator && (
         <p className="text-sm text-ink-2">
-          {canReadRegistrations ? '你可以在下方的「报名与审核」里处理报名。' : '请在下方选择你负责的工作。'}
+          {canReadRegistrations ? '报名信息可在上方的报名入口查看。' : '请在上方选择你负责的工作。'}
         </p>
       )}
 
       <div className="flex flex-wrap gap-2">
-        {status === 'draft' && !publishReview.emergencyDraft && isInitiator && !reviewPending && (
-          <Button onClick={() => onOpen({ kind: 'submit-review' })} disabled={busy}>
-            提交发布审核
-          </Button>
-        )}
         {status === 'draft' && isInitiator && reviewPending && (
           <Button variant="secondary" onClick={() => onOpen({ kind: 'withdraw-review' })} disabled={busy}>
             撤回审核
-          </Button>
-        )}
-        {status === 'draft' && !publishReview.emergencyDraft && isInitiator && publishReview.canDirectPublish && (
-          <Button variant="secondary" onClick={onDirectPublish} disabled={busy}>
-            直接发布
-          </Button>
-        )}
-
-        {reviewDue && (
-          <ButtonLink
-            to={`/manage/activities/${activity.id}/registrations`}
-            variant={primaryStep === 'registrations' ? 'primary' : 'secondary'}
-          >
-            审核报名
-          </ButtonLink>
-        )}
-        {status === 'published' && isOwner && !reviewPending && (
-          <Button
-            variant={primaryStep === 'review' ? 'primary' : 'secondary'}
-            onClick={() => onOpen({ kind: 'change-review' })}
-            disabled={busy}
-          >
-            提交变更审核
           </Button>
         )}
         {status === 'published' && isOwner && reviewPending && (
@@ -389,6 +375,10 @@ function LifecycleCard({
           </Button>
         )}
 
+      </div>
+      {(canArchive||canClone||isOwner||isInitiator)&&<details open={status!=='draft'||undefined}>
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-navy">{status==='draft'?'更多管理操作':'复用、归档与结束'}</summary>
+        <div className="flex flex-wrap gap-2">
         {canArchive && (
           <Button variant="secondary" onClick={() => onOpen({ kind: 'archive' })} disabled={busy}>
             归档
@@ -437,7 +427,8 @@ function LifecycleCard({
       {status === 'cancelled' && (
         <p className="text-sm text-ink-2">已取消的活动不能归档；需要复用配置时可以克隆为新草稿。</p>
       )}
-    </Card>
+      </details>}
+    </div>
   );
 }
 
@@ -462,15 +453,17 @@ function BasicInfoCard({
 }) {
   const { activity } = detail;
   const items = [
-    { label: '时间', value: fmtRange(activity.startAt, activity.endAt) },
-    { label: activity.isOnline ? '线上参与方式' : '地点', value: activity.location },
     ...(activity.location && activity.locationSupplement
       ? [{ label: '具体集合点', value: activity.locationSupplement }]
       : []),
     { label: '类型', value: labelOf(ACTIVITY_TYPE_NAMES, activity.activityTypeCode) },
     ...(organizationName ? [{ label: '组织', value: organizationName }] : []),
-    { label: '发起人', value: memberLine(detail.initiator) },
-    { label: '负责人', value: memberLine(detail.owner) },
+    ...(detail.initiator?.id && detail.initiator.id === detail.owner?.id
+      ? [{ label: '发起人兼负责人', value: memberLine(detail.initiator) }]
+      : [
+          { label: '发起人', value: memberLine(detail.initiator) },
+          { label: '负责人', value: memberLine(detail.owner) },
+        ]),
     { label: '我的职责', value: duty },
     { label: '最近更新', value: fmtRelative(activity.updatedAt) },
   ];
@@ -482,13 +475,14 @@ function BasicInfoCard({
         action={
           canEdit ? (
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
+              className="px-1 text-navy"
               icon={<Pencil size={15} />}
               loading={refreshingDraft}
               onClick={onEdit}
             >
-              编辑活动
+              {activity.statusCode === 'published' ? '编辑说明' : '编辑活动'}
             </Button>
           ) : undefined
         }
@@ -656,7 +650,7 @@ function EditForm({
       <div className="space-y-4">
         {published && (
           <p className="rounded-control bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
-            已发布的活动只能直接改活动说明；时间、地点、名额等改动需要负责人提交变更审核。
+            此处只保存活动说明。调整安排请返回活动管理。
           </p>
         )}
         <Field label="活动说明" htmlFor="edit-description" hint="列表上的简短说明，用纯文本">
@@ -1298,23 +1292,96 @@ function coverError(error: unknown): string {
         : '图片上传结果未确认，尚未设置封面。请先刷新核对。';
     }
   }
-  if (error instanceof TypeError) return '图片传输中断，请检查网络后重新选择。';
+  if (error instanceof TypeError) return '图片传输中断，请检查网络后重试。';
+  if (error instanceof Error && error.message.startsWith('图片未上传成功')) return '封面上传失败，已保留所选图片。';
   return errorMessage(error);
+}
+
+interface CoverAttempt {
+  activityId: string;
+  identity: number;
+  version: string;
+  file: File;
+  bindingStarted: boolean;
 }
 
 function MediaCard({
   detail,
   canManage,
-  onSetCover,
+  refresh,
   onOpen,
 }: {
   detail: Detail;
   canManage: boolean;
-  onSetCover: (file: File) => Promise<void>;
+  refresh: () => Promise<void>;
   onOpen: (dialog: DialogState) => void;
 }) {
   const { coverImageUrl, galleryImageUrls } = detail.activity;
   const [feedback, setFeedback] = useState<ImageFeedback | null>(null);
+  const [pending, setPending] = useState<CoverAttempt | null>(null);
+  const preview = useRef<HTMLImageElement>(null);
+  const lock = useRef(false);
+  const mounted = useRef(false);
+  const id = detail.activity.id;
+  const version = detail.activity.updatedAt;
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!pending || !preview.current || !canManage) return;
+    const url = URL.createObjectURL(pending.file);
+    preview.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [pending, canManage]);
+  async function saveCover(file: File, previous?: CoverAttempt) {
+    if (lock.current || !canManage) return;
+    lock.current = true;
+    const attempt = previous ?? {
+      file, version, activityId: id, identity: authBridge.getIdentityVersion(), bindingStarted: false,
+    };
+    const checkIdentity = () => {
+      if (!mounted.current || attempt.activityId !== id || attempt.identity !== authBridge.getIdentityVersion())
+        throw new IdentityChangedError();
+    };
+    try {
+      checkIdentity();
+      if (previous) {
+        const { data } = await api.app.AppManagedActivitiesControllerDetail(id);
+        checkIdentity();
+        // 草稿没有可读的封面附件编号。绑定回执不明时只刷新展示，不用签名 URL 猜测或重发。
+        if (attempt.bindingStarted || !attempt.version || data.activity.id !== id ||
+          data.activity.statusCode !== 'draft' || data.activity.updatedAt !== attempt.version) {
+          await refresh();
+          throw new Error('请核对当前草稿和封面。为避免覆盖或重复保存，本次没有重传。');
+        }
+      }
+      const attachmentId = await uploadActivityImage(id, file);
+      checkIdentity();
+      attempt.bindingStarted = true;
+      await api.app.AppManagedActivitiesControllerSetCover(id, {
+        attachmentId, ...(previous ? { expectedUpdatedAt: attempt.version } : {}),
+      });
+      await refresh();
+      setPending(null);
+    } catch (error) {
+      const invalid = isApiError(error) && [13012, 13013].includes(error.code);
+      setPending(invalid || error instanceof IdentityChangedError ? null : attempt);
+      throw error;
+    } finally {
+      lock.current = false;
+    }
+  }
+  async function retryCover(attempt: CoverAttempt) {
+    if (lock.current) return;
+    setFeedback({ state: 'uploading' });
+    try {
+      await saveCover(attempt.file, attempt);
+      setFeedback({ state: 'saved' });
+    } catch (error) {
+      setFeedback({ state: 'error', error });
+    }
+  }
   return (
     <Card className="space-y-3">
       <CardHeader title="封面与相册" subtitle="队员在活动详情里看到的图片" />
@@ -1343,20 +1410,37 @@ function MediaCard({
       ) : (
         <p className="text-sm text-ink-2">相册里还没有图片。</p>
       )}
-      {canManage && (
+      {canManage && pending && (
+        <div className="space-y-2">
+          <p className="text-sm text-ink-2">本次选择 · 仅本机预览</p>
+          <img ref={preview} alt="本次选择的封面" className="max-h-36 w-full rounded-control object-contain" />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" disabled={feedback?.state === 'uploading'}
+              onClick={() => { setPending(null); setFeedback(null); }}>放弃选择</Button>
+            <Button size="sm" loading={feedback?.state === 'uploading'} onClick={() => void retryCover(pending)}>
+              {pending.bindingStarted ? '核对当前封面' : '核对并重试'}
+            </Button>
+          </div>
+        </div>
+      )}
+      {canManage && !pending && (
         <ActivityImageInput
           label={coverImageUrl ? '更换封面' : '上传封面'}
-          upload={onSetCover}
+          upload={(file) => saveCover(file)}
           onFeedback={setFeedback}
         />
       )}
       {canManage && feedback?.state === 'error' && (
-        <p role="alert" className="text-sm text-danger">{coverError(feedback.error)}</p>
+        <p role="alert" className="text-sm text-danger">
+          {pending?.bindingStarted && (feedback.error instanceof TypeError || isResultUnknown(feedback.error))
+            ? '未收到保存结果，请核对当前封面，无需重复上传。'
+            : coverError(feedback.error)}
+        </p>
       )}
       {canManage && feedback?.state === 'saved' && (
         <p role="status" className="text-sm text-ink-2">封面已保存</p>
       )}
-      {canManage && (coverImageUrl || galleryImageUrls.length > 0) && (
+      {canManage && !pending && (coverImageUrl || galleryImageUrls.length > 0) && (
         <div className="flex flex-wrap gap-2">
           {coverImageUrl && (
             <Button
@@ -1405,16 +1489,19 @@ interface FirstReviewAttempt {
 // ───────────────────────── 页面 ─────────────────────────
 
 export default function ManagedActivityPage() {
-  const { hash } = useLocation();
+  const { hash, state } = useLocation();
   const { activityId } = useParams<{ activityId: string }>();
   const navigate = useNavigate();
   const me = useMe();
   const meId = asText(me?.memberId) ?? '';
   const now = useNow(60_000);
   const [search, setSearch] = useSearchParams();
-  const listBack = `/manage${managedActivityFilterSearch(readManagedActivityFilter(search))}`;
+  const returnToManagement=useManagementReturn(activityId??'');
+  const listBack = search.get('from') === 'detail' && activityId ? () => navigate(`/activities/${encodeURIComponent(activityId)}`, {
+    replace: true, state: { activityListReturnTo: activityListReturnPath(state) },
+  }) : returnToManagement?? `/manage${managedActivityFilterSearch(readManagedActivityFilter(search))}`;
   const [dialog, setDialog] = useState<DialogState>(() => ({
-    kind: search.get('changeReview') === '1' ? 'change-review' : 'none',
+    kind: 'none',
   }));
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
@@ -1566,8 +1653,6 @@ export default function ManagedActivityPage() {
     switch (action.kind) {
       case 'withdraw-review':
         return run(() => api.app.AppManagedActivitiesControllerWithdrawPublishReview(id), '已撤回审核');
-      case 'direct-publish':
-        return run(() => api.app.AppManagedActivitiesControllerDirectPublish(id), '已提交发布审核');
       case 'change-review': {
         const operationKey = commandKey.next(`change-review:${id}:${JSON.stringify(action.proposal)}`);
         const ok = await run(async () => {
@@ -1716,7 +1801,7 @@ export default function ManagedActivityPage() {
     );
   }
 
-  if (detail.isPending) {
+  if (detail.isPending || (detail.isSuccess && !detail.isFetchedAfterMount)) {
     return (
       <div>
         <TopBar title="活动详情" back={listBack} />
@@ -1729,7 +1814,7 @@ export default function ManagedActivityPage() {
     );
   }
 
-  if (detail.isError || !detail.data) {
+  if (detail.isError || !detail.data || detail.data.activity.id !== activityId) {
     return (
       <div>
         <TopBar title="活动详情" back={listBack} />
@@ -1754,9 +1839,9 @@ export default function ManagedActivityPage() {
       return typeof url === 'string' ? url : placeholder;
     },
   );
-  const ownerMemberId = responsibilities.data?.owner?.memberId ?? data.owner?.id;
+  const ownerMemberId = data.myResponsibility?.responsibilityType === 'owner' ? data.owner?.id : undefined;
   const isInitiator = !!data.initiator && data.initiator.id === meId;
-  const isOwner = ownerMemberId === meId;
+  const isOwner = !!meId && ownerMemberId === meId;
   const reviewPending = data.publishReview.status === 'pending';
   const changeReviewOpen =
     dialog.kind === 'change-review' && isOwner && activity.statusCode === 'published' && !reviewPending;
@@ -1767,7 +1852,7 @@ export default function ManagedActivityPage() {
     : activity.statusCode === 'draft' && reviewPending
       ? '审核中，撤回审核后才能修改'
       : activity.statusCode === 'published'
-        ? '已发布：只能直接改活动说明'
+        ? '此处只修改活动说明'
         : undefined;
   const duty = isInitiator
     ? '发起人'
@@ -1802,13 +1887,21 @@ export default function ManagedActivityPage() {
   const outcomeDue = showWorkbench && workbench.isSuccess && workbench.data.activityId === activityId &&
     workbench.data.metricRequirementCode === 'required' &&
     (!workbench.data.currentConfirmed || !!workbench.data.pendingDraft);
-  const links = (
+
+  const links = scope && (
     <ManagementLinks
+      priority={attendancePriority(activity, !!scope?.myResponsibility?.canManageAttendance, now, ended)}
+      pending={!ended && activity.statusCode === 'published' ? data.counts.pendingRegistrations : 0}
       base={base}
       showRegistrations={showRegistrations}
       showWorkbench={showWorkbench}
       workbench={workbench}
-      attendanceOnly={attendanceOnly}
+      stage={activity.statusCode}
+      waiting={data.counts.pendingRegistrations}
+      attendance={scope.myResponsibility?.canManageAttendance === true && ['published','terminated','completed'].includes(activity.statusCode)}
+      owner={isOwner}
+      setup={isOwner || isInitiator}
+      registrationViewOnly={!isOwner && data.myResponsibility?.responsibilityType === 'collaborator' && !data.myResponsibility.canManageRegistrations}
     />
   );
   const actions = (
@@ -1822,7 +1915,6 @@ export default function ManagedActivityPage() {
       busy={busy}
       onOpen={setDialog}
       onClone={() => void clone()}
-      onDirectPublish={() => void perform({ kind: 'direct-publish' })}
       onRefreshReview={() => void invalidate()}
       refreshingReview={detail.isFetching}
     />
@@ -1831,8 +1923,11 @@ export default function ManagedActivityPage() {
   return (
     <div className="pb-8">
       <TopBar title={activity.title} back={listBack} />
-      <div className="space-y-4 px-4 pt-4">
-        {ended && (isOwner || attendanceAssistant) && detail.isFetchedAfterMount && data.activity.id === activityId && (
+      <div className="space-y-3 px-4 pt-3">
+
+        {isInitiator && !isOwner && !data.myResponsibility && activity.statusCode !== 'draft' && <p>你是发起人。报名和考勤由负责人或对应协办办理，请联系负责人分配职责。</p>}
+
+        {ended && scope && (isOwner || attendanceAssistant) && detail.isFetchedAfterMount && data.activity.id === activityId && (
           <Suspense fallback={<Card><SkeletonList rows={3} /></Card>}>
             <CloseoutFlow
               key={activityId}
@@ -1843,20 +1938,27 @@ export default function ManagedActivityPage() {
             />
           </Suspense>
         )}
-        {ended && links}
         <OverviewCard
           detail={data}
           registrations={showRegistrations ? registrations : undefined}
           passed={showRegistrations ? passed : undefined}
+          schedule={editable && !reviewPending && !ended ? <EffectiveAction key={activityId} id={activityId} /> : undefined}
         />
 
-        {ended ? (
+        <div>
+        {links}
+        {ended && (isOwner || attendanceAssistant) && <p className="text-sm text-ink-2">锁定考勤后核对逐人结果。送审、审核和入账是不同步骤，结算写入受开放范围限制，请以实际回执为准。</p>}
+
+
+        {ended || (activity.statusCode!=='draft'&&!reviewPending&&(isOwner||canArchive)) ? (
           <details id="activity-actions" className="scroll-mt-16 [@media(min-height:640px)]:scroll-mt-[23rem]"
             open={hash === '#activity-actions' || undefined} tabIndex={-1}>
-            <summary className="min-h-11 cursor-pointer px-1 py-3 font-medium text-ink">更多操作</summary>
+            <summary className="min-h-11 cursor-pointer px-1 py-3 text-sm text-ink-2">{ended?'更多操作':'变更与管理'}</summary>
             {actions}
           </details>
-        ) : actions}
+        ) : activity.statusCode==='draft'||reviewPending?actions:null}
+
+        </div>
 
         <BasicInfoCard
           detail={data}
@@ -1871,29 +1973,32 @@ export default function ManagedActivityPage() {
           }}
         />
 
-        <ResponsibilitiesCard
+        {(isOwner || isInitiator) && <ResponsibilitiesCard
           responsibilities={responsibilities}
           meId={meId}
           status={activity.statusCode}
           reviewPending={reviewPending}
           onOpen={setDialog}
-        />
+        />}
 
-        <MediaCard
-          key={activity.id}
+        {activity.statusCode === 'published' && canEdit ? (
+          <PublishedImages key={activity.id} detail={data} refresh={invalidate} />
+        ) : <MediaCard
+          key={[activity.id, canEdit, authBridge.getIdentityVersion()].join(':')}
           detail={data}
           canManage={canEdit}
           onOpen={setDialog}
-          onSetCover={async (file) => {
-            const attachmentId = await uploadActivityImage(activity.id, file);
-            await api.app.AppManagedActivitiesControllerSetCover(activity.id, { attachmentId });
-            await invalidate();
-          }}
-        />
-        {displayBody && (
+          refresh={invalidate}
+        />}
+        {(displayBody || (isOwner && !ended && activity.statusCode === 'published' && !reviewPending)) && (
           <Card className="space-y-3">
             <CardHeader title="详情正文" />
-            <ActivityMarkdown body={displayBody} />
+            {displayBody && <ActivityMarkdown body={displayBody} />}
+            {isOwner && !ended && activity.statusCode === 'published' && !reviewPending && (
+              <Button variant="secondary" disabled={busy} onClick={() => setDialog({ kind: 'change-review' })}>
+                正文、场次增减与岗位调整（需审核）
+              </Button>
+            )}
           </Card>
         )}
         <Card className="space-y-3">
@@ -1932,7 +2037,7 @@ export default function ManagedActivityPage() {
           <p className="text-sm text-ink-2">{attendanceOnly ? '请在「现场签到」选择场次，查看签到和签退时间。具体地点请向活动负责人确认。' : '各场次的签到时间和地点以「活动设置」里的安排为准。'}</p>
         </Card>
 
-        {!ended && links}
+
       </div>
 
       <TimePolicyPublishDialog
@@ -2013,7 +2118,7 @@ export default function ManagedActivityPage() {
         onClose={close}
         title="编辑基本信息"
         description={
-          activity.statusCode === 'published' ? '已发布的活动只能直接改活动说明' : '修改后立即保存到草稿'
+          activity.statusCode === 'published' ? '这里只保存活动说明' : '修改后立即保存到草稿'
         }
       >
         {dialog.kind === 'edit' && (
@@ -2031,11 +2136,12 @@ export default function ManagedActivityPage() {
         onClose={() => {
           if (!busy) close();
         }}
-        title="提交变更审核"
+        title="正文、场次增减与岗位调整"
         description="由审核人批准后才会应用"
       >
         {changeReviewOpen && (
           <ChangeReviewForm
+            separateSchedule
             detail={data}
             busy={busy}
             canUploadImage={isInitiator}
@@ -2082,7 +2188,7 @@ export default function ManagedActivityPage() {
         open={dialog.kind === 'transfer-initiator'}
         onClose={close}
         title="移交发起人"
-        description={data.publishReview.emergencyDraft ? '移交后由新发起人继续完善应急草稿，仍不能发布' : '移交后由新发起人继续完善草稿并提交审核'}
+        description={data.publishReview.emergencyDraft ? '移交后由新发起人继续完善应急草稿，仍不能发布' : '移交后由新发起人继续完善草稿，由本组织有发布权限的人发布'}
       >
         {dialog.kind === 'transfer-initiator' && (
           <TransferForm

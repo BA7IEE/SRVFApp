@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AccountPage from '@/features/me/AccountPage';
@@ -177,7 +177,7 @@ describe('企业微信绑定状态', () => {
     const panel = openPendingPage(client);
     fireEvent.click(await verifyPassword(panel));
     expect(await panel.findByRole('alert')).toHaveTextContent('本次绑定结果尚未确认');
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(client.getMutationCache().getAll().some((mutation) => {
         const variables = mutation.state.variables;
         return !!variables && typeof variables === 'object' && 'stepUpToken' in variables;
@@ -198,7 +198,7 @@ describe('企业微信绑定状态', () => {
     });
     const panel = openPendingPage();
     fireEvent.click(await verifyPassword(panel));
-    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
     expect(step).toHaveBeenCalledWith({ action: 'WECOM_BIND', password: 'secret123' });
     expect(bind).toHaveBeenCalledWith({ code: 'once', state: 'once', stepUpToken: 'step-token' });
   });

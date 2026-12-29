@@ -21,6 +21,7 @@ export default function WecomCallbackPage() {
   const returnRef = useRef('/');
   const generationRef = useRef<string | undefined>(undefined);
   const [phase, setPhase] = useState<'working' | 'failed' | 'rescan'>('working');
+  const [unbound, setUnbound] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
 
   useEffect(() => {
@@ -76,7 +77,8 @@ export default function WecomCallbackPage() {
         if (bindingRequired) {
           if (returnTo === '/attendance/scan') rememberWecomScanReturn(returnTo + (scanFragment ?? ''));
           if (sessionMode === 'h5') {
-            fail('该企业微信尚未绑定，请先用队员账号登录，再在「账号与安全」中绑定。');
+            setUnbound(true);
+            fail('先用队员账号登录即可返回原页面。以后可在「账号与安全」绑定，方便下次直接进入。');
             return;
           }
           // 登录时发现身份未绑定：这次授权已经换到绑定票据，直接带去绑定页。
@@ -88,7 +90,7 @@ export default function WecomCallbackPage() {
         }
         if (bindingOnly) {
           toast.info('这个企业微信身份已经绑定账号', '请直接登录');
-          navigate('/login', { replace: true });
+          navigate('/login', { replace: true, state: { from: wecomServerReturnPath(returnRef.current), skipWecomAutoLogin: true } });
           return;
         }
         if (returnTo === '/attendance/scan') rememberWecomScanReturn(returnTo + (scanFragment ?? ''));
@@ -147,7 +149,7 @@ export default function WecomCallbackPage() {
   return (
     <div className="flex min-h-dvh flex-col justify-center px-4">
       <Card>
-        <h1 className="text-md font-semibold text-ink">企业微信授权没有完成</h1>
+        <h1 className="text-md font-semibold text-ink">{unbound?'企业微信还未绑定':'企业微信授权没有完成'}</h1>
         <p role="alert" className="mt-1.5 text-sm text-ink-2">
           {reason ?? '请重新发起一次授权。'}
         </p>
@@ -164,11 +166,11 @@ export default function WecomCallbackPage() {
             </Button>
           ) : (
             <>
-              <Button block onClick={() => void retry()}>
+              {!unbound&&<Button block onClick={() => void retry()}>
                 重新发起授权
-              </Button>
-              <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { state: authenticated ? undefined : { from: wecomServerReturnPath(returnRef.current) } })} variant="secondary" block>
-                {authenticated ? '返回账号与安全' : '返回登录页'}
+              </Button>}
+              <Button onClick={() => navigate(authenticated ? '/me/account' : '/login', { replace: true, state: authenticated ? undefined : { from: wecomServerReturnPath(returnRef.current), skipWecomAutoLogin: true } })} variant={unbound?'primary':'secondary'} block>
+                {authenticated ? '返回账号与安全' : unbound?'暂不绑定，用队员账号登录':'返回登录页'}
               </Button>
             </>
           )}

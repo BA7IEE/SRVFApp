@@ -6,7 +6,7 @@ import { CloseGateSheet } from './CloseGateSheet';
 import { ItemRow, EditItemSheet } from './SettlementItem';
 import { SettlementVersions } from './SettlementVersions';
 import { requireConnection } from '@/features/manage-people/preparation-receipts';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { CloseoutGuideCard, type CloseoutGuide } from './CloseoutGuideCard';
 import { SubmitReviewDialog } from './SubmitReviewDialog';
@@ -31,7 +31,6 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  HeroFigure,
   Input,
   List,
   LoadMore,
@@ -132,7 +131,8 @@ function useSealCheck() {
 
 export default function SettlementPage() {
   const { activityId = '' } = useParams<{ activityId: string }>();
-  return <CloseoutFlow key={activityId} activityId={activityId} />;
+  const duty = useOutletContext<{ assisting?: boolean } | null>();
+  return <CloseoutFlow key={activityId} activityId={activityId} assisting={duty?.assisting} />;
 }
 
 export function CloseoutFlow({
@@ -496,7 +496,7 @@ export function CloseoutFlow({
       : preparationFailed
         ? '上次入账准备未完成，请先核对现场记录。'
         : '请先确认贡献规则已补齐。';
-  const canClose = status === 'posted' && !!posted && !!postingBatchId;
+  const canClose = !assisting && status === 'posted' && !!posted && !!postingBatchId;
 
   const checkSettlement = async (intent: SettlementIntent) => {
     const checking: SettlementReadback = { activityId, intent, state: 'checking' };
@@ -1167,11 +1167,7 @@ export function CloseoutFlow({
   );
   if (overview)
     return (
-      <div
-        className={
-          returnedId ? 'space-y-2' : 'top-[52px] z-20 space-y-2 bg-page [@media(min-height:640px)]:sticky'
-        }
-      >
+      <div className="space-y-2">
         {summary}
         {controls}
         {!assisting && typeof guide.action?.run !== 'string' && !guide.finished && !generationInProgress && (
@@ -1183,9 +1179,9 @@ export function CloseoutFlow({
     );
 
   return (
-    <div className="space-y-5 pb-8 [overflow-anchor:none]">
+    <div className="space-y-4 pb-8 [overflow-anchor:none]">
       {header}
-      <div className={returnedId ? 'px-4' : 'z-20 bg-page px-4 top-[52px] [@media(min-height:640px)]:sticky'}>
+      <div className="px-4">
         {summary}
       </div>
       {controls}
@@ -1217,7 +1213,7 @@ export function CloseoutFlow({
           )}
           {canSeal && !sealed && data?.attendancePreparation?.canReadRoster && (
             <Section>
-              <ButtonLink variant="secondary" block to={`${base}/onsite?tab=records`}>
+              <ButtonLink variant="ghost" className="px-0 text-navy" to={`${base}/onsite?tab=records`}>
                 去现场考勤核对或更正打卡
               </ButtonLink>
             </Section>
@@ -1286,7 +1282,7 @@ export function CloseoutFlow({
               <div
                 id="segments"
                 tabIndex={-1}
-                className="scroll-mt-20 [@media(min-height:640px)]:scroll-mt-[22rem]"
+                className="scroll-mt-20"
               >
                 <TimeSegments
                   key={`${policy.draft.settlementVersionId}:${policy.target?.sourceSegmentId ?? ''}:${segmentVisit}`}
@@ -1307,7 +1303,7 @@ export function CloseoutFlow({
             <div
               id="results"
               tabIndex={-1}
-              className="scroll-mt-20 space-y-4 [@media(min-height:640px)]:scroll-mt-[22rem]"
+              className="scroll-mt-20 space-y-4"
             >
               <Section>
                 {readSubmitted &&
@@ -1329,12 +1325,13 @@ export function CloseoutFlow({
                     </Button>
                   ))}
                 {items.length > 0 && shownSeconds != null && (
-                  <HeroFigure
-                    label={summaryLabel}
-                    value={fmtHoursFromSeconds(shownSeconds)}
-                    unit="小时"
-                    caption={summaryCaption}
-                  />
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <span className="text-sm font-medium text-ink-2">{summaryLabel}</span>
+                    <span className="text-sm text-ink-2">
+                      <strong className="mr-1 text-xl font-semibold text-ink">{fmtHoursFromSeconds(shownSeconds)}</strong>小时
+                    </span>
+                    <p className="w-full text-sm text-ink-2">{summaryCaption}</p>
+                  </div>
                 )}
               </Section>
               <Section
@@ -1347,12 +1344,13 @@ export function CloseoutFlow({
               >
                 <div className="space-y-3">
                   {!!posted && (status === 'posted' || status === 'closed') && (
-                    <ButtonLink variant="secondary" block to={`${base}/time-corrections`}>
+                    <ButtonLink variant="ghost" className="px-0 text-navy" to={`${base}/time-corrections`}>
                       {usesPolicy ? '查看逐段更正' : '时长与贡献分更正'}
                     </ButtonLink>
                   )}
                   <Segmented<ItemFilter>
                     ariaLabel="结果筛选"
+                    className="grid-cols-[1.25fr_1.45fr_1fr_1fr_1fr] gap-0.5 [&>button]:px-0.5"
                     value={filter}
                     onChange={setFilter}
                     options={[

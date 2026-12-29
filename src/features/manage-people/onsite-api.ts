@@ -1,4 +1,4 @@
-import { immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from './preparation-receipts';
+import { PreparationUnverifiedError, immediateWrite, isUncertainSave, usePreparationReceipts, requireConnection } from './preparation-receipts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
@@ -333,6 +333,7 @@ function useAfterAttendanceSave(activityId: string, sessionId: string) {
     receipts,
     reload,
     onError: (error: unknown) => {
+      if (error instanceof PreparationUnverifiedError) return;
       if (!isUncertainSave(error)) return reload();
       // Lost receipt: keep the form and its operation key mounted. Refresh only
       // the affected rosters before letting the operator act on this selection.
@@ -351,6 +352,7 @@ export function usePostEndCheckouts(activityId: string,sessionId:string) {
       body.operationKey,
       () => api.app.AppManagedActivityAttendancesControllerPostEndCheckouts(activityId, sessionId, body).then(r => r.data),
       guarded,
+      body.items?.map((item) => item.participationIdentityId),
     ),
     onSuccess: (receipt) => {
       toast.success(`已补签退 ${receipt.items.length} 人`);
@@ -362,19 +364,21 @@ export function usePostEndCheckouts(activityId: string,sessionId:string) {
 
 export function useRecordManualAttendance(activityId:string,sessionId:string){
   const { reload, guarded, receipts, ...options } = useAfterAttendanceSave(activityId, sessionId);
-  return useAppMutation<PostEndCheckoutsReceiptDto,ManualAttendanceDto>({
+  const manual = useAppMutation<PostEndCheckoutsReceiptDto,ManualAttendanceDto>({
     ...options,showErrorToast:false,
     mutationFn: (body) => receipts.track(
       sessionId,
       body.operationKey,
       () => api.app.AppManagedActivityAttendancesControllerRecordManualAttendance(activityId, sessionId, body).then(r => r.data),
       guarded,
+      body.items?.map((item) => item.participationIdentityId),
     ),
     onSuccess: (receipt) => {
       toast.success(`已记录 ${receipt.items.length} 人。锁定考勤后请认定时长和贡献分。`);
       reload();
     },
   });
+  return { ...manual, receipts };
 }
 
 export function isRosterAccessDenied(error: unknown): boolean {
@@ -503,18 +507,29 @@ export function useImportPreview(activityId: string | undefined, previewId: stri
  * 幂等键：一次意图一个键。
  * 同一份表单内容重试沿用同一个键；内容改了、重新发起就换新键；成功后 reset，下次是新的意图。
  */
-export function useIntentKey() {
+export function useIntentKey(pending?: readonly { operationKey: string }[]) {
+  // 改过输入再恢复时，未确认的原请求仍须用原键，不能随编辑丢失。
+  const unresolved = useRef(new Map<string, string>());
   const { rotate } = useOperationKey();
   const last = useRef<{ intent: string; key: string } | null>(null);
   const next = useCallback(
     (intent: unknown) => {
       const fingerprint = JSON.stringify(intent ?? null);
+      if (pending) {
+        const active = new Set(pending.map((row) => row.operationKey));
+        for (const [intent, key] of unresolved.current) {
+          if (!active.has(key)) unresolved.current.delete(intent);
+        }
+        if (last.current && active.has(last.current.key)) unresolved.current.set(last.current.intent, last.current.key);
+        const original = unresolved.current.get(fingerprint);
+        if (original) return original;
+      }
       if (last.current?.intent === fingerprint) return last.current.key;
       const value = rotate();
       last.current = { intent: fingerprint, key: value };
       return value;
     },
-    [rotate],
+    [rotate, pending],
   );
   const reset = useCallback(() => {
     last.current = null;
@@ -858,6 +873,7 @@ export interface DemoParticipant {
 }
 
 export interface DemoSegmentEvents {
+  frozen: boolean;
   sessionId: string;
   checkInEventId: string;
   checkOutEventId: string | null;
@@ -906,9 +922,10 @@ const EMPTY_SNAPSHOT: DemoSnapshot = {
 };
 
 async function loadDemoSnapshot(activityId: string, sessionId: string): Promise<DemoSnapshot> {
-  const [{ getDb }, { buildSegments }] = await Promise.all([
+  const [{ getDb }, { buildSegments }, { attendanceFrozen }] = await Promise.all([
     import('@/mock/engine'),
     import('@/mock/domain/segments'),
+    import('@/mock/domain/attendance-preparation'),
   ]);
   const db: MockDb = getDb();
   const memberNames: Record<string, string> = {};
@@ -916,6 +933,7 @@ async function loadDemoSnapshot(activityId: string, sessionId: string): Promise<
   const organizationName = (id: string | null) =>
     db.organizations.find((item) => item.id === id)?.name ?? '—';
 
+  const frozen = attendanceFrozen(db, activityId);
   const allSegments = buildSegments(db, activityId);
   const segments: Record<string, DemoSegmentEvents> = {};
   for (const segment of allSegments) {
@@ -930,6 +948,7 @@ async function loadDemoSnapshot(activityId: string, sessionId: string): Promise<
     const corrected = (eventId: string | null) =>
       !!eventId && db.punchEvents.some((event) => event.targetEventId === eventId);
     segments[segment.id] = {
+      frozen,
       sessionId: segment.sessionId,
       checkInEventId: segment.checkInEventId,
       checkOutEventId: segment.checkOutEventId,

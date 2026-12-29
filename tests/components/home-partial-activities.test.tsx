@@ -6,7 +6,7 @@ import HomePage from '@/features/home/HomePage';
 
 const state = vi.hoisted(() => ({ hasMore: true, cancelled: false }));
 vi.mock('@tanstack/react-query', async (original) => ({ ...await original<typeof ReactQuery>(), useQuery: () => ({ isPending: true }) }));
-vi.mock('@/auth/session', () => ({ useMe: () => null }));
+vi.mock('@/auth/session', () => ({ useMe: () => null, useCapabilities: () => null }));
 vi.mock('@/app/AppLayout', () => ({ useUnreadCount: () => 0 }));
 vi.mock('@/features/activities/api', () => ({
   useMyActivities: () => ({

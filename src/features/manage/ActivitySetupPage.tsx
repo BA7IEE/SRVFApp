@@ -3911,16 +3911,16 @@ export default function ActivitySetupPage() {
             </div>
             {!canEdit && (
               <Notice tone="warn">
-                只有草稿可以修改场次、岗位和规则。
+                这里只能编辑草稿。已发布活动请回到活动管理，按权限调整安排。
                 {activity.statusCode === 'published' &&
                   detail.data?.myResponsibility?.responsibilityType === 'owner' && (
                     <>
                       {' '}
                       <Link
                         className="underline"
-                        to={`/manage/activities/${activityId}${pendingReview ? '' : '?changeReview=1'}`}
+                        to={`/manage/activities/${activityId}`}
                       >
-                        {pendingReview ? '查看审核状态' : '提交变更审核'}
+                        {pendingReview ? '查看审核状态' : '返回活动管理'}
                       </Link>
                     </>
                   )}
