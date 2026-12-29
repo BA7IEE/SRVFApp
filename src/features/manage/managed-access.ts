@@ -9,6 +9,7 @@ import { withSignal } from '@/api/transport';
 import { useMe } from '@/auth/session';
 import { ACTIVITY_STATUS } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
+import { assertReviewVersion, reviewKey } from './initial-review-record';
 
 export function useManagementScope() {
   const me = useMe();
@@ -49,6 +50,7 @@ export async function readManagedDetail(id: string, scope: Scope, signal?: Abort
   ) {
     throw new ApiError({ status: 404, code: 20001, message: '找不到这场活动' });
   }
+  assertReviewVersion(reviewKey(id, scope.userId, scope.memberId), data);
   return data;
 }
 

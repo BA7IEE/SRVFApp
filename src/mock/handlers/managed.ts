@@ -421,8 +421,13 @@ function replayable<T>(
   const fingerprint = fingerprintOf(target, body);
   const existing = ctx.db.opKeys[id];
   if (existing) {
+    const receipt = scope === 'review-submit' ? asRecord(existing.result) : null;
+    // 回执中的初次发起人是提交时的快照，不能拿活动移交后的现任发起人替代。
     const otherSubmitter =
-      scope === 'review-submit' && asRecord(existing.result)?.submittedByUserId !== requireUser(ctx).id;
+      scope === 'review-submit' &&
+      (!receipt ||
+        receipt.submittedByUserId !== requireUser(ctx).id ||
+        (receipt.requestType === 'initial' && receipt.initiatorMemberId !== requireMember(ctx).id));
     if (existing.fingerprint !== fingerprint || otherSubmitter)
       throw fail.conflict('相同操作标识已用于不同的请求内容，请更换操作标识', conflictCode);
     return existing.result as T;
@@ -617,15 +622,17 @@ function saveGrades(db: MockDb, activity: MockActivity, grades?: string[]) {
   db.qualificationRules[activity.id] = next;
 }
 
-// 移交不改申请历史。旧记录缺少提交账号时，不能用现任发起人反推原提交人。
+// 移交不改申请历史。原账号可能已改绑，非直发的初次申请还要核对提交时的队员。
 function visibleWorkflow(ctx: RouteContext, activity: MockActivity) {
   const review = activity.publishReview;
   if (
     review?.requestType === 'initial' &&
-    ['returned', 'withdrawn', 'cancelled'].includes(review.status) &&
-    review.submittedByUserId !== requireUser(ctx).id
+    !review.directPublish &&
+    (review.submittedByUserId !== requireUser(ctx).id ||
+      activity.initiatorMemberId !== requireMember(ctx).id ||
+      review.submittedByMemberId !== activity.initiatorMemberId)
   ) {
-    const draft = activity.statusCode === 'draft' && activity.origin !== 'emergency';
+    const draft = activity.statusCode === 'draft' && activity.origin !== 'emergency' && review.status !== 'pending';
     return { review: null, nextAction: draft ? '提交发布审核' : activity.nextAction };
   }
   return { review, nextAction: activity.nextAction };
@@ -1318,6 +1325,7 @@ function createReview(
   const review: MockPublishReview = {
     requestId: ctx.id('pr'),
     submittedByUserId: requireUser(ctx).id,
+    submittedByMemberId: requireMember(ctx).id,
     requestType,
     requestVersion: (activity.publishReview?.requestVersion ?? 0) + 1,
     status: 'pending',

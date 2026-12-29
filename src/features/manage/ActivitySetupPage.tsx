@@ -1,5 +1,7 @@
 import { managementRange } from './management-task';
-import { awaitingReview } from './managed-access';
+import { accessDenied, awaitingReview } from './managed-access';
+import { useNeedsReviewCheck } from './initial-review';
+import { ReviewCheckLink } from './TimePolicyPublishWarning';
 import { GradeLimit } from './GradeLimit';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -3894,7 +3896,8 @@ export default function ActivitySetupPage() {
   const pendingReview = !!detail.data && awaitingReview(detail.data);
   const draftRange = activity?.statusCode === 'draft' ? managementRange(activity.startAt, activity.endAt) : null;
   const canEdit = activity?.statusCode === 'draft' && !pendingReview;
-
+  const needsCheck = useNeedsReviewCheck(activityId ?? '');
+  if (activityId && needsCheck && !accessDenied(detail.error)) return <ReviewCheckLink activityId={activityId} />;
 
   return (
     <div className="pb-8">

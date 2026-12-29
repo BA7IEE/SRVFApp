@@ -2,7 +2,7 @@ import { activityListReturnPath } from '../activities/navigation';
 import { attendancePriority } from './attendance-priority';
 import { PublishedImages } from './PublishedImages';
 import { EffectiveAction } from './EffectiveAction';
-import { awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
+import { accessDenied, awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
 import { useManagementReturn } from './useManagementReturn';
 import { managementRange } from './management-task';
 
@@ -74,7 +74,7 @@ import { ActivityImageInput, type ImageFeedback, uploadActivityImage } from './a
 import {
   manageKeys,
   releaseManagedActivity,
-  type OwnerTransferNotice,
+  type TransferNotice,
   useActivityTypeOptions,
   useCollaboratorOptions,
   useCommandKey,
@@ -87,7 +87,9 @@ import {
 } from './api';
 import { useContributionPolicySelection, useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
-import { TimePolicyPublishDialog } from './TimePolicyPublishWarning';
+import { ReviewNotice, ReviewSummary, TimePolicyPublishDialog } from './TimePolicyPublishWarning';
+import { useInitialReview } from './initial-review';
+import { assertReviewWritable, reviewKey } from './initial-review-record';
 import { managedActivityFilterSearch, readManagedActivityFilter, managedReturnSearch } from './managed-activity-filter';
 
 type Detail = AppManagedActivityDetailDto;
@@ -637,6 +639,12 @@ function BasicInfoCard({
 
 class UnconfirmedSave extends Error {}
 
+/** 只有在可编辑时已打开的表单才能保留输入。直接打开待审稿不会创建编辑器。 */
+function StartedEdit(props: React.ComponentProps<typeof EditForm>) {
+  const [started] = useState(() => props.detail.activity.statusCode !== 'draft' || !awaitingReview(props.detail));
+  return started ? <EditForm {...props} /> : null;
+}
+
 function EditForm({
   detail,
   busy,
@@ -650,8 +658,8 @@ function EditForm({
   onCancel: () => void;
   onSubmit: (patch: PatchAppManagedActivityDto) => Promise<boolean>;
 }) {
-  const conflict = isDraftEditConflict(error);
   const [activity] = useState(detail.activity);
+  const conflict = isDraftEditConflict(error) || (activity.statusCode === 'draft' && awaitingReview(detail));
   const published = activity.statusCode === 'published';
   const activityTypes = useActivityTypeOptions(!published);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -886,8 +894,18 @@ function EditForm({
     if (await onSubmit(patch)) onCancel();
   };
 
+  const unsavedText = conflict ? [
+    title !== activity.title && title,
+    location !== activity.location && location,
+    supplement !== (activity.locationSupplement ?? '') && supplement,
+    description !== (activity.description ?? '') && description,
+    registrationNotes !== (activity.registrationNotes ?? '') && registrationNotes,
+    content !== markdownBody(activity.content) && content,
+  ].filter(Boolean).join('\n') : '';
   const issue = conflict
-    ? '草稿已更新或正在审核，这次没有保存。你填写的内容仍在这里。请先复制要保留的文字，再关闭编辑查看最新状态。'
+    ? awaitingReview(detail) || (isApiError(error) && error.code === 20032)
+      ? '这场活动已在审核中，本次修改没有保存。请先复制要保留的文字，再关闭编辑。'
+      : '草稿已有更新，这次没有保存。请先复制要保留的文字，再关闭编辑查看最新状态。'
     : uncertain
       ? verification === 'changed'
         ? '草稿已有其他改动。请先复制要保留的文字，再返回查看。'
@@ -905,7 +923,7 @@ function EditForm({
         open
         onClose={dismiss}
         title="编辑基本信息"
-        description={published ? '这里只保存活动说明' : '保存到我的草稿，不会提交审核'}
+        description={conflict ? '本次修改只保留在这里' : published ? '这里只保存活动说明' : '保存到我的草稿，不会提交审核'}
         footer={
           <>
             {issue && (
@@ -935,7 +953,13 @@ function EditForm({
           </>
         }
       >
-        <fieldset ref={form} disabled={busy || checking || needsCheck} className="min-w-0 space-y-4">
+        {unsavedText && (
+          <div className="mb-4 space-y-1 rounded-control bg-surface-2 p-3">
+            <p className="text-sm text-ink-2">长按复制未保存的文字</p>
+            <p className="whitespace-pre-wrap wrap-anywhere select-text">{unsavedText}</p>
+          </div>
+        )}
+        <fieldset ref={form} disabled={busy || checking || needsCheck || conflict} className="min-w-0 space-y-4">
           {published ? (
             <Field label="活动说明" htmlFor="edit-description" hint="列表上的简短说明，用纯文本">
               <Textarea
@@ -1202,7 +1226,7 @@ function EditForm({
                         activityId={activity.id}
                         imageUrls={activity.contentImageUrls}
                         onUploadStateChange={setUploadingImage}
-                        disabled={busy}
+                        disabled={busy || conflict}
                       />
                     </Field>
                   )}
@@ -1866,13 +1890,6 @@ function needsSettlement({ activity, closure }: Detail, now: Date) {
     (activity.statusCode === 'published' && (closure.status === 'closed' || Date.parse(activity.endAt) < now.getTime()));
 }
 
-interface FirstReviewAttempt {
-  activityId: string;
-  previousRequestId: string | null;
-  operationKey: string;
-  identityVersion: number;
-}
-
 // ───────────────────────── 页面 ─────────────────────────
 
 export default function ManagedActivityPage() {
@@ -1892,7 +1909,7 @@ function ManagedActivity() {
   const now = useNow(60_000);
   const [search, setSearch] = useSearchParams();
   const returnToManagement = useManagementReturn(activityId ?? '');
-  const [leaving, setLeaving] = useState<'draft' | OwnerTransferNotice | null>(null);
+  const [leaving, setLeaving] = useState<TransferNotice | null>(null);
   const [checkingOwner, setCheckingOwner] = useState(false);
   const queryClient = useQueryClient();
   const returnedAfterTransfer = useRef(false);
@@ -1900,9 +1917,11 @@ function ManagedActivity() {
     // 浏览器后退是异步的。写请求结束与缓存更新可能让本页多次渲染，只退一级。
     if (!leaving || returnedAfterTransfer.current || viewer.version !== authBridge.getIdentityVersion()) return;
     returnedAfterTransfer.current = true;
-    if (leaving !== 'draft') queryClient.setQueryData(manageKeys.transferNotice(viewer.key), leaving);
+    // 移交结果只交给本身份返回的管理列表。退出、重登后不沿用原来的提示。
+    queryClient.setQueryData(manageKeys.transferNotice(viewer.key), leaving);
+    const draft = leaving === 'draft' || leaving === 'draft-unknown';
     if (returnToManagement) returnToManagement();
-    else navigate('/manage' + (leaving === 'draft' ? '?listStatus=draft' : managedReturnSearch(search)), { replace: true });
+    else navigate('/manage' + (draft ? '?listStatus=draft' : managedReturnSearch(search)), { replace: true });
   }, [leaving, navigate, queryClient, returnToManagement, search, viewer.key, viewer.version]);
   const listBack = search.get('from') === 'detail' && activityId ? () => navigate(`/activities/${encodeURIComponent(activityId)}`, {
     replace: true, state: { activityListReturnTo: activityListReturnPath(state) },
@@ -1913,11 +1932,8 @@ function ManagedActivity() {
   );
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
-  const [unconfirmedReview, setUnconfirmedReview] = useState<FirstReviewAttempt | null>(null);
-  const recovery = unconfirmedReview?.activityId === activityId &&
-    unconfirmedReview?.identityVersion === authBridge.getIdentityVersion() ? unconfirmedReview : null;
-
   const detail = useManagedActivity(activityId, true);
+  const firstReview = useInitialReview(activityId ?? '', detail, () => setDialog({ kind: 'none' }));
   useEffect(() => {
     if (hash === '#activity-actions' && detail.isSuccess) {
       const panel = document.getElementById('activity-actions');
@@ -1941,7 +1957,7 @@ function ManagedActivity() {
   }, [activityId, detail.data, detail.isError]);
   // 只信本次进入后取回的当前活动详情，不从发起人身份或别的活动推断权限。
   const scope =
-    detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
+    !firstReview.locked && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
       ? detail.data
       : undefined;
   const currentOwner = !!meId && scope?.myResponsibility?.responsibilityType === 'owner' && scope.owner?.id === meId;
@@ -1961,7 +1977,7 @@ function ManagedActivity() {
   const registrations = useRegistrationCount(activityId, readRegistrations);
   const passed = useRegistrationCount(activityId, readRegistrations, 'pass');
   const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && !scope.publishReview.emergencyDraft;
-  const reviewActivityId = reviewOpen && !recovery ? activityId : undefined;
+  const reviewActivityId = reviewOpen ? activityId : undefined;
   const timePolicy = useTimePolicyReadiness(reviewActivityId);
   const contributionPolicy = useContributionPolicySelection(reviewActivityId, true);
   let contributionReview: 'checking' | 'unknown' | 'position-override' | undefined;
@@ -1979,49 +1995,16 @@ function ManagedActivity() {
     showErrorToast: dialog.kind !== 'edit',
     mutationFn: (run: () => Promise<unknown>) => {
       if (!navigator.onLine) throw new Error('网络已断开，请联网后再试。');
+      if (activityId && scope?.activity.statusCode === 'draft') {
+        assertReviewWritable(reviewKey(activityId, viewer.userId, viewer.memberId));
+      }
       return run();
     },
     onError: (error) => {
       if (readDenied(error) || (dialog.kind === 'edit' && isDraftEditConflict(error))) void detail.refetch();
     },
   });
-  const firstReview = useAppMutation({
-    networkMode: 'always',
-    onError: (error) => {
-      if (readDenied(error) || isDraftEditConflict(error)) void detail.refetch();
-    },
-    mutationFn: async ({ attempt, checkOnly }: { attempt: FirstReviewAttempt; checkOnly: boolean }) => {
-      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-      if (!checkOnly) {
-        try {
-          const { data: receipt } = await api.app.AppManagedActivitiesControllerCreatePublishReview(attempt.activityId, {
-            operationKey: attempt.operationKey,
-            confirmation: true,
-          });
-          if (receipt?.activityId === attempt.activityId && receipt.id && receipt.id !== attempt.previousRequestId && receipt.requestType === 'initial' &&
-            receipt.status === 'pending' && !receipt.directPublish) return 'submitted';
-        } catch (error) {
-          if (!isResultUnknown(error)) throw error;
-        }
-      }
-      if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-      try {
-        const current = await readManagedDetail(attempt.activityId, viewer);
-        if (attempt.identityVersion !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-        const review = current.publishReview;
-        const requestId = asText(review.latestRequestId);
-        if (current.activity.id !== attempt.activityId) return 'unknown';
-        queryClient.setQueryData([...manageKeys.detail(attempt.activityId), viewer.key], current);
-        if (review.requestType === 'initial' && requestId && requestId !== attempt.previousRequestId && review.status) {
-          return 'observed';
-        }
-      } catch (error) {
-        if (error instanceof IdentityChangedError || readDenied(error)) throw error;
-      }
-      return 'unknown';
-    },
-  });
-  const busy = command.isPending || firstReview.isPending;
+  const busy = command.isPending || firstReview.busy;
   const close = () => {
     if (dialog.kind === 'change-review') command.reset();
     setDialog({ kind: 'none' });
@@ -2053,41 +2036,10 @@ function ManagedActivity() {
     }
   };
 
-  const submitFirstReview = async () => {
-    if (!activityId || !detail.data || busy || !reviewOpen || writeLock.current) return;
-    if (!navigator.onLine) {
-      toast.error('网络已断开，请联网后再试。');
-      return;
-    }
-    if (!recovery && (timePolicy.isFetching || contributionReview === 'checking' || contributionReview === 'position-override')) return;
-    const attempt = recovery ?? {
-      activityId,
-      previousRequestId: asText(detail.data.publishReview.latestRequestId),
-      operationKey: commandKey.next(`submit-review:${activityId}`),
-      identityVersion: authBridge.getIdentityVersion(),
-    };
-    writeLock.current = true;
-    try {
-      const outcome = await firstReview.mutateAsync({ attempt, checkOnly: recovery !== null });
-      if (attempt.identityVersion !== authBridge.getIdentityVersion()) return;
-      if (outcome === 'unknown') {
-        setUnconfirmedReview(attempt);
-        return;
-      }
-      setUnconfirmedReview(null);
-      commandKey.reset();
-      if (outcome === 'submitted') {
-        toast.success('已提交发布审核');
-        void invalidate();
-      } else {
-        toast.success('已核对发布审核状态');
-      }
-      close();
-    } catch {
-      // useAppMutation reports a definite rejection, or ignores a changed identity.
-    } finally {
-      writeLock.current = false;
-    }
+  const submitFirstReview = () => {
+    if (busy || !reviewOpen || writeLock.current || timePolicy.isFetching ||
+      contributionReview === 'checking' || contributionReview === 'position-override') return;
+    void firstReview.run();
   };
 
   const perform = async (action: Action): Promise<boolean> => {
@@ -2276,9 +2228,8 @@ function ManagedActivity() {
           if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
           await releaseManagedActivity(queryClient, viewer, id, 'initiator');
           if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-          setLeaving('draft');
-          if (!confirmed) throw new Error('未能确认移交结果，请先在我的草稿中核对。');
-        }, '发起人已移交');
+          setLeaving(confirmed ? 'draft' : 'draft-unknown');
+        });
     }
   };
 
@@ -2303,6 +2254,32 @@ function ManagedActivity() {
     );
   }
 
+  // 回执未核实时只保留核对和离开，编辑器、图片上传、移交和再次送审均不挂载。
+  if (firstReview.locked && !accessDenied(detail.error)) {
+    const modal = dialog.kind === 'submit-review';
+    const checking = firstReview.busy || detail.isFetching;
+    return (
+      <div>
+        <TopBar title="送审进度" back={listBack} />
+        <div className="space-y-4 px-4 pt-3">
+          {detail.data && ((detail.isSuccess && detail.isFetchedAfterMount) || firstReview.startedHere) && ownDraft(detail.data, meId) && (
+            <ReviewSummary activity={detail.data.activity} />
+          )}
+          {modal ? (
+            <TimePolicyPublishDialog open awaitingReceipt received={firstReview.received} busy={checking}
+              checking={false} error={false} revision={undefined} setupPath={`/manage/activities/${activityId}/setup`}
+              onConfirm={() => void firstReview.run()} onClose={close} />
+          ) : (
+            <>
+              <ReviewNotice busy={checking} received={firstReview.received} />
+              <Button block loading={checking} onClick={() => void firstReview.run()}>核对审核状态</Button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   if (leaving || checkingOwner || detail.isPending || (detail.isSuccess && !detail.isFetchedAfterMount)) {
     return (
       <div>
@@ -2316,7 +2293,10 @@ function ManagedActivity() {
     );
   }
 
-  if (detail.isError || !detail.data || detail.data.activity.id !== activityId) {
+  // 已打开编辑时收到版本冲突，随后重读断网也要让本人能复制输入。失权或换人仍立即退出。
+  const keepConflict = dialog.kind === 'edit' && isDraftEditConflict(command.error) &&
+    detail.isRefetchError && !accessDenied(detail.error) && ownDraft(detail.data, meId);
+  if ((detail.isError && !keepConflict) || !detail.data || detail.data.activity.id !== activityId) {
     return (
       <div>
         <TopBar title="活动详情" back={listBack} />
@@ -2438,6 +2418,9 @@ function ManagedActivity() {
             />
           </Suspense>
         )}
+        {firstReview.retry && ownDraft(data, meId) && (
+          <p role="status" className="px-1 text-sm text-ink-2">目前仍是草稿。再次送审前请核对内容。</p>
+        )}
         <OverviewCard
           detail={data}
           registrations={showRegistrations ? registrations : undefined}
@@ -2542,6 +2525,7 @@ function ManagedActivity() {
       </div>
 
       <TimePolicyPublishDialog
+        activity={activity}
         visibilityCode={activity.visibilityCode}
         open={reviewOpen}
         checking={timePolicy.isFetching}
@@ -2551,8 +2535,7 @@ function ManagedActivity() {
         contributionReview={contributionReview}
         setupPath={`${base}/setup${contributionReview === 'position-override' ? '?tab=policy' : ''}`}
         busy={busy}
-        awaitingReceipt={recovery !== null}
-        onConfirm={() => void submitFirstReview()}
+        onConfirm={submitFirstReview}
         onClose={close}
       />
       <ConfirmDialog
@@ -2620,13 +2603,13 @@ function ManagedActivity() {
         onCancel={close}
       />
 
-      {dialog.kind === 'edit' && canEdit && (!dialog.draftOnly || activity.statusCode === 'draft') && (
-        <EditForm
+      {dialog.kind === 'edit' && isInitiator && editable && (!dialog.draftOnly || activity.statusCode === 'draft') && (
+        <StartedEdit
           detail={data}
           busy={busy || detail.isFetching}
           error={command.error}
           onCancel={close}
-          onSubmit={(patch) => perform({ kind: 'edit', patch })}
+          onSubmit={(patch) => canEdit ? perform({ kind: 'edit', patch }) : Promise.resolve(false)}
         />
       )}
       <Sheet

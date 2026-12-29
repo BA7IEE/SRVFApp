@@ -7,6 +7,7 @@ import { ACTIVITY_STATUS, closureBadge, labelOf } from '@/lib/labels';
 import { Button } from '@/ui';
 import { awaitingReview, type ManagedItem } from './managed-access';
 import { isToday, managementTask } from './management-task';
+import { useNeedsReviewCheck } from './initial-review';
 
 const RELATIONSHIP = { initiator: '发起人', owner: '负责人', collaborator: '协办' };
 
@@ -88,9 +89,10 @@ export function ManagedActivityRow({
   const past = Date.parse(item.endAt) < now.getTime();
   const started = Date.parse(item.startAt) <= now.getTime();
   const live = published && started && !past;
+  const checkReview = useNeedsReviewCheck(draft ? item.activityId : '');
   const waiting = status === 'publish-review-pending';
-  const returned = draft && !waiting && review?.status === 'returned';
-  const canResume = draft && status === 'draft' && !failed && !pending;
+  const returned = draft && !checkReview && !waiting && review?.status === 'returned';
+  const canResume = draft && !checkReview && status === 'draft' && !failed && !pending;
   const badge = status && status !== item.statusCode ? closureBadge(item.statusCode, status) : null;
   const waitlisted = detail?.counts?.waitlistedRegistrations ?? 0;
   const canSeeQueue = detail ? detail.canReadRegistrations : item.relationship === 'owner';
@@ -160,7 +162,7 @@ export function ManagedActivityRow({
                 }
               >
                 {live && <span aria-hidden className="size-1.5 rounded-full bg-ok" />}
-                {stage}
+                {checkReview ? '送审结果待核对' : stage}
               </span>
             )}
             {badge && !(item.statusCode === 'terminated' && status === 'cancelled') && (
@@ -217,7 +219,7 @@ export function ManagedActivityRow({
           </span>
         ) : null}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3">
-          {verify && (
+          {verify && !checkReview && (
             <Button
               variant="ghost"
               size="sm"
@@ -228,7 +230,7 @@ export function ManagedActivityRow({
               {quick ? '查结算进度' : '核对进度'}
             </Button>
           )}
-          {(quick || (!verify && !queueLink)) && (
+          {(checkReview || quick || (!verify && !queueLink)) && (
             <Link
               id={`managed-task-${item.activityId}`}
               className={actionClass}
@@ -236,7 +238,7 @@ export function ManagedActivityRow({
               onClick={remember}
               to={quick ? base + '/' + quick.path : base + listSearch}
             >
-              {quick?.label ?? (canResume ? '继续编辑' : waiting ? '查看申请' : '管理详情')}
+              {checkReview ? '核对审核状态' : quick?.label ?? (canResume ? '继续编辑' : waiting ? '查看申请' : '管理详情')}
               <ChevronRight size={15} strokeWidth={1.8} aria-hidden />
             </Link>
           )}

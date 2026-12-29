@@ -57,7 +57,7 @@ export const manageKeys = {
     ['manage', 'registration-count', activityId, statusCode] as const,
 };
 
-export type OwnerTransferNotice = 'left' | 'unverified' | 'unknown';
+export type TransferNotice = 'left' | 'unverified' | 'unknown' | 'draft' | 'draft-unknown';
 
 type ManagedPages = InfiniteData<Awaited<ReturnType<typeof readManagedPage>>>;
 

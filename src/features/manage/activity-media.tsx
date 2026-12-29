@@ -1,9 +1,21 @@
 import { useRef } from 'react';
 import { api } from '@/api/client';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
+import { useSession } from '@/auth/session';
+import { asText } from '@/lib/nullable';
+import { assertReviewWritable, reviewKey } from './initial-review-record';
 import { useAppMutation } from '@/lib/query';
 import { Button } from '@/ui';
 
 export async function uploadActivityImage(activityId: string, file: File): Promise<string> {
+  const me = useSession.getState().me;
+  const version = authBridge.getIdentityVersion();
+  const key = reviewKey(activityId, me?.userId, asText(me?.memberId)?.trim() ?? '');
+  const check = () => {
+    if (version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+    assertReviewWritable(key);
+  };
+  check();
   const { data: target } = await api.app.AppManagedActivityImagesControllerUploadUrl(activityId, {
     originalName: file.name,
     mime: file.type,
@@ -16,6 +28,7 @@ export async function uploadActivityImage(activityId: string, file: File): Promi
     if (typeof value !== 'string') throw new Error('图片上传配置无效');
     headers.set(name, value);
   }
+  check();
   const response = await fetch(url, {
     method: target.uploadMethod,
     headers,
@@ -25,9 +38,11 @@ export async function uploadActivityImage(activityId: string, file: File): Promi
     referrerPolicy: 'no-referrer',
   });
   if (!response.ok) throw new Error('图片未上传成功，请重新选择文件');
+  check();
   const { data: attachment } = await api.app.AppManagedActivityImagesControllerConfirm(activityId, {
     uploadToken: target.uploadToken,
   });
+  check();
   if (!attachment?.id) throw new Error('暂时无法确认图片是否上传成功');
   return attachment.id;
 }

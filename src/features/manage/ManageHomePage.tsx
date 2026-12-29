@@ -25,7 +25,7 @@ import {
   SkeletonList,
 } from '@/ui';
 import { OutcomeReportSearch } from '@/features/outcomes/OutcomeReportSearch';
-import { manageKeys, managedActivityQuery, useControlPlane, useManagedActivities, type OwnerTransferNotice } from './api';
+import { manageKeys, managedActivityQuery, useControlPlane, useManagedActivities, type TransferNotice } from './api';
 
 import {
   MANAGED_ACTIVITY_FILTERS,
@@ -106,7 +106,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
       key, term, y: window.scrollY, linkId: event.currentTarget.id,
     });
   };
-  const [notice, setNotice] = useState(() => client.getQueryData<OwnerTransferNotice>(manageKeys.transferNotice(account)));
+  const [notice, setNotice] = useState(() => client.getQueryData<TransferNotice>(manageKeys.transferNotice(account)));
   const message = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (!notice) return;
@@ -328,7 +328,11 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
 
       {notice && (
         <p ref={message} tabIndex={-1} role="status" className="mx-4 rounded-control bg-surface px-3.5 py-3 text-sm font-medium text-ink">
-          {notice === 'unknown' ? (
+          {notice === 'draft' ? (
+            <strong>发起人已移交</strong>
+          ) : notice === 'draft-unknown' ? (
+            '未能确认移交结果，请先在我的草稿中核对。'
+          ) : notice === 'unknown' ? (
             '移交结果尚未确认，请核对当前负责人后再操作。'
           ) : (
             <>
@@ -420,7 +424,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
           {failedDetails.length > 0 && (
             <div className="space-y-2 px-4" role="status">
               <p className="text-sm text-ink-2">
-                {needsClosure ? '部分活动的审核状态暂不可用，未计入此筛选。' : '部分活动详情暂不可用。'}
+                {needsClosure ? '暂时读不到部分活动的最新审核进度。' : '部分活动详情暂不可用。'}
               </p>
               <Button
                 size="sm"

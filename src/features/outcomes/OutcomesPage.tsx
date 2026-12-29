@@ -38,6 +38,9 @@ import {
 } from '@/ui';
 import { useManagedActivity } from '@/features/manage/api';
 import { ActivityImageInput, uploadActivityImage } from '@/features/manage/activity-media';
+import { useNeedsReviewCheck } from '@/features/manage/initial-review';
+import { accessDenied } from '@/features/manage/managed-access';
+import { ReviewCheckLink } from '@/features/manage/TimePolicyPublishWarning';
 import { MetricCandidatesSection } from './MetricCandidatesSection';
 import {
   outcomeKeys,
@@ -333,6 +336,8 @@ function OutcomeEditor({
 export default function OutcomesPage() {
   const { activityId = '' } = useParams();
   const activity = useManagedActivity(activityId, true);
+  const needsCheck = useNeedsReviewCheck(activityId);
+  if (needsCheck && !accessDenied(activity.error)) return <ReviewCheckLink activityId={activityId} />;
   if (activity.isError) return (
     <>
       <TopBar title="成果" back="/manage" />
