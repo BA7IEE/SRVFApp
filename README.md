@@ -1,5 +1,7 @@
 # SRVF 队员端
 
+涉及手机界面时，先查[移动体验与组件选择](docs/MOBILE_UX.md)、[设计说明](docs/DESIGN.md)和[仓库协作约定](AGENTS.md)。公共组件在 [src/ui](src/ui/index.ts)。在本仓执行 `pnpm test tests/regression/mobile-ux.test.ts tests/components/mobile-controls.test.tsx` 可快速核对基础交互，提交前执行 `pnpm check`。
+
 > [首发版本和验收范围](https://github.com/BA7IEE/srvf-nest-api/blob/main/docs/stage1/PROGRESS.md)保留当时的提交、联测结果和延期项。当前任务的三仓版本、地图和回执见[协作入口](AGENTS.md)。联测使用独立合成库，不沿用旧测试二维码。
 
 深圳公益救援队数字化平台 · 队员移动端（H5 / PWA）。React 19 + Vite 8 + Tailwind CSS 4 + TanStack Query 5。
