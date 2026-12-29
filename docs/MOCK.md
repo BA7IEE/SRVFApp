@@ -32,6 +32,8 @@ src/mock
 
 ## 约定
 
+普通业务改动只调整所在域的 handler、种子和测试。handler 只导出路由数组，不依赖 API 运行时。`engine.ts`、`kit.ts`、`routes.ts`、`seed/index.ts` 和 `domain/projection.ts` 保持只读。管理端需要的新投影放在对应 handler 域。仅在维护者明确授权指定共享文件时做最小修改并回归受影响域，`types.ts` 与 `domain/*` 需要加字段时按需追加，禁止整文件重写。
+
 - `route('GET', '/api/app/v1/...', (ctx) => data)`：模式写完整路径，`:name` 是路径参数；返回值就是信封里的 `data`；失败 `throw fail.xxx()`。
 - raw 路由处理 multipart 与 SVG，返回 `{ data }` 或 `{ svg }`。
 - 权限：队员端点 `requireMember(ctx)`；管理端点按 `isManager / canManageRegistrations / canManageAttendance` 判定，不满足 `fail.forbidden()`。
@@ -45,6 +47,7 @@ src/mock
 
 队员看到的页面标题是「时长与贡献明细」，底部导航为「时长」，列表为「明细记录」。下文的「账本」指 Mock 内部的 `ledger` 数据模型。
 
+- 正式时长以本人接口的有效认定为准。模拟账本不直接写分录，不能用基础小计代替更正后的时长。
 - **账本与时长证明**（`domain/ledger.ts`）：账本不是独立的事实，而是由「已入账的结算版本」和「已提交的更正账本」推导。结算入账、时长提交、更正提交之后调用 `rebuildLedger(db)`；账本域只读 `db.ledger / db.timeProof`，并用 `inFlightTotals(db, memberId)`、`proofSetHash(db, memberId, from, to)`。分录类型是后端四值闭集：`service_credit / contribution_credit / service_reversal / contribution_reversal`。
 - **打卡**（`domain/punch.ts`）：`recordPunch` 是打卡事件的唯一写入入口；`buildSegments`（`domain/segments.ts`）是服务时段的唯一推导。成员自助、工作人员扫码、代签、批量、离线上传都走它们。
 - **资格与保险**（`domain/qualification.ts`）：报名校验与管理端审核共用。
