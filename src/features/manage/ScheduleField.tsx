@@ -1,5 +1,4 @@
 import { ChevronRight } from 'lucide-react';
-import { bj, fromDateTimeLocal } from '@/lib/format';
 import { Field, Input } from '@/ui';
 
 // 原生选择器沿用系统无障碍操作。静止时使用统一的北京时间，避免窄屏裁掉 AM/PM。
@@ -22,13 +21,14 @@ export function ScheduleField({
   max?: string;
   change: (value: string) => void;
 }) {
-  const date = value && bj(fromDateTimeLocal(value));
+  const [date, clock] = value.split('T');
   return (
     <Field className={className} label={label} required={!optional} htmlFor={id} error={error}>
       <div className="relative min-h-11">
         <Input
           id={id}
           type="datetime-local"
+          step={optional ? 'any' : undefined}
           value={value}
           max={max}
           invalid={!!error}
@@ -49,8 +49,8 @@ export function ScheduleField({
         >
           {date ? (
             <>
-              <span className="text-ink-2">{date.format('YYYY/MM/DD')}</span>
-              <span className="font-semibold">{date.format('HH:mm')}</span>
+              <span className="text-ink-2">{date.replaceAll('-', '/')}</span>
+              <span className="font-semibold">{clock}</span>
             </>
           ) : (
             <span className="text-ink-2">{optional ? '留空随活动结束' : '选择日期和时间'}</span>

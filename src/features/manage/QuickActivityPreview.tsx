@@ -2,7 +2,8 @@ import { useEffect, useRef } from 'react';
 import { CalendarDays, MapPin, UsersRound } from 'lucide-react';
 import { ActivityMarkdown } from '@/features/activities/ActivityMarkdown';
 import { activityVisibilityLabel } from '@/lib/activity-visibility';
-import { bj, fromDateTimeLocal } from '@/lib/format';
+import { bj } from '@/lib/format';
+import { deadlineLabel, fromDraftTime } from './registration-deadline';
 import { ALLOCATION_MODE, GENDER_REQUIREMENT, labelOf } from '@/lib/labels';
 import { Button, Sheet } from '@/ui';
 import type { FormState } from './CreateActivityPage';
@@ -54,7 +55,7 @@ export function QuickActivityAudience({ form }: { form: FormState }) {
         </>
       )}
       <dt>报名截止</dt>
-      <dd>{form.registrationDeadline ? bj(fromDateTimeLocal(form.registrationDeadline)).format('YYYY/M/D HH:mm') : '随活动结束'}</dd>
+      <dd>{deadlineLabel(fromDraftTime(form.registrationDeadline))}</dd>
       {attendance && (
         <>
           <dt>考勤</dt>
@@ -84,14 +85,15 @@ function ImagePreview({ file, label }: { file: File; label: string }) {
   return <img ref={ref} className="w-full rounded-control object-contain" alt={label} />;
 }
 
-function schedule(start: string, end: string) {
-  const from = start && bj(fromDateTimeLocal(start));
-  const until = end && bj(fromDateTimeLocal(end));
-  const format = 'YYYY年M月D日 ddd HH:mm';
+export function creationSchedule(start: string, end: string) {
+  const from = start && bj(fromDraftTime(start));
+  const until = end && bj(fromDraftTime(end));
+  const date = 'YYYY年M月D日 ddd ';
+  const sameDay = from && until && from.isSame(until, 'day');
   return (
-    (from ? from.format(format) : '待填开始时间') +
+    (from ? from.format(date) + start.split('T')[1] : '待填开始时间') +
     ' – ' +
-    (until ? until.format(from && from.isSame(until, 'day') ? 'HH:mm' : format) : '待填结束时间')
+    (until ? (sameDay ? '' : until.format(date)) + end.split('T')[1] : '待填结束时间')
   );
 }
 
@@ -127,7 +129,7 @@ export function QuickActivityPreview({
         <div className="space-y-2.5 [&>p]:flex [&>p]:gap-2 [&_svg]:mt-1 [&_svg]:shrink-0 [&_svg]:text-ink-2">
           <p>
             <CalendarDays size={17} aria-hidden />
-            <span className="tabular-nums">{schedule(form.startAt, form.endAt)}</span>
+            <span className="tabular-nums">{creationSchedule(form.startAt, form.endAt)}</span>
           </p>
           <p>
             <MapPin size={17} aria-hidden />
