@@ -1558,3 +1558,40 @@ describe('真实数据源现场作业', () => {
     expect(bulk).toHaveBeenCalledOnce();
   });
 });
+
+it('单人代签按本场身份带出岗位，刷新后岗位改变不能沿用旧确认', async () => {
+  const north = { ...ineligible, positionName: '北门', allowedAction: 'check_out' as const };
+  const south = { ...north, participationIdentityId: 'south', positionName: '南门' };
+  const read = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValue(response({ items: [north, south], total: 2, page: 1, pageSize: 50 }));
+  const proxy = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerProxyPunch').mockRejectedValue(new Error('offline'));
+  const client = await mount();
+  fireEvent.click(await screen.findByText('单人代签'));
+  const select = await screen.findByRole('combobox', { name: /^队员/ });
+  expect(select.querySelector('option[value="south"]')).toHaveTextContent('测试成员乙 · 南门');
+  fireEvent.change(select, { target: { value: 'south' } });
+  fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '现场核实' } });
+  fireEvent.click(screen.getByRole('button', { name: '提交代签' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('测试成员乙 · 南门');
+  read.mockResolvedValue(response({ items: [{ ...south, positionName: '西门' }, north], total: 2, page: 1, pageSize: 50 }));
+  await act(async () => { await client.refetchQueries({ type: 'active' }); });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(select).toHaveValue('');
+  expect(proxy).not.toHaveBeenCalled();
+});
+
+it.each(['北门', null])('同名岗位 %s 不足以区分时阻止代签，其他队员可选', async (positionName) => {
+  const north = { ...ineligible, positionName: '北门', allowedAction: 'check_out' as const };
+  const other = { ...north, participationIdentityId: 'other', positionName };
+  vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+    .mockResolvedValue(response({ items: [north, other, eligible], total: 3, page: 1, pageSize: 50 }));
+  await mount();
+  fireEvent.click(await screen.findByText('单人代签'));
+  const select = await screen.findByRole('combobox', { name: /^队员/ });
+  expect(select.querySelector('option[value="other"]')).toBeDisabled();
+  expect(select.querySelector('option[value="ineligible"]')).toBeDisabled();
+  expect(select.querySelector('option[value="eligible"]')).toBeEnabled();
+  fireEvent.change(select, { target: { value: 'other' } });
+  fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '现场核实' } });
+  expect(screen.getByRole('button', { name: '提交代签' })).toBeDisabled();
+});

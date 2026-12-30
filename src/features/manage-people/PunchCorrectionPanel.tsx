@@ -364,6 +364,7 @@ export function PunchCorrectionPanel({
             <ListRow
               key={row.eventId}
               title={labels.get(row.eventId) ?? row.memberLabel}
+              className="[&_.line-clamp-3]:line-clamp-none"
               subtitle={`${EVENT[row.eventType]} · ${fmtDateTime(row.occurredAt)}`}
               meta={<StatusBadge tone="neutral">{row.eventType === 'early_departure_close' && row.state === 'active' ? '历史记录' : STATE[row.state]}</StatusBadge>}
               trailing={
