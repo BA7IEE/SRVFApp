@@ -96,3 +96,35 @@ describe('现场写入未确认保护', () => {
     expect(hasOnsitePendingWrite(scope)).toBe(false);
   });
 });
+
+it('旧单未核实只容许不同人的一次签退或更正，两条回执不能串单', async () => {
+  const scope = await onsiteWriteScope('real', 'operator', 'activity', 'session');
+  await reserveOnsiteWrite(scope, 'early', 'old-key', { participationIdentityId: 'first-member' });
+  const raw = localStorage.getItem(onsiteWriteStorageKey(scope));
+  const old = readOnsitePendingWrite(scope)!;
+  const other = { actionCode: 'check_out', participationIdentityId: 'second-member' };
+  expect(await reserveOnsiteWrite(scope, 'bulk', 'bulk', other)).toBe(false);
+  expect(await reserveOnsiteWrite(scope, 'proxy', 'old-key', other)).toBe(false);
+  expect(await reserveOnsiteWrite(scope, 'proxy', 'arrival', { ...other, actionCode: 'check_in' })).toBe(false);
+  expect(await reserveOnsiteWrite(scope, 'proxy', 'same', { ...other, participationIdentityId: 'first-member' })).toBe(false);
+  const outcomes = await Promise.all(['one','two'].map((k) => reserveOnsiteWrite(scope, 'proxy', k, other)));
+  expect(outcomes.filter(Boolean)).toHaveLength(1);
+  const current = readOnsitePendingWrite(scope)!;
+  expect(current.kind).toBe('proxy');
+  expect(localStorage.getItem(onsiteWriteStorageKey(scope))).toBe(raw);
+  expect(JSON.stringify(localStorage)).not.toContain('second-member');
+  await expect(releaseOnsiteWrite(scope, old.operationKey, { ...old, stillCurrent: () => true })).rejects.toThrow();
+  expect(await releaseOnsiteWrite(scope, current.operationKey, { ...current, stillCurrent: () => false })).toBe(false);
+  expect(readOnsitePendingWrite(scope)).toEqual(current);
+  expect(await releaseOnsiteWrite(scope, current.operationKey, { ...current, stillCurrent: () => true })).toBe(true);
+  expect(readOnsitePendingWrite(scope)).toEqual(old);
+  const correction = { actionCode: 'void' as const, targetEventId: 'mistake' };
+  expect(await reserveOnsiteWrite(scope, 'correction', 'bad', {}, correction)).toBe(false);
+  expect(await reserveOnsiteWrite(scope, 'correction', 'same-person', { participationIdentityId: 'first-member', reason: '新的说明' }, correction)).toBe(false);
+  expect(await reserveOnsiteWrite(scope, 'correction', 'other-event', { participationIdentityId: 'first-member' }, { targetEventId: 'another-event', actionCode: 'replace' })).toBe(false);
+  expect(await reserveOnsiteWrite(scope, 'correction', 'fix', { participationIdentityId: 'third-member' }, correction)).toBe(true);
+  await releaseOnsiteWrite(scope, 'fix');
+  expect(readOnsitePendingWrite(scope)).toEqual(old);
+  await releaseOnsiteWrite(scope, old.operationKey, { ...old, stillCurrent: () => true });
+  expect(hasOnsitePendingWrite(scope)).toBe(false);
+});

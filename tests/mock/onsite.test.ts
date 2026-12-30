@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { DEMO_VENUE } from '@/mock/domain/punch';
+import { openSegmentOf } from '@/mock/domain/segments';
+import { DEMO_VENUE, receiptOf } from '@/mock/domain/punch';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { ensureSettlement } from '@/mock/handlers/settlement';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
@@ -403,60 +404,42 @@ describe('提前离场与事件更正', () => {
     await login('chenlan');
   });
 
-  it('提前离场闭合为零时长；没有未闭合服务段不能闭合', async () => {
-    const body = { participationIdentityId: identityOf('m-05'), eventKey: 'e-1' };
-    await expectCode(call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, body), 22095);
-    await expectCode(
-      call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, {
-        ...body,
-        participationIdentityId: identityOf('m-02'),
-        reason: '未签到',
-      }),
-      22093,
-    );
-
-    const receipt = (
-      await call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, {
-        ...body,
-        reason: '身体不适提前离场',
-      })
-    ).data as Receipt;
-    expect(receipt).toMatchObject({
+  it('历史提前离场仍展示零时长，不能通过原入口追加新事件', async () => {
+    const historical = getDb().punchEvents.find((event) => event.eventTypeCode === 'early_departure_close')!;
+    expect(receiptOf(historical, 'check_in', new Date())).toMatchObject({
+      eventId: historical.id,
       eventTypeCode: 'early_departure_close',
       segmentStatusCode: 'closed_zero',
       nextAllowedAction: 'check_in',
     });
-    const replay = (
-      await call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, {
-        ...body,
-        reason: '身体不适提前离场',
-      })
-    ).data as Receipt;
-    expect(replay.eventId).toBe(receipt.eventId);
-
+    const body = { participationIdentityId: identityOf('m-05'), eventKey: 'e-1' };
+    await expectCode(call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, body), 22095);
+    const before = structuredClone(getDb().punchEvents);
+    for (const member of ['m-02', 'm-05']) {
+      await expectCode(call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, {
+        ...body, participationIdentityId: identityOf(member), reason: '提前离场',
+      }), 40000);
+    }
+    expect(getDb().punchEvents).toEqual(before);
     const checkIns = (await call('GET', `${P}/check-ins`, undefined, { pageSize: 100 })).data as {
       items: { member: { id: string }; checkOutAt: string | null }[];
     };
-    expect(checkIns.items.find((item) => item.member.id === 'm-05')?.checkOutAt).toBeTruthy();
+    expect(checkIns.items.find((item) => item.member.id === 'm-05')).toMatchObject({ checkOutAt: null });
+    expect(openSegmentOf(getDb(), 'act-01', 's-01a', identityOf('m-05'))).toMatchObject({ checkOutAt: null });
   });
 
-  it('活动终止后可在旧签退开放时间前关闭未签退记录', async () => {
+  it('活动终止也不能用旧入口关掉未签退记录', async () => {
     const activity = getDb().activities.find((item) => item.id === 'act-01')!;
     const session = getDb().sessions.find((item) => item.id === 's-01a')!;
     activity.statusCode = 'terminated';
     session.checkOutOpenAt = activity.endAt;
-
-    const receipt = (
-      await call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, {
-        participationIdentityId: identityOf('m-05'),
-        eventKey: 'early-close-after-termination',
-        reason: '活动已提前终止',
-      })
-    ).data as Receipt;
-    expect(receipt).toMatchObject({
-      eventTypeCode: 'early_departure_close',
-      segmentStatusCode: 'closed_zero',
-    });
+    const before = structuredClone(getDb().punchEvents);
+    await expectCode(call('POST', `${ONSITE}/sessions/s-01a/early-departure-close`, {
+      participationIdentityId: identityOf('m-05'),
+      eventKey: 'early-close-after-termination',
+      reason: '活动已提前终止',
+    }), 40000);
+    expect(getDb().punchEvents).toEqual(before);
   });
 
   it('作废签到事件后服务段消失；同一事件不能更正两次', async () => {

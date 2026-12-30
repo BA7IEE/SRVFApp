@@ -55,17 +55,28 @@ export async function onsiteWriteScope(source: string, accountId: string, activi
   return digest(JSON.stringify(['onsite-v1', location.origin, source, accountId, activityId, sessionId]));
 }
 
+// 旧清零请求可能永久没有回执。原键不动，另一位队员的单笔操作用独立槽，
+// 仍由同一场次的 Web Lock 串行，先核新单，再回到旧单。
+function independentKey(scope: string) {
+  return PREFIX + scope + '.independent';
+}
+
+export function onsiteStorageChanged(scope: string, key: string | null): boolean {
+  return key === null || key === onsiteWriteStorageKey(scope) || key === independentKey(scope);
+}
+
 export function hasOnsitePendingWrite(scope: string): boolean {
-  return localStorage.getItem(PREFIX + scope) !== null;
+  return localStorage.getItem(PREFIX + scope) !== null || localStorage.getItem(independentKey(scope)) !== null;
 }
 
 /** Read only the stored opaque operation key, failing closed on damaged records. */
 export function readOnsitePendingWrite(scope: string): OnsitePendingWrite | null {
-  const raw = localStorage.getItem(PREFIX + scope);
+  const independent = localStorage.getItem(independentKey(scope));
+  const raw = independent ?? localStorage.getItem(PREFIX + scope);
   if (raw === null) return null;
   let record: Partial<OnsitePendingWrite>;
   try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
-  if (!record || record.version !== 1 || !['proxy', 'bulk', 'early', 'correction', 'import'].includes(record.kind ?? '') ||
+  if (!record || (independent !== null && record.kind !== 'proxy' && record.kind !== 'correction') || record.version !== 1 || !['proxy', 'bulk', 'early', 'correction', 'import'].includes(record.kind ?? '') ||
       typeof record.operationKey !== 'string' || !record.operationKey || record.operationKey.length > 128 ||
       typeof record.payloadDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.payloadDigest) ||
       (record.kind === 'early' && (typeof record.targetDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.targetDigest))) ||
@@ -106,16 +117,25 @@ export async function reserveOnsiteWrite(
   const targetId = kind === 'early' && typeof payload === 'object' && payload !== null && 'participationIdentityId' in payload ? payload.participationIdentityId : undefined;
   if (kind === 'early' && (typeof targetId !== 'string' || !targetId)) throw new Error('待处理队员未确认。');
   const targetDigest = kind === 'early' ? await digest(JSON.stringify(['early-target-v1', operationKey, targetId])) : undefined;
-  return withOnsiteWriteLock(scope, () => {
-    if (hasOnsitePendingWrite(scope)) return false;
+  return withOnsiteWriteLock(scope, async () => {
+    const pending = readOnsitePendingWrite(scope);
+    if (pending) {
+      if (pending.kind !== 'early' || pending.operationKey === operationKey ||
+          typeof payload !== 'object' || !payload || !('participationIdentityId' in payload) ||
+          typeof payload.participationIdentityId !== 'string' || !payload.participationIdentityId.trim()) return false;
+      const checkout = kind === 'proxy' && 'actionCode' in payload && payload.actionCode === 'check_out';
+      if (!checkout && kind !== 'correction') return false;
+      if (await matchesEarlyReceiptTarget(pending, payload.participationIdentityId)) return false;
+    }
+    const storageKey = pending ? independentKey(scope) : onsiteWriteStorageKey(scope);
     // Discard the random salt. A stored digest cannot be checked against guesses
     // of low-entropy coordinates or reasons; it is only a non-reversible marker.
     const record: OnsitePendingWrite = { version: 1, kind, operationKey, payloadDigest, ...(targetDigest ? { targetDigest } : {}) };
     if (kind === 'correction') record.correction = correction;
     if (kind === 'import') record.importPreviewId = importPreviewId;
     const serialized = JSON.stringify(record);
-    localStorage.setItem(PREFIX + scope, serialized);
-    if (localStorage.getItem(PREFIX + scope) !== serialized) throw new Error('无法保存操作状态，未发起提交。');
+    localStorage.setItem(storageKey, serialized);
+    if (localStorage.getItem(storageKey) !== serialized) throw new Error('无法保存操作状态，未发起提交。');
     window.dispatchEvent(new Event(ONSITE_WRITE_CHANGED));
     return true;
   });
@@ -127,17 +147,15 @@ export async function releaseOnsiteWrite(
   expected?: Pick<OnsitePendingWrite, 'kind' | 'payloadDigest' | 'targetDigest' | 'correction' | 'importPreviewId'> & { stillCurrent: () => boolean },
 ): Promise<boolean> {
   return withOnsiteWriteLock(scope, () => {
-    const raw = localStorage.getItem(PREFIX + scope);
-    if (raw === null) throw new Error('无法核对待确认操作，请检查后重试。');
-    let record: Partial<OnsitePendingWrite>;
-    try { record = JSON.parse(raw) as Partial<OnsitePendingWrite>; } catch { throw new Error('待确认操作信息异常。'); }
-    if (record.version !== 1 || record.operationKey !== operationKey) throw new Error('待确认操作已变化。');
+    const record = readOnsitePendingWrite(scope);
+    if (!record || record.operationKey !== operationKey) throw new Error('待确认操作已变化。');
+    const storageKey = localStorage.getItem(independentKey(scope)) === null ? onsiteWriteStorageKey(scope) : independentKey(scope);
     if (expected && (record.kind !== expected.kind || record.payloadDigest !== expected.payloadDigest || (expected.kind === 'early' && record.targetDigest !== expected.targetDigest))) throw new Error('待确认操作已变化。');
     if (expected?.kind === 'correction' && (record.correction?.targetEventId !== expected.correction?.targetEventId || record.correction?.actionCode !== expected.correction?.actionCode)) throw new Error('待确认事件已变化。');
     if (expected?.kind === 'import' && record.importPreviewId !== expected.importPreviewId) throw new Error('待确认导入预览已变化。');
     if (expected && !expected.stillCurrent()) return false;
-    localStorage.removeItem(PREFIX + scope);
-    if (hasOnsitePendingWrite(scope)) throw new Error('无法更新操作状态。');
+    localStorage.removeItem(storageKey);
+    if (localStorage.getItem(storageKey) !== null) throw new Error('无法更新操作状态。');
     window.dispatchEvent(new Event(ONSITE_WRITE_CHANGED));
     return true;
   });
