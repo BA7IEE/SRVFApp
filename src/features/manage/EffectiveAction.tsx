@@ -24,7 +24,8 @@ import {
 import { Button, Sheet, Input, Select, Field } from '@/ui';
 import { toast } from '@/ui/Toast';
 import { MapPlaceField } from './MapPlaceField';
-import { audience, comparison, linked, editSchedule, requestFor, sameInitialPublication } from './effective-schedule';
+import { audience, sameInitialPublication } from './activity-recruitment';
+import { comparison, linked, editSchedule, requestFor } from './effective-schedule';
 
 export function EffectiveAction({
   id,
