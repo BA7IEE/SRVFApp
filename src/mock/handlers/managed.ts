@@ -1,3 +1,4 @@
+import { mockInitialDraft } from './managed-setup';
 import { acceptsWalkIns } from '../domain/attendance-preparation';
 import { createdRules, nextDraftTimestamp, nextRuleVersion, rememberRemovedScopes } from '../domain/qualification-rules';
 import type { MockQualificationRule } from '../types';
@@ -1365,6 +1366,13 @@ function submitInitial(
   if (activity.origin === 'emergency')
     throw fail.conflict('紧急活动补齐事项完成前不能提交正式发布审核', 20030);
   const run = () => {
+    if (body.expectedInitialDraftHash !== undefined) {
+      const current = mockInitialDraft(ctx.db, activity);
+      if (body.expectedRegistrationFormVersion !== (current.registrationForm?.version ?? null))
+        throw fail.conflict('报名表已更新，请重新核对', 21036);
+      if (body.expectedInitialDraftHash !== current.hash)
+        throw fail.conflict('草稿已更新，请重新核对', 20144);
+    }
     assertInitialPublishable(activity, ctx.now);
     assertPlace(
       activity.isOnline ?? false,
@@ -1378,7 +1386,12 @@ function submitInitial(
         assertPlace(activity.isOnline ?? false, s.locationText, s.longitude, s.latitude, s.locationRequired);
     }
     if (activity.publishReview?.status === 'pending') throw fail.conflict('活动已有待处理的发布审核', 20032);
-    return toReview(ctx.db, activity, createReview(ctx, activity, 'initial'));
+    return {
+      ...toReview(ctx.db, activity, createReview(ctx, activity, 'initial')),
+      ...(body.operationKey ? { operationKey: body.operationKey } : {}),
+      ...(body.expectedRegistrationFormVersion !== undefined
+        ? { expectedRegistrationFormVersion: body.expectedRegistrationFormVersion } : {}),
+    };
   };
   return text(body.operationKey) ? replayable(ctx, 'review-submit', activity.id, body, 20143, run) : run();
 }
@@ -1872,6 +1885,11 @@ export const managedRoutes: RouteDef[] = [
   route('GET', `${BASE}/:activityId`, (ctx) => {
     const member = requireMember(ctx);
     const activity = loadManaged(ctx, ctx.params.activityId);
+    if (String(ctx.query.includeInitialDraftConfirmation) === 'true' &&
+        activity.statusCode === 'draft' && isInitiator(activity, member.id) &&
+        activity.publishReview?.status !== 'pending' && activity.origin !== 'emergency') {
+      return { ...toDetail(ctx, activity, member), initialDraftConfirmation: mockInitialDraft(ctx.db, activity) };
+    }
     return toDetail(ctx, activity, member);
   }),
 

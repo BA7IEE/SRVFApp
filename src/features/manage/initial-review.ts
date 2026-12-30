@@ -9,7 +9,7 @@ import { toast } from '@/ui/Toast';
 import { publicationTimeIssue } from './registration-deadline';
 import { registrationProblem } from './activity-recruitment';
 import { manageKeys, useCommandKey, type useManagedActivity } from './api';
-import { accessDenied, awaitingReview, ownDraft, useManagementScope } from './managed-access';
+import { accessDenied, awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
 
 import {
   active,
@@ -68,7 +68,7 @@ function sameVersion(attempt: Attempt, detail: Detail) {
   );
 }
 
-// 送审请求本身没有版本字段。只确认本人看到的这份稿件，不将刷新后的内容套入旧确认。
+// 只确认本人看到的这份稿件，不将刷新后的内容套入旧确认。
 export function sameReviewDraft(before: Detail, after: Detail) {
   const a = before.activity;
   const b = after.activity;
@@ -122,6 +122,7 @@ export function useInitialReview(
   activityId: string,
   detail: ReturnType<typeof useManagedActivity>,
   close: () => void,
+  dialog?: { draft: Detail },
 ) {
   const { key, viewer, raw, attempt, locked } = useAttempt(activityId);
   const command = useCommandKey();
@@ -129,6 +130,43 @@ export function useInitialReview(
   const [startedHere, setStartedHere] = useState(false);
   // 本页内的明确拒绝独立于先前待核的回执。自动读回草稿不能恢复确认。
   const [stopReason, setStopReason] = useState<'denied' | 'unverified' | number | null>(null);
+  // 每次打开独立读取。关闭或换人后，旧响应不得换掉当前确认内容。
+  const closeDialog = useRef(close);
+  useEffect(() => { closeDialog.current = close; }, [close]);
+  const [opened, setOpened] = useState<{ dialog: typeof dialog; key: string; data?: Detail }>();
+  const snapshot = dialog && opened?.dialog === dialog && opened.key === viewer.key ? opened.data : undefined;
+  useEffect(() => {
+    if (!dialog) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const scope = { key: viewer.key, userId: viewer.userId, memberId: viewer.memberId, version: viewer.version };
+    void readManagedDetail(activityId, scope, signal, true).then(data => {
+      if (!sameReviewDraft(dialog.draft, data)) {
+        if (!signal.aborted) setOpened({dialog, key: scope.key});
+        if (!signal.aborted) void client.invalidateQueries({ queryKey: [...manageKeys.detail(activityId), scope.key], exact: true });
+        return;
+      }
+      const proof = data.initialDraftConfirmation;
+      const form = proof?.registrationForm;
+      const valid = proof && /^[a-f0-9]{64}$/.test(proof.hash) &&
+        (form === null || (form && Number.isSafeInteger(form.version) && form.version > 0 && Array.isArray(form.fields))) &&
+        Array.isArray(proof.sessions) && proof.sessions.every(s => s.activityId === activityId) &&
+        Array.isArray(proof.positions) && proof.positions.every(p => p.activityId === activityId &&
+          proof.sessions.some(s => s.sessionId === p.sessionId)) &&
+        Array.isArray(proof.qualificationRules?.ruleSets) && Array.isArray(proof.templateResolution?.sessions) &&
+        Array.isArray(data.activity.galleryImageUrls) &&
+        ownDraft(data, scope.memberId);
+      if (!signal.aborted) setOpened({ dialog, key: scope.key, data: valid ? data : undefined });
+    }).catch(error => {
+      if (signal.aborted || scope.version !== authBridge.getIdentityVersion()) return;
+      if (accessDenied(error)) {
+        closeDialog.current();
+        setStopReason('denied');
+      }
+      setOpened({ dialog, key: scope.key });
+    });
+    return () => controller.abort();
+  }, [activityId, client, dialog, viewer.key, viewer.userId, viewer.memberId, viewer.version]);
   const mounted = useRef(false);
   const running = useRef(false);
   const busyElsewhere = useSyncExternalStore(subscribe, () => active.has(key));
@@ -178,7 +216,7 @@ export function useInitialReview(
   }, [busyElsewhere, key, raw, verified, viewer.version]);
   const mutation = useAppMutation({
     networkMode: 'always',
-    mutationFn: async () => {
+    mutationFn: async (confirmed?: Detail) => {
       let expected = raw;
       const current = () =>
         mounted.current && viewer.version === authBridge.getIdentityVersion() && read(key) === expected;
@@ -235,6 +273,9 @@ export function useInitialReview(
         return;
       }
       const draft = detail.data;
+      const proof = confirmed?.initialDraftConfirmation;
+      if (!confirmed || !proof || !draft || !sameReviewDraft(draft, confirmed)) return;
+      const formVersion = proof.registrationForm?.version ?? null;
       if (
         !draft ||
         !ownDraft(draft, viewer.memberId) ||
@@ -253,6 +294,13 @@ export function useInitialReview(
       if (!current() || client.getQueryData([...manageKeys.detail(activityId), viewer.key]) !== draft) return;
       const retry =
         attempt?.phase === 'retry' && sameVersion(attempt, draft) && previous === attempt.previous;
+      if (retry && (attempt.hash !== proof.hash || attempt.formVersion !== formVersion)) {
+        store(null);
+        command.reset();
+        close();
+        toast.info('草稿内容已更新，请重新核对后再送审。');
+        return;
+      }
       if (!retry) {
         const fresh = await detail.refetch();
         if (!current()) return;
@@ -266,8 +314,10 @@ export function useInitialReview(
       let pending: Attempt = {
         operationKey: retry
           ? attempt.operationKey
-          : command.next(JSON.stringify([activityId, draft.activity.updatedAt, previous])),
+          : command.next(JSON.stringify([activityId, draft.activity.updatedAt, previous, proof.hash, formVersion])),
         previous,
+        hash: proof.hash,
+        formVersion,
         revision: draft.activity.workflowRevision,
         updated: Date.parse(draft.activity.updatedAt),
         phase: 'checking',
@@ -281,9 +331,13 @@ export function useInitialReview(
         const { data } = await api.app.AppManagedActivitiesControllerCreatePublishReview(activityId, {
           operationKey: pending.operationKey,
           confirmation: true,
+          expectedInitialDraftHash: proof.hash,
+          expectedRegistrationFormVersion: formVersion,
         });
         if (
           data?.activityId === activityId &&
+          data.operationKey === pending.operationKey &&
+          data.expectedRegistrationFormVersion === formVersion &&
           data.id?.trim() &&
           data.id !== draft.publishReview.latestRequestId &&
           data.requestType === 'initial' &&
@@ -307,6 +361,14 @@ export function useInitialReview(
           error.code !== 20032 &&
           error.code !== 20143
         ) {
+          if (error.code === 20144 || error.code === 21036) {
+            store(null);
+            command.reset();
+            close();
+            toast.info('草稿或报名表已更新，请重新核对后再送审。');
+            await detail.refetch();
+            return;
+          }
           if (error.isForbidden || publicationTimeIssue(error.code)) {
             close();
             setStopReason(error.isForbidden ? 'denied' : error.code);
@@ -335,7 +397,7 @@ export function useInitialReview(
     try {
       const proceed = () => {
         if (mounted.current && read(key) === raw && viewer.version === authBridge.getIdentityVersion())
-          return mutation.mutateAsync();
+          return mutation.mutateAsync(snapshot);
       };
       if (navigator.locks) {
         await navigator.locks.request(key, { ifAvailable: true }, (lock) => {
@@ -352,6 +414,8 @@ export function useInitialReview(
     }
   };
   return {
+    snapshot,
+    loadingSnapshot: !!dialog && opened?.dialog !== dialog,
     locked,
     stopReason,
     run,

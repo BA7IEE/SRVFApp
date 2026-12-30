@@ -1293,6 +1293,14 @@ async function reviewFixture(previousId?: string, activityId = id) {
       status: 'returned',
       reviewNote: '原意见只供本人查看',
     });
+  draft.data.initialDraftConfirmation = {
+    hash: 'a'.repeat(64),
+    sessions: [],
+    positions: [],
+    templateResolution: { templateVersionId: null, activity: {}, sessions: [] },
+    qualificationRules: { ruleSets: [] },
+    registrationForm: { version: 7, fields: [] },
+  };
   const pending = structuredClone(draft);
   pending.data.closure.status = 'publish-review-pending';
   Object.assign(pending.data.publishReview, {
@@ -1339,6 +1347,117 @@ function expectReadOnlyReview() {
   expect(document.querySelector('input[type=file]')).toBeNull();
 }
 
+it.each(['场次', '岗位'])('整稿确认后另一端只改%s，原确认不得送出新稿', async (field) => {
+  const { confirm, submit, detail } = await reviewFixture();
+  const current = { 场次: '上午', 岗位: '领队' };
+  const accepted: string[] = [];
+  submit.mockImplementation(async (_, body) => {
+    current[field as keyof typeof current] += '已改';
+    if (body.expectedInitialDraftHash === undefined) accepted.push(JSON.stringify(current));
+    throw new ApiError({ status: 409, code: 20144, message: '请重新核对' });
+  });
+  fireEvent.click(confirm);
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(accepted).toEqual([]);
+  expect(detail).toHaveBeenCalledWith(id, { includeInitialDraftConfirmation: true });
+  expect(submit).toHaveBeenCalledWith(id, expect.objectContaining({
+    expectedInitialDraftHash: 'a'.repeat(64), expectedRegistrationFormVersion: 7,
+  }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it.each(['missing', 'hash', 'form', 'foreign'] as const)('整稿条件缺失或串场时不降级送审 %s', async (mode) => {
+  const { draft, detail, submit, modal } = await reviewFixture();
+  fireEvent.click(modal.getByRole('button', { name: '取消' }));
+  const broken = structuredClone(draft);
+  const proof = broken.data.initialDraftConfirmation!;
+  if (mode === 'missing') delete broken.data.initialDraftConfirmation;
+  if (mode === 'hash') proof.hash = ' ';
+  if (mode === 'form') proof.registrationForm!.version = 0;
+  if (mode === 'foreign') proof.sessions = [{ activityId: 'another' } as typeof proof.sessions[number]];
+  detail.mockResolvedValue(broken);
+  fireEvent.click(await screen.findByRole('button', { name: '提交发布审核' }));
+  await screen.findByText(/未能核对整份草稿/);
+  expect(screen.getByRole('button', { name: '确认提交审核' })).toBeDisabled();
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(await screen.findByRole('heading', { name: draft.data.activity.title })).toBeVisible();
+});
+
+it('报名表单独变更后按本人新确认提交，无表单时显式传空', async () => {
+  const { draft, detail, submit, confirm } = await reviewFixture();
+  const next = structuredClone(draft);
+  next.data.initialDraftConfirmation!.registrationForm = null;
+  next.data.initialDraftConfirmation!.hash = 'b'.repeat(64);
+  submit.mockImplementationOnce(async () => {
+    detail.mockResolvedValue(next);
+    throw new ApiError({ status: 409, code: 21036, message: '表单变更' });
+  });
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(submit).toHaveBeenCalledOnce();
+  fireEvent.click(await screen.findByRole('button', { name: '提交发布审核' }));
+  await screen.findByText('未设置报名表');
+  const send = screen.getByRole('button', { name: '确认提交审核' });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1][1]).toMatchObject({expectedInitialDraftHash: 'b'.repeat(64), expectedRegistrationFormVersion: null});
+  expect(submit.mock.calls[1][1].operationKey).not.toBe(submit.mock.calls[0][1].operationKey);
+});
+
+it('原操作号冲突先只读核对，子项已改不复用旧意图', async () => {
+  const { draft, detail, submit, confirm } = await reviewFixture();
+  submit.mockRejectedValueOnce(new ApiError({ status: 409, code: 20143, message: '原号冲突' }));
+  fireEvent.click(confirm);
+  const check = await screen.findByRole('button', { name: '核对审核状态' });
+  await waitFor(() => expect(check).toBeEnabled());
+  fireEvent.click(check);
+  await screen.findByText(/目前仍是草稿/);
+  const next = structuredClone(draft);
+  next.data.initialDraftConfirmation!.hash = 'c'.repeat(64);
+  detail.mockResolvedValue(next);
+  fireEvent.click(await screen.findByRole('button', { name: '提交发布审核' }));
+  const send = screen.getByRole('button', { name: '确认提交审核' });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it('完整草稿读取失权后关闭确认，不带回上次内容或发请求', async () => {
+  const { detail, submit, modal } = await reviewFixture();
+  fireEvent.click(modal.getByRole('button', { name: '取消' }));
+  detail.mockRejectedValueOnce(denied);
+  fireEvent.click(await screen.findByRole('button', { name: '提交发布审核' }));
+  await screen.findByRole('heading', { name: '本次送审被拒绝' });
+  expectReadOnlyReview();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('同一草稿重开时忽略上个确认窗的迟回，保留新版本与原表单条件', async () => {
+  const { draft, detail, submit, modal } = await reviewFixture();
+  fireEvent.click(modal.getByRole('button', { name: '取消' }));
+  let release!: () => void;
+  const late = new Promise<typeof draft>(resolve => { release = () => resolve(draft); });
+  const latest = structuredClone(draft);
+  latest.data.initialDraftConfirmation!.hash = 'd'.repeat(64);
+  latest.data.initialDraftConfirmation!.registrationForm!.version = 9;
+  detail.mockReturnValueOnce(late).mockResolvedValue(latest);
+  const open = () => fireEvent.click(screen.getByRole('button', { name: '提交发布审核' }));
+  open();
+  await screen.findByText('正在读取完整草稿…');
+  fireEvent.click(screen.getByRole('button', {name: '取消'}));
+  open();
+  await screen.findByText(/报名表 · 第 9 版/);
+  await act(async () => release());
+  const confirm = screen.getByRole('button', {name:'确认提交审核'});
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(submit.mock.calls[0][1]).toMatchObject({expectedInitialDraftHash: 'd'.repeat(64), expectedRegistrationFormVersion: 9});
+});
+
 it('送审确认只展示本场活动摘要，区分可见范围与通知并保留规则提示', async () => {
   const { draft, modal, submit } = await reviewFixture();
   for (const field of [
@@ -1374,7 +1493,7 @@ it('送审后稍后核对保持只读，双击核对只读本场新进度，禁�
   expect(screen.queryByRole('button', { name: '编辑活动' })).toBeNull();
   expect(submit).toHaveBeenCalledOnce();
   expect(update).not.toHaveBeenCalled();
-  expect(detail).toHaveBeenCalledTimes(4);
+  expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(4);
 });
 
 it('送审后刷新与设置直达均不暴露编辑动作，核对仍为本人草稿后明确重试沿用操作号', async () => {
@@ -1420,7 +1539,7 @@ it.each(['待审', '重读断网'] as const)(
     else detail.mockRejectedValue(new ApiError({ method: 'GET', code: -1, status: 0, message: '断网' }));
     update.mockRejectedValue(new ApiError({ method: 'PATCH', code: 20032, status: 409, message: '审核中' }));
     fireEvent.click(editor.getByRole('button', { name: '保存' }));
-    await waitFor(() => expect(detail).toHaveBeenCalledTimes(5));
+    await waitFor(() => expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(5));
     if (result === '待审') await screen.findByText('发布审核中');
     else await waitFor(() => expect(editor.getByRole('button', { name: '取消' })).toBeEnabled());
     expect(editor.getByRole('alert')).toHaveTextContent('没有保存');
@@ -1449,7 +1568,7 @@ it.each(['旧版本', '缺申请号', '矛盾状态', '不同类型'] as const)(
     detail.mockResolvedValueOnce(bad).mockResolvedValue(pending);
     const check = screen.getByRole('button', { name: '核对审核状态' });
     fireEvent.click(check);
-    await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(4));
     await waitFor(() => expect(check).toBeEnabled());
     expectReadOnlyReview();
     expect(success).not.toHaveBeenCalled();
@@ -1490,7 +1609,7 @@ it('送审后核对迟到，换号前的记录不影响新发起人，返回原�
     )
     .mockResolvedValue(other);
   fireEvent.click(screen.getByRole('button', { name: '核对审核状态' }));
-  await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
+  await waitFor(() => expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(4));
   try {
     act(() => useSession.setState({ me: { ...previous, userId: 'other-user', memberId: 'm-02' } }));
     await screen.findByRole('heading', { name: other.data.activity.title });
@@ -1527,7 +1646,7 @@ it('送审后回执串到别场，首读仍是旧草稿，只有本人再次核�
   fireEvent.click(confirm);
   const later = await screen.findByRole('button', { name: '稍后核对' });
   await waitFor(() => expect(later).toBeEnabled());
-  expect(detail).toHaveBeenCalledTimes(3);
+  expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(3);
   expect(success).not.toHaveBeenCalled();
   fireEvent.click(later);
   expectReadOnlyReview();
@@ -1575,7 +1694,7 @@ it('送审后旧申请号被错报为待审，仍须核对，重进读到同场�
   detail.mockResolvedValueOnce(bad).mockResolvedValue(pending);
   const check = screen.getByRole('button', { name: '核对审核状态' });
   fireEvent.click(check);
-  await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
+  await waitFor(() => expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(4));
   await waitFor(() => expect(check).toBeEnabled());
   expectReadOnlyReview();
   const local = Object.keys(localStorage)
@@ -1612,12 +1731,12 @@ it('送审后重试前发现草稿版本变了，先展示新内容，再次明�
     Date.parse(draft.data.activity.updatedAt) + 60_000,
   ).toISOString();
   detail.mockResolvedValue(changed);
-  await confirm();
+  fireEvent.click(await screen.findByRole('button', { name: '提交发布审核' }));
   await screen.findByRole('heading', { name: changed.data.activity.title });
   expect(submit).toHaveBeenCalledOnce();
   expect(screen.queryByRole('dialog')).toBeNull();
   pending.data.activity = changed.data.activity;
-  detail.mockResolvedValueOnce(changed).mockResolvedValue(pending);
+  detail.mockResolvedValueOnce(changed).mockResolvedValueOnce(changed).mockResolvedValue(pending);
   await confirm();
   await screen.findByText('发布审核中');
   expect(submit).toHaveBeenCalledTimes(2);
@@ -1626,10 +1745,11 @@ it('送审后重试前发现草稿版本变了，先展示新内容，再次明�
 
 it('送审后正常回执与重读的同场申请号不同，只展示当前进度，不把新单归因给这次点击', async () => {
   const { draft, pending, confirm, submit, detail, success } = await reviewFixture();
-  submit.mockResolvedValue({
+  submit.mockImplementation(async (_, body) => ({
     code: 0,
     message: 'ok',
     data: {
+      operationKey: body.operationKey, expectedRegistrationFormVersion: body.expectedRegistrationFormVersion,
       id: 'other-request',
       activityId: id,
       status: 'pending',
@@ -1638,7 +1758,7 @@ it('送审后正常回执与重读的同场申请号不同，只展示当前进�
       baseRevision: draft.data.activity.workflowRevision,
       submittedByUserId: useSession.getState().me!.userId,
     },
-  } as Awaited<ReturnType<typeof api.app.AppManagedActivitiesControllerCreatePublishReview>>);
+  } as Awaited<ReturnType<typeof api.app.AppManagedActivitiesControllerCreatePublishReview>>));
   detail.mockResolvedValueOnce(draft).mockResolvedValue(pending);
   fireEvent.click(confirm);
   await screen.findByText('发布审核中');
@@ -1768,14 +1888,14 @@ it('送审被拒后，同版草稿可读也不恢复旧确认，重新核对只�
   expect(screen.getByRole('heading', { name: '本次送审被拒绝' })).toBeVisible();
   expect(screen.queryByRole('dialog')).toBeNull();
   expectReadOnlyReview();
-  expect(detail).toHaveBeenCalledTimes(3);
+  expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(3);
   expect(submit).toHaveBeenCalledOnce();
   expect(success).not.toHaveBeenCalled();
   fireEvent.click(check);
   fireEvent.click(check);
   const open = await screen.findByRole('button', { name: '提交发布审核' });
   expect(screen.getByRole('heading', { name: draft.data.activity.title })).toHaveFocus();
-  expect(detail).toHaveBeenCalledTimes(4);
+  expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(4);
   expect(submit).toHaveBeenCalledOnce();
   fireEvent.click(open);
   const again = await screen.findByRole('button', { name: '确认提交审核' });
@@ -1783,6 +1903,7 @@ it('送审被拒后，同版草稿可读也不恢复旧确认，重新核对只�
   expect(submit).toHaveBeenCalledOnce();
   submit.mockResolvedValueOnce({
     code: 0, message: 'ok', data: {
+      operationKey: submit.mock.calls[0][1].operationKey, expectedRegistrationFormVersion: 7,
       id: 'pending-1', activityId: id, status: 'pending', requestType: 'initial', directPublish: false,
       baseRevision: draft.data.activity.workflowRevision, submittedByUserId: useSession.getState().me!.userId,
     },
@@ -1879,7 +2000,7 @@ it.each(['活动号', '承办部门', '发起人', '可见范围', '报名截止
     else detail.mockResolvedValueOnce(fresh);
     fireEvent.click(confirm);
     fireEvent.click(confirm);
-    await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(2));
     expect(submit).not.toHaveBeenCalled();
     expect(success).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -1935,7 +2056,7 @@ it('送审前读回迟到，同账号已换绑则不提交、不回显前一人�
     resume = () => resolve(draft);
   })).mockResolvedValue(other);
   fireEvent.click(confirm);
-  await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(detail.mock.calls.filter(([, query]) => !query?.includeInitialDraftConfirmation)).toHaveLength(2));
   try {
     act(() => useSession.setState({ me: { ...previous, memberId: 'm-02' } }));
     await screen.findByRole('heading', { name: other.data.activity.title });

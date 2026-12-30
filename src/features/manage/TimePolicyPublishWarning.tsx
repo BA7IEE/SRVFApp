@@ -1,7 +1,8 @@
 import { activityVisibilityLabel, type ActivityVisibility } from '@/lib/activity-visibility';
 import { Link, useParams } from 'react-router-dom';
 import { Button, ButtonLink, Modal, TopBar } from '@/ui';
-import type { AppManagedActivityProjectionDto } from '@/api/generated/app/types';
+import { ReviewDraftContents } from './ReviewDraftContents';
+import type { AppManagedActivityDetailDto, AppManagedActivityProjectionDto } from '@/api/generated/app/types';
 import { useOnline } from '@/lib/hooks';
 import { asNumber } from '@/lib/nullable';
 import { admissionNote, recruitmentNotice, registrationSummary } from './activity-recruitment';
@@ -73,10 +74,12 @@ export function ReviewNotice({ busy, received, activity }: {
 }
 
 export function TimePolicyPublishDialog({
-  visibilityCode, activity, organizationName, metricLabel, received,
+  visibilityCode, activity, organizationName, metricLabel, received, draftSnapshot, snapshotPending,
   open, busy, checking, error, revision, issueCodes, contributionReview, setupPath, awaitingReceipt = false, onClose, onConfirm,
 }: {
   open: boolean;
+  draftSnapshot?: AppManagedActivityDetailDto;
+  snapshotPending?: boolean;
   visibilityCode?: ActivityVisibility | null;
   organizationName?: string;
   metricLabel?: string;
@@ -104,7 +107,9 @@ export function TimePolicyPublishDialog({
           <ReviewNotice busy={busy} received={received} activity={activity} />
         ) : (
           <div className="space-y-3">
+            {snapshotPending !== undefined && !draftSnapshot && <p role="status">{snapshotPending ? '正在读取完整草稿…' : '未能核对整份草稿，请取消后重新打开。'}</p>}
             {activity && <ReviewSummary activity={activity} organizationName={organizationName} metricLabel={metricLabel} />}
+            {draftSnapshot && <ReviewDraftContents draft={draftSnapshot} />}
             <div className="space-y-1">
               <p className="font-medium text-ink">{visibilityCode ? '审核通过后，' + activityVisibilityLabel(visibilityCode) : '活动可见范围待核对'}</p>
               <ReviewRecruitment activity={activity} />
@@ -122,7 +127,7 @@ export function TimePolicyPublishDialog({
       footer={
         <>
           <Button variant="secondary" block onClick={onClose} disabled={busy}>{awaitingReceipt ? '稍后核对' : '取消'}</Button>
-          <Button block onClick={onConfirm} loading={busy} disabled={(checking || contributionBlocksSubmit) && !awaitingReceipt}>
+          <Button block onClick={onConfirm} loading={busy} disabled={(checking || contributionBlocksSubmit || (snapshotPending !== undefined && !draftSnapshot)) && !awaitingReceipt}>
             {awaitingReceipt ? '核对审核状态' : '确认提交审核'}
           </Button>
         </>
