@@ -2,6 +2,7 @@ import { attendanceFrozen, checkoutDeadline, paperCheckInDeadline, sessionPeriod
 import QRCode from 'qrcode';
 import type {
   AppManagedSessionRosterItemDto,
+  AppManagedPunchEventDto,
   PostEndCheckoutsReceiptDto,
   AppActivityPunchReceiptDto,
   AppManagedActivityCheckInDto,
@@ -989,6 +990,38 @@ function canComplete(ctx: RouteContext, activity: MockActivity, session: MockSes
   );
 }
 
+function punchEvents(ctx: RouteContext) {
+  const { activity } = readable(ctx);
+  const session = sessionOf(ctx, activity);
+  const { db } = ctx;
+  const facts = db.punchEvents.filter(e => e.activityId === activity.id && e.sessionId === session.id);
+  const corrections = new Map(facts.filter(e => e.targetEventId).map(e => [e.targetEventId, e.eventTypeCode]));
+  const retrospective = new Set(facts.filter(e => e.sourceCode === 'proxy' && e.eventKey.startsWith('post-end:')).map(e => e.id));
+  const linked = new Set(buildSegments(db, activity.id, session.id)
+    .filter(s => s.status !== 'voided' && s.checkOutEventId &&
+      (retrospective.has(s.checkOutEventId) || retrospective.has(s.checkInEventId)))
+    .map(s => s.checkInEventId));
+  const writableNow = ['published', 'terminated'].includes(activity.statusCode) && !attendanceFrozen(db, activity.id);
+  const people = new Map(db.members.map(person => [person.id, person]));
+  const rows = facts.flatMap((event): AppManagedPunchEventDto[] => {
+    const eventType = event.eventTypeCode;
+    if (eventType !== 'check_in' && eventType !== 'check_out' && eventType !== 'early_departure_close') return [];
+    const person = people.get(event.memberId);
+    const correction = corrections.get(event.id);
+    return [{
+      eventId: event.id,
+      participationIdentityId: event.participationIdentityId,
+      memberLabel: person ? memberLabel(db, person) : '',
+      eventType,
+      occurredAt: event.occurredAt,
+      state: correction ? correction === 'void' ? 'voided' : 'replaced' : 'active',
+      canCorrect: writableNow && !correction && !linked.has(event.id),
+    }];
+  });
+  rows.sort((a,b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt) || b.eventId.localeCompare(a.eventId));
+  return pageOf(rows, ctx.query);
+}
+
 function roster(ctx: RouteContext) {
   const { activity } = readable(ctx);
   const session = sessionOf(ctx, activity);
@@ -1265,6 +1298,7 @@ function postEndCheckouts(ctx: RouteContext) {
 }
 
 export const onsiteRoutes: RouteDef[] = [
+  route('GET', `${ONSITE}/sessions/:sessionId/punch-events`, punchEvents),
   route('GET', `${PREFIX}/sessions/:sessionId/attendance-roster`, roster),
   route('POST', `${PREFIX}/sessions/:sessionId/manual-attendance`, recordManualAttendance),
   route('POST', `${PREFIX}/sessions/:sessionId/post-end-checkouts`, postEndCheckouts),

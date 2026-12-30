@@ -379,6 +379,33 @@ describe('工作人员扫码与代签', () => {
     ]);
   });
 
+  it('代签写入、作废后按当前场次重读原事件，不另列作废命令', async () => {
+    const participationIdentityId = identityOf('m-02');
+    const session = ONSITE + '/sessions/s-01a';
+    const read = async () => (await call('GET', session + '/punch-events', undefined, {page:1,pageSize:50})).data as {
+      items: { eventId: string }[];
+      total: number;
+    };
+    const before = await read();
+    const receipt = (await call('POST', session + '/proxy-punch', {
+      actionCode: 'check_in', eventKey: 'onsite-read', participationIdentityId, reason: '现场核实',
+    })).data as Receipt;
+    const after = await read();
+    expect(after.total).toBe(before.total + 1);
+    expect(after.items).toContainEqual(expect.objectContaining({
+      eventId: receipt.eventId, participationIdentityId, eventType: 'check_in', state: 'active', canCorrect: true,
+    }));
+    await call('POST', ONSITE + '/punch-events/' + receipt.eventId + '/void', {
+      operationKey: 'void-onsite-read', reason: '核对签到错误',
+    });
+    const corrected = await read();
+    expect(corrected.total).toBe(after.total);
+    expect(corrected.items).toContainEqual(expect.objectContaining({
+      eventId: receipt.eventId, participationIdentityId, state: 'voided', canCorrect: false,
+    }));
+    await expectCode(call('GET', ONSITE + '/sessions/other/punch-events'), 40000);
+  });
+
   it('代签必须写原因，事件来源记为 proxy', async () => {
     const body = {
       actionCode: 'check_in',

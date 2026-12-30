@@ -1104,16 +1104,15 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const refresh = useOnsiteRefresh(activityId);
   // Demo and real screens follow the same allowed actions. A display
   // snapshot cannot tell whether a sealed session still accepts punches.
-  const participants = [...new Map(
-    flattenPages(roster.data?.pages).map((item) => [item.participationIdentityId, item]),
-  ).values()];
+  const rosterRows = flattenPages(roster.data?.pages);
+  const participants = [...new Map(rosterRows.map(item => [item.participationIdentityId, item])).values()];
   const loading = roster.isPending;
   const online = useOnline();
   const proxy = useProxyPunch(activityId, session.sessionId);
   const bulk = useBulkPunchJob(activityId, session.sessionId);
   const proxyKey = useIntentKey();
   const bulkKey = useIntentKey();
-  const [proxyId, setProxyId] = useState('');
+  const [selectedKey, setSelectedKey] = useState('');
   const [proxyReason, setProxyReason] = useState('');
   const [term,setTerm]=useState('');
   const [selectedOnly,setSelectedOnly]=useState(false);
@@ -1129,7 +1128,37 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const independent = useIndependentOnsiteTargets(earlyPending, participants.map(item => item.participationIdentityId));
   const proxyTargets = participants.filter(item => item.allowedAction !== null &&
     (!earlyPending || (item.allowedAction === 'check_out' && independent(item.participationIdentityId))));
-  const proxyTarget = proxyTargets.find((item) => item.participationIdentityId === proxyId);
+  // 姓名和岗位仅用于本人辨认。包括无可用动作的人，避免把同名队员误当作唯一目标。
+  const byName = new Map<string, Map<string, number>>();
+  const ambiguous = new Set<string>();
+  for (const item of participants) {
+    const name = item.memberLabel.trim();
+    const position = item.positionName?.trim() ?? '';
+    const counts = byName.get(name) ?? new Map<string, number>();
+    counts.set(position, (counts.get(position) ?? 0) + 1);
+    byName.set(name, counts);
+  }
+  for (const item of participants) {
+    const name = item.memberLabel.trim();
+    const counts = byName.get(name)!;
+    const position = item.positionName?.trim() ?? '';
+    if (!name || (counts.get(position) ?? 0) > 1 || (counts.size > 1 && counts.has(''))) {
+      ambiguous.add(item.participationIdentityId);
+    }
+  }
+  const proxyLabel = (item: typeof participants[number]) =>
+    [item.memberLabel.trim(), item.positionName?.trim()].filter(Boolean).join(' · ');
+  const targetKey = (item: typeof participants[number]) => JSON.stringify([
+    context, item.participationIdentityId, item.memberLabel, item.positionName, item.allowedAction,
+    item.openCheckInEventId, item.openCheckInAt, item.locationRequired,
+  ]);
+  const partial = !!roster.hasNextPage;
+  const inconsistent = rosterRows.length !== participants.length ||
+    (!partial && participants.length !== roster.data?.pages[0]?.total);
+  const proxyTarget = selectedKey && !partial && !inconsistent
+    ? proxyTargets.find(item => !ambiguous.has(item.participationIdentityId) && targetKey(item) === selectedKey)
+    : undefined;
+  const proxyId = proxyTarget?.participationIdentityId ?? '';
   const proxyAction = proxyTarget?.allowedAction;
   const bulkTargets = participants.filter((item) => item.allowedAction === bulkAction);
   const selected = bulkTargets.filter((item) => picked.includes(item.participationIdentityId));
@@ -1145,7 +1174,12 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     bulkMode === 'session-all',
   );
   const [confirm, setConfirm] = useState<{ type: 'proxy' | 'bulk'; fingerprint: string } | null>(null);
-  const proxyFingerprint = JSON.stringify([proxyId, proxyAction, proxyReason, proxyLocation.position]);
+  // 刷新时人员、岗位或开放段有变，旧选择和确认一起失效，不能在下一次刷新时复活。
+  if (selectedKey && !proxyTarget) {
+    setSelectedKey('');
+    if (confirm?.type === 'proxy') setConfirm(null);
+  }
+  const proxyFingerprint = JSON.stringify([selectedKey, proxyReason, proxyLocation.position]);
   const bulkFingerprint = JSON.stringify([
     bulkAction,
     bulkMode,
@@ -1368,7 +1402,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       settle(scope, eventKey, 'proxy');
       proxyKey.reset();
       setProxyReason('');
-      setProxyId('');
+      setSelectedKey('');
     } catch (error) {
       settle(scope, eventKey, 'proxy', error);
     }
@@ -1570,17 +1604,25 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       {!loading && proxyTargets.length > 0 && (
         <Card>
           <CardHeader title="代签" subtitle="队员不方便扫码时由你代为记录，会记入操作记录" />
+          {partial ? <p role="status" className="mt-2 text-sm text-ink-2">请先在上方名单点「加载更多」，看全本场名单再核对同名队员。</p>
+            : inconsistent ? <p role="alert">名单有重复记录，请刷新名单后重新核对。</p>
+            : proxyTargets.some(item => ambiguous.has(item.participationIdentityId)) && (
+              <p role="status" className="mt-2 text-sm text-warn">同名同岗或信息不足的队员不能代签。请与本人核对本场岗位，刷新名单后再选。</p>
+            )}
           <Field className="mt-3" label="队员" htmlFor="proxy-member" required>
             <Select
               id="proxy-member"
               value={proxyTarget ? proxyId : ''}
-              onChange={(event) => setProxyId(event.target.value)}
-              disabled={proxyBusy || !ready}
+              onChange={(event) => {
+                const row = proxyTargets.find(item => item.participationIdentityId === event.target.value);
+                setSelectedKey(row ? targetKey(row) : '');
+              }}
+              disabled={proxyBusy || !ready || partial || inconsistent}
             >
               <option value="">请选择队员</option>
               {proxyTargets.map((item) => (
-                <option key={item.participationIdentityId} value={item.participationIdentityId}>
-                  {item.memberLabel}{earlyPending && item.positionName ? ` · ${item.positionName}` : ''}（{item.allowedAction ? ACTION_LABEL[item.allowedAction] : ''}）
+                <option key={item.participationIdentityId} value={item.participationIdentityId} disabled={ambiguous.has(item.participationIdentityId)}>
+                  {proxyLabel(item)}（{item.allowedAction ? ACTION_LABEL[item.allowedAction] : ''}）
                 </option>
               ))}
             </Select>
@@ -1619,8 +1661,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         open={confirm?.type === 'proxy' && confirm.fingerprint === proxyFingerprint && canProxy}
         title="确认代签"
         description={
-          proxyAction
-            ? `为${proxyTarget?.memberLabel}${earlyPending && proxyTarget?.positionName ? ` · ${proxyTarget.positionName}` : ''}${ACTION_LABEL[proxyAction]}。${proxyLocation.missing ? proxyLocationNotice : '本次操作将记入考勤记录'}。`
+          proxyAction && proxyTarget
+            ? `为${proxyLabel(proxyTarget)}${ACTION_LABEL[proxyAction]}。${proxyLocation.missing ? proxyLocationNotice : '本次操作将记入考勤记录'}。`
             : '该队员当前不可代签。'
         }
         confirmLabel="确认代签"
