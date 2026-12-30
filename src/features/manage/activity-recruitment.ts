@@ -32,7 +32,7 @@ type RegistrationSettings = {
 export function registrationConflict(settings: RegistrationSettings) {
   const { visibilityCode, registrationModeCode: mode, isPublicRegistration: enabled } = settings;
   if (typeof enabled !== 'boolean') return false;
-  if (visibilityCode === 'invitation' && (enabled || mode === 'open_apply')) return true;
+  if (visibilityCode === 'invitation' && (enabled || !mode || mode === 'open_apply')) return true;
   return !!mode && Object.hasOwn(registrationLabel, mode) && (mode === 'open_apply') !== enabled;
 }
 
@@ -41,7 +41,8 @@ export function registrationProblem(settings: RegistrationSettings) {
   if (typeof enabled !== 'boolean' || (mode && !Object.hasOwn(registrationLabel, mode)))
     return '暂时无法核对报名设置，请刷新后再试。';
   if (!registrationConflict(settings)) return;
-  if (settings.visibilityCode === 'invitation') return '仅受邀人可见，不能开放申请。';
+  if (settings.visibilityCode === 'invitation')
+    return mode ? '仅受邀人可见，不能开放申请。' : '仅受邀人可见，请先明确报名方式。';
   return enabled ? '报名方式与自主报名设置不一致。' : '自主报名已关闭，与报名方式不一致。';
 }
 

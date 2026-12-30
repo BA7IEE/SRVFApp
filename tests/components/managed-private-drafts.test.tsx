@@ -1668,6 +1668,7 @@ it.each([
   ['internal', 'invitation_only', true, true],
   ['department', 'open_apply', false, false],
   ['invitation', 'open_apply', true, false],
+  ['invitation', null, false, false],
 ] as const)('报名设置冲突时不可直接发布或送审 %s %s %s %s', async (visibilityCode, registrationModeCode, isPublicRegistration, direct) => {
   const { mine, detail, current, target, preview, confirm, submit } = await directFixture('same');
   try {
