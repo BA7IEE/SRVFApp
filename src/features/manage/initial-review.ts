@@ -67,6 +67,24 @@ function sameVersion(attempt: Attempt, detail: Detail) {
   );
 }
 
+// 送审请求本身没有版本字段。只确认本人看到的这份稿件，不将刷新后的内容套入旧确认。
+export function sameReviewDraft(before: Detail, after: Detail) {
+  const a = before.activity;
+  const b = after.activity;
+  return !!a.organizationId?.trim() && !!a.title?.trim() &&
+    before.initiator?.id === after.initiator?.id &&
+    before.publishReview.latestRequestId === after.publishReview.latestRequestId &&
+    before.publishReview.status === after.publishReview.status &&
+    before.publishReview.requestType === after.publishReview.requestType &&
+    !after.publishReview.emergencyDraft && !awaitingReview(after) &&
+    ([
+      'id', 'statusCode', 'workflowRevision', 'updatedAt', 'organizationId', 'title', 'activityTypeCode',
+      'visibilityCode', 'registrationModeCode', 'isPublicRegistration', 'allocationModeCode',
+      'startAt', 'endAt', 'isOnline', 'location', 'locationSupplement', 'locationLatitude',
+      'locationLongitude', 'capacity', 'requiresInsurance',
+    ] as const).every((field) => a[field] === b[field]);
+}
+
 /** 核对的是服务器当前状态。旧申请、矛盾字段和早于送审的快照都不能证明这次送审成功。 */
 async function reviewState(current: Detail, attempt: Attempt, explicit: boolean) {
   const { activity, publishReview: review, closure } = current;
@@ -109,7 +127,7 @@ export function useInitialReview(
   const client = useQueryClient();
   const [startedHere, setStartedHere] = useState(false);
   // 本页内的明确拒绝独立于先前待核的回执。自动读回草稿不能恢复确认。
-  const [denied, setDenied] = useState(false);
+  const [stopReason, setStopReason] = useState<'denied' | 'unverified' | null>(null);
   const mounted = useRef(false);
   const running = useRef(false);
   const busyElsewhere = useSyncExternalStore(subscribe, () => active.has(key));
@@ -184,8 +202,12 @@ export function useInitialReview(
           if (reason !== 'submit') toast.info('暂时还不能确认最新进度，请稍后再核对。');
           return;
         }
-        if (reason === 'retry' && state === 'retry') return true;
-        if (reason === 'check') setDenied(false);
+        if (reason === 'retry' && state === 'retry') {
+          if (detail.data && sameReviewDraft(detail.data, fresh.data)) return true;
+          close();
+          return;
+        }
+        if (reason === 'check') setStopReason(null);
         store(state === 'retry' ? { ...pending, phase: 'retry' } : null);
         command.reset();
         close();
@@ -204,11 +226,11 @@ export function useInitialReview(
         await refresh(attempt, 'check');
         return;
       }
-      if (denied) {
+      if (stopReason) {
         const fresh = await detail.refetch();
         if (current() && fresh.isSuccess && fresh.data.activity.id === activityId &&
             client.getQueryData([...manageKeys.detail(activityId), viewer.key]) === fresh.data)
-          setDenied(false);
+          setStopReason(null);
         return;
       }
       const draft = detail.data;
@@ -230,6 +252,16 @@ export function useInitialReview(
       if (!current() || client.getQueryData([...manageKeys.detail(activityId), viewer.key]) !== draft) return;
       const retry =
         attempt?.phase === 'retry' && sameVersion(attempt, draft) && previous === attempt.previous;
+      if (!retry) {
+        const fresh = await detail.refetch();
+        if (!current()) return;
+        if (!fresh.isSuccess || !sameReviewDraft(draft, fresh.data) ||
+            client.getQueryData([...manageKeys.detail(activityId), viewer.key]) !== fresh.data) {
+          close();
+          setStopReason('unverified');
+          return;
+        }
+      }
       let pending: Attempt = {
         operationKey: retry
           ? attempt.operationKey
@@ -276,7 +308,7 @@ export function useInitialReview(
         ) {
           if (error.isForbidden) {
             close();
-            setDenied(true);
+            setStopReason('denied');
             // 原键重试被拒不能证明前一次未受理，仍须沿用原先的只读核对。
             if (!retry) store(null);
             await detail.refetch();
@@ -320,7 +352,7 @@ export function useInitialReview(
   };
   return {
     locked,
-    denied,
+    stopReason,
     run,
     startedHere,
     busy: mutation.isPending || busyElsewhere,
