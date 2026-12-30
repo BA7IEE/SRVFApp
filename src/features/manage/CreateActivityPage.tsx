@@ -24,7 +24,7 @@ import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import { useCapabilities, useMe } from '@/auth/session';
 import { markdownContent } from '@/features/activities/ActivityMarkdown';
 import { cn } from '@/lib/cn';
-import { bj, fmtDateTime, fmtRange, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
+import { bj, fmtRange, toDateTimeLocal } from '@/lib/format';
 import {
   ALLOCATION_MODE,
   ATTENDANCE_ROLE,
@@ -86,7 +86,8 @@ import {
 import { RulesTab } from './ActivitySetupPage';
 import { QuickCreationResult } from './QuickCreationResult';
 import { QuickActivityFields, useCreationViewport } from './QuickActivityFields';
-import { attendanceLimit, QuickActivityAudience, QuickActivityPreview, registrationLimits } from './QuickActivityPreview';
+import { deadlineLabel, draftTime, fromDraftTime } from './registration-deadline';
+import { creationSchedule, attendanceLimit, QuickActivityAudience, QuickActivityPreview, registrationLimits } from './QuickActivityPreview';
 import { ScheduleField } from './ScheduleField';
 import { QuickSettingGroup } from './QuickSettingGroup';
 import { registrationLabel, recruitmentNotice } from './activity-recruitment';
@@ -269,7 +270,7 @@ function defaultSession(form: FormState, index: number): SessionDraft {
   };
 }
 
-const time = (value: string) => (value ? Date.parse(fromDateTimeLocal(value)) : NaN);
+const time = (value: string) => (value ? Date.parse(fromDraftTime(value)) : NaN);
 const optionalNumber = (value: string) => (value.trim() === '' ? null : Number(value));
 
 function isPositiveInteger(value: string): boolean {
@@ -300,8 +301,8 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
       errors.coarseLocation = '请填写通知中显示的大致区域';
     if (mode !== 'emergency' && mode !== 'template' && form.capacity && !isPositiveInteger(form.capacity))
       errors.capacity = '名额必须是大于 0 的整数';
-    if (mode !== 'emergency' && !Number.isNaN(deadline) && !Number.isNaN(start) && deadline > start)
-      errors.registrationDeadline = '报名截止时间不能晚于活动开始时间';
+    if (mode !== 'emergency' && !Number.isNaN(deadline) && !Number.isNaN(end) && deadline > end)
+      errors.registrationDeadline = '报名截止时间不能晚于活动结束时间';
     if (mode === 'professional') {
       if (form.sessions.length === 0) errors.sessions = '至少需要一个场次';
       form.sessions.forEach((session, index) => {
@@ -396,11 +397,11 @@ function buildPayload(
   memberId: string,
   catalog: Catalog,
 ): Payload {
-  const startAt = fromDateTimeLocal(form.startAt);
-  const endAt = fromDateTimeLocal(form.endAt);
+  const startAt = fromDraftTime(form.startAt);
+  const endAt = fromDraftTime(form.endAt);
   const capacity = optionalNumber(form.capacity);
   const registrationDeadline = form.registrationDeadline
-    ? fromDateTimeLocal(form.registrationDeadline)
+    ? fromDraftTime(form.registrationDeadline)
     : null;
   const activityPoint = {
     isOnline: form.isOnline,
@@ -551,8 +552,8 @@ function buildPayload(
       registrationModeCode: form.registrationModeCode,
       visibilityCode: form.visibilityCode,
       sessions: form.sessions.map((session, index) => {
-        const sessionStart = fromDateTimeLocal(session.startAt);
-        const sessionEnd = fromDateTimeLocal(session.endAt);
+        const sessionStart = fromDraftTime(session.startAt);
+        const sessionEnd = fromDraftTime(session.endAt);
         return {
           session: {
             code: session.code.trim(),
@@ -1134,8 +1135,8 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
   };
   const activityTypes = useActivityTypeOptions(mode !== 'template' && !draft);
   const templates = useTemplateVersionOptions(mode === 'template' ? form.organizationId : '');
-  const plannedFrom = Number.isNaN(time(form.startAt)) ? '' : fromDateTimeLocal(form.startAt);
-  const plannedUntil = Number.isNaN(time(form.endAt)) ? '' : fromDateTimeLocal(form.endAt);
+  const plannedFrom = Number.isNaN(time(form.startAt)) ? '' : fromDraftTime(form.startAt);
+  const plannedUntil = Number.isNaN(time(form.endAt)) ? '' : fromDraftTime(form.endAt);
   const metricSets = useMetricSetOptions(
     mode === 'professional' || mode === 'quick' ? form.organizationId : '',
   );
@@ -1251,6 +1252,15 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
     if (!current() || submitting.current || saved.current || pendingKey) return;
     if (mode !== 'quick') {
       setForm((previous) => updateForm(previous, values));
+      if ('endAt' in values || 'registrationDeadline' in values) {
+        const { registrationDeadline } = validateStep(1, { ...form, ...values }, mode);
+        setErrors((old) => {
+          const remaining = { ...old };
+          if (registrationDeadline) remaining.registrationDeadline = registrationDeadline;
+          else delete remaining.registrationDeadline;
+          return remaining;
+        });
+      }
       return;
     }
     const next = updateForm({ ...draftForm, organizationId: form.organizationId }, values);
@@ -1260,7 +1270,7 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
       const duration = time(form.endAt) - time(form.startAt);
       const start = time(values.startAt);
       if (Number.isFinite(start)) {
-        next.endAt = toDateTimeLocal(new Date(start + (duration > 0 ? duration : 8 * 60 * 60_000)).toISOString());
+        next.endAt = draftTime(new Date(start + (duration > 0 ? duration : 8 * 60 * 60_000)).toISOString());
       }
     }
     setForm(next);
@@ -1897,20 +1907,21 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
         )}
         {mode === 'quick' ? (
           <ScheduleField id="registrationDeadline" label="报名截止" value={form.registrationDeadline}
-            max={form.startAt || undefined} change={(registrationDeadline) => patch({ registrationDeadline })}
+            max={form.endAt || undefined} change={(registrationDeadline) => patch({ registrationDeadline })}
             optional error={errors.registrationDeadline} />
         ) : mode !== 'emergency' && (
           <Field
             label="报名截止"
             htmlFor="registrationDeadline"
             error={errors.registrationDeadline}
-            hint="最晚可到活动开始，留空为不限"
+            hint="留空随活动结束，最晚可选结束时间"
           >
             <Input
               id="registrationDeadline"
               type="datetime-local"
+              step="any"
               value={form.registrationDeadline}
-              max={form.startAt || undefined}
+              max={form.endAt || undefined}
               onChange={(event) => patch({ registrationDeadline: event.target.value })}
               invalid={!!errors.registrationDeadline}
             />
@@ -2337,7 +2348,9 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
                               ]),
                           {
                             label: '时间',
-                            value: fmtRange(fromDateTimeLocal(form.startAt), fromDateTimeLocal(form.endAt)),
+                            value: form.startAt.length > 16 || form.endAt.length > 16
+                              ? creationSchedule(form.startAt, form.endAt)
+                              : fmtRange(fromDraftTime(form.startAt), fromDraftTime(form.endAt)),
                           },
                           { label: form.isOnline ? '线上参与方式' : '地图标准地址', value: form.location },
                           ...(form.locationSupplement
@@ -2359,9 +2372,7 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
                             ? [
                                 {
                                   label: '报名截止',
-                                  value: form.registrationDeadline
-                                    ? fmtDateTime(fromDateTimeLocal(form.registrationDeadline))
-                                    : '活动结束前',
+                                  value: deadlineLabel(fromDraftTime(form.registrationDeadline)),
                                 },
                                 {
                                   label: '报名方式',

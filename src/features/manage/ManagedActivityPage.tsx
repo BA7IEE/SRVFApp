@@ -29,7 +29,7 @@ import type {
   PatchAppManagedActivityDto,
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
-import { bj, fmtDateTime, fmtRange, fmtRelative, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
+import { bj, fmtRange, fmtRelative } from '@/lib/format';
 import { useDebouncedValue, useNow } from '@/lib/hooks';
 import {
   ACTIVITY_STATUS,
@@ -97,6 +97,7 @@ import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
 import { ReviewNotice, ReviewSummary, TimePolicyPublishDialog } from './TimePolicyPublishWarning';
 import { useOwnReviews, type OwnReviews } from './own-reviews';
 import { ownReviewsPath, ReviewConfirmation, ReviewEntry, ReviewFeedback } from './OwnReviews';
+import { deadlineLabel, draftTime, fromDraftTime, publicationTimeIssue } from './registration-deadline';
 import { sameReviewDraft, useInitialReview } from './initial-review';
 import { assertReviewWritable, reviewKey } from './initial-review-record';
 import { managedActivityFilterSearch, readManagedActivityFilter, managedReturnSearch } from './managed-activity-filter';
@@ -712,8 +713,8 @@ function EditForm({
   const [title, setTitle] = useState(activity.title);
   const [activityTypeCode, setActivityTypeCode] = useState(activity.activityTypeCode);
   const [allocationModeCode, setAllocationModeCode] = useState(activity.allocationModeCode);
-  const [startAt, setStartAt] = useState(toDateTimeLocal(activity.startAt));
-  const [endAt, setEndAt] = useState(toDateTimeLocal(activity.endAt));
+  const [startAt, setStartAt] = useState(draftTime(activity.startAt));
+  const [endAt, setEndAt] = useState(draftTime(activity.endAt));
   const [location, setLocation] = useState(activity.location);
   const [isOnline, setOnline] = useState(activity.isOnline);
   const [supplement, setSupplement] = useState(activity.locationSupplement ?? '');
@@ -727,7 +728,7 @@ function EditForm({
   const [requiresInsurance, setRequiresInsurance] = useState(activity.requiresInsurance);
   const [registrationNotes, setRegistrationNotes] = useState(activity.registrationNotes ?? '');
   const [registrationDeadline, setRegistrationDeadline] = useState(
-    activity.registrationDeadline ? toDateTimeLocal(activity.registrationDeadline) : '',
+    draftTime(activity.registrationDeadline),
   );
   const [gender, setGender] = useState(activity.genderRequirementCode ?? 'any');
   const [initialGrades] = useState(detail.gradeCodes);
@@ -884,16 +885,17 @@ function EditForm({
       issue
     )
       found.location = issue;
-    const start = Date.parse(fromDateTimeLocal(startAt));
-    const end = Date.parse(fromDateTimeLocal(endAt));
+    const start = Date.parse(fromDraftTime(startAt));
+    const end = Date.parse(fromDraftTime(endAt));
     if (Number.isNaN(start) || Number.isNaN(end)) found.time = '请选择起止时间';
     else if (start >= end) found.time = '结束时间必须晚于开始时间';
-    const startChanged = startAt !== toDateTimeLocal(activity.startAt);
-    const savedDeadline = activity.registrationDeadline ? toDateTimeLocal(activity.registrationDeadline) : '';
+    const startChanged = startAt !== draftTime(activity.startAt);
+    const endChanged = endAt !== draftTime(activity.endAt);
+    const savedDeadline = draftTime(activity.registrationDeadline);
     const deadlineChanged = registrationDeadline !== savedDeadline;
-    const deadline = registrationDeadline ? fromDateTimeLocal(registrationDeadline) : null;
-    if (!published && (deadlineChanged || startChanged) && deadline && Date.parse(deadline) > start)
-      found.deadline = '报名截止时间不能晚于活动开始时间';
+    const deadline = registrationDeadline ? fromDraftTime(registrationDeadline) : null;
+    if (!published && (deadlineChanged || startChanged || endChanged) && deadline && Date.parse(deadline) > end)
+      found.deadline = '报名截止时间不能晚于活动结束时间';
     const numericRadius = defaultRadius.trim() ? Number(defaultRadius) : null;
     if (
       defaultLocationRequired &&
@@ -911,8 +913,8 @@ function EditForm({
       if (title.trim() !== activity.title) patch.title = title.trim();
       if (activityTypeCode !== activity.activityTypeCode) patch.activityTypeCode = activityTypeCode;
       if (allocationModeCode !== activity.allocationModeCode) patch.allocationModeCode = allocationModeCode;
-      if (startChanged) patch.startAt = fromDateTimeLocal(startAt);
-      if (endAt !== toDateTimeLocal(activity.endAt)) patch.endAt = fromDateTimeLocal(endAt);
+      if (startChanged) patch.startAt = fromDraftTime(startAt);
+      if (endChanged) patch.endAt = fromDraftTime(endAt);
       if (isOnline !== activity.isOnline) patch.isOnline = isOnline;
       if (moved) patch.location = location.trim();
       if (moved || noteChanged) patch.locationSupplement = supplement.trim();
@@ -1105,6 +1107,7 @@ function EditForm({
                     <Field label="开始时间" required htmlFor="edit-start" error={errors.time}>
                       <Input
                         id="edit-start"
+                        step="any"
                         type="datetime-local"
                         value={startAt}
                         onChange={(event) => setStartAt(event.target.value)}
@@ -1114,6 +1117,7 @@ function EditForm({
                     <Field label="结束时间" required htmlFor="edit-end">
                       <Input
                         id="edit-end"
+                        step="any"
                         type="datetime-local"
                         value={endAt}
                         onChange={(event) => setEndAt(event.target.value)}
@@ -1133,13 +1137,14 @@ function EditForm({
                     label="报名截止"
                     htmlFor="edit-registration-deadline"
                     error={errors.deadline}
-                    hint="最晚可到活动开始，留空为不限"
+                    hint="留空随活动结束，最晚可选结束时间"
                   >
                     <Input
                       type="datetime-local"
                       id="edit-registration-deadline"
+                      step="any"
                       value={registrationDeadline}
-                      max={startAt || undefined}
+                      max={endAt || undefined}
                       onChange={(event) => setRegistrationDeadline(event.target.value)}
                     />
                   </Field>
@@ -2383,17 +2388,18 @@ function ManagedActivity() {
 
   if (stopped) {
     const denied = firstReview.stopReason === 'denied';
+    const timeIssue = typeof firstReview.stopReason === 'number' && publicationTimeIssue(firstReview.stopReason);
+    const reason = timeIssue || (denied ? '本次没有送审权限。' : '未能核实当前活动与草稿信息。请重新读取后再决定。');
     return (
       <div ref={reviewDenial} tabIndex={-1} className="min-h-dvh" role="region" aria-labelledby="review-denied-title">
         <TopBar title="送审进度" back={listBack} />
         <Card className="mx-4 mt-4 space-y-3">
-          <h2 id="review-denied-title" className="text-lg font-semibold text-ink">{denied ? '本次送审被拒绝' : '请重新核对活动'}</h2>
+          <h2 id="review-denied-title" className="text-lg font-semibold text-ink">{denied || timeIssue ? '本次送审被拒绝' : '请重新核对活动'}</h2>
           <p role="status" className="text-sm text-ink-2">
-            {!denied
-              ? '未能核实当前活动与草稿信息。请重新读取后再决定。'
-              : firstReview.locked
-              ? '本次没有送审权限。上一次送审结果仍待核对。'
-              : '请联系管理员核实送审权限。重新核对只会读取草稿，不会自动送审。'}
+            {denied && !firstReview.locked
+              ? '请联系管理员核实送审权限。重新核对只会读取草稿，不会自动送审。'
+              : reason}
+            {firstReview.locked && '上一次送审结果仍待核对。'}
           </p>
           {detail.isError && !(detail.error instanceof DraftMismatch) && <p role="alert" className="text-sm text-danger-ink">暂时读不到最新进度，请稍后再试。</p>}
           <Button
@@ -2701,7 +2707,7 @@ function ManagedActivity() {
     { label: '保险', value: activity.requiresInsurance ? '要求有效保险' : '不要求' },
             {label:'性别限制',value:labelOf(GENDER_REQUIREMENT,activity.genderRequirementCode ?? 'any')},
             ...(data.gradeCodes ? [{label:'队员等级限制',value:gradeLabel(data.gradeCodes)}] : []),
-            ...(activity.registrationDeadline ? [{label:'报名截止',value:fmtDateTime(activity.registrationDeadline)}] : []),
+            ...(activity.registrationDeadline || activity.statusCode === 'draft' ? [{label:'报名截止',value:deadlineLabel(activity.registrationDeadline)}] : []),
           ]} />
           {activity.registrationNotes && <div><p className="text-sm text-ink-2">报名说明</p>
             <p className="mt-1 whitespace-pre-line text-ink">{activity.registrationNotes}</p></div>}

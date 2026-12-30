@@ -576,3 +576,54 @@ it('专业创建仅受邀时不开放申请，切回普通创建仍保留限制'
   expect(field('报名方式')).toHaveValue('paused');
   expect(field('活动可见范围')).toHaveValue('invitation');
 });
+
+for (const mode of ['快速创建', '专业创建'] as const) {
+  it.each([
+    ['12:00:30.1', '04:00:30.100'],
+    ['12:00:30.12', '04:00:30.120'],
+    ['12:00:30.001', '04:00:30.001'],
+    ['12:00:30.099', '04:00:30.099'],
+    ['12:00:30', '04:00:30.000'],
+    ['17:00:00.12', '09:00:00.120'],
+    ['', ''],
+  ])(mode + '的报名截止在校验、预览和建稿时一致 %s', async (local, utc) => {
+    await login();
+    const pro = mode === '专业创建';
+    const save = vi.spyOn(api.app, pro ? 'AppManagedActivityCreationControllerProfessional' : 'AppManagedActivitiesControllerCreate');
+    await begin();
+    complete();
+    fill('结束时间', '2030-01-03T17:00:00.12');
+    if (pro) {
+      fireEvent.click(screen.getByText('更多创建方式'));
+      fireEvent.click(screen.getByRole('radio', { name: mode }));
+      fireEvent.click(button('下一步'));
+    } else {
+      fireEvent.click(button('更多设置（选填）'));
+      fireEvent.click(screen.getByText('报名与录取'));
+    }
+    const issue = '报名截止时间不能晚于活动结束时间';
+    fill('报名截止', '2030-01-03T17:01');
+    fireEvent.click(button(pro ? '下一步' : '创建草稿'));
+    expect(screen.getAllByText(issue).length).toBeGreaterThan(0);
+    fill('报名截止', '2030-01-03T17:00:00.121');
+    fireEvent.click(button(pro ? '下一步' : '创建草稿'));
+    expect(screen.getAllByText(issue).length).toBeGreaterThan(0);
+    expect(save).not.toHaveBeenCalled();
+    fill('报名截止', local && '2030-01-03T' + local);
+    expect.soft(screen.queryAllByText(issue)).toHaveLength(0);
+    if (pro) {
+      fireEvent.click(button('下一步'));
+      fireEvent.click(button('下一步'));
+    } else {
+      fireEvent.click(button('预览活动'));
+    }
+    const preview = pro ? document.body : screen.getByRole('dialog', { name: '活动预览' });
+    expect.soft(preview).toHaveTextContent(local || '随活动结束');
+    if (!pro) fireEvent.click(button('返回填写'));
+    fireEvent.click(button('创建草稿'));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0].registrationDeadline).toBe(utc ? '2030-01-03T' + utc + 'Z' : null);
+    expect(save.mock.calls[0][0].endAt).toBe('2030-01-03T09:00:00.120Z');
+    await screen.findByText('进入活动草稿');
+  });
+}

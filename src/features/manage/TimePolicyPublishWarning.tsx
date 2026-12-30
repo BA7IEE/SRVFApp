@@ -5,6 +5,7 @@ import type { AppManagedActivityProjectionDto } from '@/api/generated/app/types'
 import { useOnline } from '@/lib/hooks';
 import { asNumber } from '@/lib/nullable';
 import { admissionNote, recruitmentNotice, registrationSummary } from './activity-recruitment';
+import { deadlineLabel } from './registration-deadline';
 import { managementRange } from './management-task';
 
 /** Professional creation sends no time-policy selection when no version is chosen. */
@@ -42,6 +43,7 @@ export function ReviewSummary({ activity, organizationName, metricLabel }: {
       <p className="flex flex-wrap gap-x-2"><span>{capacity !== null ? '活动名额 ' + capacity + ' 人' : '不限名额'}</span>
         <span>{registrationSummary(activity)}</span>
       </p>
+      <p>报名截止 · {deadlineLabel(activity.registrationDeadline)}</p>
       {admissionNote(activity) && <p className="text-ink-2">{admissionNote(activity)}</p>}
       {metricLabel && <p>成果要求 · {metricLabel}</p>}
     </div>

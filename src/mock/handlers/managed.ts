@@ -305,8 +305,8 @@ function readCore(body: Record<string, unknown>): Partial<CoreInput> {
 function assertCoreConsistent(core: Pick<CoreInput, 'startAt' | 'endAt' | 'registrationDeadline'>): void {
   if (Date.parse(core.startAt) >= Date.parse(core.endAt))
     throw fail.badRequest('活动起止时间无效：开始时间必须早于结束时间', 20015);
-  if (core.registrationDeadline && Date.parse(core.registrationDeadline) > Date.parse(core.startAt)) {
-    throw fail.badRequest('报名截止时间不得晚于活动开始时间', 20016);
+  if (core.registrationDeadline && Date.parse(core.registrationDeadline) > Date.parse(core.endAt)) {
+    throw fail.badRequest('报名截止时间不得晚于活动结束时间', 20016);
   }
 }
 

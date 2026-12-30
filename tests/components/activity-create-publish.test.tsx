@@ -51,7 +51,7 @@ function mount() {
   );
 }
 
-it('普通创建提交同一活动草稿，分别保存说明和正文，截止可以等于开始', async () => {
+it.each(['2030-01-02T20:00', '2030-01-03T05:00'])('普通创建保存说明和正文，截止可等于开始或结束 %s', async (value) => {
   await login();
   const save = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreate');
   mount();
@@ -87,11 +87,15 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
   fireEvent.click(screen.getByText('查看坐标'));
   expect(screen.getByText(/114.21345/)).toBeVisible();
   expect(screen.queryByRole('textbox', { name: /地图标准地址|经纬度/ })).toBeNull();
-  field('报名截止', '2030-01-02T20:01');
+  field('报名截止', '2030-01-03T05:01');
   create();
   expect(save).not.toHaveBeenCalled();
-  expect(screen.getAllByText('报名截止时间不能晚于活动开始时间').length).toBeGreaterThan(0);
-  field('报名截止', '2030-01-02T20:00');
+  expect(screen.getAllByText('报名截止时间不能晚于活动结束时间').length).toBeGreaterThan(0);
+  const deadline = screen.getByLabelText(/报名截止/);
+  expect(deadline).toHaveAttribute('max', '2030-01-03T05:00');
+  field('报名截止', '2030-01-02T20:01');
+  expect(deadline).toBeValid();
+  field('报名截止', value);
   field('报名方式', 'invitation_only');
   const visibility = screen.getByLabelText(/活动可见范围/) as HTMLSelectElement;
   expect(visibility.value).toBe('internal');
@@ -132,7 +136,7 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
     requiresInsurance: true,
     defaultLocationRequired: false,
   });
-  expect(body.registrationDeadline).toBe(body.startAt);
+  expect(body.registrationDeadline).toBe(value.endsWith('20:00') ? body.startAt : body.endAt);
   expect(body.capacity).toBeUndefined();
   expect(body.operationKey).toEqual(expect.any(String));
   expect(await screen.findByText('进入活动草稿')).toBeTruthy();

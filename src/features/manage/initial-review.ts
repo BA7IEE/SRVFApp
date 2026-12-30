@@ -6,6 +6,7 @@ import { isApiError, isResultUnknown } from '@/api/errors';
 import type { AppManagedActivityDetailDto as Detail } from '@/api/generated/app/types';
 import { useAppMutation } from '@/lib/query';
 import { toast } from '@/ui/Toast';
+import { publicationTimeIssue } from './registration-deadline';
 import { registrationProblem } from './activity-recruitment';
 import { manageKeys, useCommandKey, type useManagedActivity } from './api';
 import { accessDenied, awaitingReview, ownDraft, useManagementScope } from './managed-access';
@@ -80,7 +81,7 @@ export function sameReviewDraft(before: Detail, after: Detail) {
     ([
       'id', 'statusCode', 'workflowRevision', 'updatedAt', 'organizationId', 'title', 'activityTypeCode',
       'visibilityCode', 'registrationModeCode', 'isPublicRegistration', 'allocationModeCode',
-      'startAt', 'endAt', 'isOnline', 'location', 'locationSupplement', 'locationLatitude',
+      'startAt', 'endAt', 'registrationDeadline', 'isOnline', 'location', 'locationSupplement', 'locationLatitude',
       'locationLongitude', 'capacity', 'requiresInsurance',
     ] as const).every((field) => a[field] === b[field]);
 }
@@ -127,7 +128,7 @@ export function useInitialReview(
   const client = useQueryClient();
   const [startedHere, setStartedHere] = useState(false);
   // 本页内的明确拒绝独立于先前待核的回执。自动读回草稿不能恢复确认。
-  const [stopReason, setStopReason] = useState<'denied' | 'unverified' | null>(null);
+  const [stopReason, setStopReason] = useState<'denied' | 'unverified' | number | null>(null);
   const mounted = useRef(false);
   const running = useRef(false);
   const busyElsewhere = useSyncExternalStore(subscribe, () => active.has(key));
@@ -306,9 +307,9 @@ export function useInitialReview(
           error.code !== 20032 &&
           error.code !== 20143
         ) {
-          if (error.isForbidden) {
+          if (error.isForbidden || publicationTimeIssue(error.code)) {
             close();
-            setStopReason('denied');
+            setStopReason(error.isForbidden ? 'denied' : error.code);
             // 原键重试被拒不能证明前一次未受理，仍须沿用原先的只读核对。
             if (!retry) store(null);
             await detail.refetch();
