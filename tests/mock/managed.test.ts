@@ -1,5 +1,5 @@
 import type { AppManagedActivityDetailDto } from '@/api/generated/app/types';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatch, getDb, resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/handlers/auth';
 import type { MockOutcomeState, MockSettlementState } from '@/mock/types';
@@ -335,7 +335,12 @@ describe('创建', () => {
       location: '地点',
     };
     await expectCode(call('POST', BASE, { ...base, startAt: endAt, endAt: startAt }), 20015);
-    await expectCode(call('POST', BASE, { ...base, registrationDeadline: shift(startAt, 30) }), 20016);
+    for (const registrationDeadline of [shift(startAt, 30), endAt]) {
+      expect((await call('POST', BASE, { ...base, registrationDeadline, locationLongitude: 114.02, locationLatitude: 22.54 })).data).toMatchObject({
+        activity: { registrationDeadline },
+      });
+    }
+    await expectCode(call('POST', BASE, { ...base, registrationDeadline: shift(endAt, 1) }), 20016);
     await expectCode(call('POST', BASE, { ...base, organizationId: 'org-hq' }), 20011);
     await expectCode(call('POST', BASE, { ...base, organizationId: 'org-water' }), 20020);
     await expectCode(call('POST', BASE, { ...base, organizationId: 'org-none' }), 11001);
@@ -809,6 +814,36 @@ describe('生命周期', () => {
       20260,
     );
     expect(getDb().activities.find((row) => row.id === 'act-07')?.publishReview).toBeNull();
+  });
+
+  it.each([
+    ['12:00:00.000', '04:00', 0],
+    ['12:00:00.001', '04:00', 20123],
+    ['16:59:59.999', null, 0],
+    ['17:00:00.000', null, 20030],
+    ['17:00:00.000', '09:00', 20030],
+  ] as const)('初发送审以办理时刻判断，北京时间 %s，截止 UTC %s', async (time, deadline, code) => {
+    await login('chenlan');
+    const activity = getDb().activities.find((a) => a.id === 'act-07')!;
+    Object.assign(activity, {
+      startAt: '2030-01-03T01:00:00.000Z',
+      endAt: '2030-01-03T09:00:00.000Z',
+      registrationDeadline: deadline ? '2030-01-03T' + deadline + ':00.000Z' : null,
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2030-01-03T' + time + '+08:00'));
+      const post = call('POST', BASE + '/act-07/publish-reviews', { confirmation: true, operationKey: 'review-boundary' });
+      if (code) {
+        await expectCode(post, code);
+        expect(activity.publishReview).toBeNull();
+      } else {
+        expect((await post).data).toMatchObject({ status: 'pending', requestType: 'initial' });
+      }
+      expect(activity.statusCode).toBe('draft');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('提交初次发布审核：生成 pending、闭环状态同步、同键重放', async () => {

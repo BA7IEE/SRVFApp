@@ -53,12 +53,8 @@ export function QuickActivityAudience({ form }: { form: FormState }) {
           <dd>{conditions}</dd>
         </>
       )}
-      {form.registrationDeadline && (
-        <>
-          <dt>报名截止</dt>
-          <dd>{bj(fromDateTimeLocal(form.registrationDeadline)).format('YYYY/M/D HH:mm')}</dd>
-        </>
-      )}
+      <dt>报名截止</dt>
+      <dd>{form.registrationDeadline ? bj(fromDateTimeLocal(form.registrationDeadline)).format('YYYY/M/D HH:mm') : '随活动结束'}</dd>
       {attendance && (
         <>
           <dt>考勤</dt>

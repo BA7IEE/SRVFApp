@@ -53,7 +53,7 @@ export function ScheduleField({
               <span className="font-semibold">{date.format('HH:mm')}</span>
             </>
           ) : (
-            <span className="text-ink-2">{optional ? '留空不限' : '选择日期和时间'}</span>
+            <span className="text-ink-2">{optional ? '留空随活动结束' : '选择日期和时间'}</span>
           )}
           <ChevronRight className="ml-auto shrink-0 text-ink-3" size={17} />
         </div>

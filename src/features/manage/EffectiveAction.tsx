@@ -27,16 +27,17 @@ import { toast } from '@/ui/Toast';
 import { EffectiveConfirmation, EffectiveNote, rememberGesture, suppressRepeat } from './EffectiveConfirmation';
 import { ScheduleChange } from './ScheduleChange';
 import { audience, registrationConflict, registrationProblem, sameInitialPublication } from './activity-recruitment';
+import { deadlineLabel, publicationTimeIssue } from './registration-deadline';
 import { comparison } from './effective-schedule';
 
 type Review = { data: EffectiveComparisonDto; command: ConfirmEffectiveDto };
 type Publication = { review: Review; sending: boolean };
-type DraftVersion = Pick<Detail['activity'], 'workflowRevision' | 'updatedAt' | 'allocationModeCode'>;
+type DraftVersion = Pick<Detail['activity'], 'workflowRevision' | 'updatedAt' | 'allocationModeCode' | 'registrationDeadline'>;
 type Pending = Publication & DraftVersion;
 
 function sameDraftVersion(a: DraftVersion, b: DraftVersion) {
   return a.workflowRevision === b.workflowRevision && a.updatedAt === b.updatedAt &&
-    a.allocationModeCode === b.allocationModeCode;
+    a.allocationModeCode === b.allocationModeCode && a.registrationDeadline === b.registrationDeadline;
 }
 
 // 当前详情页按身份和活动重挂。核对期间子面板会随权限、场次和成果重读而卸载，
@@ -242,7 +243,7 @@ export function EffectiveAction({
       </Button>
       {(selected === target || pending) && (
         <Editor
-          key={scope.key + id}
+          key={JSON.stringify([scope.key, id, draft.activity.workflowRevision, draft.activity.updatedAt, draft.activity.registrationDeadline])}
           target={target}
           pending={pending}
           onReceipt={(next) => {
@@ -252,8 +253,8 @@ export function EffectiveAction({
               return;
             }
             set(target);
-            const { workflowRevision, updatedAt, allocationModeCode } = draft.activity;
-            receipt?.keep(next && { ...next, workflowRevision, updatedAt, allocationModeCode });
+            const { workflowRevision, updatedAt, allocationModeCode, registrationDeadline } = draft.activity;
+            receipt?.keep(next && { ...next, workflowRevision, updatedAt, allocationModeCode, registrationDeadline });
           }}
           activity={draft.activity}
           metricLabel={metricLabel}
@@ -421,7 +422,11 @@ function Editor({
         fail('没有收到发布回执，请先核对结果。');
       } else {
         if (review) onReceipt();
-        if (isApiError(e) && e.code === 20144) {
+        const issue = isApiError(e) && !isResultUnknown(e) && publicationTimeIssue(e.code);
+        if (issue) {
+          show(undefined);
+          setConflict(issue);
+        } else if (isApiError(e) && e.code === 20144) {
           show(undefined);
           setConflict('活动或名单有变化，本次未发布。');
         } else fail(e instanceof Error && !isApiError(e) ? e.message : errorMessage(e));
@@ -506,6 +511,7 @@ function Editor({
             ' · ' + (review?.data.organizationName ?? t.organizationName)}
         </p>
         <div className="space-y-0.5 text-pretty">
+          <p>报名截止 · {deadlineLabel(activity.registrationDeadline)}</p>
           {metricLabel && <p>成果要求 · {metricLabel}</p>}
           {audience(review?.data ?? t, activity).map((x) => (
             <p key={x}>{x}</p>

@@ -300,8 +300,8 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
       errors.coarseLocation = '请填写通知中显示的大致区域';
     if (mode !== 'emergency' && mode !== 'template' && form.capacity && !isPositiveInteger(form.capacity))
       errors.capacity = '名额必须是大于 0 的整数';
-    if (mode !== 'emergency' && !Number.isNaN(deadline) && !Number.isNaN(start) && deadline > start)
-      errors.registrationDeadline = '报名截止时间不能晚于活动开始时间';
+    if (mode !== 'emergency' && !Number.isNaN(deadline) && !Number.isNaN(end) && deadline > end)
+      errors.registrationDeadline = '报名截止时间不能晚于活动结束时间';
     if (mode === 'professional') {
       if (form.sessions.length === 0) errors.sessions = '至少需要一个场次';
       form.sessions.forEach((session, index) => {
@@ -1897,20 +1897,20 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
         )}
         {mode === 'quick' ? (
           <ScheduleField id="registrationDeadline" label="报名截止" value={form.registrationDeadline}
-            max={form.startAt || undefined} change={(registrationDeadline) => patch({ registrationDeadline })}
+            max={form.endAt || undefined} change={(registrationDeadline) => patch({ registrationDeadline })}
             optional error={errors.registrationDeadline} />
         ) : mode !== 'emergency' && (
           <Field
             label="报名截止"
             htmlFor="registrationDeadline"
             error={errors.registrationDeadline}
-            hint="最晚可到活动开始，留空为不限"
+            hint="留空随活动结束，最晚可选结束时间"
           >
             <Input
               id="registrationDeadline"
               type="datetime-local"
               value={form.registrationDeadline}
-              max={form.startAt || undefined}
+              max={form.endAt || undefined}
               onChange={(event) => patch({ registrationDeadline: event.target.value })}
               invalid={!!errors.registrationDeadline}
             />
@@ -2361,7 +2361,7 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
                                   label: '报名截止',
                                   value: form.registrationDeadline
                                     ? fmtDateTime(fromDateTimeLocal(form.registrationDeadline))
-                                    : '活动结束前',
+                                    : '随活动结束',
                                 },
                                 {
                                   label: '报名方式',

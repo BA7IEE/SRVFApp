@@ -1864,7 +1864,7 @@ it('同一账号换绑后，旧队员迟到的送审拒绝不得关闭新队员�
   }
 });
 
-it.each(['活动号', '承办部门', '发起人', '可见范围', '版本', '断网'] as const)(
+it.each(['活动号', '承办部门', '发起人', '可见范围', '报名截止', '版本', '断网'] as const)(
   '确认送审前核实原稿，%s 不符或未读到时不写入',
   async (reason) => {
     const { confirm, draft, detail, submit, success } = await reviewFixture();
@@ -1873,6 +1873,7 @@ it.each(['活动号', '承办部门', '发起人', '可见范围', '版本', '�
     if (reason === '承办部门') fresh.data.activity.organizationId += '-other';
     if (reason === '发起人') fresh.data.initiator!.id = 'm-02';
     if (reason === '可见范围') fresh.data.activity.visibilityCode = 'internal';
+    if (reason === '报名截止') fresh.data.activity.registrationDeadline = fresh.data.activity.endAt;
     if (reason === '版本') fresh.data.activity.workflowRevision++;
     if (reason === '断网') detail.mockRejectedValueOnce(new ApiError({ status: 503, code: 50000, message: '读取中断' }));
     else detail.mockResolvedValueOnce(fresh);
@@ -1944,5 +1945,111 @@ it('送审前读回迟到，同账号已换绑则不提交、不回显前一人�
     expect(submit).not.toHaveBeenCalled();
   } finally {
     act(() => useSession.setState({ me: previous }));
+  }
+});
+
+it.each(['仅标题', '清空', '缩短', '毫秒越界', '等结束', '中途'] as const)('草稿报名截止按结束核对，保留原值精度：%s', async (action) => {
+  const { mine, detail } = await fixture();
+  Object.assign(mine.data.activity, {
+    startAt: '2030-01-03T01:00:00.000Z',
+    endAt: '2030-01-03T09:00:00.000Z',
+    registrationDeadline: action === '毫秒越界' ? '2030-01-03T04:00:30.120Z' : '2030-01-03T04:00:30.000Z',
+  });
+  detail.mockResolvedValue(mine);
+  const update = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate').mockResolvedValue(mine);
+  mount(path);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
+  const deadline = screen.getByLabelText('报名截止');
+  const change = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
+  if (action === '仅标题') change(screen.getByLabelText(/活动标题/), '仅改标题');
+  if (action === '缩短') change(document.getElementById('edit-end')!, '2030-01-03T12:00');
+  if (action === '毫秒越界') change(document.getElementById('edit-end')!, '2030-01-03T12:00:30.099');
+  if (action === '清空') change(deadline, '');
+  if (action === '等结束') change(deadline, '2030-01-03T17:00');
+  if (action === '中途') change(deadline, '2030-01-03T13:00');
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  if (action === '缩短' || action === '毫秒越界') {
+    expect(await screen.findByText('报名截止时间不能晚于活动结束时间')).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+    return;
+  }
+  await waitFor(() => expect(update).toHaveBeenCalledOnce());
+  const patch = update.mock.calls[0][1];
+  expect(patch.expectedUpdatedAt).toBe(mine.data.activity.updatedAt);
+  if (action === '仅标题') expect(patch).not.toHaveProperty('registrationDeadline');
+  else expect(patch.registrationDeadline).toBe(action === '清空' ? null :
+    action === '中途' ? '2030-01-03T05:00:00.000Z' : mine.data.activity.endAt);
+});
+
+it.each([
+  ['100', '099', false],
+  ['120', '119', false],
+  ['001', '000', false],
+  ['099', '098', false],
+  ['100', '100', true],
+  ['120', '120', true],
+  ['001', '001', true],
+  ['099', '099', true],
+] as const)('旧稿截止 .%s，活动结束改为 .%s，允许保存 %s', async (deadline, end, valid) => {
+  const { mine, detail } = await fixture();
+  Object.assign(mine.data.activity, {
+    startAt: '2030-01-03T01:00:00.000Z',
+    endAt: '2030-01-03T09:00:00.000Z',
+    registrationDeadline: `2030-01-03T04:00:30.${deadline}Z`,
+  });
+  detail.mockResolvedValue(mine);
+  const update = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate').mockResolvedValue(mine);
+  mount(path);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
+  fireEvent.change(document.getElementById('edit-end')!, { target: { value: `2030-01-03T12:00:30.${end}` } });
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  if (!valid) {
+    expect(await screen.findByText('报名截止时间不能晚于活动结束时间')).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+    return;
+  }
+  await waitFor(() => expect(update).toHaveBeenCalledOnce());
+  expect(update.mock.calls[0][1]).toEqual({
+    endAt: mine.data.activity.registrationDeadline,
+    expectedUpdatedAt: mine.data.activity.updatedAt,
+  });
+});
+
+it.each([20123, 20030, 20016])('送审时服务拒绝时间或状态 %s，先读回再由本人决定', async (code) => {
+  const { confirm, submit, success } = await reviewFixture();
+  submit.mockRejectedValueOnce(new ApiError({ method: 'POST', status: code === 20016 ? 400 : 409, code, message: '拒绝' }));
+  fireEvent.click(confirm);
+  const check = await screen.findByRole('button', { name: '重新核对草稿' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(success).not.toHaveBeenCalled();
+  if (code === 20123) expect(screen.getByText(/报名已截止/)).toBeVisible();
+  await waitFor(() => expect(check).toBeEnabled());
+  fireEvent.click(check);
+  expect(await screen.findByRole('button', { name: '提交发布审核' })).toBeEnabled();
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it.each(['读到新截止', '确认已过期'] as const)('直发核对截止：%s', async (action) => {
+  const { mine, detail, current, confirm } = await directFixture('deadline');
+  try {
+    mount(path);
+    fireEvent.click(await screen.findByRole('button', { name: '核对并发布' }));
+    const preview = await screen.findByRole('button', { name: '核对发布范围' });
+    if (action === '读到新截止') {
+      const fresh = structuredClone(mine);
+      fresh.data.activity.registrationDeadline = fresh.data.activity.endAt;
+      detail.mockResolvedValue(fresh);
+    }
+    fireEvent.click(preview);
+    if (action === '确认已过期') {
+      confirm.mockRejectedValueOnce(new ApiError({ method: 'POST', status: 409, code: 20123, message: '已截止' }));
+      fireEvent.click(await screen.findByRole('button', { name: '确认直接发布' }));
+      expect(await screen.findByText(/报名已截止/)).toBeVisible();
+    }
+    expect(await screen.findByRole('button', { name: '重新核对活动' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
+    expect(confirm).toHaveBeenCalledTimes(action === '读到新截止' ? 0 : 1);
+  } finally {
+    useSession.setState({ capabilities: current });
   }
 });
