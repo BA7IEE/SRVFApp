@@ -6,11 +6,11 @@ import { DraftCover } from './DraftCover';
 import { GradeLimit, gradeLabel } from './GradeLimit';
 import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visibility';
 import { ActivityBodyEditor } from './ActivityBodyEditor';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { CreateLeaveGuard } from './CreateLeaveGuard';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
-import { Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, Eye, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import type {
   AppActivityMetricSelectionInputDto,
@@ -19,7 +19,7 @@ import type {
   AppQuickActivityCreationDto,
   CreateAppManagedActivityDto,
 } from '@/api/generated/app/types';
-import { IdentityChangedError } from '@/api/auth-bridge';
+import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import { useCapabilities, useMe } from '@/auth/session';
 import { markdownContent } from '@/features/activities/ActivityMarkdown';
@@ -41,6 +41,7 @@ import {
   Button,
   Card,
   Checkbox,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   Field,
@@ -57,9 +58,8 @@ import {
   useActivityTypeOptions,
   useCommandKey,
   useContributionPolicyOptions,
-  useControlPlane,
+  manageKeys,
   useMetricSetOptions,
-  useOrganizationOptions,
   useTemplateVersionOptions,
   useTimePolicyOptions,
 } from './api';
@@ -71,6 +71,10 @@ import {
   readQuickDraftReceipt,
   reserveQuickDraftKey,
 } from './quick-draft-recovery';
+import { accessDenied, awaitingReview, ownDraft } from './managed-access';
+import { verifyCreatedDraft, type VerifyCreatedDraft } from './created-draft';
+import { clearQuickInput, createdStamp, currentCreator, markCreatedDraft, readQuickInput, saveQuickInput, type CreationScope } from './quick-activity-input';
+import { useCreationAccess, type CreationAccess } from './useCreationAccess';
 import { MapPlaceField } from './MapPlaceField';
 import {
   locationError,
@@ -80,6 +84,12 @@ import {
   type LocationPoint as Coordinates,
 } from '@/lib/activity-defaults';
 import { RulesTab } from './ActivitySetupPage';
+import { QuickCreationResult } from './QuickCreationResult';
+import { QuickActivityFields, useCreationViewport } from './QuickActivityFields';
+import { attendanceLimit, QuickActivityAudience, QuickActivityPreview, registrationLimits } from './QuickActivityPreview';
+import { ScheduleField } from './ScheduleField';
+import { QuickSettingGroup } from './QuickSettingGroup';
+import { registrationLabel, recruitmentNotice } from './activity-recruitment';
 import { ActivityTypeSelect } from './ActivityTypeSelect';
 
 type Mode = 'quick' | 'professional' | 'template' | 'emergency';
@@ -153,7 +163,7 @@ interface SessionDraft {
   positions: PositionDraft[];
 }
 
-interface FormState {
+export interface FormState {
   title: string;
   organizationId: string;
   activityTypeCode: string;
@@ -163,6 +173,7 @@ interface FormState {
   content: string;
   startAt: string;
   endAt: string;
+  endEdited: boolean;
   location: string;
   isOnline: boolean;
   coarseLocation: string;
@@ -207,6 +218,7 @@ function initialForm(): FormState {
     content: '',
     startAt: toDateTimeLocal(start.toISOString()),
     endAt: toDateTimeLocal(end.toISOString()),
+    endEdited: false,
     location: '',
     locationSupplement: '',
     coarseLocation: '',
@@ -265,7 +277,7 @@ function validateStep(step: number, form: FormState, mode: Mode): Errors {
   if (step === 0) {
     if (!form.title.trim()) errors.title = '请填写活动标题';
     else if ([...form.title.trim()].length > 100) errors.title = '活动标题不能超过 100 字';
-    if (!form.organizationId) errors.organizationId = '请选择活动组织';
+    if (!form.organizationId) errors.organizationId = mode === 'quick' ? '请选择承办部门' : '请选择活动组织';
     if (mode === 'template' && !form.templateVersionId) errors.templateVersionId = '请选择模板版本';
     if (mode !== 'template' && !form.activityTypeCode) errors.activityTypeCode = '请选择活动类型';
   }
@@ -596,7 +608,7 @@ function buildPayload(
   };
 }
 
-async function submitPayload(payload: Payload): Promise<string | null> {
+async function submitPayload(payload: Exclude<Payload, { mode: 'quick' }>): Promise<string | null> {
   if (payload.mode === 'template') {
     return (await api.app.AppManagedActivityCreationControllerQuick(payload.body)).data.activity.activityId;
   }
@@ -604,57 +616,16 @@ async function submitPayload(payload: Payload): Promise<string | null> {
     return (await api.app.AppManagedActivityCreationControllerProfessional(payload.body)).data.activity
       .activityId;
   }
-  if (payload.mode === 'emergency') {
-    return (await api.app.AppManagedActivityCreationControllerEmergency(payload.body)).data.activity
-      .activityId;
-  }
-  return asText((await api.app.AppManagedActivitiesControllerCreate(payload.body)).data?.activity?.id);
+  return (await api.app.AppManagedActivityCreationControllerEmergency(payload.body)).data.activity.activityId;
 }
 
-function SaveDraftMetrics({
-  activityId,
-  selection,
-}: {
-  activityId: string;
-  selection: AppActivityMetricSelectionInputDto;
-}) {
-  const key = useCommandKey();
-  const save = useAppMutation({
-    mutationFn: async () => {
-      const { data: current } = await api.app.AppManagedActivityMetricsControllerGet(activityId);
-      if (
-        current.metricRequirementCode === selection.metricRequirementCode &&
-        current.metricSetPointer?.id === selection.metricSetPointer?.id
-      )
-        return;
-      await api.app.AppManagedActivityMetricsControllerSelect(activityId, {
-        operationKey: key.next(JSON.stringify({ selection, revision: current.metricSelectionRevision })),
-        expectedRevision: current.metricSelectionRevision,
-        metricSelection: selection,
-      });
-    },
-    successMessage: '成果统计项目已保存',
-  });
-  const denied = isApiError(save.error) && save.error.isForbidden;
-  return (
-    <Card className="space-y-3">
-      <p>{selection.metricRequirementCode === 'required' ? '需要成果统计项目' : '无需成果统计项目'}</p>
-      {denied && (
-        <p role="alert" className="text-sm text-warn-ink">
-          草稿已经建立。当前账号没有这场草稿的统计项目配置权限，完成配置前无法发布。
-          请联系管理员核对你的配置权限，再从「我的草稿」继续。
-        </p>
-      )}
-      <Button
-        variant="secondary"
-        onClick={() => save.mutate()}
-        loading={save.isPending}
-        disabled={save.isSuccess}
-      >
-        {save.isSuccess ? '成果统计项目已保存' : '保存成果统计项目'}
-      </Button>
-    </Card>
-  );
+async function createQuickDraft(payload: Extract<Payload, { mode: 'quick' }>, memberId?: string) {
+  const { data } = await api.app.AppManagedActivitiesControllerCreate(payload.body);
+  if (!memberId || !data?.activity?.id || !ownDraft(data, memberId) || awaitingReview(data) ||
+      data.activity.organizationId !== payload.body.organizationId || data.activity.title !== payload.body.title ||
+      Date.parse(data.activity.startAt) !== Date.parse(payload.body.startAt) ||
+      Date.parse(data.activity.endAt) !== Date.parse(payload.body.endAt)) return null;
+  return { id: data.activity.id, stamp: createdStamp(data.activity) };
 }
 
 function ModeSelector({
@@ -985,17 +956,72 @@ function SessionEditor({
 }
 
 export default function CreateActivityPage() {
+  const { scope, eligible, online, access } = useCreationAccess();
   const capabilities = useCapabilities();
-  const identity = useMe();
-  if (!capabilities?.activities.canInitiateActivity) return (
+  const returnToList = useManagementReturn('new');
+  const [revision, reset] = useState(0);
+  const [unavailable, setUnavailable] = useState<string>();
+  const top = <TopBar title="新建活动" back={returnToList ?? '/manage'} />;
+  if (!eligible || !capabilities?.activities.canInitiateActivity) return (
+    <>{top}<p className="p-4 text-ink-2">只有正式队员可以发起活动。想参加活动，请回到「活动」报名。</p></>
+  );
+  if (!access.data && !online) return (
+    <>{top}<p role="status" className="p-4 text-ink-2">当前离线。联网后会先核对身份和发起权限，再恢复填写。</p></>
+  );
+  if (access.isError && (!access.data || accessDenied(access.error))) return (
+    <>{top}<ErrorState title="暂时无法核对发起权限" error={access.error} onRetry={() => void access.refetch()} /></>
+  );
+  if (!access.data || !access.isFetchedAfterMount) return (
+    <>{top}<div className="space-y-3 p-4" role="status" aria-label="正在核对发起权限">
+      <Skeleton className="h-11 rounded-control" /><Skeleton className="h-24 rounded-control" />
+    </div></>
+  );
+  const { allowed, organizations, owner } = access.data;
+  if (!allowed) return <>{top}<p role="status" className="p-4 text-ink-2">暂时不能新建活动，请稍后再试或联系管理员。</p></>;
+  if (!organizations.length) return (
+    <>{top}<EmptyState title="你还没有可以发起活动的组织" description="需要成为正式队员并加入一个非根组织，才能发起活动。" /></>
+  );
+  if (unavailable === scope.key) return (
     <>
-      <TopBar title="新建活动" back="/activities" />
-      <p className="p-4 text-ink-2">只有正式队员可以发起活动。想参加活动，请回到「活动」报名。</p>
+      {top}
+      <section className="space-y-3 p-4">
+        <h2 className="text-lg font-semibold">无法继续这份草稿</h2>
+        <p role="alert" className="text-ink-2">草稿状态或权限已变化。本页已清除未保存的内容，请先在管理活动中核对。</p>
+        <Link className={buttonClass('primary', 'md')} to="/manage">查看管理活动</Link>
+        <Button variant="ghost" onClick={() => setUnavailable(undefined)}>重新填写</Button>
+      </section>
     </>
   );
-  return <ActivityCreationForm key={JSON.stringify([identity?.userId, identity?.memberId])} />;
+  return <ActivityCreationForm
+    onUnavailable={() => setUnavailable(scope.key)}
+    key={JSON.stringify([scope.key, owner, organizations.map((org) => org.organizationId).sort(), revision])}
+    scope={scope}
+    access={access.data}
+    online={online}
+    checking={access.isFetching}
+    checkFailed={access.isError}
+    verify={async () => (await access.refetch({ cancelRefetch: false, throwOnError: true })).data}
+    startOver={() => { clearQuickInput(); reset((value) => value + 1); }}
+  />;
 }
-function ActivityCreationForm() {
+
+function ActivityCreationForm({ scope, access, online, checking, checkFailed, verify, startOver, onUnavailable }: {
+  onUnavailable: () => void;
+  scope: CreationScope;
+  access: CreationAccess;
+  online: boolean;
+  checking: boolean;
+  checkFailed: boolean;
+  verify: () => Promise<CreationAccess | undefined>;
+  startOver: () => void;
+}) {
+  const client = useQueryClient();
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const current = () => active.current && currentCreator(scope);
   const navigate = useNavigate();
   const returnToList = useManagementReturn('new');
   const me = useMe();
@@ -1003,9 +1029,13 @@ function ActivityCreationForm() {
   const memberId = asText(me?.memberId) ?? '';
   const [mode, setMode] = useState<Mode>('quick');
   const [step, setStep] = useState(0);
+  const viewportForm = useRef<HTMLDivElement>(null);
+  const viewportActions = useRef<HTMLDivElement>(null);
+  useCreationViewport(viewportForm, viewportActions);
   const [expanded, setExpanded] = useState(false);
   const [original] = useState(initialForm);
-  const [draftForm, setForm] = useState<FormState>(original);
+  const [discard, setDiscard] = useState(false);
+  const [preview, setPreview] = useState(false);
   const saved = useRef(false);
   const submitting = useRef(false);
   const [errors, setErrors] = useState<Errors>({});
@@ -1026,11 +1056,45 @@ function ActivityCreationForm() {
   } | null>(null);
   const attempt = createStorageKey && attemptOverride?.key === createStorageKey ? attemptOverride : null;
   const pendingKey = attempt ? attempt.operationKey : storedKey;
+  const [draftForm, setForm] = useState<FormState>(() => {
+    if (storedKey || unresolved) {
+      clearQuickInput();
+      return original;
+    }
+    const restored = readQuickInput(access.owner, access.organizations);
+    return restored ? { ...original, ...restored } : original;
+  });
+  const [checkpoint, setCheckpoint] = useState<'empty' | 'restored' | 'saved' | 'failed'>(
+    draftForm === original ? 'empty' : 'restored',
+  );
+  const abandon = () => {
+    if (!current()) return;
+    clearQuickInput();
+    if (createStorageKey && pendingKey) clearQuickDraftKey(createStorageKey, pendingKey);
+    onUnavailable();
+  };
   const receipt = useQuery({
-    queryKey: ['manage', 'quick-draft-receipt', createStorageKey, pendingKey],
-    queryFn: () => readQuickDraftReceipt(pendingKey!),
-    enabled: !!pendingKey,
+    queryKey: ['manage', 'quick-draft-receipt', scope.key, pendingKey],
+    queryFn: async ({signal}) => {
+      let id: string | null;
+      try {
+        id = await readQuickDraftReceipt(pendingKey!);
+      } catch (error) {
+        // 查不到仍继续核对，明确失权则销毁操作号和本次未上传的媒体。
+        if (accessDenied(error) && !signal.aborted) abandon();
+        throw error;
+      }
+      if (!id || !current() || signal.aborted) return null;
+      const detail = await verifyCreatedDraft(id, scope, current, abandon, undefined, signal);
+      if (attempt && (detail.activity.title !== draftForm.title.trim() ||
+          detail.activity.organizationId !== form.organizationId ||
+          Date.parse(detail.activity.startAt) !== time(form.startAt) ||
+          Date.parse(detail.activity.endAt) !== time(form.endAt))) return null;
+      return id;
+    },
+    enabled: !!pendingKey && online && !checkFailed,
     retry: false,
+    refetchOnMount: 'always',
     gcTime: 0,
   });
   const commandKey = useCommandKey();
@@ -1042,12 +1106,11 @@ function ActivityCreationForm() {
   const [cover, setCover] = useState<File | null>(null);
   const [draft, setDraft] = useState<{
     id: string;
-    metric?: AppActivityMetricSelectionInputDto;
     qualification: boolean;
+    quick: boolean;
   } | null>(null);
 
-  const controlPlane = useControlPlane();
-  const organizations = useOrganizationOptions();
+  const organizations = access.organizations;
   const organizationKey = createStorageKey ? `${createStorageKey}:organization` : null;
   const previousOrganization = useMemo(() => lastOrganization(organizationKey), [organizationKey]);
   const form = {
@@ -1056,7 +1119,7 @@ function ActivityCreationForm() {
     visibilityCode: mode === 'template' ? draftForm.templateVisibilityCode : draftForm.visibilityCode,
     gradeCodes: mode === 'template' ? draftForm.templateGradeCodes : draftForm.gradeCodes,
     organizationId: resolveOrganization(
-      organizations.data ?? [],
+      organizations,
       draftForm.organizationId,
       previousOrganization,
     ),
@@ -1089,7 +1152,7 @@ function ActivityCreationForm() {
   );
 
   const organizationName =
-    organizations.data?.find((organization) => organization.organizationId === form.organizationId)?.name ??
+    organizations.find((organization) => organization.organizationId === form.organizationId)?.name ??
     '—';
   // 同名同版的模板按本次列表顺序区分，提交时仍使用原来的版本编号。
   const templateLabels = useMemo(() => {
@@ -1105,14 +1168,23 @@ function ActivityCreationForm() {
   }, [templates.data]);
   const chosenTemplate = templates.data?.find((template) => template.id === form.templateVersionId);
   const templateName = chosenTemplate ? templateLabels.get(chosenTemplate.id) : '—';
-  const creationUnavailable = controlPlane.data?.creationAvailability === 'unavailable';
+  const creationUnavailable = !online || checking || checkFailed;
+  const verifyDraft: VerifyCreatedDraft = async (known) => {
+    if (!draft) throw new IdentityChangedError();
+    return verifyCreatedDraft(draft.id, scope, current, abandon, known);
+  };
+  const checkFollowUp = useEffectEvent(() => {
+    if (draft && !creationUnavailable) void verifyDraft().catch(() => undefined);
+  });
+  useEffect(() => {
+    if (!checking && online && !checkFailed) checkFollowUp();
+  }, [checking, online, checkFailed]);
 
   /**
    * 场次里没单独改过的项跟随活动：场次时间、地点、名额留空或与活动旧值相同时，
    * 活动改了它们就一起改；场次自己改过之后不再跟随。
    */
-  const patch = (values: Partial<FormState>) =>
-    setForm((current) => {
+  const updateForm = (current: FormState, values: Partial<FormState>) => {
       const next = { ...current, ...values };
       if (values.organizationId !== undefined && values.organizationId !== form.organizationId) {
         next.metricSetId = '';
@@ -1165,7 +1237,42 @@ function ActivityCreationForm() {
             : session.capacity,
       }));
       return next;
+    };
+
+  const patch = (values: Partial<FormState>) => {
+    if (!current() || submitting.current || saved.current || pendingKey) return;
+    if (mode !== 'quick') {
+      setForm((previous) => updateForm(previous, values));
+      return;
+    }
+    const next = updateForm({ ...draftForm, organizationId: form.organizationId }, values);
+    // 只有系统带入的结束时间才跟随开始时间，手动选定后跨年、刷新也不覆盖。
+    if (values.visibilityCode === 'invitation' && next.registrationModeCode === 'open_apply') {
+      next.registrationModeCode = 'invitation_only';
+    }
+    if (values.endAt !== undefined) next.endEdited = true;
+    if (values.startAt && !next.endEdited) {
+      const duration = time(form.endAt) - time(form.startAt);
+      const start = time(values.startAt);
+      if (Number.isFinite(start)) {
+        next.endAt = toDateTimeLocal(new Date(start + (duration > 0 ? duration : 8 * 60 * 60_000)).toISOString());
+      }
+    }
+    setForm(next);
+    setCheckpoint(saveQuickInput(access.owner, next) ? 'saved' : 'failed');
+    setErrors((old) => {
+      const remaining = Object.fromEntries(Object.entries(old).filter(([key]) => !(key in values)));
+      if ('startAt' in values || 'endAt' in values || 'registrationDeadline' in values) {
+        const schedule = validateStep(1, next, 'quick');
+        for (const key of ['endAt', 'registrationDeadline']) {
+          if (schedule[key]) remaining[key] = schedule[key];
+          else delete remaining[key];
+        }
+      }
+      return remaining;
     });
+    setSubmitError(null);
+  };
 
   const changeOnline = (isOnline: boolean) => {
     if (
@@ -1206,6 +1313,11 @@ function ActivityCreationForm() {
     setStep(0);
     setExpanded(false);
     setMode(next);
+    // 其他创建方式的字段不会写进普通输入，也不留下切换前的过期副本。
+    clearQuickInput();
+    setCheckpoint(next === 'quick'
+      ? saveQuickInput(access.owner, { ...draftForm, organizationId: form.organizationId }) ? 'saved' : 'failed'
+      : 'empty');
 
     setErrors({});
     setSubmitError(null);
@@ -1219,21 +1331,41 @@ function ActivityCreationForm() {
 
   const openDraft = (
     activityId: string,
-    metric: AppActivityMetricSelectionInputDto | undefined,
     qualification: boolean,
+    quick: boolean,
   ) => {
     saved.current = true;
-    if (metric || qualification || cover || gallery.length || illustration) setDraft({ id: activityId, metric, qualification });
-    else navigate(`/manage/activities/${activityId}`, { replace: true });
+    clearQuickInput();
+    void client.invalidateQueries({ queryKey: manageKeys.list() });
+    if (qualification || cover || gallery.length || illustration) setDraft({ id: activityId, qualification, quick });
+    else navigate(`/manage/activities/${activityId}`, {
+      replace: true,
+      state: {
+        createdDraftId: activityId,
+        quickCreatedVersion: quick ? scope.version : undefined,
+        // 只在替换了列表打开的新建页时，才可退回原筛选、搜索和键盘焦点。
+        managementListId: quick && returnToList ? activityId : undefined,
+      },
+    });
   };
   const clearAttempt = () => {
-    if (!createStorageKey || !pendingKey) return;
+    if (!current() || !createStorageKey || !pendingKey) return false;
     clearQuickDraftKey(createStorageKey, pendingKey);
+    const remaining = readQuickDraftKey(createStorageKey);
+    if (remaining) {
+      setAttemptOverride({ key: createStorageKey, operationKey: remaining });
+      toast.info('还有创建记录需要核对，请先查看我的草稿。');
+      return false;
+    }
     setAttemptOverride({ key: createStorageKey, operationKey: null });
+    return true;
   };
   const create = useAppMutation({
     showErrorToast: false,
+    networkMode: 'always',
+    gcTime: 0,
     mutationFn: async (payload: Payload) => {
+      if (!current() || !navigator.onLine) throw new IdentityChangedError();
       if ((payload.mode === 'template' || payload.mode === 'professional') && commandStorage) {
         const key = payload.body.operationKey;
         const reserved = await reserveQuickDraftKey(commandStorage, key);
@@ -1263,22 +1395,38 @@ function ActivityCreationForm() {
         setUnresolved(key);
         return { id: null, pending: null };
       }
-      if (payload.mode !== 'quick' || !createStorageKey)
-        return { id: await submitPayload(payload), pending: null };
+      if (payload.mode !== 'quick') return { id: await submitPayload(payload), pending: null };
+      if (!createStorageKey) throw new IdentityChangedError();
+      const latest = await verify();
+      if (!current() || !navigator.onLine || !latest?.allowed || latest.owner !== access.owner ||
+          !latest.organizations.some(({ organizationId }) => organizationId === payload.body.organizationId)) {
+        throw new IdentityChangedError();
+      }
       const operationKey = createOperationKey();
       const reserved = await reserveQuickDraftKey(createStorageKey, operationKey);
-      if (reserved !== operationKey) return { id: null, pending: { operationKey: reserved } };
+      // 另一标签页在本页填写期间开始了创建。保留本页输入，不能把图片接到另一份上。
+      if (reserved !== operationKey) return { id: null, pending: null, another: true };
+      if (!current() || !navigator.onLine) {
+        clearQuickDraftKey(createStorageKey, operationKey);
+        throw new IdentityChangedError();
+      }
+      clearQuickInput();
       try {
-        const id = await submitPayload({ ...payload, body: { ...payload.body, operationKey } });
-        if (id) {
+        const created = await createQuickDraft({ ...payload, body: { ...payload.body, operationKey } }, memberId);
+        await authBridge.validateIdentity();
+        if (!current()) throw new IdentityChangedError();
+        if (created) {
           clearQuickDraftKey(createStorageKey, operationKey);
-          return { id, pending: null };
+          return { ...created, pending: null };
         }
       } catch (error) {
         if (error instanceof IdentityChangedError) throw error;
-        const aborted = error instanceof Error && error.name === 'AbortError';
-        if (!aborted && !isResultUnknown(error) && !(isApiError(error) && error.status >= 500)) {
+        if (isApiError(error) && error.status >= 400 && error.status < 500 &&
+            error.status !== 408 && !isResultUnknown(error)) {
           clearQuickDraftKey(createStorageKey, operationKey);
+          if (current() && !accessDenied(error)) {
+            setCheckpoint(saveQuickInput(access.owner, form) ? 'saved' : 'failed');
+          }
           throw error;
         }
       }
@@ -1291,23 +1439,40 @@ function ActivityCreationForm() {
         },
       };
     },
-    onSuccess: ({ id, pending }, payload) => {
+    onSuccess: (result, payload) => {
+      if (!current()) return;
+      const { id, pending, another } = result;
+      if (another) {
+        setSubmitError('还有一次创建正在核对。已保留当前填写，请先在原页面核对结果。');
+        return;
+      }
       if (pending && createStorageKey) {
         setAttemptOverride({ key: createStorageKey, ...pending });
         return;
       }
       if (!id) return;
+      if (payload.mode === 'quick') markCreatedDraft(id, access.owner, 'stamp' in result ? result.stamp : undefined, payload.metricSelection);
       rememberOrganization(organizationKey, payload.body.organizationId);
-      toast.success(payload.mode === 'emergency' ? '草稿已创建，紧急呼叫已提交' : '草稿已创建');
+      if (payload.mode !== 'quick') {
+        toast.success(payload.mode === 'emergency' ? '草稿已创建，紧急呼叫已提交' : '草稿已创建');
+      }
       commandKey.reset();
       openDraft(
         id,
-        payload.mode === 'quick' ? payload.metricSelection : undefined,
         (payload.mode === 'quick' || payload.mode === 'professional') &&
           payload.body.allocationModeCode === 'qualification_rank',
+        payload.mode === 'quick',
       );
     },
     onError: (error, payload) => {
+      if (!current()) return;
+      if (payload.mode === 'quick' && accessDenied(error)) {
+        clearQuickInput();
+        startOver();
+        void verify().catch(() => undefined);
+        toast.info('当前权限已变化，请重新核对发起资格。');
+        return;
+      }
       if (payload.mode === 'template' && isApiError(error) && error.isForbidden) {
         setSubmitError(
           error.code === 30100
@@ -1341,21 +1506,37 @@ function ActivityCreationForm() {
     setStep((current) => Math.min(STEPS.length - 1, current + 1));
   };
 
+  const checkQuickFields = () => {
+    const found = { ...validateCurrentStep(0), ...validateCurrentStep(1), ...validateCurrentStep(2) };
+    setErrors(found);
+    setSubmitError(null);
+    if (!Object.keys(found).length) return true;
+    if (found.registrationDeadline || found.defaultRadiusMeters || found.metricSetId) setExpanded(true);
+    const target = [
+      'title', 'activityTypeCode', 'organizationId', 'startAt', 'endAt', 'location',
+      'capacity', 'registrationDeadline', 'defaultRadiusMeters', 'metricSetId',
+    ].find((key) => found[key]);
+    requestAnimationFrame(() => {
+      if (!current() || !target) return;
+      const field = target === 'location'
+        ? document.querySelector<HTMLElement>('[aria-label="活动地点"], [aria-invalid="true"]')
+        : document.getElementById(target);
+      const group = field?.closest('details');
+      if (group) group.open = true;
+      field?.focus({ preventScroll: true });
+      field?.scrollIntoView?.({ block: 'center' });
+    });
+    return false;
+  };
+
   const submit = () => {
-    if (pendingKey || create.isPending || submitting.current) return;
+    if (pendingKey || create.isPending || submitting.current || creationUnavailable || !current()) return;
     if (mode === 'emergency' && !canCall) {
       setSubmitError('当前账号不能发起紧急呼叫，请换一种创建方式');
       return;
     }
     if (mode === 'quick') {
-      const found = { ...validateCurrentStep(0), ...validateCurrentStep(1), ...validateCurrentStep(2) };
-      if (Object.keys(found).length > 0) {
-        setErrors(found);
-        if (found.capacity || found.registrationDeadline || found.defaultRadiusMeters || found.metricSetId)
-          setExpanded(true);
-        setSubmitError(Object.values(found)[0]);
-        return;
-      }
+      if (!checkQuickFields()) return;
     } else
       for (let index = 0; index < STEPS.length - 1; index += 1) {
         const found = validateCurrentStep(index);
@@ -1410,64 +1591,33 @@ function ActivityCreationForm() {
   }
 
   if (pendingKey) {
-    const recoveredActivityId = receipt.data;
+    const busy = checking || receipt.isFetching;
+    const found = online && !busy && !checkFailed && receipt.isSuccess && receipt.data;
     return (
-      <>
-        <TopBar title="核对活动草稿" back={returnToList ?? '/manage'} />
-        <div className="space-y-4 px-4 py-4">
-          <Card>
-            <p role="status" className="text-sm text-ink-2">
-              {receipt.isFetching
-                ? '正在核对上一次创建…'
-                : receipt.isError
-                  ? '暂时读不到上一次创建结果。'
-                  : recoveredActivityId
-                    ? '草稿已创建，可以打开原草稿继续。'
-                    : '暂时没查到创建结果。可以稍后再核对。'}
-            </p>
-            {recoveredActivityId && (
-              <Button
-                variant="primary"
-                className="mt-3"
-                onClick={() => {
-                  clearAttempt();
-                  openDraft(recoveredActivityId, attempt?.metric, attempt?.qualification ?? false);
-                }}
-              >
-                打开草稿
-              </Button>
-            )}
-          </Card>
-          <Button
-            variant="secondary"
-            block
-            disabled={receipt.isFetching}
-            onClick={() => void receipt.refetch()}
-          >
-            重新核对
-          </Button>
-          <Link className={buttonClass('secondary', 'md')} to="/manage">
-            查看我管理的活动
-          </Link>
-          <Button
-            variant="ghost"
-            block
-            onClick={() => {
-              clearAttempt();
-              setCover(null);
-              setGallery([]);
-              setIllustration(null);
-              setForm(initialForm());
-              setErrors({});
-              setSubmitError(null);
-              setMode('quick');
-              setStep(0);
-            }}
-          >
-            仍要另建活动
-          </Button>
-        </div>
-      </>
+      <QuickCreationResult online={online} busy={busy} failed={receipt.isError || checkFailed}
+        found={!!found} hasFiles={!!cover || !!gallery.length || !!illustration}
+        temporary={!createStorageKey || !readQuickDraftKey(createStorageKey)}
+        recheck={() => {
+          if (checkFailed) void verify().then(() => receipt.refetch()).catch(() => undefined);
+          else void receipt.refetch({ cancelRefetch: false });
+        }}
+        open={async () => {
+          if (!found || submitting.current || !current()) return;
+          submitting.current = true;
+          try {
+            // 上次核对后可能已移交、送审或换人。只有最新仍为本人的草稿才能接收本次图片。
+            const latest = await receipt.refetch();
+            if (latest.isSuccess && latest.data === found && clearAttempt()) {
+              markCreatedDraft(found, access.owner);
+              if (attempt?.metric) toast.info('请在草稿中重新核对并选择成果要求。');
+              openDraft(found, attempt?.qualification ?? false, true);
+            }
+          } finally {
+            submitting.current = false;
+          }
+        }}
+        startOver={() => { if (clearAttempt()) startOver(); }}
+      />
     );
   }
 
@@ -1475,20 +1625,22 @@ function ActivityCreationForm() {
     const pendingGallery = gallery.length > 0 && !gallerySaved;
     return (
       <>
-        <TopBar title="完善活动草稿" back={`/manage/activities/${draft.id}`} />
+        <TopBar
+          title={draft.quick ? <span role="status">草稿已创建</span> : '完善活动草稿'}
+          back={`/manage/activities/${draft.id}`}
+        />
         <div className="space-y-3 px-4 py-4">
           {((cover && !coverSaved) || pendingGallery || illustration) && <DraftMediaGuard busy={mediaBusy} />}
-          {cover && <DraftCover activityId={draft.id} file={cover} onChange={setCover} disabled={mediaBusy || pendingGallery}
+          {cover && <DraftCover activityId={draft.id} file={cover} onChange={setCover} verifyDraft={verifyDraft} disabled={creationUnavailable || mediaBusy || pendingGallery}
             onBusy={setMediaBusy} onSaved={() => setCoverSaved(true)} />}
-          {gallery.length > 0 && <DraftGallery activityId={draft.id} files={gallery} change={setGallery}
-            disabled={mediaBusy} onBusy={setMediaBusy} onSaved={() => setGallerySaved(true)} />}
+          {gallery.length > 0 && <DraftGallery activityId={draft.id} files={gallery} change={setGallery} verifyDraft={verifyDraft}
+            disabled={creationUnavailable || mediaBusy} onBusy={setMediaBusy} onSaved={() => setGallerySaved(true)} />}
           {pendingGallery && (cover || illustration) && <p className="text-sm text-ink-2">请先保存相册或移除相册图片，再处理其他图片。</p>}
-          {illustration && <DraftIllustration activityId={draft.id} image={illustration} change={setIllustration}
-            body={form.content} disabled={mediaBusy || pendingGallery} onBusy={setMediaBusy} onSaved={() => {
+          {illustration && <DraftIllustration activityId={draft.id} image={illustration} change={setIllustration} verifyDraft={verifyDraft}
+            body={form.content} disabled={creationUnavailable || mediaBusy || pendingGallery} onBusy={setMediaBusy} onSaved={() => {
               setIllustration(null);
               toast.success('正文插图已保存');
             }} />}
-          {draft.metric && <SaveDraftMetrics activityId={draft.id} selection={draft.metric} />}
           {draft.qualification && <h2 className="text-lg font-medium">资格条件</h2>}
         </div>
         {draft.qualification && <RulesTab activityId={draft.id} canEdit />}
@@ -1530,7 +1682,7 @@ function ActivityCreationForm() {
         error={errors.organizationId}
         hint={
           MEMBERSHIP_TYPE[
-            organizations.data?.find((item) => item.organizationId === form.organizationId)?.membershipType ??
+            organizations.find((item) => item.organizationId === form.organizationId)?.membershipType ??
               ''
           ]
         }
@@ -1542,7 +1694,7 @@ function ActivityCreationForm() {
           invalid={!!errors.organizationId}
         >
           {!form.organizationId && <option value="">请选择</option>}
-          {organizations.data?.map((organization) => (
+          {organizations.map((organization) => (
             <option key={organization.organizationId} value={organization.organizationId}>
               {organization.pathLabel}
             </option>
@@ -1635,10 +1787,7 @@ function ActivityCreationForm() {
       )}
     </>
   );
-  const details = (
-    <>
-      {(mode === 'quick' || mode === 'professional') && (
-        <>
+  const registrationNotes = (
           <Field label="报名说明" htmlFor="registrationNotes">
             <Textarea
               id="registrationNotes"
@@ -1646,6 +1795,12 @@ function ActivityCreationForm() {
               onChange={(event) => patch({ registrationNotes: event.target.value })}
             />
           </Field>
+  );
+  const details = (
+    <>
+      {(mode === 'quick' || mode === 'professional') && (
+        <>
+          {mode === 'professional' && registrationNotes}
           <Field label="详情正文" htmlFor="content" hint="支持 Markdown。可先选一张插图，创建草稿后确认保存。">
             <ActivityBodyEditor
               id="content"
@@ -1722,7 +1877,7 @@ function ActivityCreationForm() {
   const limits = (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
-        {mode !== 'emergency' && mode !== 'template' && (
+        {mode === 'professional' && (
           <Field label="名额" htmlFor="capacity" error={errors.capacity} hint="留空为不限">
             <Input
               id="capacity"
@@ -1735,7 +1890,11 @@ function ActivityCreationForm() {
             />
           </Field>
         )}
-        {mode !== 'emergency' && (
+        {mode === 'quick' ? (
+          <ScheduleField id="registrationDeadline" label="报名截止" value={form.registrationDeadline}
+            max={form.startAt || undefined} change={(registrationDeadline) => patch({ registrationDeadline })}
+            optional error={errors.registrationDeadline} />
+        ) : mode !== 'emergency' && (
           <Field
             label="报名截止"
             htmlFor="registrationDeadline"
@@ -1810,8 +1969,7 @@ function ActivityCreationForm() {
       </Select>
     </Field>
   );
-  const settings = (
-    <>
+  const registration = (
       <Field label="报名方式" htmlFor="registrationModeCode">
         <Select
           id="registrationModeCode"
@@ -1819,13 +1977,15 @@ function ActivityCreationForm() {
           onChange={(event) => patch({ registrationModeCode: event.target.value as RegistrationMode })}
         >
           {Object.keys(REGISTRATION_MODE).map((code) => (
-            <option key={code} value={code}>
-              {labelOf(REGISTRATION_MODE, code)}
+            <option key={code} value={code} disabled={mode === 'quick' && form.visibilityCode === 'invitation' && code === 'open_apply'}>
+              {mode === 'quick' ? registrationLabel[code as RegistrationMode] : labelOf(REGISTRATION_MODE, code)}
             </option>
           ))}
         </Select>
       </Field>
-      {visibilityField}
+  );
+  const conditions = (
+    <>
       <Card className="space-y-4">
         <Switch
           checked={form.requiresInsurance}
@@ -1851,6 +2011,10 @@ function ActivityCreationForm() {
         </Select>
       </Field>
       <GradeLimit value={form.gradeCodes} onChange={(gradeCodes) => patch({ gradeCodes })} />
+    </>
+  );
+  const metrics = (
+    <>
       <Field label="成果统计项目" htmlFor="metricChoice">
         <Select
           id="metricChoice"
@@ -1875,12 +2039,20 @@ function ActivityCreationForm() {
             <option value="">请选择</option>
             {metricSets.data?.map((set) => (
               <option key={set.id} value={set.id}>
-                {metricSetLabel(set.name)}
+                {metricSetLabel(set.name)}{set.version > 0 && ' · 第 ' + set.version + ' 版'}
               </option>
             ))}
           </Select>
         </Field>
       )}
+    </>
+  );
+  const settings = (
+    <>
+      {registration}
+      {visibilityField}
+      {conditions}
+      {metrics}
       {mode === 'professional' && (
         <>
           <div className="border-t border-hairline pt-4">
@@ -1932,86 +2104,120 @@ function ActivityCreationForm() {
       )}
     </>
   );
+  const attachments = !!cover || gallery.length > 0 || !!illustration;
+  const participation = form.isOnline && !!form.location;
+  const unsaved = checkpoint === 'failed' || checkpoint === 'empty' ? undefined
+    : attachments || participation
+      ? [attachments && '图片',participation && '线上参与方式'].filter(Boolean).join('和') + '未暂存，离开后需要重新填写或选择。其他内容已暂存到本标签页。'
+      : undefined;
+  const status = checkpoint === 'failed' ? '无法暂存，请勿离开或刷新此页'
+    : checkpoint === 'empty' ? ''
+    : '仅本机暂存 · 创建后可在我的草稿中续填';
+  const quick = mode === 'quick';
+  const dirty = draftForm !== original;
+  const leaveGuard = attachments || (dirty && (!quick || checkpoint === 'failed' || participation || checkpoint === 'empty'));
   return (
-    <div className="pb-8">
-      <CreateLeaveGuard dirty={draftForm !== original || !!cover || gallery.length > 0 || !!illustration} busy={create.isPending} saved={saved} />
-      <TopBar title="新建活动" back={returnToList ?? '/manage'} />
-      <div className="space-y-5 pt-4">
-        <ModeSelector canCall={canCall} mode={mode} onChange={changeMode} />
+    <div ref={viewportForm} className={quick ? 'min-w-0 [&_input]:scroll-my-24 [&_textarea]:scroll-my-24 [&_select]:scroll-my-24' : 'pb-8'}>
+      <CreateLeaveGuard dirty={leaveGuard} busy={create.isPending} saved={saved} unsaved={quick ? unsaved : undefined}
+        onBack={preview ? () => setPreview(false) : discard ? () => setDiscard(false) : undefined} />
+      <TopBar title="新建活动" subtitle={quick && checkpoint === 'restored' ? '已恢复本标签页的填写' : undefined} back={returnToList ?? '/manage'} actions={quick && (dirty || attachments) && (
+        <Button size="sm" variant="ghost" className="px-1!" disabled={create.isPending} onClick={() => setDiscard(true)}>另起一份</Button>
+      )} />
+      {preview && <QuickActivityPreview form={form} organization={organizationName}
+        activityType={activityTypes.data?.find(({code})=>code===form.activityTypeCode)?.label}
+        cover={cover} gallery={gallery} illustration={illustration} close={() => setPreview(false)} />}
+      <ConfirmDialog open={discard} title="放弃这份填写？" danger
+        description="将清除本页已填内容和所选图片。已保存的活动草稿不受影响。"
+        confirmLabel="放弃并新建" cancelLabel="继续填写"
+        onConfirm={() => { startOver(); if (window.scrollY) window.scrollTo(0,0); }}
+        onCancel={() => setDiscard(false)} />
+      <div className={quick ? 'space-y-2' : 'space-y-5 pt-4'}>
+        {!quick && <ModeSelector canCall={canCall} mode={mode} onChange={changeMode} />}
 
-        {creationUnavailable && (
-          <div
-            role="status"
-            className="mx-4 rounded-card border border-hairline bg-warn-tint px-3.5 py-3 text-sm text-warn-ink"
-          >
-            暂时不能新建活动，请稍后再试或联系管理员。
+        {!online && <p role="status" className="mx-4 text-sm text-warn-ink">当前离线。已填内容仍在，联网后再创建草稿。</p>}
+        {checkFailed && online && (
+          <div className="mx-4 flex items-center gap-2 text-sm" role="alert">
+            <p>暂时无法核对发起权限。请保留此页，稍后重试。</p>
+            <Button size="sm" variant="secondary" disabled={checking} onClick={() => void verify().catch(() => undefined)}>重新核对</Button>
           </div>
         )}
-
         {mode !== 'quick' && <Stepper step={step} />}
 
-        {organizations.isPending ? (
-          <div className="space-y-3 px-4">
-            <Skeleton className="h-11 rounded-control" />
-            <Skeleton className="h-11 rounded-control" />
-            <Skeleton className="h-24 rounded-control" />
-          </div>
-        ) : organizations.isError ? (
-          <ErrorState
-            title="读不到可发起活动的组织"
-            error={organizations.error}
-            onRetry={() => void organizations.refetch()}
-          />
-        ) : (organizations.data?.length ?? 0) === 0 ? (
-          <EmptyState
-            title="你还没有可以发起活动的组织"
-            description="需要成为正式队员并加入一个非根组织，才能发起活动。"
-          />
-        ) : (
-          <fieldset className="min-w-0 space-y-4 px-4" disabled={create.isPending}>
+          <fieldset className={quick ? 'min-w-0 space-y-2' : 'min-w-0 space-y-4 px-4'} disabled={create.isPending}>
             {mode === 'quick' ? (
               <>
-                {basic}
-                <p className="text-sm text-ink-2">
-                  发布审核决定活动能否公开。报名仍需符合资格。
-                  {form.allocationModeCode === 'first_come'
-                    ? '按先到先得分配时，各场次有名额可直接录取，满额可能候补。请逐场查看结果。'
-                    : '报名审核通过后还要按场次分配名额，请以最终录取结果为准。'}
-                </p>
-                {images}
-                {schedule}
-                {description}
-                {!expanded && form.visibilityCode !== 'internal' && (
-                  <p className="text-sm text-ink-2">
-                    活动可见范围 {activityVisibilityLabel(form.visibilityCode)}
-                  </p>
-                )}
-                <div className="border-y border-hairline">
-                  <button
-                    type="button"
-                    className="flex min-h-12 w-full items-center justify-between py-3 text-left font-medium"
-                    aria-expanded={expanded}
-                    aria-controls="more-settings"
-                    onClick={() => setExpanded(!expanded)}
-                  >
-                    更多设置（选填）
-                    <span aria-hidden="true" className="text-sm font-normal text-brand">
-                      {expanded ? '收起' : '展开'}
-                    </span>
-                  </button>
-                  <div id="more-settings" hidden={!expanded} className="space-y-4 pb-4">
-                    {expanded && (
-                      <>
-                        {allocation}
-                        {details}
-                        {limits}
-                        {attendance}
-                        {settings}
-                      </>
-                    )}
+                <QuickActivityFields form={form} errors={errors} patch={patch} changeOnline={changeOnline}
+                  organizations={organizations} activityTypes={activityTypes} />
+                <section aria-label="活动介绍" className="space-y-3 bg-surface px-4 py-4">
+                  {description}
+                  <details open={!!cover || gallery.length > 0 || undefined}>
+                    <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-base font-medium">
+                      封面与相册
+                      <ChevronDown size={18} className="text-ink-2" aria-hidden />
+                    </summary>
+                    <div className="space-y-3">{images}</div>
+                  </details>
+                </section>
+                <section className="space-y-3 bg-surface px-4 pt-3 pb-1" aria-label="报名设置">
+                  <Field label="名额" htmlFor="capacity" error={errors.capacity} className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center space-y-0! [&>label]:text-base! [&>label]:font-semibold! [&>p]:col-span-full">
+                    <Input id="capacity" type="number" inputMode="numeric" min={1} placeholder="留空不限人数"
+                      value={form.capacity} onChange={(event) => patch({ capacity: event.target.value })} invalid={!!errors.capacity} />
+                  </Field>
+                  <QuickActivityAudience form={form} />
+                  <p className="pb-1 text-sm text-ink-2">创建草稿不发招募通知。</p>
+                  <div className="border-t border-hairline">
+                    <button type="button" className="flex min-h-12 w-full items-center justify-between py-3 text-left font-medium"
+                      aria-expanded={expanded} aria-controls="more-settings" onClick={() => setExpanded(!expanded)}>
+                      更多设置（选填）
+                      <span aria-hidden="true" className="text-sm font-normal text-brand">{expanded ? '收起' : '展开'}</span>
+                    </button>
+                    {!expanded && <p className="pb-3 text-sm text-ink-2">图文详情、报名条件、可见范围与考勤</p>}
+                    <div id="more-settings" hidden={!expanded}>
+                      {expanded && (
+                        <>
+                          <QuickSettingGroup label="图文详情" summary={form.content.trim() ? '已填写正文' : undefined}>
+                            {details}
+                          </QuickSettingGroup>
+                          <QuickSettingGroup label="报名与录取" summary={registrationLabel[form.registrationModeCode]}>
+                            {registration}
+                            {form.visibilityCode === 'invitation' && (
+                              <p className="text-sm text-ink-2">仅受邀人可见时，不能开放队员申请。</p>
+                            )}
+                            {limits}
+                            {allocation}
+                            {form.allocationModeCode === 'first_come' && form.registrationModeCode === 'open_apply' && (
+                              <p className="text-sm text-ink-2">符合条件的队员可能直接录取或进入候补。</p>
+                            )}
+                            {registrationNotes}
+                          </QuickSettingGroup>
+                          <QuickSettingGroup label="报名条件" summary={registrationLimits(form) || '等级、性别与保险'}>
+                            {conditions}
+                          </QuickSettingGroup>
+                          <QuickSettingGroup label="可见范围与通知" summary={activityVisibilityLabel(form.visibilityCode)}>
+                            {visibilityField}
+                            <p className="text-sm text-ink-2">
+                              {form.visibilityCode === 'invitation' && '已关闭队员自主申请。'}
+                              {recruitmentNotice(form.visibilityCode, form.registrationModeCode === 'open_apply', form.registrationModeCode)}。
+                              此处不能单独选择招募对象。报名结果和活动变更提醒另按规则处理。
+                            </p>
+                          </QuickSettingGroup>
+                          {!form.isOnline && (
+                            <QuickSettingGroup label="考勤" summary={attendanceLimit(form) || '定位签到与允许距离'}>
+                              {attendance}
+                            </QuickSettingGroup>
+                          )}
+                          <QuickSettingGroup label="成果统计" summary={METRIC_CHOICES.find(({ value }) => value === form.metricChoice)?.label}>
+                            {metrics}
+                          </QuickSettingGroup>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <p className="text-sm text-ink-2">先存为草稿，可在手机或电脑上继续完善。</p>
+                </section>
+                <ModeSelector canCall={canCall} mode={mode} onChange={changeMode} />
+                <p className="px-4 pb-4 text-sm leading-relaxed text-ink-2">
+                  本标签页只暂存一份填写，最长 24 小时。图片和线上参与方式不暂存。创建草稿后，可从「我的草稿」继续补充场次和成果要求。
+                </p>
               </>
             ) : (
               <>
@@ -2085,7 +2291,7 @@ function ActivityCreationForm() {
                       <p className="text-sm text-danger-ink">{errors.callOrganizationIds}</p>
                     )}
                     <Card className="space-y-3">
-                      {organizations.data?.map((organization) => (
+                      {organizations.map((organization) => (
                         <Checkbox
                           key={organization.organizationId}
                           checked={form.callOrganizationIds.includes(organization.organizationId)}
@@ -2206,7 +2412,7 @@ function ActivityCreationForm() {
                                   value: form.callOrganizationIds
                                     .map(
                                       (id) =>
-                                        organizations.data?.find((item) => item.organizationId === id)
+                                        organizations.find((item) => item.organizationId === id)
                                           ?.name ?? '组织名称暂不可用',
                                     )
                                     .join('、'),
@@ -2225,7 +2431,7 @@ function ActivityCreationForm() {
                 )}
               </>
             )}
-            {submitError && (
+            {submitError && !quick && (
               <p
                 role="alert"
                 className="rounded-control border border-hairline bg-danger-tint px-3.5 py-2.5 text-sm text-danger-ink"
@@ -2234,6 +2440,20 @@ function ActivityCreationForm() {
               </p>
             )}
 
+            {quick ? (
+              <div ref={viewportActions} className="sticky bottom-0 z-20 border-t border-hairline bg-surface px-4 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]">
+                {submitError && <p role="alert" className="mb-2 text-sm text-danger-ink">{submitError}</p>}
+                {(unsaved || status || !online) && (
+                  <p role="status" className={cn('mb-2 text-balance text-sm', checkpoint === 'failed' ? 'text-danger-ink' : 'text-ink-2')}>
+                    {!online && '已离线 · '}{unsaved ? unsaved.split('，')[0] : status || '联网后可创建草稿'}
+                  </p>
+                )}
+                <div className="grid grid-cols-[2fr_3fr] gap-3">
+                  <Button variant="secondary" className="px-2!" aria-label="预览活动" icon={<Eye size={18} aria-hidden />} disabled={create.isPending} onClick={() => { if (checkQuickFields()) setPreview(true); }}>预览</Button>
+                  <Button onClick={submit} loading={create.isPending} disabled={creationUnavailable}>{SUBMIT_LABEL.quick}</Button>
+                </div>
+              </div>
+            ) : (
             <div className="flex gap-2 pt-1">
               <Button
                 variant="secondary"
@@ -2243,7 +2463,7 @@ function ActivityCreationForm() {
               >
                 {step === 0 ? '取消' : '上一步'}
               </Button>
-              {mode !== 'quick' && step < STEPS.length - 1 ? (
+              {step < STEPS.length - 1 ? (
                 <Button block onClick={goNext}>
                   下一步
                 </Button>
@@ -2253,8 +2473,8 @@ function ActivityCreationForm() {
                 </Button>
               )}
             </div>
+            )}
           </fieldset>
-        )}
       </div>
     </div>
   );

@@ -34,9 +34,11 @@ import type {
   AppManagedRegistrationFormDto,
   ManagedRegistrationFormFieldInputDto,
   ChangeReviewSessionCreateDto,
+  CreateAppManagedActivitySessionDto,
   ChangeReviewSessionPositionCreateDto,
 } from '@/api/generated/app/types';
 import { cn } from '@/lib/cn';
+import { ScheduleField } from './ScheduleField';
 import { fmtDateTime, fmtRange, fromDateTimeLocal, toDateTimeLocal } from '@/lib/format';
 import {
   ACTIVITY_STATUS,
@@ -245,18 +247,20 @@ function SheetFooter({
   onSubmit,
   submitLabel,
   loading,
+  disabled,
 }: {
   onClose: () => void;
   onSubmit: () => void;
   submitLabel: string;
   loading: boolean;
+  disabled?: boolean;
 }) {
   return (
     <div className="flex gap-2">
       <Button variant="secondary" block onClick={onClose} disabled={loading}>
         取消
       </Button>
-      <Button variant="primary" block onClick={onSubmit} loading={loading}>
+      <Button variant="primary" block onClick={onSubmit} loading={loading} disabled={disabled}>
         {submitLabel}
       </Button>
     </div>
@@ -285,9 +289,9 @@ interface SessionFormState {
   earlyLeaveThresholdMinutes: string;
 }
 
-function defaultSessionForm(activity: AppManagedActivityProjectionDto): SessionFormState {
+function defaultSessionForm(activity: AppManagedActivityProjectionDto, wholeActivity: boolean): SessionFormState {
   const start = Date.parse(activity.startAt);
-  const end = Math.min(Date.parse(activity.endAt), start + 3 * 60 * 60_000);
+  const end = wholeActivity ? Date.parse(activity.endAt) : Math.min(Date.parse(activity.endAt), start + 3 * 60 * 60_000);
   const at = (base: number, minutes: number) => new Date(base + minutes * 60_000).toISOString();
   return {
     code: '',
@@ -416,18 +420,31 @@ export function SessionSheet({
   activityId,
   activity,
   session,
+  firstSession = false,
+  firstDraft,
   onClose,
   onStage,
 }: {
   activityId: string;
   activity: AppManagedActivityProjectionDto;
   session: (ChangeReviewSessionCreateDto & { sessionId: string }) | null;
+  firstSession?: boolean;
+  firstDraft?: {
+    save: (body: CreateAppManagedActivitySessionDto) => void;
+    busy: boolean;
+    offline: boolean;
+  };
   onClose: () => void;
   onStage?: (input: ChangeReviewSessionCreateDto) => void;
 }) {
   const id = useId();
   const invalidate = useInvalidateSetup(activityId);
-  const [initialForm] = useState(() => (session ? sessionFormOf(session) : defaultSessionForm(activity)));
+  const [initialForm] = useState(() =>
+    session ? sessionFormOf(session) : {
+      ...defaultSessionForm(activity, firstSession),
+      ...(firstDraft && { code: 'S1', name: activity.title, capacity: String(activity.capacity ?? '') }),
+    },
+  );
   const [form, setForm] = useState(initialForm);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof SessionFormState>(key: K, value: SessionFormState[K]) =>
@@ -487,6 +504,10 @@ export function SessionSheet({
     const message = validateSessionForm(form, activity);
     setError(message);
     if (message) return;
+    if (firstDraft) {
+      firstDraft.save({ ...base, ...punchTimes, code: form.code });
+      return;
+    }
     if (onStage) {
       onStage(
         stageEditedFields<ChangeReviewSessionCreateDto>(
@@ -502,27 +523,56 @@ export function SessionSheet({
     }
   };
 
+  const capacityField = (
+        <Field label={firstDraft ? '名额' : '容量'} htmlFor={`${id}-capacity`} hint={firstDraft && activity.capacity != null ? undefined : '留空表示不限'}>
+          <Input
+            id={`${id}-capacity`}
+            inputMode="numeric"
+            value={form.capacity}
+            onChange={(event) => set('capacity', event.target.value)}
+            placeholder="不限"
+          />
+        </Field>
+  );
+  const codeField = (
+    <Field
+    label="场次编号"
+    htmlFor={`${id}-code`}
+    required
+    hint={session ? '编号创建后不可修改' : '同一活动内不能重复'}
+  >
+    <Input
+      id={`${id}-code`}
+      value={form.code}
+      disabled={!!session}
+      onChange={(event) => set('code', event.target.value)}
+      placeholder="填写场次编号"
+    />
+  </Field>
+  );
   return (
     <StructureEditorFrame
       inline={!!onStage}
       open
       onClose={onClose}
-      title={session ? '编辑场次' : '新增场次'}
-      description={`场次时间必须在活动时间内：${fmtRange(activity.startAt, activity.endAt)}`}
+      title={firstDraft ? '按整场安排' : session ? '编辑场次' : '新增场次'}
+      description={firstDraft ? undefined : `场次时间必须在活动时间内：${fmtRange(activity.startAt, activity.endAt)}`}
       footer={
         <div className="space-y-2">
-          {!error && <SaveFeedback error={mutation.error} />}
+          {firstDraft?.offline && <p role="alert" className="text-sm text-warn-ink">当前离线。联网后再保存场次。</p>}
+          {firstDraft && error ? <p role="alert" className="text-sm text-danger-ink">{error}</p> : !error && <SaveFeedback error={mutation.error} />}
           <SheetFooter
             onClose={onClose}
             onSubmit={submit}
-            submitLabel={onStage ? '保存到变更申请' : session ? '保存场次修改' : '新增场次'}
-            loading={mutation.isPending}
+            disabled={firstDraft?.offline}
+            submitLabel={firstDraft ? '保存场次' : onStage ? '保存到变更申请' : session ? '保存场次修改' : '新增场次'}
+            loading={firstDraft?.busy ?? mutation.isPending}
           />
         </div>
       }
     >
-      <div className="space-y-4">
-        {error && <Notice tone="warn">{error}</Notice>}
+      <fieldset className={firstDraft ? 'min-w-0 space-y-2' : 'min-w-0 space-y-4'} disabled={firstDraft?.busy}>
+        {!firstDraft && error && <Notice tone="warn">{error}</Notice>}
         <Field label="场次名称" htmlFor={`${id}-name`} required>
           <Input
             id={`${id}-name`}
@@ -531,24 +581,26 @@ export function SessionSheet({
             placeholder="例如：上午演练"
           />
         </Field>
-        <details open={!session} className="group">
-            <summary className="cursor-pointer py-2 text-sm text-ink-2">{session ? '技术详情（仅排查用）' : '场次编号（必填）'}</summary>
-            <Field
-          label="场次编号"
-          htmlFor={`${id}-code`}
-          required
-          hint={session ? '编号创建后不可修改' : '同一活动内不能重复'}
-        >
-          <Input
-            id={`${id}-code`}
-            value={form.code}
-            disabled={!!session}
-            onChange={(event) => set('code', event.target.value)}
-            placeholder="填写场次编号"
-          />
-        </Field>
+        {firstDraft ? null : session ? (
+          <details className="group">
+            <summary className="min-h-11 cursor-pointer py-3 text-sm text-ink-2">技术详情（仅排查用）</summary>
+            {codeField}
           </details>
-        <div className="grid gap-3 sm:grid-cols-2">
+        ) : codeField}
+        {firstSession && !session ? (
+          <div className="divide-y divide-hairline">
+            {(['startAt', 'endAt'] as const).map((field) => (
+              <ScheduleField
+                key={field}
+                id={id + (field === 'startAt' ? '-start' : '-end')}
+                label={field === 'startAt' ? '开始时间' : '结束时间'}
+                value={toDateTimeLocal(form[field])}
+                className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-x-1 space-y-0! py-1"
+                change={(value) => set(field, value ? fromDateTimeLocal(value) : null)}
+              />
+            ))}
+          </div>
+        ) : <div className="grid gap-3 sm:grid-cols-2">
           <Field label="开始时间" htmlFor={`${id}-start`} required>
             <DateTimeInput
               id={`${id}-start`}
@@ -559,9 +611,10 @@ export function SessionSheet({
           <Field label="结束时间" htmlFor={`${id}-end`} required>
             <DateTimeInput id={`${id}-end`} value={form.endAt} onChange={(value) => set('endAt', value)} />
           </Field>
-        </div>
+        </div>}
 
         <MapPlaceField
+          compact={firstSession && !session}
           online={activity.isOnline}
           address={form.locationText}
           supplement={form.locationSupplement}
@@ -581,6 +634,11 @@ export function SessionSheet({
           }
           onSupplement={(value) => set('locationSupplement', value)}
         />
+        {firstDraft && capacityField}
+        <details className={firstDraft ? 'space-y-3 border-t border-hairline' : 'contents'} open={firstDraft ? undefined : true}>
+          <summary className={firstDraft ? 'min-h-11 cursor-pointer py-3 text-sm text-ink-2' : 'hidden'}>
+            集合与考勤设置
+          </summary>
         <div className="grid grid-cols-1 gap-3">
           <Field label="工作人员集合点" htmlFor={`${id}-meeting`} hint="选填">
             <Input
@@ -604,15 +662,7 @@ export function SessionSheet({
             />
           </Field>
         </div>
-        <Field label="容量" htmlFor={`${id}-capacity`} hint="留空表示不限">
-          <Input
-            id={`${id}-capacity`}
-            inputMode="numeric"
-            value={form.capacity}
-            onChange={(event) => set('capacity', event.target.value)}
-            placeholder="不限"
-          />
-        </Field>
+        {!firstDraft && capacityField}
 
         <Field label="准备开始时间" htmlFor={`${id}-prep`} hint="选填，装备准备或集结开始，不得晚于场次开始">
           <DateTimeInput
@@ -665,7 +715,8 @@ export function SessionSheet({
             )}
           </>
         )}
-      </div>
+        </details>
+      </fieldset>
     </StructureEditorFrame>
   );
 }
@@ -1130,7 +1181,7 @@ function StructureTab({
 
   return (
     <div className="space-y-6">
-      <div className="px-4">
+      {positionCount > 0 && <div className="px-4">
         <Card>
           <HeroFigure
             label="岗位名额合计"
@@ -1139,13 +1190,13 @@ function StructureTab({
             caption={`${sessionList.length} 个场次 · ${positionCount} 个岗位${unlimited ? ' · 含不限名额的岗位' : ''}`}
           />
         </Card>
-      </div>
+      </div>}
 
       <Section
         title="场次"
         hint="签到和签退按各场次的起止时间开放，定位可分场设置"
         action={
-          canEdit && (
+          canEdit && sessionList.length > 0 && (
             <Button
               variant="primary"
               size="sm"
@@ -1161,7 +1212,7 @@ function StructureTab({
           <Card>
             <EmptyState
               title="还没有场次"
-              description="先新增场次，再在场次下设置岗位。"
+              description={canEdit ? '新增时会带入整场的时间和地点，请核对后保存。' : '当前没有可查看的场次。'}
               className="py-8"
               action={
                 canEdit && (
@@ -1389,6 +1440,7 @@ function StructureTab({
       {editingSession && (
         <SessionSheet
           activityId={activityId}
+          firstSession={sessionList.length === 0 && activity.statusCode === 'draft'}
           activity={activity}
           session={
             editingSession === 'new'
@@ -3828,7 +3880,7 @@ function PolicyTab({
 
   return (
     <div className="space-y-6">
-      <div className="px-4">
+      {(!!time.data?.revision || !!contribution.data?.revision) && <div className="px-4">
         <Card>
           <HeroFigure
             label="时长规则"
@@ -3837,7 +3889,7 @@ function PolicyTab({
             caption={`贡献分规则第 ${contribution.data?.revision ?? 0} 版 · 时长 ${targets.length} 个范围 · 贡献 ${contributionTargets.length} 个范围`}
           />
         </Card>
-      </div>
+      </div>}
       <div className="px-4">
         <PolicyCard
           kind="time"

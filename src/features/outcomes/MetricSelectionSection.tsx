@@ -23,22 +23,31 @@ function MetricReadError({ error, deniedTitle, retry }: { error: unknown; denied
   return <ErrorState error={error} onRetry={retry} />;
 }
 
-function SelectionEditor({
+export function SelectionEditor({
   activityId,
   organizationId,
   revision,
   current,
+  firstDraft,
 }: {
   activityId: string;
   organizationId: string;
   revision: number;
   current: string;
+  firstDraft?: {
+    suggestion?: AppSelectActivityMetricSetDto['metricSelection'];
+    save: (body: AppSelectActivityMetricSetDto) => void;
+    cancel: () => void;
+    busy: boolean;
+    offline: boolean;
+    scope: string;
+  };
 }) {
-  const [choice, setChoice] = useState(current);
+  const [edited, setChoice] = useState<string>();
   const operation = useOperationKey();
   const queryClient = useQueryClient();
   const options = useInfiniteList<AppActivityMetricSetOptionDto>(
-    ['outcomes', 'metric-set-options', organizationId],
+    ['outcomes', 'metric-set-options', organizationId, ...(firstDraft ? [firstDraft.scope] : [])],
     (page) =>
       api.app
         .AppManagedActivityMetricsControllerMetricSetOptions({ organizationId, page, pageSize: 100 })
@@ -46,8 +55,16 @@ function SelectionEditor({
     !!organizationId,
   );
   const sets = flattenPages(options.data?.pages);
+  const suggestion = firstDraft?.suggestion;
+  const proposed = suggestion?.metricSetPointer;
+  const matched = proposed && sets.find((item) =>
+    item.id === proposed.id && item.code === proposed.code && item.version === proposed.version &&
+    item.schemaVersion === proposed.schemaVersion && item.definitionHash === proposed.definitionHash,
+  );
+  const preselection = suggestion?.metricRequirementCode === 'not_required' ? 'not_required' : matched?.id;
+  const choice = edited ?? preselection ?? current;
   const set = sets.find(({ id }) => id === choice);
-  const canSave = choice !== current && (!!set || choice === 'not_required');
+  const canSave = !firstDraft?.offline && choice !== current && (!!set || choice === 'not_required');
   const save = useAppMutation({
     mutationFn: (body: AppSelectActivityMetricSetDto) =>
       api.app.AppManagedActivityMetricsControllerSelect(activityId, body).then(({ data }) => data),
@@ -62,10 +79,10 @@ function SelectionEditor({
 
   return (
     <form
-      className="mt-3 space-y-3"
+      className={firstDraft ? 'space-y-4' : 'mt-3 space-y-3'}
       onSubmit={(event) => {
         event.preventDefault();
-        if (save.isPending || !canSave) return;
+        if (save.isPending || firstDraft?.busy || !canSave) return;
         const pointer = set && {
           id: set.id,
           code: set.code,
@@ -73,7 +90,8 @@ function SelectionEditor({
           schemaVersion: set.schemaVersion,
           definitionHash: set.definitionHash,
         };
-        save.mutate({
+        const submit = firstDraft ? firstDraft.save : save.mutate;
+        submit({
           operationKey: operation.key,
           expectedRevision: revision,
           metricSelection: {
@@ -85,28 +103,39 @@ function SelectionEditor({
         });
       }}
     >
-      <Field label="草稿成果统计项目" htmlFor="draft-metric-set">
+      <Field label={firstDraft ? '成果要求' : '草稿成果统计项目'} htmlFor="draft-metric-set">
         <Select
           id="draft-metric-set"
           value={choice}
-          disabled={save.isPending}
+          disabled={firstDraft?.busy ?? save.isPending}
           onChange={(event) => {
             setChoice(event.target.value);
             operation.rotate();
           }}
         >
-          <option value="">未选择</option>
+          <option value="">{firstDraft ? '请选择是否需要填报成果' : '未选择'}</option>
           {current && current !== 'not_required' && !sets.some(({ id }) => id === current) && (
             <option value={current}>保留当前成果统计项目</option>
           )}
           <option value="not_required">无需填报</option>
           {sets.map((item) => (
             <option key={item.id} value={item.id}>
-              {metricSetLabel(item.name)} · 第 {item.version} 版
+              {metricSetLabel(item.name)}{item.version > 0 && ' · 第 ' + item.version + ' 版'}
             </option>
           ))}
         </Select>
       </Field>
+      {firstDraft && (
+        <p role="status" className="text-sm wrap-anywhere text-ink-2">
+          {set
+            ? '必须填报 · ' + metricSetLabel(set.name) + (set.version > 0 ? ' · 第 ' + set.version + ' 版' : '')
+            : choice === 'not_required'
+              ? '保存后无需填报成果。'
+              : proposed && !options.isFetching && !matched
+                ? '未核对到原预选版本，请重新选择。'
+                : '选定统计项目后必须填报成果。'}
+        </p>
+      )}
       {options.isError ? (
         <MetricReadError
           error={options.error}
@@ -115,19 +144,29 @@ function SelectionEditor({
         />
       ) : options.isPending ? (
         <Skeleton className="h-5 w-40" />
-      ) : (
+      ) : options.hasNextPage ? (
         <LoadMore
           hasMore={!!options.hasNextPage}
           loading={options.isFetchingNextPage}
           onClick={() => void options.fetchNextPage()}
         />
+      ) : null}
+      {firstDraft ? (
+        <>
+          {firstDraft.offline && <p role="alert" className="text-sm text-warn-ink">当前离线。联网后再保存成果要求。</p>}
+          <div className="flex gap-2">
+            <Button type="button" block variant="secondary" disabled={firstDraft.busy} onClick={firstDraft.cancel}>取消</Button>
+            <Button type="submit" block loading={firstDraft.busy} disabled={!canSave}>保存成果要求</Button>
+          </div>
+        </>
+      ) : (
+        <Button type="submit" variant="secondary" loading={save.isPending} disabled={!canSave}>
+          保存成果统计项目
+        </Button>
       )}
-      <Button type="submit" variant="secondary" loading={save.isPending} disabled={!canSave}>
-        保存成果统计项目
-      </Button>
       {isApiError(save.error) && save.error.isForbidden && (
         <p role="alert" className="text-sm text-warn-ink">
-          你没有设置成果要求的权限。请让超级管理员在电脑端打开这份草稿，选好后再回来提交审核。
+          你没有设置成果要求的权限。请联系管理员核对权限后再试。
         </p>
       )}
       {save.isError && (
@@ -177,7 +216,8 @@ export function MetricSelectionSection({
           <>
             <p className="text-sm text-ink">
               {labelOf(METRIC_REQUIREMENT, value.metricRequirementCode)}
-              {value.metricSetName ? ' · ' + metricSetLabel(value.metricSetName) : ''} · 第 {value.metricSelectionRevision} 版
+              {value.metricSetName ? ' · ' + metricSetLabel(value.metricSetName) : ''}
+              {value.metricSetPointer?.version ? ' · 第 ' + value.metricSetPointer.version + ' 版' : ''}
             </p>
             {writable ? (
               <SelectionEditor

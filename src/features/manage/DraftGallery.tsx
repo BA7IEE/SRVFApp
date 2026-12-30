@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { readDraftMedia, type VerifyCreatedDraft } from './created-draft';
 import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
 import { Button, Card, CardHeader } from '@/ui';
@@ -32,8 +33,9 @@ function Photo({ file, index, disabled, replace, remove }: {
   );
 }
 
-export function DraftGallery({ files, change, activityId, disabled = false, onBusy, onSaved }: {
+export function DraftGallery({ files, change, activityId, disabled = false, onBusy, onSaved, verifyDraft }: {
   files: File[]; change: (files: File[]) => void; activityId?: string; disabled?: boolean;
+  verifyDraft?: VerifyCreatedDraft;
   onBusy?: (busy: boolean) => void; onSaved?: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -68,10 +70,9 @@ export function DraftGallery({ files, change, activityId, disabled = false, onBu
     const ids: string[] = [];
     try {
       const verifyEmpty = async () => {
-        const { code, data } = await api.app.AppManagedActivitiesControllerDetail(activityId);
-        const activity = data.activity;
+        const activity = await readDraftMedia(activityId, verifyDraft);
         // Missing signatures can make a nonempty album look empty.
-        return code === 0 && activity.id === activityId && activity.statusCode === 'draft' &&
+        return activity?.id === activityId && activity.statusCode === 'draft' &&
           Array.isArray(activity.galleryImageUrls) && !activity.galleryImageUrls.length &&
           Number.isFinite(Date.parse(activity.createdAt)) && activity.updatedAt === activity.createdAt;
       };
@@ -98,6 +99,7 @@ export function DraftGallery({ files, change, activityId, disabled = false, onBu
       const result = await api.app.AppManagedActivitiesControllerSetGallery(activityId, { attachmentIds: ids });
       if (!current()) return;
       if (result.code !== 0 || result.data.activity.id !== activityId) throw Error();
+      if (verifyDraft) await verifyDraft(result.data);
       bindingUnknown.current = false;
       setSaved(true);
       onSaved?.();
@@ -113,7 +115,7 @@ export function DraftGallery({ files, change, activityId, disabled = false, onBu
       <CardHeader title="活动相册" subtitle={activityId ? '确认后将整组图片保存到这份草稿。' : '可先预览，建好草稿后再保存。最多 20 张，不会插入正文。'} />
       {saved ? <p role="status">相册已保存</p> : (
         <>
-          <input ref={input} type="file" multiple className="sr-only" accept={accept.join(',')}
+          <input ref={input} type="file" multiple className="sr-only" tabIndex={-1} accept={accept.join(',')}
             aria-label="选择相册图片" disabled={disabled || busy} onChange={(event) => {
               const picked = Array.from(event.target.files ?? []);
               event.target.value = '';

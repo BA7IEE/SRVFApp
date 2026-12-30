@@ -3,22 +3,32 @@ import { UNSAFE_DataRouterContext, useBlocker, useBeforeUnload } from 'react-rou
 import { ConfirmDialog } from '@/ui';
 import { toast } from '@/ui/Toast';
 
-type GuardProps = { dirty: boolean; busy: boolean; saved: RefObject<boolean> };
+type GuardProps = {
+  dirty: boolean;
+  busy: boolean;
+  saved: RefObject<boolean>;
+  onBack?: () => void;
+  unsaved?: string;
+};
 
-function RouteGuard({ dirty, busy, saved }: GuardProps) {
+function RouteGuard({ dirty, busy, saved, onBack, unsaved }: GuardProps) {
   const blocker = useBlocker(({ nextLocation }) =>
-    !saved.current && (dirty || busy) && nextLocation.pathname !== '/login',
+    !saved.current && (dirty || busy || !!onBack) && nextLocation.pathname !== '/login',
   );
   useEffect(() => {
-    if (busy && blocker.state === 'blocked') {
+    if (onBack && blocker.state === 'blocked') {
+      blocker.reset();
+      onBack();
+    } else if (busy && blocker.state === 'blocked') {
       blocker.reset();
       toast.info('正在保存，请等待结果');
     }
-  }, [blocker, busy]);
-  if (busy || blocker.state !== 'blocked') return null;
+  }, [blocker, busy, onBack]);
+  if (onBack || busy || blocker.state !== 'blocked') return null;
   return (
-    <ConfirmDialog open title="放弃未保存的修改？" description="离开后，本次未保存的内容将丢失。"
-      confirmLabel="放弃修改" cancelLabel="继续编辑" danger
+    <ConfirmDialog open title={unsaved ? '有内容尚未保存' : '放弃未保存的修改？'}
+      description={unsaved || '离开后，本次未保存的内容将丢失。'}
+      confirmLabel={unsaved ? '仍要离开' : '放弃修改'} cancelLabel="继续编辑" danger
       onConfirm={blocker.proceed} onCancel={blocker.reset} />
   );
 }

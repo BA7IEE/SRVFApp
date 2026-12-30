@@ -18,6 +18,9 @@ import { DEMO_PASSWORD } from '@/mock/handlers/auth';
 
 beforeEach(async () => {
   resetDb();
+  // 这份历史草稿已有有效场次，明确配置过无需填报才是可送审正例。
+  const db = getDb();
+  db.outcomes['act-07'] = structuredClone(db.outcomes['act-01']);
   useSettings.setState({ source: 'mock', mockLatency: 0 });
   await useSession.getState().loginWithPassword('chenlan', DEMO_PASSWORD);
 });
@@ -652,7 +655,19 @@ it('进入我的草稿只补读最近的一份普通初稿，露出退回意见�
   expect(detail.mock.calls.map(([key]) => key)).toEqual([examples[0].activityId]);
 });
 
-it.each(['wrong-preview', 'confirmation-lost'])(
+it.each([
+  'wrong-preview',
+  'confirmation-lost',
+  'missing-organization',
+  'target-id',
+  'target-name',
+  'target-visibility',
+  'preview-id',
+  'preview-name',
+  'preview-visibility',
+  'preview-registration',
+  'preview-recruitment',
+])(
   '本人直发须先核对本场并明确确认，%s 不变成重复发布',
   async (scenario) => {
     const { mine, detail, broad } = await fixture();
@@ -661,13 +676,17 @@ it.each(['wrong-preview', 'confirmation-lost'])(
       capabilities: { ...current, activities: { ...current.activities, canDirectPublishOwnActivity: true } },
     });
     const a = mine.data.activity;
+    const db = getDb();
+    const member = db.members.find(({ id }) => id === 'm-01')!;
+    const department = db.organizations.find(({ id }) => id === a.organizationId)!;
+    if (scenario !== 'missing-organization') member.organizationIds.push(department.id);
     const target = {
       activityId: a.id,
-      organizationId: a.organizationId,
-      organizationName: '合成演训队',
+      organizationId: scenario === 'target-id' ? 'other' : a.organizationId,
+      organizationName: scenario === 'target-name' ? '合成演训队' : department.name,
       statusCode: 'draft',
       title: a.title,
-      visibilityCode: 'internal',
+      visibilityCode: scenario === 'target-visibility' ? 'department' : 'internal',
       registrationModeCode: 'admin_only',
       isOnline: false,
       requiresInsurance: true,
@@ -695,6 +714,11 @@ it.each(['wrong-preview', 'confirmation-lost'])(
       message: 'ok',
       data: {
         ...target,
+        organizationId: scenario === 'preview-id' ? 'other' : target.organizationId,
+        organizationName: scenario === 'preview-name' ? '合成演训队' : target.organizationName,
+        visibilityCode: scenario === 'preview-visibility' ? 'department' : target.visibilityCode,
+        registrationModeCode: scenario === 'preview-registration' ? 'open_apply' : target.registrationModeCode,
+        isPublicRegistration: scenario === 'preview-recruitment' ? true : target.isPublicRegistration,
         activityId: scenario === 'wrong-preview' ? 'other' : id,
         title: scenario === 'wrong-preview' ? secret : target.title,
         previousOverview: target.overview,
@@ -709,21 +733,39 @@ it.each(['wrong-preview', 'confirmation-lost'])(
     const submit = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreatePublishReview');
     try {
       const client = mount(path);
+      if (scenario.startsWith('target-') || scenario === 'missing-organization') {
+        expect(await screen.findByText(/无法核对活动、承办部门或报名范围/)).toBeVisible();
+        expect(screen.queryByRole('button', { name: /核对并发布|确认直接发布|提交发布审核/ })).toBeNull();
+        expect(preview).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
+        return;
+      }
       fireEvent.click(await screen.findByRole('button', { name: '核对并发布' }));
       expect(readTarget).toHaveBeenCalledWith(id);
       expect(broad).not.toHaveBeenCalled();
       expect(screen.queryByRole('button', { name: '提交发布审核' })).toBeNull();
       expect(preview).not.toHaveBeenCalled();
       const review = await screen.findByRole('button', { name: '核对发布范围' });
+      review.focus();
       fireEvent.click(review);
       fireEvent.click(review);
       expect(confirm).not.toHaveBeenCalled();
-      if (scenario === 'wrong-preview') {
-        expect(await screen.findByText(/活动已变化，请关闭后重新核对/)).toBeVisible();
+      if (scenario.startsWith('preview-')) {
+        expect(await screen.findByText(/承办部门或报名范围不一致/)).toBeVisible();
+        expect(screen.getByRole('dialog', { name: '发布信息有变化' })).toHaveFocus();
+        expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
+        expect(confirm).not.toHaveBeenCalled();
+      } else if (scenario === 'wrong-preview') {
+        expect(await screen.findByText(/活动已变化，本次未发布/)).toBeVisible();
+        expect(screen.getByRole('button', { name: '重新核对活动' })).toBeEnabled();
+        expect(screen.getByRole('dialog', { name: '发布信息有变化' })).toHaveFocus();
         expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
         expectPrivate(client);
       } else {
         const publish = await screen.findByRole('button', { name: '确认直接发布' });
+        expect(screen.getByRole('dialog', { name: '确认发布' })).toHaveFocus();
+        expect(publish).not.toHaveFocus();
         expect(confirm).not.toHaveBeenCalled();
         fireEvent.click(publish);
         fireEvent.click(publish);
@@ -1373,4 +1415,19 @@ it('送审后正常回执与重读的同场申请号不同，只展示当前进�
   expect(success).toHaveBeenCalledWith('已核对发布审核状态');
   expect(success).not.toHaveBeenCalledWith('已提交发布审核');
   expect(submit).toHaveBeenCalledOnce();
+});
+
+it('本人草稿没有场次也没有成果设置时就地引导，不能跳过检查进入确认', async () => {
+  const db = getDb();
+  db.sessions = db.sessions.filter((session) => session.activityId !== id);
+  delete db.outcomes[id];
+  const submit = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreatePublishReview');
+  const publish = vi.spyOn(api.app, 'AppManagedActivitiesControllerConfirmEffective');
+  mount(path);
+  expect(await screen.findByRole('link', { name: '补充场次' })).toHaveAttribute('href', path + '/setup?tab=structure');
+  expect(screen.getByRole('link', { name: '设置成果要求' })).toHaveAttribute('href', path + '/setup?tab=policy');
+  expect(screen.queryByRole('button', { name: /提交发布审核|核对并发布/ })).toBeNull();
+  expect(screen.getByRole('button', { name: '编辑活动' })).toBeEnabled();
+  expect(submit).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
 });

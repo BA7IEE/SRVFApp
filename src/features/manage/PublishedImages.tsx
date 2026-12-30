@@ -15,9 +15,11 @@ function state(d: AppManagedActivityDetailDto) {
 export function PublishedImages({
   detail,
   refresh,
+  reload,
 }: {
   detail: AppManagedActivityDetailDto;
   refresh: () => Promise<unknown>;
+  reload: () => Promise<unknown>;
 }) {
   const v = state(detail);
   const [pending, set] = useState<PendingImage>();
@@ -32,6 +34,17 @@ export function PublishedImages({
     },
     [pending],
   );
+  async function reread() {
+    if (lock.current) return;
+    lock.current = true;
+    wait(true);
+    try {
+      await reload();
+    } finally {
+      lock.current = false;
+      wait(false);
+    }
+  }
   function choose(i: number) {
     index.current = i;
     pick.current?.click();
@@ -74,6 +87,7 @@ export function PublishedImages({
     }
   }
   const ok = complete(v);
+  const gallery = Array.isArray(v.galleryImageUrls) ? v.galleryImageUrls : [];
   function row(url: string | null, i: number) {
     const name = i < 0 ? '封面' : '相册第 ' + (i + 1) + ' 张';
     return (
@@ -108,7 +122,14 @@ export function PublishedImages({
           if (file && ok && !pending) set(stage(v, index.current, file));
         }}
       />
-      {!ok && <p role="alert">图片信息不完整，请刷新核对后再修改。</p>}
+      {!ok && (
+        <>
+          <p role="alert" className="text-sm text-ink-2">尚未核实图片信息，暂时不能修改。</p>
+          <Button variant="secondary" loading={busy} onClick={() => void reread()}>
+            重新读取图片
+          </Button>
+        </>
+      )}
       {pending && (
         <div className="space-y-2">
           <p>{label(pending)}</p>
@@ -127,20 +148,20 @@ export function PublishedImages({
             >
               放弃修改
             </Button>
-            <Button loading={busy} onClick={() => void save()}>
+            <Button disabled={!ok} loading={busy} onClick={() => void save()}>
               {error ? '核对并重试' : '保存图片'}
             </Button>
           </div>
         </div>
       )}
       {row(v.coverImageUrl, -1)}
-      <p className="text-sm text-ink-2">相册 · {v.galleryImageUrls.length} / 20</p>
-      {ok && !pending && v.galleryImageUrls.length < 20 && (
-        <Button variant="secondary" size="sm" onClick={() => choose(v.galleryImageUrls.length)}>
+      {ok && <p className="text-sm text-ink-2">相册 · {gallery.length} / 20</p>}
+      {ok && !pending && gallery.length < 20 && (
+        <Button variant="secondary" size="sm" onClick={() => choose(gallery.length)}>
           添加相册图片
         </Button>
       )}
-      {v.galleryImageUrls.map(row)}
+      {gallery.map(row)}
     </Card>
   );
 }

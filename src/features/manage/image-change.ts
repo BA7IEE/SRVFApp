@@ -12,12 +12,17 @@ export function complete(state: ImageState) {
   return (
     state.statusCode === 'published' &&
     !!state.updatedAt &&
-    !!ids &&
-    ids.every(Boolean) &&
-    ids.length === state.galleryImageUrls?.length &&
-    state.galleryImageUrls.every(Boolean) &&
-    state.editableCoverAttachmentId !== undefined &&
-    !!state.editableCoverAttachmentId === !!state.coverImageUrl
+    Array.isArray(ids) &&
+    Array.isArray(state.galleryImageUrls) &&
+    ids.length === state.galleryImageUrls.length &&
+    ids.every((id) => typeof id === 'string' && !!id.trim()) &&
+    state.galleryImageUrls.every((url) => typeof url === 'string' && !!url.trim()) &&
+    (state.editableCoverAttachmentId === null
+      ? state.coverImageUrl === null
+      : typeof state.editableCoverAttachmentId === 'string' &&
+        !!state.editableCoverAttachmentId.trim() &&
+        typeof state.coverImageUrl === 'string' &&
+        !!state.coverImageUrl.trim())
   );
 }
 export type PendingImage = {

@@ -10,6 +10,7 @@ export function ActivityTypeSelect({
   existing,
   error,
   required,
+  className,
 }: {
   id: string;
   options: ReturnType<typeof useActivityTypeOptions>;
@@ -18,6 +19,7 @@ export function ActivityTypeSelect({
   existing?: { code: string; label: string };
   error?: string;
   required?: boolean;
+  className?: string;
 }) {
   const list = options.isSuccess ? options.data : [];
   const loaded = options.isSuccess && list.length > 0;
@@ -31,7 +33,7 @@ export function ActivityTypeSelect({
         : '请选择';
 
   return (
-    <Field label="活动类型" htmlFor={id} error={error} required={required}>
+    <Field className={className} label="活动类型" htmlFor={id} error={error} required={required}>
       <Select
         id={id}
         value={value}
