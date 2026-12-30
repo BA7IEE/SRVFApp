@@ -16,7 +16,7 @@ import type {
   AppManagedOnsiteBatchJobReceiptDto,
 } from '@/api/generated/app/types';
 import { PostEndRoster } from './PostEndCheckout';
-import { isApiError, isResultUnknown } from '@/api/errors';
+import { errorMessage, isApiError, isResultUnknown } from '@/api/errors';
 import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
 import { authBridge } from '@/api/auth-bridge';
@@ -1124,6 +1124,19 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const [jobReference, setJobReference] = useState<{ context: string; id: string } | null>(null);
   const jobId = jobReference?.context === context ? jobReference.id : null;
   const job = useBulkJob(activityId, jobId);
+  const [proxyRecovery, setProxyRecovery] = useState<{ context: string; key: string } | null>(null);
+  const recoveryRef = useRef<HTMLDivElement>(null);
+  const localProxy = proxyRecovery?.context === context && guard.context === context;
+  const inlinePending = localProxy && guard.state === 'blocked' && guard.pending?.kind === 'proxy' &&
+    guard.pending.operationKey === proxyRecovery.key;
+  const inlineReceipt = localProxy && receiptContext === context && !!proxyReceipt;
+  useEffect(() => {
+    if ((!inlinePending && !inlineReceipt) || lookupBusy) return;
+    const region = recoveryRef.current;
+    if (!region) return;
+    region.focus({ preventScroll: true });
+    region.scrollIntoView?.({ block: 'center' });
+  }, [inlinePending, inlineReceipt, lookupMessage, lookupBusy]);
   const earlyPending = guard.context === context && guard.pending?.kind === 'early' ? guard.pending : null;
   const independent = useIndependentOnsiteTargets(earlyPending, participants.map(item => item.participationIdentityId));
   const proxyTargets = participants.filter(item => item.allowedAction !== null &&
@@ -1317,9 +1330,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     // A success receipt or an explicitly verified pre-commit business rejection clears the guard.
     const definitive = error === undefined || error instanceof LivePunchNotSent || isDefinitiveOnsiteRejection(error, kind, activityId, session.sessionId);
     if (!definitive) {
-      if (contextRef.current === context) setGuard({ context, scope, state: 'blocked' });
+      if (contextRef.current === context) {
+        setGuard(previous => ({ context, scope, state: 'blocked', pending: previous.context === context ? previous.pending : null }));
+        if (kind === 'proxy') setProxyRecovery({ context, key: operationKey });
+      }
       return;
     }
+    if (error && kind === 'proxy' && contextRef.current === context) toast.error(errorMessage(error));
     void releaseOnsiteWrite(scope, operationKey).catch(() => {
       if (contextRef.current === context) setGuard({ context, scope, state: 'unavailable' });
     });
@@ -1398,6 +1415,9 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     setConfirm(null);
     if (scope === null) return;
     try {
+      setProxyRecovery(null);
+      setLookupMessage('');
+      setProxyReceipt(null);
       await proxy.mutateAsync({ ...payload, eventKey });
       settle(scope, eventKey, 'proxy');
       proxyKey.reset();
@@ -1450,11 +1470,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
           ? 'danger'
           : 'navy';
 
-  return (
+  const feedback = (
     <>
       {(unknownOutcome || (guard.context === context && guard.state === 'blocked')) && (
         <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
-          {earlyPending
+          {inlinePending
+            ? '没有收到操作结果，可能已经生效。请先核查这笔操作，不要重复提交。'
+            : earlyPending
             ? '没有收到操作结果。请核对原提前离场记录。其他队员可在下方单人代签区签退。'
             : '没有收到操作结果，可能已经生效。请先到打卡记录或批任务核对；当前页面暂停再次提交。'}
           {source === 'real' && guard.state === 'blocked' && (
@@ -1465,7 +1487,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         </div>
       )}
       {receiptContext === context && lookupMessage && <p role="status" className="mt-2 text-sm text-ink-2">{lookupMessage}</p>}
-      {receiptContext === context && proxyReceipt && <p role="status" className="mt-2 text-sm text-ink-2">已确认代{ACTION_LABEL[proxyReceipt.actionCode]}：{fmtDateTime(proxyReceipt.occurredAt)}</p>}
+      {!inlineReceipt && receiptContext === context && proxyReceipt && <p role="status" className="mt-2 text-sm text-ink-2">已确认代{ACTION_LABEL[proxyReceipt.actionCode]}：{fmtDateTime(proxyReceipt.occurredAt)}</p>}
+    </>
+  );
+
+  return (
+    <>
+      {!inlinePending && feedback}
       {guard.context === context && guard.state === 'unavailable' && (
         <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
           无法安全核对操作状态。请先查看打卡记录或批任务，再检查浏览器存储。
@@ -1655,6 +1683,15 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
 
 
       </>
+      )}
+
+      {(inlinePending || inlineReceipt) && (
+        <div ref={recoveryRef} tabIndex={-1} role="region" aria-label="单人代签核查" className="scroll-mt-20">
+          {inlinePending && feedback}
+          {inlineReceipt && proxyReceipt && (
+            <p role="status" className="text-sm text-ink-2">已确认代{ACTION_LABEL[proxyReceipt.actionCode]}：{fmtDateTime(proxyReceipt.occurredAt)}</p>
+          )}
+        </div>
       )}
 
       <ConfirmDialog

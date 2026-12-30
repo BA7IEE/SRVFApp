@@ -561,6 +561,7 @@ export class LivePunchNotSent extends Error {}
 
 interface CommandOptions<TData> {
   livePunch?: boolean;
+  inlineFailure?: boolean;
   changesQr?: boolean;
   successMessage?: string;
   onSuccess?: (data: TData) => void;
@@ -583,12 +584,13 @@ function useOnsiteCommand<TData, TVars>(
       return run(vars);
     },
     successMessage: options.successMessage,
+    showErrorToast: !options.inlineFailure,
     onSuccess: (data) => {
       refresh();
       options.onSuccess?.(data);
     },
     onError: (error) => {
-      if (isResultUnknown(error)) toast.info('没有收到处理结果', RESULT_UNKNOWN_HINT);
+      if (!options.inlineFailure && isResultUnknown(error)) toast.info('没有收到处理结果', RESULT_UNKNOWN_HINT);
       options.onError?.(error);
     },
   });
@@ -663,7 +665,7 @@ export function useProxyPunch(activityId: string, sessionId: string) {
       api.app
         .AppManagedActivityOnsiteOperationsControllerProxyPunch(activityId, sessionId, input)
         .then((r) => r.data),
-    { livePunch: true, successMessage: '代签已记录' },
+    { livePunch: true, successMessage: '代签已记录', inlineFailure: getSettings().source === 'real' },
   );
 }
 
