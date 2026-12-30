@@ -7,6 +7,7 @@ import { ApiError } from '@/api/errors';
 import type { AppManagedActivityListItemDto as Item } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
+import { recruitmentNotice, registrationProblem, sameInitialPublication } from '@/features/manage/activity-recruitment';
 import ManageHomePage from '@/features/manage/ManageHomePage';
 import ManagedActivityPage from '@/features/manage/ManagedActivityPage';
 import ActivitySetupPage from '@/features/manage/ActivitySetupPage';
@@ -1658,4 +1659,206 @@ it('本人草稿没有场次也没有成果设置时就地引导，不能跳过�
   expect(screen.getByRole('button', { name: '编辑活动' })).toBeEnabled();
   expect(submit).not.toHaveBeenCalled();
   expect(publish).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['department', 'open_apply', false, true],
+  ['internal', 'open_apply', false, true],
+  ['invitation', 'open_apply', false, true],
+  ['internal', 'invitation_only', true, true],
+  ['department', 'open_apply', false, false],
+  ['invitation', 'open_apply', true, false],
+  ['invitation', null, false, false],
+] as const)('报名设置冲突时不可直接发布或送审 %s %s %s %s', async (visibilityCode, registrationModeCode, isPublicRegistration, direct) => {
+  const { mine, detail, current, target, preview, confirm, submit } = await directFixture('same');
+  try {
+    const flags = { visibilityCode, registrationModeCode, isPublicRegistration };
+    Object.assign(mine.data.activity, flags);
+    Object.assign(target, flags);
+    detail.mockResolvedValue(mine);
+    if (!direct) useSession.setState({ capabilities: { ...current, activities: { ...current.activities, canDirectPublishOwnActivity: false } } });
+    mount(path);
+    expect(await screen.findByText(/请在「编辑活动」中重新选择报名方式/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /核对并发布|确认直接发布|提交发布审核/ })).toBeNull();
+    expect(preview).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '编辑活动' }));
+    const mode = screen.getByLabelText('报名方式');
+    expect(mode).toHaveValue('');
+    expect(mode).toBeVisible();
+  } finally {
+    useSession.setState({ capabilities: current });
+  }
+});
+
+it('改为仅受邀可见时联动报名方式，放宽可见范围不会自动开放申请', async () => {
+  const { mine, detail } = await fixture();
+  Object.assign(mine.data.activity, { visibilityCode: 'internal', registrationModeCode: 'open_apply', isPublicRegistration: true });
+  detail.mockResolvedValue(mine);
+  const update = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate').mockResolvedValue(mine);
+  mount(path);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
+  const mode = screen.getByLabelText('报名方式');
+  const visibility = screen.getByLabelText('活动可见范围');
+  fireEvent.change(visibility, { target: { value: 'invitation' } });
+  expect(mode).toHaveValue('invitation_only');
+  expect(within(mode).getByRole('option', { name: '队员可申请', hidden: true })).toBeDisabled();
+  fireEvent.change(visibility, { target: { value: 'department' } });
+  expect(mode).toHaveValue('invitation_only');
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(update).toHaveBeenCalledOnce());
+  expect(update.mock.calls[0][1]).toMatchObject({ visibilityCode: 'department', registrationModeCode: 'invitation_only' });
+});
+
+it.each(['title', 'visibility', 'open', 'unset'] as const)('旧稿自主报名已关闭，只有明确选择才打开 %s', async (action) => {
+  const { mine, detail } = await fixture();
+  Object.assign(mine.data.activity, {
+    visibilityCode: 'internal',
+    registrationModeCode: action === 'unset' ? null : 'open_apply',
+    isPublicRegistration: false,
+  });
+  detail.mockResolvedValue(mine);
+  const update = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate').mockResolvedValue(mine);
+  mount(path);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
+  const mode = screen.getByLabelText('报名方式');
+  expect(mode).toHaveValue('');
+  if (action !== 'unset') expect(mode).toHaveFocus();
+  if (action === 'visibility') fireEvent.change(screen.getByLabelText('活动可见范围'), { target: { value: 'department' } });
+  else if (action === 'open') fireEvent.change(mode, { target: { value: 'open_apply' } });
+  else fireEvent.change(screen.getByLabelText(/活动标题/), { target: { value: '只改标题' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(update).toHaveBeenCalledOnce());
+  const patch = update.mock.calls[0][1];
+  if (action === 'open') expect(patch).toMatchObject({ registrationModeCode: 'open_apply', isPublicRegistration: true });
+  else {
+    expect(patch).not.toHaveProperty('registrationModeCode');
+    expect(patch).not.toHaveProperty('isPublicRegistration');
+  }
+});
+
+it('首发候选与预览同值仍核自报开关，缺项不能当作已关闭', async () => {
+  const { current, target } = await directFixture('same');
+  try {
+    const open = { ...target, registrationModeCode: 'open_apply', isPublicRegistration: true };
+    expect(sameInitialPublication(open, open.organizationName, open)).toBe(true);
+    for (const visibilityCode of ['internal', 'department', 'invitation']) {
+      const closed = { ...open, visibilityCode, isPublicRegistration: false };
+      expect(sameInitialPublication(closed, closed.organizationName, closed)).toBe(false);
+      expect(recruitmentNotice(visibilityCode, false, 'open_apply')).toBe('发布后不发招募通知');
+      expect(recruitmentNotice(visibilityCode, undefined, 'open_apply')).toBe('招募通知待核对');
+    }
+    expect(registrationProblem({ registrationModeCode: 'open_apply' })).toMatch(/无法核对/);
+    expect(sameInitialPublication(open, open.organizationName, { ...open, registrationModeCode: '' })).toBe(false);
+  } finally {
+    useSession.setState({ capabilities: current });
+  }
+});
+
+const forbiddenReview = () => new ApiError({ method: 'POST', status: 403, code: 30100, message: '拒绝送审' });
+
+it('送审被拒后，同版草稿可读也不恢复旧确认，重新核对只读，明确确认才可送审', async () => {
+  const { confirm, draft, pending, submit, detail, success } = await reviewFixture();
+  submit.mockRejectedValueOnce(forbiddenReview());
+  fireEvent.click(confirm);
+  const check = await screen.findByRole('button', { name: '重新核对草稿' });
+  await waitFor(() => expect(check).toBeEnabled());
+  expect(screen.getByRole('heading', { name: '本次送审被拒绝' })).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expectReadOnlyReview();
+  expect(detail).toHaveBeenCalledTimes(2);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(success).not.toHaveBeenCalled();
+  fireEvent.click(check);
+  fireEvent.click(check);
+  const open = await screen.findByRole('button', { name: '提交发布审核' });
+  expect(screen.getByRole('heading', { name: draft.data.activity.title })).toHaveFocus();
+  expect(detail).toHaveBeenCalledTimes(3);
+  expect(submit).toHaveBeenCalledOnce();
+  fireEvent.click(open);
+  const again = await screen.findByRole('button', { name: '确认提交审核' });
+  await waitFor(() => expect(again).toBeEnabled());
+  expect(submit).toHaveBeenCalledOnce();
+  submit.mockResolvedValueOnce({
+    code: 0, message: 'ok', data: {
+      id: 'pending-1', activityId: id, status: 'pending', requestType: 'initial', directPublish: false,
+      baseRevision: draft.data.activity.workflowRevision, submittedByUserId: useSession.getState().me!.userId,
+    },
+  } as Awaited<ReturnType<typeof api.app.AppManagedActivitiesControllerCreatePublishReview>>);
+  detail.mockResolvedValue(pending);
+  fireEvent.click(again);
+  await screen.findByText('发布审核中');
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+  expect(screen.queryByText('本次送审被拒绝')).toBeNull();
+  expect(success).toHaveBeenCalledWith('已提交发布审核');
+});
+
+it('送审被拒后重读中断，不复活确认，也不把上一次回执未知说成未送达', async () => {
+  const { dismiss, submit, detail, draft, pending } = await reviewFixture();
+  await dismiss();
+  fireEvent.click(screen.getByRole('button', { name: '核对审核状态' }));
+  await screen.findByText(/目前仍是草稿/);
+  fireEvent.click(await screen.findByRole('button', { name: '提交发布审核' }));
+  const confirm = await screen.findByRole('button', { name: '确认提交审核' });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  submit.mockRejectedValueOnce(forbiddenReview());
+  detail.mockResolvedValueOnce(draft).mockRejectedValueOnce(new ApiError({ status: 503, code: 50000, message: '中断' }));
+  fireEvent.click(confirm);
+  await screen.findByText(/上一次送审结果仍待核对/);
+  expectReadOnlyReview();
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+  detail.mockResolvedValue(pending);
+  fireEvent.click(screen.getByRole('button', { name: '核对审核状态' }));
+  await screen.findByText('发布审核中');
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('本次送审被拒绝')).toBeNull();
+});
+
+it('本次送审被拒后，重新核对失败也不能重交，另端待审只展示实际进度', async () => {
+  const { confirm, pending, submit, detail, success } = await reviewFixture();
+  submit.mockRejectedValueOnce(forbiddenReview());
+  fireEvent.click(confirm);
+  const check = await screen.findByRole('button', { name: '重新核对草稿' });
+  await waitFor(() => expect(check).toBeEnabled());
+  detail.mockRejectedValueOnce(new ApiError({ status: 503, code: 50000, message: '中断' }));
+  fireEvent.click(check);
+  await screen.findByText('暂时读不到最新进度，请稍后再试。');
+  expectReadOnlyReview();
+  detail.mockResolvedValue(pending);
+  await waitFor(() => expect(check).toBeEnabled());
+  fireEvent.click(check);
+  await screen.findByText('发布审核中');
+  expect(success).not.toHaveBeenCalled();
+  expect(submit).toHaveBeenCalledOnce();
+  expect(screen.queryByText('本次送审被拒绝')).toBeNull();
+});
+
+it('同一账号换绑后，旧队员迟到的送审拒绝不得关闭新队员的活动或显示旧结果', async () => {
+  const { confirm, draft, submit, detail, success } = await reviewFixture();
+  const previous = useSession.getState().me!;
+  const other = structuredClone(draft);
+  other.data.initiator!.id = 'm-02';
+  other.data.activity.title = '接手后的训练';
+  let deny!: () => void;
+  submit.mockImplementationOnce(() => new Promise((_, reject) => {
+    deny = () => reject(forbiddenReview());
+  }));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  try {
+    detail.mockResolvedValue(other);
+    act(() => useSession.setState({ me: { ...previous, memberId: 'm-02' } }));
+    await screen.findByRole('heading', { name: other.data.activity.title });
+    await act(async () => deny());
+    expect(screen.getByRole('button', { name: '编辑活动' })).toBeEnabled();
+    expect(document.body).not.toHaveTextContent(draft.data.activity.title);
+    expect(screen.queryByText('本次送审被拒绝')).toBeNull();
+    expect(success).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledOnce();
+  } finally {
+    detail.mockResolvedValue(draft);
+    act(() => useSession.setState({ me: previous }));
+  }
 });

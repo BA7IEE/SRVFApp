@@ -26,7 +26,7 @@ import { Button, Sheet } from '@/ui';
 import { toast } from '@/ui/Toast';
 import { EffectiveConfirmation, EffectiveNote, rememberGesture, suppressRepeat } from './EffectiveConfirmation';
 import { ScheduleChange } from './ScheduleChange';
-import { audience, sameInitialPublication } from './activity-recruitment';
+import { audience, registrationConflict, registrationProblem, sameInitialPublication } from './activity-recruitment';
 import { comparison } from './effective-schedule';
 
 type Review = { data: EffectiveComparisonDto; command: ConfirmEffectiveDto };
@@ -189,6 +189,21 @@ export function EffectiveAction({
       <p role="status" className="text-sm text-ink-2">
         正在核对发布权限…
       </p>
+    );
+  }
+  const problem = registrationProblem(draft.activity);
+  if (problem && !pending) {
+    return (
+      <div className="w-full space-y-2 text-sm text-ink-2" role="status">
+        {registrationConflict(draft.activity) ? (
+          <p>{problem}<span className="block">请在「编辑活动」中重新选择报名方式。</span></p>
+        ) : (
+          <>
+            <p>{problem}</p>
+            <Button ref={recheckFocus?.attach} variant="secondary" onClick={() => refresh(true)}>重新核对</Button>
+          </>
+        )}
+      </div>
     );
   }
   const target = checkTarget ? q.data : undefined;

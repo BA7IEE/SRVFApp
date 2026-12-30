@@ -9,9 +9,8 @@ export function recruitmentNotice(
   enabled?: boolean,
   mode?: string | null,
 ) {
-  if (enabled === false && (mode === 'paused' || mode === 'admin_only' || mode === 'invitation_only')) {
-    return '发布后不发招募通知';
-  }
+  if (enabled === false) return '发布后不发招募通知';
+  if (enabled !== true || mode !== 'open_apply' || visibility === 'invitation') return '招募通知待核对';
   if (visibility === 'department') return '发布时可能通知承办部门内的队员';
   return '发布时可能通知可见范围内的队员';
 }
@@ -23,15 +22,42 @@ export const registrationLabel = {
   paused: '暂停报名',
 };
 
+type RegistrationSettings = {
+  visibilityCode?: string | null;
+  registrationModeCode?: string | null;
+  isPublicRegistration?: boolean;
+};
+
+// 判断同一份数据内部是否自洽。不同读数相等，不能证明设置本身有效。
+export function registrationConflict(settings: RegistrationSettings) {
+  const { visibilityCode, registrationModeCode: mode, isPublicRegistration: enabled } = settings;
+  if (typeof enabled !== 'boolean') return false;
+  if (visibilityCode === 'invitation' && (enabled || !mode || mode === 'open_apply')) return true;
+  return !!mode && Object.hasOwn(registrationLabel, mode) && (mode === 'open_apply') !== enabled;
+}
+
+export function registrationProblem(settings: RegistrationSettings) {
+  const { registrationModeCode: mode, isPublicRegistration: enabled } = settings;
+  if (typeof enabled !== 'boolean' || (mode && !Object.hasOwn(registrationLabel, mode)))
+    return '暂时无法核对报名设置，请刷新后再试。';
+  if (!registrationConflict(settings)) return;
+  if (settings.visibilityCode === 'invitation')
+    return mode ? '仅受邀人可见，不能开放申请。' : '仅受邀人可见，请先明确报名方式。';
+  return enabled ? '报名方式与自主报名设置不一致。' : '自主报名已关闭，与报名方式不一致。';
+}
+
+export function registrationName(activity: AppManagedActivityProjectionDto) {
+  const mode = activity.registrationModeCode;
+  return !registrationProblem(activity) && mode ? registrationLabel[mode] : '报名方式待核对';
+}
+
 // 录取方式来自本场详情。直发对象和预览均不含这个字段。
 export function registrationSummary(activity: AppManagedActivityProjectionDto) {
-  const registration = activity.registrationModeCode && registrationLabel[activity.registrationModeCode];
-  const allocation = labelOf(ALLOCATION_MODE, activity.allocationModeCode);
-  return (registration || '报名方式待核对') + ' · ' + allocation;
+  return registrationName(activity) + ' · ' + labelOf(ALLOCATION_MODE, activity.allocationModeCode);
 }
 
 export function admissionNote(activity: AppManagedActivityProjectionDto) {
-  if (activity.registrationModeCode === 'open_apply' && activity.allocationModeCode === 'first_come')
+  if (!registrationProblem(activity) && activity.registrationModeCode === 'open_apply' && activity.allocationModeCode === 'first_come')
     return '符合条件的队员可能直接录取或进入候补。';
 }
 
@@ -53,7 +79,7 @@ export function sameInitialPublication(
     activity.visibilityCode === next.visibilityCode &&
     Object.hasOwn(registrationLabel, next.registrationModeCode) &&
     activity.registrationModeCode === next.registrationModeCode &&
-    typeof next.isPublicRegistration === 'boolean' && activity.isPublicRegistration === next.isPublicRegistration &&
+    !registrationProblem(next) && activity.isPublicRegistration === next.isPublicRegistration &&
     typeof next.isOnline === 'boolean' && activity.isOnline === next.isOnline &&
     typeof next.requiresInsurance === 'boolean' && activity.requiresInsurance === next.requiresInsurance
   );

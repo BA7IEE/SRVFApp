@@ -1,7 +1,13 @@
 import { activityListReturnPath } from '../activities/navigation';
 import { attendancePriority } from './attendance-priority';
 import { PublishedImages } from './PublishedImages';
-import { recruitmentNotice, registrationLabel } from './activity-recruitment';
+import {
+  recruitmentNotice,
+  registrationConflict,
+  registrationLabel,
+  registrationName,
+  registrationProblem,
+} from './activity-recruitment';
 import { DraftPublishCheck, useDraftPublishCheck } from './DraftPublishCheck';
 import { EffectiveAction, PublicationCheck, usePublicationReceipt } from './EffectiveAction';
 import { accessDenied, awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
@@ -31,7 +37,6 @@ import {
   ALLOCATION_MODE,
   closureBadge,
   GENDER_REQUIREMENT,
-  REGISTRATION_MODE,
   labelOf,
   toneOf,
 } from '@/lib/labels';
@@ -714,9 +719,10 @@ function EditForm({
   const [supplement, setSupplement] = useState(activity.locationSupplement ?? '');
   const [capacity, setCapacity] = useState(activity.capacity ? String(activity.capacity) : '');
   const [description, setDescription] = useState(activity.description ?? '');
-  const [registrationModeCode, setRegistrationModeCode] = useState(
-    activity.registrationModeCode ?? 'open_apply',
-  );
+  const conflicting = registrationConflict(activity);
+  // 旧稿可能只保留开关或两值互相矛盾。未明确选定前，保存其他字段不重发原方式。
+  const originalMode = registrationProblem(activity) ? '' : activity.registrationModeCode ?? '';
+  const [registrationModeCode, setRegistrationModeCode] = useState<keyof typeof registrationLabel | ''>(originalMode);
   const [visibilityCode, setVisibilityCode] = useState(activity.visibilityCode ?? 'internal');
   const [requiresInsurance, setRequiresInsurance] = useState(activity.requiresInsurance);
   const [registrationNotes, setRegistrationNotes] = useState(activity.registrationNotes ?? '');
@@ -776,6 +782,12 @@ function EditForm({
   const dirty = original !== fields;
   const form = useRef<HTMLFieldSetElement>(null);
   useEffect(() => {
+    if (!conflicting || published) return;
+    const mode = form.current?.querySelector<HTMLSelectElement>('#edit-registration-mode');
+    mode?.focus({ preventScroll: true });
+    mode?.scrollIntoView?.({ block: 'center' });
+  }, [conflicting, published]);
+  useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
@@ -791,6 +803,7 @@ function EditForm({
       time: 'start',
       deadline: 'registration-deadline',
       activityType: 'type',
+      registration: 'registration-mode',
     };
     const target = form.current.querySelector<HTMLElement>(
       name === 'location' ? '[aria-label="活动地点"] button' : '#edit-' + (ids[name] ?? name),
@@ -852,6 +865,9 @@ function EditForm({
       (!activityTypes.isSuccess || !activityTypes.data.some(({ code }) => code === activityTypeCode))
     )
       found.activityType = '请从当前活动类型中重新选择';
+    if (!published && activity.visibilityCode === 'invitation' && visibilityCode !== 'invitation' &&
+        activity.isPublicRegistration && !registrationModeCode)
+      found.registration = '扩大可见范围前，请明确选择报名方式';
     if (!title.trim()) found.title = '请填写活动标题';
     if (title.trim() !== activity.title && [...title.trim()].length > 100)
       found.title = '活动标题不能超过 100 字';
@@ -920,8 +936,10 @@ function EditForm({
         patch.defaultCheckInRadiusMeters = numericRadius;
       if (capacity !== (activity.capacity ? String(activity.capacity) : ''))
         patch.capacity = capacity ? Number(capacity) : null;
-      if (registrationModeCode !== (activity.registrationModeCode ?? 'open_apply'))
+      if (registrationModeCode && registrationModeCode !== originalMode) {
         patch.registrationModeCode = registrationModeCode;
+        patch.isPublicRegistration = registrationModeCode === 'open_apply';
+      }
       if (visibilityCode !== (activity.visibilityCode ?? 'internal')) patch.visibilityCode = visibilityCode;
       if (requiresInsurance !== activity.requiresInsurance) patch.requiresInsurance = requiresInsurance;
       if (Object.keys(patch).length === 0) {
@@ -1105,7 +1123,7 @@ function EditForm({
                   </div>
                 </div>
               </details>
-              <details className="border-t border-hairline">
+              <details className="border-t border-hairline" open={conflicting || undefined}>
                 <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between py-3 font-medium text-ink">
                   报名、名额与签到要求
                   <ChevronDown size={16} strokeWidth={1.8} aria-hidden className="in-open:rotate-180" />
@@ -1157,21 +1175,25 @@ function EditForm({
                       </Select>
                     </Field>
                   </div>
-                  <Field label="报名方式" htmlFor="edit-registration-mode">
+                  <Field
+                    label="报名方式"
+                    htmlFor="edit-registration-mode"
+                    error={errors.registration}
+                    hint={visibilityCode === 'invitation' ? '仅受邀人可见时，不能开放队员申请。' :
+                      !registrationModeCode ? registrationProblem(activity) : undefined}
+                  >
                     <Select
                       id="edit-registration-mode"
                       value={registrationModeCode}
-                      onChange={(event) =>
-                        setRegistrationModeCode(
-                          event.target.value as NonNullable<
-                            PatchAppManagedActivityDto['registrationModeCode']
-                          >,
-                        )
-                      }
+                      onChange={(event) => {
+                        setRegistrationModeCode(event.target.value as keyof typeof registrationLabel);
+                        setErrors((old) => ({ ...old, registration: '' }));
+                      }}
                     >
-                      {Object.keys(REGISTRATION_MODE).map((code) => (
-                        <option key={code} value={code}>
-                          {labelOf(REGISTRATION_MODE, code)}
+                      {!originalMode && <option value="" disabled>{conflicting ? '请重新选择' : '未设置'}</option>}
+                      {Object.entries(registrationLabel).map(([code, label]) => (
+                        <option key={code} value={code} disabled={visibilityCode === 'invitation' && code === 'open_apply'}>
+                          {label}
                         </option>
                       ))}
                     </Select>
@@ -1180,11 +1202,14 @@ function EditForm({
                     <Select
                       id="edit-visibility"
                       value={visibilityCode}
-                      onChange={(event) =>
-                        setVisibilityCode(
-                          event.target.value as NonNullable<PatchAppManagedActivityDto['visibilityCode']>,
-                        )
-                      }
+                      onChange={(event) => {
+                        const next = event.target.value as NonNullable<PatchAppManagedActivityDto['visibilityCode']>;
+                        setVisibilityCode(next);
+                        if (next === 'invitation' && (!registrationModeCode || registrationModeCode === 'open_apply')) {
+                          const previous = registrationModeCode || activity.registrationModeCode;
+                          setRegistrationModeCode(previous === 'paused' || previous === 'admin_only' ? previous : 'invitation_only');
+                        }
+                      }}
                     >
                       {Object.entries(activityVisibility).map(([code, label]) => (
                         <option key={code} value={code}>
@@ -1998,7 +2023,11 @@ function ManagedActivity() {
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
   const detail = useManagedActivity(activityId, true);
-  const firstReview = useInitialReview(activityId ?? '', detail, () => setDialog({ kind: 'none' }));
+  const focusOverview = useRef(false);
+  const firstReview = useInitialReview(activityId ?? '', detail, () => {
+    focusOverview.current = true;
+    setDialog({ kind: 'none' });
+  });
   useEffect(() => {
     if (hash === '#activity-actions' && detail.isSuccess) {
       const panel = document.getElementById('activity-actions');
@@ -2022,17 +2051,22 @@ function ManagedActivity() {
   }, [activityId, detail.data, detail.isError]);
   // 只信本次进入后取回的当前活动详情，不从发起人身份或别的活动推断权限。
   const scope =
-    !firstReview.locked && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
+    !firstReview.locked && !firstReview.denied && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
       ? detail.data
       : undefined;
   const reviews = useOwnReviews(!!scope && awaitingReview(scope), scope);
   const pageRoot = useRef<HTMLDivElement>(null);
-  const focusAfterConflict = useRef(false);
+  const reviewDenial = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!focusAfterConflict.current || dialog.kind !== 'none' || !scope) return;
+    if (!firstReview.denied) return;
+    reviewDenial.current?.scrollIntoView?.({ block: 'start' });
+    reviewDenial.current?.focus({ preventScroll: true });
+  }, [firstReview.denied]);
+  useEffect(() => {
+    if (!focusOverview.current || dialog.kind !== 'none' || !scope) return;
     const title = pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title, #managed-activity-title');
     if (title) {
-      focusAfterConflict.current = false;
+      focusOverview.current = false;
       title.focus({preventScroll: true});
       title.scrollIntoView?.({block:'center'});
     }
@@ -2084,7 +2118,8 @@ function ManagedActivity() {
     const heading = pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title');
     (heading ?? unavailable.current)?.focus();
   }, [receipt.pending]);
-  const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && publishCheck.ready;
+  const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && publishCheck.ready &&
+    !registrationProblem(scope.activity);
   const reviewActivityId = reviewOpen ? activityId : undefined;
   const timePolicy = useTimePolicyReadiness(reviewActivityId);
   const contributionPolicy = useContributionPolicySelection(reviewActivityId, true);
@@ -2115,7 +2150,7 @@ function ManagedActivity() {
   const busy = command.isPending || firstReview.busy || reviews.busy;
   const close = () => {
     if (dialog.kind === 'change-review') command.reset();
-    if (dialog.kind === 'edit' && (isDraftEditConflict(command.error) || sentDraft)) focusAfterConflict.current = true;
+    if (dialog.kind === 'edit' && (isDraftEditConflict(command.error) || sentDraft)) focusOverview.current = true;
     setDialog({ kind: 'none' });
     if (search.has('changeReview')) {
       const next = new URLSearchParams(search);
@@ -2338,6 +2373,31 @@ function ManagedActivity() {
         <div className="px-4 pt-4">
           <EmptyState title="没有指定活动" description="从活动管理列表进入一个活动。" />
         </div>
+      </div>
+    );
+  }
+
+  if (firstReview.denied && !accessDenied(detail.error)) {
+    return (
+      <div ref={reviewDenial} tabIndex={-1} className="min-h-dvh" role="region" aria-labelledby="review-denied-title">
+        <TopBar title="送审进度" back={listBack} />
+        <Card className="mx-4 mt-4 space-y-3">
+          <h2 id="review-denied-title" className="text-lg font-semibold text-ink">本次送审被拒绝</h2>
+          <p role="status" className="text-sm text-ink-2">
+            {firstReview.locked
+              ? '本次没有送审权限。上一次送审结果仍待核对。'
+              : '请联系管理员核实送审权限。重新核对只会读取草稿，不会自动送审。'}
+          </p>
+          {detail.isError && <p role="alert" className="text-sm text-danger-ink">暂时读不到最新进度，请稍后再试。</p>}
+          <Button
+            block
+            variant="secondary"
+            loading={firstReview.busy || detail.isFetching}
+            onClick={() => void firstReview.run()}
+          >
+            {firstReview.locked ? '核对审核状态' : '重新核对草稿'}
+          </Button>
+        </Card>
       </div>
     );
   }
@@ -2621,8 +2681,8 @@ function ManagedActivity() {
           <KeyValue items={[
     { label: '录取方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
     { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
-    { label: '报名方式', value: activity.registrationModeCode ? registrationLabel[activity.registrationModeCode] : '未设置' },
-    { label: '自主报名', value: activity.isPublicRegistration ? '开放' : '关闭' },
+    { label: '报名方式', value: activity.statusCode === 'draft' ? registrationName(activity) : activity.registrationModeCode ? registrationLabel[activity.registrationModeCode] : '未设置' },
+    { label: '自主报名', value: activity.statusCode === 'draft' && activity.isPublicRegistration !== false && registrationProblem(activity) ? '待核对' : activity.isPublicRegistration ? '开放' : '关闭' },
     ...(activity.statusCode === 'draft' ? [{ label: '招募通知', value: recruitmentNotice(activity.visibilityCode, activity.isPublicRegistration, activity.registrationModeCode) }] : []),
     { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
     { label: '保险', value: activity.requiresInsurance ? '要求有效保险' : '不要求' },
