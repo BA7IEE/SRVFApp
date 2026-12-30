@@ -2023,7 +2023,11 @@ function ManagedActivity() {
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
   const detail = useManagedActivity(activityId, true);
-  const firstReview = useInitialReview(activityId ?? '', detail, () => setDialog({ kind: 'none' }));
+  const focusOverview = useRef(false);
+  const firstReview = useInitialReview(activityId ?? '', detail, () => {
+    focusOverview.current = true;
+    setDialog({ kind: 'none' });
+  });
   useEffect(() => {
     if (hash === '#activity-actions' && detail.isSuccess) {
       const panel = document.getElementById('activity-actions');
@@ -2047,17 +2051,22 @@ function ManagedActivity() {
   }, [activityId, detail.data, detail.isError]);
   // 只信本次进入后取回的当前活动详情，不从发起人身份或别的活动推断权限。
   const scope =
-    !firstReview.locked && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
+    !firstReview.locked && !firstReview.denied && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
       ? detail.data
       : undefined;
   const reviews = useOwnReviews(!!scope && awaitingReview(scope), scope);
   const pageRoot = useRef<HTMLDivElement>(null);
-  const focusAfterConflict = useRef(false);
+  const reviewDenial = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!focusAfterConflict.current || dialog.kind !== 'none' || !scope) return;
+    if (!firstReview.denied) return;
+    reviewDenial.current?.scrollIntoView?.({ block: 'start' });
+    reviewDenial.current?.focus({ preventScroll: true });
+  }, [firstReview.denied]);
+  useEffect(() => {
+    if (!focusOverview.current || dialog.kind !== 'none' || !scope) return;
     const title = pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title, #managed-activity-title');
     if (title) {
-      focusAfterConflict.current = false;
+      focusOverview.current = false;
       title.focus({preventScroll: true});
       title.scrollIntoView?.({block:'center'});
     }
@@ -2141,7 +2150,7 @@ function ManagedActivity() {
   const busy = command.isPending || firstReview.busy || reviews.busy;
   const close = () => {
     if (dialog.kind === 'change-review') command.reset();
-    if (dialog.kind === 'edit' && (isDraftEditConflict(command.error) || sentDraft)) focusAfterConflict.current = true;
+    if (dialog.kind === 'edit' && (isDraftEditConflict(command.error) || sentDraft)) focusOverview.current = true;
     setDialog({ kind: 'none' });
     if (search.has('changeReview')) {
       const next = new URLSearchParams(search);
@@ -2364,6 +2373,31 @@ function ManagedActivity() {
         <div className="px-4 pt-4">
           <EmptyState title="没有指定活动" description="从活动管理列表进入一个活动。" />
         </div>
+      </div>
+    );
+  }
+
+  if (firstReview.denied && !accessDenied(detail.error)) {
+    return (
+      <div ref={reviewDenial} tabIndex={-1} className="min-h-dvh" role="region" aria-labelledby="review-denied-title">
+        <TopBar title="送审进度" back={listBack} />
+        <Card className="mx-4 mt-4 space-y-3">
+          <h2 id="review-denied-title" className="text-lg font-semibold text-ink">本次送审被拒绝</h2>
+          <p role="status" className="text-sm text-ink-2">
+            {firstReview.locked
+              ? '本次没有送审权限。上一次送审结果仍待核对。'
+              : '请联系管理员核实送审权限。重新核对只会读取草稿，不会自动送审。'}
+          </p>
+          {detail.isError && <p role="alert" className="text-sm text-danger-ink">暂时读不到最新进度，请稍后再试。</p>}
+          <Button
+            block
+            variant="secondary"
+            loading={firstReview.busy || detail.isFetching}
+            onClick={() => void firstReview.run()}
+          >
+            {firstReview.locked ? '核对审核状态' : '重新核对草稿'}
+          </Button>
+        </Card>
       </div>
     );
   }

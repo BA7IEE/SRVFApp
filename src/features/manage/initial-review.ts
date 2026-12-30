@@ -108,6 +108,8 @@ export function useInitialReview(
   const command = useCommandKey();
   const client = useQueryClient();
   const [startedHere, setStartedHere] = useState(false);
+  // 本页内的明确拒绝独立于先前待核的回执。自动读回草稿不能恢复确认。
+  const [denied, setDenied] = useState(false);
   const mounted = useRef(false);
   const running = useRef(false);
   const busyElsewhere = useSyncExternalStore(subscribe, () => active.has(key));
@@ -183,6 +185,7 @@ export function useInitialReview(
           return;
         }
         if (reason === 'retry' && state === 'retry') return true;
+        if (reason === 'check') setDenied(false);
         store(state === 'retry' ? { ...pending, phase: 'retry' } : null);
         command.reset();
         close();
@@ -199,6 +202,13 @@ export function useInitialReview(
       };
       if (locked && attempt) {
         await refresh(attempt, 'check');
+        return;
+      }
+      if (denied) {
+        const fresh = await detail.refetch();
+        if (current() && fresh.isSuccess && fresh.data.activity.id === activityId &&
+            client.getQueryData([...manageKeys.detail(activityId), viewer.key]) === fresh.data)
+          setDenied(false);
         return;
       }
       const draft = detail.data;
@@ -264,6 +274,14 @@ export function useInitialReview(
           error.code !== 20032 &&
           error.code !== 20143
         ) {
+          if (error.isForbidden) {
+            close();
+            setDenied(true);
+            // 原键重试被拒不能证明前一次未受理，仍须沿用原先的只读核对。
+            if (!retry) store(null);
+            await detail.refetch();
+            return;
+          }
           if (accessDenied(error)) await detail.refetch();
           store(null);
           throw error;
@@ -302,6 +320,7 @@ export function useInitialReview(
   };
   return {
     locked,
+    denied,
     run,
     startedHere,
     busy: mutation.isPending || busyElsewhere,
