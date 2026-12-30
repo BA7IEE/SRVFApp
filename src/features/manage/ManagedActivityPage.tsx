@@ -2032,7 +2032,7 @@ function ManagedActivity() {
   const firstReview = useInitialReview(activityId ?? '', detail, () => {
     focusOverview.current = true;
     setDialog({ kind: 'none' });
-  });
+  }, dialog.kind === 'submit-review' ? dialog : undefined);
   useEffect(() => {
     if (hash === '#activity-actions' && detail.isSuccess) {
       const panel = document.getElementById('activity-actions');
@@ -2190,7 +2190,7 @@ function ManagedActivity() {
   };
 
   const submitFirstReview = () => {
-    if (busy || !reviewOpen || writeLock.current || timePolicy.isFetching ||
+    if (busy || !firstReview.snapshot || !reviewOpen || writeLock.current || timePolicy.isFetching ||
       contributionReview === 'checking' || contributionReview === 'position-override') return;
     void firstReview.run();
   };
@@ -2738,8 +2738,10 @@ function ManagedActivity() {
       <TimePolicyPublishDialog
         organizationName={organizationName}
         metricLabel={publishCheck.result?.metrics.label}
-        activity={activity}
-        visibilityCode={activity.visibilityCode}
+        activity={firstReview.snapshot?.activity}
+        draftSnapshot={firstReview.snapshot}
+        snapshotPending={firstReview.loadingSnapshot}
+        visibilityCode={firstReview.snapshot?.activity.visibilityCode}
         open={reviewOpen || (dialog.kind === 'submit-review' && firstReview.busy && detail.isFetching)}
         checking={timePolicy.isFetching}
         error={timePolicy.isError}

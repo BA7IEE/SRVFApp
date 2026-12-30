@@ -45,9 +45,11 @@ export function awaitingReview(data: Detail) {
 }
 
 /** 在返回给查询缓存前检查对象与发起人。负责人、协办和发布权限均不能证明稿件归属。 */
-export async function readManagedDetail(id: string, scope: Scope, signal?: AbortSignal) {
+export async function readManagedDetail(id: string, scope: Scope, signal?: AbortSignal, confirm = false) {
   assertCurrent(scope, signal);
-  const { data } = await withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(id));
+  const { data } = await withSignal(signal, () => confirm
+    ? api.app.AppManagedActivitiesControllerDetail(id, { includeInitialDraftConfirmation: true })
+    : api.app.AppManagedActivitiesControllerDetail(id));
   assertCurrent(scope, signal);
   if (!id || data?.activity?.id !== id) throw new DraftMismatch();
   if (

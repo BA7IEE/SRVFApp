@@ -7,6 +7,8 @@ export const active = new Set<string>();
 export type Attempt = {
   operationKey: string;
   previous: string | null;
+  hash?: string;
+  formVersion?: number | null;
   revision: number;
   updated: number;
   phase: 'checking' | 'received' | 'retry';

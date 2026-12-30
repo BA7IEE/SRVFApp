@@ -29,6 +29,8 @@ import type {
 import { toNullable } from '@/lib/nullable';
 import { toManagedForm } from '../domain/projection';
 import {
+  activeSessions,
+  activePositions,
   MockError,
   fail,
   findActivity,
@@ -1652,6 +1654,20 @@ function templateResolution(db: MockDb, activity: MockActivity): ActivityTemplat
 }
 
 // ───────────────────────── 路由 ─────────────────────────
+
+// 演示库只对本地合成稿比较同版，无真实后端摘要或签名。
+export function mockInitialDraft(db: MockDb, activity: MockActivity) {
+  const sessions = activeSessions(db, activity.id).map(toSessionDto);
+  const form = db.registrationForms[activity.id];
+  const snapshot = {
+    sessions,
+    positions: sessions.flatMap(s => activePositions(db, activity.id, s.sessionId).map(toSessionPositionDto)),
+    qualificationRules: toRulesDto(db.qualificationRules[activity.id] ?? []),
+    registrationForm: form ? toFormDto(form) : null,
+    templateResolution: templateResolution(db, activity),
+  };
+  return { ...snapshot, hash: hash(JSON.stringify([activity, snapshot, db.policySelections[activity.id]])) };
+}
 
 export const managedSetupRoutes: RouteDef[] = [
   // ── 场次 ──
