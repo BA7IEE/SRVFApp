@@ -1081,6 +1081,38 @@ describe('真实数据源现场作业', () => {
     expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
   });
 
+  it('单人代签回执不明，在原操作处核查原号，未确认时不重发', async () => {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(
+      response({ items: [eligible], total: 1, page: 1, pageSize: 50 }),
+    );
+    const write = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerProxyPunch')
+      .mockRejectedValue(new ApiError({ code: 50000, status: 502, message: '未收到回执' }));
+    const lookup = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerLookupProxyPunch')
+      .mockResolvedValueOnce(response({ status: 'unknown' }))
+      .mockResolvedValueOnce(response({ status: 'committed', eventId: 'confirmed', occurredAt: at, participationIdentityId: 'eligible', actionCode: 'check_in' }));
+    await mount();
+    const member = await screen.findByRole('combobox', { name: /^队员/ });
+    await waitFor(() => expect(member).toBeEnabled());
+    fireEvent.change(member, { target: { value: 'eligible' } });
+    fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '核对本人' } });
+    const submit = screen.getByRole('button', { name: '提交代签' });
+    fireEvent.click(submit);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认代签' }));
+    const region = await screen.findByRole('region', { name: '单人代签核查' });
+    await waitFor(() => expect(region).toHaveFocus());
+    expect(region).toHaveTextContent('可能已经生效');
+    expect(screen.getAllByRole('button', { name: '核查操作结果' })).toHaveLength(1);
+    const check = within(region).getByRole('button', { name: '核查操作结果' });
+    fireEvent.click(check);
+    expect(await within(region).findByText(/暂时查不到结果/)).toBeVisible();
+    expect(submit).toBeDisabled();
+    fireEvent.click(check);
+    expect(await screen.findByText(/已确认代签到/)).toBeVisible();
+    expect(write).toHaveBeenCalledOnce();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    for (const args of lookup.mock.calls) expect(args[2]).toEqual({ eventKey: write.mock.calls[0][2].eventKey });
+  });
+
   it('刷新后仅用保存的 key 查单次回执，unknown 不解锁，committed 才显示事件', async () => {
     const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
     await reserveOnsiteWrite(scope, 'proxy', 'saved-event-key', { secret: 'not sent again' });
