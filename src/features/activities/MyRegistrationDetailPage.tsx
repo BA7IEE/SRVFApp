@@ -1,4 +1,5 @@
 import { allowsSelfRegistration, registrationStop } from './registration-access';
+import { useRegistrationFocus, useRegistrationReturn } from './registration-reading';
 import { registrationFilterQuery } from './navigation';
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
@@ -28,7 +29,7 @@ const REAPPLY = ['cancelled', 'reject'];
 
 const STATUS_NOTE: Record<string, string> = {
   pending: '报名已提交，等待负责人审核。',
-  pass: '报名已通过，录取以各场次结果为准。',
+  pass: '能参加哪些场次，以各场次录取结果为准。',
   waitlisted: '名额已满，你在候补队列中。活动开始后不再自动递补。',
   reject: '报名未通过。',
   cancelled: '报名已取消。',
@@ -51,8 +52,9 @@ function DetailSkeleton() {
 
 export default function MyRegistrationDetailPage() {
   const [params] = useSearchParams();
-  const listBack = '/my/registrations' + registrationFilterQuery(params.get('fromStatus'), 'status');
   const { registrationId = '' } = useParams();
+  const listBack = useRegistrationReturn(registrationId)
+    ?? '/my/registrations' + registrationFilterQuery(params.get('fromStatus'), 'status');
   const source = useSettings((settings) => settings.source);
   const registration = useMyRegistration(registrationId);
   const activityId = registration.data?.activityId;
@@ -82,16 +84,18 @@ export default function MyRegistrationDetailPage() {
     };
   }, [start, now]);
 
-  if (
+  const loading = Boolean(
     registration.isPending ||
     (registration.isFetching && !registration.isFetchedAfterMount) ||
     (detail.isFetching && !detail.isFetchedAfterMount && detail.data) ||
     (mine.isFetching && !mine.isFetchedAfterMount && mine.data)
-  ) {
+  );
+  const focusAfterRead = useRegistrationFocus(loading, 'registration-title');
+  if (loading) {
     return (
       <div>
         <TopBar title="报名详情" back={listBack} />
-        <DetailSkeleton />
+        <div role="status"><span className="sr-only">正在读取报名详情</span><DetailSkeleton /></div>
       </div>
     );
   }
@@ -101,13 +105,18 @@ export default function MyRegistrationDetailPage() {
     return (
       <div>
         <TopBar title="报名详情" back={listBack} />
-        <ErrorState
-          title={missing ? '报名记录不存在' : '加载失败'}
-          description={missing ? '这条报名可能已被删除，或者不属于当前账号。' : undefined}
-          error={missing ? undefined : registration.error}
-          onRetry={missing ? undefined : () => void registration.refetch()}
-          className="pt-16"
-        />
+        <div data-registration-error id="registration-title" tabIndex={-1}>
+          <ErrorState
+            title={missing ? '报名记录不存在' : '加载失败'}
+            description={missing ? '这条报名可能已被删除，或者不属于当前账号。' : undefined}
+            error={missing ? undefined : registration.error}
+            onRetry={missing ? undefined : () => {
+              focusAfterRead('registration-title');
+              void registration.refetch();
+            }}
+            className="pt-16"
+          />
+        </div>
       </div>
     );
   }
@@ -148,73 +157,71 @@ export default function MyRegistrationDetailPage() {
     <div>
       <TopBar title="报名详情" back={listBack} />
 
-      <div className="space-y-6 pt-4">
+      <div className="space-y-5 pt-4">
         <Section>
-          <Card>
-            <div className="flex items-start justify-between gap-3">
-              <h2 className="text-lg font-semibold leading-snug text-ink">
-                {activityInfo?.title || asText(record.activityTitle) || '活动'}
-              </h2>
-              <StatusBadge tone={stopLabel ? 'neutral' : toneOf(REGISTRATION_STATUS, status)} size="md">
-                {stopLabel && '原报名'}
-                {labelOf(REGISTRATION_STATUS, status)}
-              </StatusBadge>
-            </div>
-            <p className="mt-2 text-sm text-ink-2">{stopLabel ?? STATUS_NOTE[status] ?? ''}</p>
+          <h2 id="registration-title" tabIndex={-1} className="scroll-mt-16 text-xl font-semibold leading-snug wrap-anywhere text-ink">
+            {activityInfo?.title || asText(record.activityTitle) || '活动'}
+          </h2>
+          {activityInfo && (
+            <p className="mt-2 text-sm wrap-anywhere text-ink-2 tabular">
+              {fmtRange(activityInfo.startAt, activityInfo.endAt)} · {activityInfo.location || '地点待定'}
+            </p>
+          )}
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <StatusBadge tone={stopLabel ? 'neutral' : toneOf(REGISTRATION_STATUS, status)} size="md">
+              {stopLabel ? '原报名' : '报名'}{labelOf(REGISTRATION_STATUS, status)}
+            </StatusBadge>
             {!stopLabel && canCancel && status === 'waitlisted' && record.waitlistPosition != null && (
-              <p className="mt-1 text-sm text-ink-2">当前候补第 {record.waitlistPosition} 位。</p>
+              <span className="text-sm font-medium text-navy">当前候补第 {record.waitlistPosition} 位。</span>
             )}
-            {activityInfo && (
-              <p className="mt-3 border-t border-hairline pt-3 text-sm text-ink-2 tabular">
-                {fmtRange(activityInfo.startAt, activityInfo.endAt)} · {activityInfo.location || '地点待定'}
-              </p>
-            )}
-
-            {(canViewAttendance || canReapply) && (
-              <div className="mt-3">
-                {canViewAttendance && (
-                  <ButtonLink
-                    to={viewLedger ? '/ledger' : `/activities/${record.activityId}/scan`}
-                    variant="primary"
-                    block
-                  >
-                    {viewLedger ? '查看参与与工时记录' : canFinishCheckout ? '查看签退' : '查看场次与考勤'}
-                  </ButtonLink>
-                )}
-                {canReapply && (
-                  <ButtonLink to={`/activities/${record.activityId}/register`} variant="primary" block>
-                    重新报名
-                  </ButtonLink>
-                )}
-              </div>
-            )}
-          </Card>
+          </div>
+          <p className="mt-2 text-sm text-ink-2">{stopLabel ?? STATUS_NOTE[status] ?? ''}</p>
         </Section>
-
-        {source === 'real' && (
-          <RegistrationAttachments key={record.id} registrationId={record.id} />
-        )}
 
         {sessionResults.length > 0 && (
           <Section title={stopLabel ? '原场次录取结果' : '场次录取结果'}>
-            <Card>
+            <Card flush>
               <ul className="divide-y divide-hairline">
                 {sessionResults.map((result) => (
-                  <li key={result.sessionId} className="flex items-start justify-between gap-3 py-2">
-                    <div>
-                      <p className="text-sm font-medium text-ink">
+                  <li key={result.sessionId} className="flex items-start justify-between gap-3 px-4 py-3.5">
+                    <div className="min-w-0 wrap-anywhere">
+                      <p className="font-medium text-ink">
                         {asText(result.sessionName) || sessionsById.get(result.sessionId)?.name || '场次名称暂不可用'}
                       </p>
                       {result.statusCode === 'allocated' && asText(result.positionName) && (
                         <p className="mt-1 text-sm text-ink-2">岗位：{result.positionName}</p>
                       )}
                     </div>
-                    <span className="shrink-0 text-sm text-ink-2">{SESSION_RESULT_LABELS[result.statusCode]}</span>
+                    <StatusBadge className="mt-0.5 shrink-0" tone={result.statusCode === 'allocated' ? 'ok' : result.statusCode === 'waitlisted' ? 'navy' : 'neutral'}>
+                      {SESSION_RESULT_LABELS[result.statusCode] ?? '结果待核对'}
+                    </StatusBadge>
                   </li>
                 ))}
               </ul>
             </Card>
           </Section>
+        )}
+        {(canViewAttendance || canReapply) && (
+          <Section>
+            {canViewAttendance && (
+              <ButtonLink
+                to={viewLedger ? '/ledger' : `/activities/${record.activityId}/scan`}
+                variant="primary"
+                block
+              >
+                {viewLedger ? '查看参与与工时记录' : canFinishCheckout ? '查看签退' : '查看场次与考勤'}
+              </ButtonLink>
+            )}
+            {canReapply && (
+              <ButtonLink to={`/activities/${record.activityId}/register`} variant="primary" block>
+                重新报名
+              </ButtonLink>
+            )}
+          </Section>
+        )}
+
+        {source === 'real' && (
+          <RegistrationAttachments key={record.id} registrationId={record.id} />
         )}
 
         <Section title="报名记录">

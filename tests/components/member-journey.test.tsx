@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
+import { api } from '@/api/client';
+import { ApiError } from '@/api/errors';
 import { useSession } from '@/auth/session';
 import { resetDb } from '@/mock/engine';
 import { DEMO_PASSWORD } from '@/mock/demo';
@@ -130,9 +132,55 @@ it('报名状态可直接切换，点开后返回仍保留已通过筛选', asyn
   fireEvent.click(group.getByRole('button', { name: '已通过' }));
   const links = await screen.findAllByRole('link', { name: /报名已通过/ });
   expect(links[0].getAttribute('href')).toMatch(/\?fromStatus=pass$/);
+  const href = links[0].getAttribute('href');
+  const title = within(links[0]).getByRole('heading').textContent ?? '';
   fireEvent.click(links[0]);
+  await screen.findByRole('heading', { name: '报名详情' });
+  await waitFor(() => expect(screen.getByRole('heading', { name: title })).toHaveFocus());
   fireEvent.click(await screen.findByRole('button', { name: '返回' }));
   expect(await screen.findByRole('button', { name: '已通过' })).toHaveAttribute('aria-pressed', 'true');
+  await waitFor(() => expect(document.activeElement).toHaveAttribute('href', href));
+});
+
+it('第二页失败保留前页，重试后定位新行，失权时隐藏已读报名', async () => {
+  const page = (n: number) => ({
+    code: 0, message: 'ok',
+    data: { page: n, pageSize: 1, total: 3, items: [{
+      id: 'reg-' + n, activityTitle: n === 1 ? '演练东门组' : '演练西门组', statusCode: 'pass',
+      activityStartAt: '2027-01-03T01:00:00Z', activityEndAt: '2027-01-03T09:00:00Z', registeredAt: '2026-12-29T07:05:00Z',
+    }] },
+  } as unknown as Awaited<ReturnType<typeof api.app.AppMyRegistrationsControllerListMy>>);
+  const read = vi.spyOn(api.app, 'AppMyRegistrationsControllerListMy')
+    .mockResolvedValueOnce(page(1))
+    .mockRejectedValueOnce(new ApiError({ status: 503, code: 50000, message: '暂不可用' }))
+    .mockResolvedValueOnce(page(2))
+    .mockRejectedValueOnce(new ApiError({ status: 403, code: 30100, message: '无权' }));
+  await show('/my/registrations?status=pass', 'linhai');
+  fireEvent.click(await screen.findByRole('button', { name: '加载更多' }));
+  const retry = await screen.findByRole('button', { name: '重试加载更多' });
+  expect(screen.getByText('演练东门组')).toBeVisible();
+  fireEvent.click(retry);
+  const next = await screen.findByRole('link', { name: /演练西门组/ });
+  await waitFor(() => expect(next).toHaveFocus());
+  expect(read.mock.calls.map(([query]) => query?.page)).toEqual([1, 2, 2]);
+  fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+  await screen.findByRole('alert');
+  expect(screen.queryByText('演练东门组')).toBeNull();
+  expect(screen.queryByText('演练西门组')).toBeNull();
+});
+
+it('返回时报名已移出筛选，焦点回到原状态而非下一份报名', async () => {
+  await show('/my/registrations?status=pass', 'linhai');
+  const [selected] = await screen.findAllByRole('link', { name: /报名已通过/ });
+  fireEvent.click(selected);
+  await screen.findByRole('heading', { name: '报名详情' });
+  vi.spyOn(api.app, 'AppMyRegistrationsControllerListMy').mockResolvedValue({
+    code: 0, message: 'ok',
+    data: { page: 1, pageSize: 20, total: 0, items: [] },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  await screen.findByText('没有已通过的报名');
+  await waitFor(() => expect(screen.getByRole('button', { name: '已通过' })).toHaveFocus());
 });
 
 it('报名详情只向列表回传已知的报名状态', () => {
