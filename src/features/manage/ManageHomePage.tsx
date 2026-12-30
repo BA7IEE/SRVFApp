@@ -96,6 +96,27 @@ export default function ManageHomePage() {
     );
   return <ManagedList key={scope.key} canCreate={capabilities.activities.canInitiateActivity} />;
 }
+// 保留离开时的位置，只在原稿或焦点框被挡住时移动。超长行优先露出原入口。
+function draftReturnY(link: HTMLElement, savedY: number) {
+  const row = link.closest('article')?.getBoundingClientRect();
+  if (!row?.height) return savedY;
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop ?? 0;
+  const nav = document.querySelector('nav[aria-label="主导航"]')?.getBoundingClientRect();
+  const bottom = Math.min(top + (viewport?.height ?? window.innerHeight), nav?.height ? nav.top : window.innerHeight);
+  if (bottom <= top) return savedY;
+
+  const rect = link.getBoundingClientRect();
+  const style = getComputedStyle(link);
+  const outline = Math.max(0, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0));
+  const start = Math.min(row.top, rect.top - outline);
+  const end = Math.max(row.bottom, rect.bottom + outline);
+  const fits = end - start <= bottom - top;
+  const minY = window.scrollY + Math.ceil((fits ? end : rect.bottom + outline) - bottom);
+  const maxY = window.scrollY + Math.floor((fits ? start : rect.top - outline) - top);
+  return Math.min(maxY, Math.max(savedY, minY));
+}
+
 function ManagedList({ canCreate }: { canCreate: boolean }) {
   const scope = useManagementScope();
   const account = scope.key;
@@ -214,6 +235,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
     window.addEventListener('wheel', cancel);
     window.addEventListener('touchstart', cancel);
     window.addEventListener('keydown', cancel);
+    if (tab === 'draft') window.addEventListener('focusin', cancel);
     const frame =
       !loadingDetails && fresh && !isFetching
         ? requestAnimationFrame(() => {
@@ -222,7 +244,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
             const link = document.getElementById(position.linkId);
             const fallback = document.querySelector<HTMLElement>('[aria-label="按状态筛选"] [aria-pressed="true"]');
             (link ?? fallback)?.focus({ preventScroll: true });
-            const y = link ? position.y : 0;
+            const y = !link ? 0 : tab === 'draft' ? draftReturnY(link, position.y) : position.y;
             if (window.scrollY !== y) window.scrollTo(0, y);
             cancel();
           })
@@ -233,8 +255,9 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
       window.removeEventListener('wheel', cancel);
       window.removeEventListener('touchstart', cancel);
       window.removeEventListener('keydown', cancel);
+      window.removeEventListener('focusin', cancel);
     };
-  }, [fresh, isFetching, loadingDetails]);
+  }, [fresh, isFetching, loadingDetails, tab]);
   const reviewCandidates = needsClosure ? matches.filter(({ item }) => item.statusCode === 'draft') : [];
   const failedDetails = (needsClosure ? reviewCandidates : filtered).filter(({ query }) => query.isError);
   const closurePending = reviewCandidates.some(({ query }) => query.isFetching);

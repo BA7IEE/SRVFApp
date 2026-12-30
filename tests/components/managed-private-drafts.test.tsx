@@ -2053,3 +2053,78 @@ it.each(['读到新截止', '确认已过期'] as const)('直发核对截止：%
     useSession.setState({ capabilities: current });
   }
 });
+
+it.each([
+  [502, 108, 579, 31],
+  [706, 108, 783, 31],
+  [420, 108, 579, 0],
+  [40, 605, 579, 24], // 超长行优先露出详情入口，40 + 2 + (605 - 48) + 4 - 579。
+  [502, 108, 564, 46],
+  [-18, 108, 579, -20], // 链接比行顶低 2px，焦点框向外延伸 4px。
+])('草稿返回按整行与实际底栏边界微调（行顶 %i、高 %i、底栏 %i）', async (top, height, bar, delta) => {
+  const name = (await api.app.AppManagedActivitiesControllerDetail(id)).data.activity.title;
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  vi.spyOn(window, 'scrollY', 'get').mockReturnValue(800);
+  vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(844);
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.matches('nav[aria-label="主导航"]')) return new DOMRect(0, bar, 360, 844 - bar);
+    if (this.matches('article')) return new DOMRect(16, top, 328, height);
+    if (this.id === 'managed-detail-' + id) return new DOMRect(30, top + 2, 300, height - 48);
+    return rect.call(this);
+  });
+  render(
+    <>
+      <style>{`#managed-detail-${id} { outline-width: 2px; outline-offset: 2px; }`}</style>
+      <nav aria-label="主导航" />
+    </>,
+  );
+  mount('/manage?listStatus=draft');
+  fireEvent.click(within(await screen.findByRole('article', { name })).getByRole('heading'));
+  await screen.findByRole('heading', { name });
+  scroll.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  const row = await screen.findByRole('article', { name });
+  await waitFor(() => expect(within(row).getByRole('heading').closest('a')).toHaveFocus());
+  if (delta) expect(scroll).toHaveBeenCalledWith(0, 800 + delta);
+  else expect(scroll).not.toHaveBeenCalled();
+});
+
+it.each(['移焦', '滚动', '移除', '换绑'])('从原稿返回时%s，迟到的列表不能抢回位置或露出失效草稿', async (action) => {
+  const { row, list, page, detail, record } = await fixture();
+  const original = row(id, '原稿', { relationship: 'initiator' });
+  const other = row('second', '另一稿', { relationship: 'initiator' });
+  const previous = useSession.getState().me!;
+  list.mockResolvedValue(page([original]));
+  detail.mockImplementation(async (key) => record(key === id ? original : other, previous.memberId!));
+  mount('/manage?listStatus=draft');
+  fireEvent.click(within(await screen.findByRole('article', { name: '原稿' })).getByRole('heading'));
+  await screen.findByRole('heading', { name: '原稿' });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  list.mockImplementationOnce(async () => {
+    await pending;
+    return page(action === '移除' ? [other] : [original, other]);
+  }).mockResolvedValue(page([other]));
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  const search = await screen.findByLabelText('搜索已加载的活动');
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    if (action === '移焦') search.focus();
+    if (action === '滚动') fireEvent.wheel(window);
+    if (action === '换绑') act(() => useSession.setState({ me: { ...previous, memberId: 'm-02' } }));
+    release();
+    await screen.findByRole('article', { name: '另一稿' });
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    if (action === '移除' || action === '换绑') {
+      expect(screen.queryByRole('article', { name: '原稿' })).toBeNull();
+      if (action === '移除') expect(screen.getByRole('button', { name: '我的草稿' })).toHaveFocus();
+    } else {
+      if (action === '移焦') expect(search).toHaveFocus();
+      expect(within(screen.getByRole('article', { name: '原稿' })).getByRole('heading').closest('a')).not.toHaveFocus();
+      expect(scroll).not.toHaveBeenCalled();
+    }
+  } finally {
+    if (action === '换绑') act(() => useSession.setState({ me: previous }));
+  }
+});
