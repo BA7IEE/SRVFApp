@@ -1,4 +1,5 @@
-import { Link } from 'react-router-dom';
+import { useEffect, useRef } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Award,
   Bell,
@@ -8,12 +9,15 @@ import {
   FileText,
   IdCard,
   ScrollText,
+  Send,
   Settings,
   ShieldCheck,
   UserCog,
   UserPlus,
   Users,
 } from 'lucide-react';
+import { OwnReviewList, ownReviewsHint, ownReviewsPath } from '@/features/manage/OwnReviews';
+import { useManagementScope } from '@/features/manage/managed-access';
 import { ManagementRefresh } from '@/features/manage/ManagementRefresh';
 import { useCapabilities, useMe } from '@/auth/session';
 import { useSettings } from '@/api/settings';
@@ -97,6 +101,24 @@ function IdentityCard() {
 }
 
 export default function MePage() {
+  const [search] = useSearchParams();
+  const {state} = useLocation();
+  const scope = useManagementScope();
+  const reviewing = search.get('tab') === 'activity-reviews';
+  const previous = useRef(false);
+  useEffect(() => {
+    if (previous.current && !reviewing) {
+      const link = document.querySelector<HTMLElement>('#my-reviews-entry a');
+      link?.focus({preventScroll:true});
+      link?.scrollIntoView?.({block:'center'});
+    }
+    previous.current = reviewing;
+  }, [reviewing]);
+  if (reviewing) return <OwnReviewList key={scope.key} back={state?.fromMyReviewsEntry ? true : '/me'} />;
+  return <Account />;
+}
+
+function Account() {
   const capabilities = useCapabilities();
   const roster = useRosterChoices('entry');
   const unread = useUnreadCount();
@@ -107,6 +129,18 @@ export default function MePage() {
       <PageHeader title="我的" className="pb-0" />
 
       <IdentityCard />
+
+      <div id="my-reviews-entry" className="px-4">
+        <List>
+          <ListRow
+            to={ownReviewsPath}
+            state={{fromMyReviewsEntry:true}}
+            title="我送审的活动"
+            subtitle={ownReviewsHint}
+            leading={<span className="flex size-7 items-center justify-center text-navy"><Send size={18} strokeWidth={1.8} aria-hidden /></span>}
+          />
+        </List>
+      </div>
 
       <Section title="我的参与">
         <List>

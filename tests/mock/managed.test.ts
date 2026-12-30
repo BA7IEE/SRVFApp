@@ -169,11 +169,11 @@ describe('列表与权限', () => {
     expect(byId.get('act-01')?.relationship).toBe('owner');
     expect(byId.get('act-02')?.pendingRegistrations).toBe(4);
     expect(byId.get('act-07')?.staleDraft).toBe(false);
-    expect(byId.get('act-08')?.nextAction).toBe('等待发布审核');
+    expect(byId.get('act-08-uav')?.nextAction).toBe('等待发布审核');
 
     const drafts = (await call('GET', BASE, undefined, { statusCode: 'draft', pageSize: 100 }))
       .data as ListPage;
-    expect(drafts.items.map((item) => item.activityId).sort()).toEqual(['act-07', 'act-08', 'act-09']);
+    expect(drafts.items.map((item) => item.activityId).sort()).toEqual(['act-07', 'act-08-uav', 'act-09']);
     const archived = (await call('GET', BASE, undefined, { statusCode: 'archived' })).data as ListPage;
     expect(archived.items.map((item) => item.activityId)).toEqual(['act-12']);
     const withArchived = (await call('GET', BASE, undefined, { includeArchived: true, pageSize: 100 }))
@@ -735,7 +735,7 @@ describe('更新、删除与克隆', () => {
       .data as Detail;
     expect(published.activity.description).toContain('提前 15 分钟');
     await expectCode(call('PATCH', `${BASE}/act-02`, { title: '改标题' }), 20037);
-    await expectCode(call('PATCH', `${BASE}/act-08`, { title: '审核中不能改' }), 20032);
+    await expectCode(call('PATCH', `${BASE}/act-08-uav`, { title: '审核中不能改' }), 20032);
     // 活动结束但尚未完结（仍是 published）：展示字段可直改；已完结 / 已取消一律拒改。
     expect(
       ((await call('PATCH', `${BASE}/act-04`, { description: '补充：下午实操改在 B 区。' })).data as Detail)
@@ -857,7 +857,7 @@ describe('生命周期', () => {
       20030,
     ); // 已发布
     await expectCode(
-      call('POST', `${BASE}/act-08/publish-reviews`, { operationKey: 'op-publish-0003', confirmation: true }),
+      call('POST', `${BASE}/act-08-uav/publish-reviews`, { operationKey: 'op-publish-0003', confirmation: true }),
       20032,
     );
   });
@@ -865,7 +865,7 @@ describe('生命周期', () => {
   it('只有发起人能提交或撤回；直接发布只是发起审核', async () => {
     await login('chenlan');
     await expectCode(call('POST', `${BASE}/act-01/direct-publish`), 30100); // 负责人但不是发起人
-    await expectCode(call('POST', `${BASE}/act-08/direct-publish`), 20032);
+    await expectCode(call('POST', `${BASE}/act-08-uav/direct-publish`), 20032);
 
     const detail = (await call('POST', `${BASE}/act-07/direct-publish`)).data as Detail;
     expect(detail.activity.statusCode).toBe('draft');
@@ -1018,14 +1018,14 @@ describe('生命周期', () => {
 
   it('取消草稿会作废在途审核', async () => {
     await login('chenlan');
-    await call('POST', `${BASE}/act-08/cancel`, {
+    await call('POST', `${BASE}/act-08-uav/cancel`, {
       reason: '计划调整',
       strongConfirmed: true,
       operationKey: 'op-cancel-0006',
     });
-    const detail = (await call('GET', `${BASE}/act-08`)).data as Detail;
+    const detail = (await call('GET', `${BASE}/act-08-uav`)).data as Detail;
     expect(detail.publishReview.status).toBe('cancelled');
-    await expectCode(call('POST', `${BASE}/act-08/withdraw-publish-review`), 20004);
+    await expectCode(call('POST', `${BASE}/act-08-uav/withdraw-publish-review`), 20004);
   });
 
   it('终止：只限已开始且已发布的活动，未结束场次的签到码作废', async () => {
@@ -1252,7 +1252,7 @@ describe('草稿交接与申请归属', () => {
 
   it('同一队员改绑其他账号后，不能撤回原提交账号的在审申请', async () => {
     await login('chenlan');
-    const draft = ordinaryDraft('act-08');
+    const draft = ordinaryDraft('act-08-uav');
     const db = getDb();
     db.users.find((u) => u.id === 'u-01')!.memberId = null;
     db.users.find((u) => u.id === 'u-02')!.memberId = 'm-01';
@@ -1484,7 +1484,7 @@ describe('责任关系', () => {
       20030,
     );
     await expectCode(
-      call('POST', `${BASE}/act-08/transfer-initiator`, { newInitiatorMemberId: 'm-08', reason: 'x' }),
+      call('POST', `${BASE}/act-08-uav/transfer-initiator`, { newInitiatorMemberId: 'm-08', reason: 'x' }),
       20032,
     );
     await expectCode(

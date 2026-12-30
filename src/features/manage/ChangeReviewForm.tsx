@@ -294,7 +294,7 @@ function ProposalEditor({
   return (
     <div className="space-y-4">
       <p className="text-sm text-ink-2">
-        批准前，队员仍看到原活动。取消场次的申请也会取消其下岗位；撤回审核不会改动原活动。
+        批准前，队员仍看到原活动。取消场次的申请也会取消其下岗位。撤回变更申请不会改动原活动。
       </p>
       {!separateSchedule && (
         <Field label="变更后的活动说明" htmlFor="change-description">

@@ -64,10 +64,17 @@ it('待审核时只读资格条件，提示撤回后修改，重新提审前保�
   const client = new QueryClient();
   const view = render(show('rules', client));
   expect(screen.queryByRole('button', { name: '保存资格条件' })).toBeNull();
-  expect(screen.getByText(/资格条件.*重新提审/)).toBeInTheDocument();
+  const guidance = /资格条件，请由提交人先撤回申请，修改后重新送审/;
+  expect(screen.getByText(guidance)).toBeVisible();
+  expect(screen.queryByRole('button', { name: /撤回/ })).toBeNull();
   review.status = 'withdrawn';
   view.rerender(show('rules', client));
   expect(screen.getByRole('button', { name: '保存资格条件' })).toBeInTheDocument();
+  expect(screen.queryByText(guidance)).toBeNull();
+  review.status = 'pending';
+  view.rerender(show('rules', client));
+  expect(screen.queryByRole('button', { name: '保存资格条件' })).toBeNull();
+  expect(screen.getByText(guidance)).toBeVisible();
 });
 
 it('普通草稿七种报名条件都可以选，换成性别条件时不误用等级码', async () => {

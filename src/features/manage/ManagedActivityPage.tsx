@@ -90,6 +90,8 @@ import {
 import { useContributionPolicySelection, useTimePolicyReadiness } from './setup-api';
 import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
 import { ReviewNotice, ReviewSummary, TimePolicyPublishDialog } from './TimePolicyPublishWarning';
+import { useOwnReviews, type OwnReviews } from './own-reviews';
+import { ownReviewsPath, ReviewConfirmation, ReviewEntry, ReviewFeedback } from './OwnReviews';
 import { useInitialReview } from './initial-review';
 import { assertReviewWritable, reviewKey } from './initial-review-record';
 import { managedActivityFilterSearch, readManagedActivityFilter, managedReturnSearch } from './managed-activity-filter';
@@ -186,7 +188,6 @@ const REVIEW_STATUS: Record<string, string> = {
 type DialogState =
   | { kind: 'none' }
   | { kind: 'submit-review' }
-  | { kind: 'withdraw-review' }
   | { kind: 'change-review' }
   | { kind: 'cancel' }
   | { kind: 'terminate' }
@@ -208,7 +209,6 @@ function isDraftEditConflict(error: unknown): boolean {
 }
 
 type Action =
-  | { kind: 'withdraw-review' }
   | { kind: 'change-review'; proposal: ChangeProposal }
   | { kind: 'cancel'; reason: string }
   | { kind: 'terminate'; reason: string }
@@ -383,6 +383,7 @@ function LifecycleCard({
   onPublished,
   onRefreshReview,
   refreshingReview,
+  reviews,
 }: {
   detail: Detail;
   meId: string;
@@ -400,6 +401,7 @@ function LifecycleCard({
   organizationName?: string;
   onRefreshReview: () => void;
   refreshingReview: boolean;
+  reviews: OwnReviews;
 }) {
   const { activity, closure, publishReview } = detail;
   const status = activity.statusCode;
@@ -427,19 +429,10 @@ function LifecycleCard({
             刷新进度
           </Button>
         </div>
-        {isInitiator && publishReview.status === 'pending' && (
-          <p className="text-sm text-ink-2">如需修改，请先撤回审核。</p>
+        {reviews.match && (
+          <p className="text-sm text-ink-2">如需修改，请先撤回申请。</p>
         )}
         <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
-          {isInitiator && publishReview.status === 'pending' && (
-            <Button
-              variant="secondary"
-              onClick={() => onOpen({ kind: 'withdraw-review' })}
-              disabled={busy || refreshingReview}
-            >
-              撤回审核
-            </Button>
-          )}
           <ButtonLink
             to={`/manage/activities/${activity.id}/setup`}
             state={{ managedDetailId: activity.id }}
@@ -449,6 +442,7 @@ function LifecycleCard({
           >
             查看活动设置
           </ButtonLink>
+          <ReviewEntry model={reviews} disabled={busy || refreshingReview} />
         </div>
       </section>
     );
@@ -459,8 +453,11 @@ function LifecycleCard({
   const canCheck = !publishReview.emergencyDraft && !refreshingReview;
   const ready = canCheck && publishCheck.ready;
   const prerequisites = canCheck && <DraftPublishCheck detail={detail} check={publishCheck} />;
+  // 本页已按原申请显示结果。重读详情的状态不能充当本次撤回回执。
+  const shownWithdrawal = publishReview.status === 'withdrawn' && reviews.result && 'item' in reviews.result &&
+    (!publishReview.latestRequestId || reviews.result.item.id === publishReview.latestRequestId);
   const reviewText =
-    publishReview.status && publishReview.requestType && publishReview.status !== 'approved'
+    !shownWithdrawal && publishReview.status && publishReview.requestType && publishReview.status !== 'approved'
       ? `${publishReview.requestType === 'initial' ? '发布审核' : '变更审核'}：${REVIEW_STATUS[publishReview.status] ?? publishReview.status}`
       : null;
 
@@ -545,10 +542,8 @@ function LifecycleCard({
             )}
           </>
         )}
-        {status === 'published' && isOwner && reviewPending && (
-          <Button variant="secondary" onClick={() => onOpen({ kind: 'withdraw-review' })} disabled={busy}>
-            撤回变更审核
-          </Button>
+        {status === 'published' && reviewPending && (
+          <ReviewEntry model={reviews} disabled={busy || refreshingReview} />
         )}
       </div>
       {!(status === 'draft' && reviewPending) && (canArchive || canClone || isOwner || isInitiator) && (
@@ -940,7 +935,16 @@ function EditForm({
     if (await onSubmit(patch)) onCancel();
   };
 
-  const unsavedText = conflict ? [
+  const readOnly = conflict || verification === 'changed';
+  const copy = useRef<HTMLDivElement>(null);
+  const issueMessage = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!readOnly || discarding) return;
+    const target = copy.current ?? issueMessage.current;
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView?.({block:'start'});
+  }, [readOnly, discarding]);
+  const unsavedText = readOnly ? [
     title !== activity.title && title,
     location !== activity.location && location,
     supplement !== (activity.locationSupplement ?? '') && supplement,
@@ -973,7 +977,7 @@ function EditForm({
         footer={
           <>
             {issue && (
-              <p role="alert" className="mb-2 text-sm text-danger-ink">
+              <p ref={issueMessage} tabIndex={-1} role="alert" className="mb-2 text-sm text-danger-ink">
                 {issue}
               </p>
             )}
@@ -1000,7 +1004,7 @@ function EditForm({
         }
       >
         {unsavedText && (
-          <div className="mb-4 space-y-1 rounded-control bg-surface-2 p-3">
+          <div ref={copy} tabIndex={-1} role="group" aria-label="未保存的文字" className="mb-4 space-y-1 rounded-control bg-surface-2 p-3">
             <p className="text-sm text-ink-2">长按复制未保存的文字</p>
             <p className="whitespace-pre-wrap wrap-anywhere select-text">{unsavedText}</p>
           </div>
@@ -1286,7 +1290,7 @@ function EditForm({
         open={discarding}
         title="放弃未保存的修改？"
         description="放弃后将丢失这次填写的内容。"
-        cancelLabel="继续编辑"
+        cancelLabel={readOnly ? '返回查看' : '继续编辑'}
         confirmLabel="放弃修改"
         danger
         onConfirm={onCancel}
@@ -2021,7 +2025,18 @@ function ManagedActivity() {
     !firstReview.locked && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
       ? detail.data
       : undefined;
+  const reviews = useOwnReviews(!!scope && awaitingReview(scope), scope);
   const pageRoot = useRef<HTMLDivElement>(null);
+  const focusAfterConflict = useRef(false);
+  useEffect(() => {
+    if (!focusAfterConflict.current || dialog.kind !== 'none' || !scope) return;
+    const title = pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title, #managed-activity-title');
+    if (title) {
+      focusAfterConflict.current = false;
+      title.focus({preventScroll: true});
+      title.scrollIntoView?.({block:'center'});
+    }
+  }, [dialog.kind,scope]);
   const lastStatus = useRef<string | undefined>(undefined);
   // 本页按活动和身份重挂。仅在刚建稿或重读证实已发布时，把焦点交给当前标题。
   useEffect(() => {
@@ -2042,7 +2057,7 @@ function ManagedActivity() {
     !(scope.activity.statusCode === 'draft' && awaitingReview(scope));
   const responsibilities = useResponsibilities(showResponsibilities ? activityId : undefined);
   const ownerTools = currentOwner && showResponsibilities;
-  const readyToEdit = !!scope && ownDraft(scope, meId) && !awaitingReview(scope);
+  const readyToEdit = !!scope && ownDraft(scope, meId) && !awaitingReview(scope) && !reviews.checkingDraft;
   useEffect(() => {
     if (resumeDraft) navigate(location, { replace: true, state: { ...state, resumeDraft: false } });
   }, [location, navigate, resumeDraft, state]);
@@ -2097,9 +2112,10 @@ function ManagedActivity() {
       if (readDenied(error) || (dialog.kind === 'edit' && isDraftEditConflict(error))) void detail.refetch();
     },
   });
-  const busy = command.isPending || firstReview.busy;
+  const busy = command.isPending || firstReview.busy || reviews.busy;
   const close = () => {
     if (dialog.kind === 'change-review') command.reset();
+    if (dialog.kind === 'edit' && (isDraftEditConflict(command.error) || sentDraft)) focusAfterConflict.current = true;
     setDialog({ kind: 'none' });
     if (search.has('changeReview')) {
       const next = new URLSearchParams(search);
@@ -2139,27 +2155,6 @@ function ManagedActivity() {
     const id = activityId;
     if (!id) return false;
     switch (action.kind) {
-      case 'withdraw-review': {
-        const request = scope?.publishReview;
-        if (request?.status !== 'pending') return false;
-        return run(async () => {
-          try {
-            const { data: receipt } = await api.app.AppManagedActivitiesControllerWithdrawPublishReview(id);
-            if (receipt?.activityId === id && receipt.status === 'withdrawn' &&
-              (!request.latestRequestId || request.latestRequestId === receipt.id) &&
-              (!request.requestType || request.requestType === receipt.requestType)) return;
-          } catch (error) {
-            if (!isResultUnknown(error)) throw error;
-          }
-          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-          const fresh = await detail.refetch();
-          if (viewer.version !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
-          const review = fresh.isSuccess ? fresh.data.publishReview : undefined;
-          if (!request.latestRequestId || review?.latestRequestId !== request.latestRequestId || review.status !== 'withdrawn') {
-            throw new Error('未能确认撤回结果，请先刷新进度。');
-          }
-        }, '已撤回审核');
-      }
       case 'change-review': {
         const operationKey = commandKey.next(`change-review:${id}:${JSON.stringify(action.proposal)}`);
         const ok = await run(async () => {
@@ -2403,6 +2398,9 @@ function ManagedActivity() {
             error={detail.error}
             onRetry={readDenied(detail.error) ? undefined : () => void detail.refetch()}
           />
+          {readDenied(detail.error) && (
+            <ButtonLink to={ownReviewsPath} variant="secondary" block>我送审的活动</ButtonLink>
+          )}
         </div>
       </div>
     );
@@ -2424,7 +2422,7 @@ function ManagedActivity() {
   const changeReviewOpen =
     dialog.kind === 'change-review' && isOwner && activity.statusCode === 'published' && !reviewPending;
   const editable = activity.statusCode === 'draft' || activity.statusCode === 'published';
-  const canEdit = isInitiator && editable && !(activity.statusCode === 'draft' && reviewPending);
+  const canEdit = isInitiator && editable && !reviews.checkingDraft && !(activity.statusCode === 'draft' && reviewPending);
   const editHint = isInitiator && activity.statusCode === 'published' ? '此处只修改活动说明' : undefined;
   const assignment = isOwner
     ? '负责人'
@@ -2495,7 +2493,11 @@ function ManagedActivity() {
       publishCheck={publishCheck}
       receipt={receipt}
       onPublished={() => setFeedback('published')}
-      onRefreshReview={() => void invalidate()}
+      reviews={reviews}
+      onRefreshReview={() => {
+        void reviews.refresh();
+        void invalidate();
+      }}
       refreshingReview={detail.isFetching}
     />
   );
@@ -2542,7 +2544,17 @@ function ManagedActivity() {
           schedule={activity.statusCode === 'published' && !reviewPending && !ended ? <EffectiveAction key={activityId} id={activityId} /> : undefined}
         />
 
-        {activity.statusCode === 'draft' && <Card>{actions}</Card>}
+        <ReviewFeedback model={reviews} />
+        {activity.statusCode === 'draft' && (
+          <Card>
+            {reviews.checkingDraft ? (
+              <div className="flex items-center gap-3">
+                <p className="flex-1 text-sm text-pretty text-ink-2">核对原申请后再编辑或送审。</p>
+                <Button variant="secondary" disabled>编辑活动</Button>
+              </div>
+            ) : actions}
+          </Card>
+        )}
         <div>
         {activity.statusCode !== 'draft' && links}
         {ended && (isOwner || attendanceAssistant) && <p className="text-sm text-ink-2">锁定考勤后核对逐人结果。送审、审核和入账是不同步骤，结算写入受开放范围限制，请以实际回执为准。</p>}
@@ -2660,20 +2672,9 @@ function ManagedActivity() {
         onConfirm={submitFirstReview}
         onClose={close}
       />
-      <ConfirmDialog
-        open={dialog.kind === 'withdraw-review' && reviewPending}
-        title="撤回审核"
-        description={
-          data.publishReview.requestType === 'initial'
-            ? '撤回后，这场活动会回到「我的草稿」。修改后需要重新提交审核。'
-            : data.publishReview.requestType === 'change'
-              ? '本次变更将停止审核，已发布的活动保持原样。'
-              : '本次申请将停止审核。请确认是否撤回。'
-        }
-        confirmLabel="确认撤回审核"
-        loading={busy}
-        onConfirm={() => void perform({ kind: 'withdraw-review' }).then((ok) => ok && close())}
-        onCancel={close}
+      <ReviewConfirmation
+        model={reviews}
+        fallback={() => pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title, #managed-activity-title')}
       />
       <ConfirmDialog
         open={dialog.kind === 'delete'}

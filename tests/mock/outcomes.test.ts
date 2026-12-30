@@ -186,7 +186,7 @@ describe('指标要求与指标集选择', () => {
       20037,
     );
     await expectCode(
-      call('PUT', `${base('act-08')}/metric-selection`, {
+      call('PUT', `${base('act-08-uav')}/metric-selection`, {
         operationKey: 'op-s5',
         expectedRevision: 0,
         metricSelection: { metricRequirementCode: 'not_required', metricSetPointer: null },

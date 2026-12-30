@@ -1,3 +1,4 @@
+import { OwnReviewList } from './OwnReviews';
 import { FilterBar } from './FilterBar';
 import { activityGroup, ManagedActivityRow, progress } from './ManagedActivityRow';
 import { isToday } from './management-task';
@@ -57,7 +58,7 @@ function inTab(
     case 'draft':
       return item.statusCode === 'draft' && !!closureStatus && closureStatus !== 'publish-review-pending';
     case 'review':
-      return item.statusCode === 'draft' && closureStatus === 'publish-review-pending';
+      return false; // 本人申请单独分页，不从活动或负责人关系推断。
     case 'published':
       return item.statusCode === 'published' && !ended;
     case 'ended':
@@ -74,6 +75,9 @@ function inTab(
 export default function ManageHomePage() {
   const capabilities = useCapabilities();
   const scope = useManagementScope();
+  const [search] = useSearchParams();
+  if (!capabilities?.managed.canViewManagedActivities && readManagedActivityFilter(search) === 'review')
+    return <OwnReviewList key={scope.key} back="/me" />;
   if (!capabilities?.managed.canViewManagedActivities)
     return (
       <div className="space-y-2">
@@ -117,9 +121,10 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
   const tab = readManagedActivityFilter(search);
   const listSearch = managedActivityFilterSearch(tab);
   const now = useNow(60_000);
+  const reviewing = tab === 'review';
   const controlPlane = useControlPlane(canCreate);
-  const needsClosure = tab === 'draft' || tab === 'review';
-  const active = useManagedActivities();
+  const needsClosure = tab === 'draft';
+  const active = useManagedActivities(undefined, !reviewing);
   const archived = useManagedActivities('archived', tab === 'archived');
   const activeEntries = useMemo(() => flattenPages(active.data?.pages), [active.data]);
   // 已经完整载入时，共用普通列表和单场核对结果。否则直接按草稿分页，避免翻遍所有正式活动。
@@ -134,11 +139,11 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
   const fresh = source.isFetchedAfterMount;
   const { refetch, isFetching, isSuccess } = source;
   useEffect(() => {
-    if (!fresh && !isFetching && isSuccess) void refetch();
-  }, [fresh, isFetching, isSuccess, refetch]);
+    if (!reviewing && !fresh && !isFetching && isSuccess) void refetch();
+  }, [reviewing, fresh, isFetching, isSuccess, refetch]);
   const entries = useMemo(
-    () => (fresh && !denied ? flattenPages(source.data?.pages) : []),
-    [denied, fresh, source.data],
+    () => (fresh && !reviewing && !denied ? flattenPages(source.data?.pages) : []),
+    [denied, fresh, reviewing, source.data],
   );
   const items = useMemo(() => {
     const byId = new Map(
@@ -245,8 +250,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
   const creationAvailability = controlPlane.data?.creationAvailability;
   const tabLabel = MANAGED_ACTIVITY_FILTERS.find((entry) => entry.value === tab)?.label ?? '';
 
-  return (
-    <div className="space-y-2">
+  const header = (
       <div className="bg-surface">
         <PageHeader
           className="items-center! pt-[calc(0.5rem+var(--safe-top))]! pb-0! [&_h1]:text-xl"
@@ -307,7 +311,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
             />
           )}
         </FilterBar>
-        <div className="relative mx-4 py-2.5">
+        {!reviewing && <div className="relative mx-4 py-2.5">
           <Search
             size={17}
             strokeWidth={1.8}
@@ -323,9 +327,15 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
             value={term}
             onChange={(e) => setTerm(e.target.value)}
           />
-        </div>
+        </div>}
       </div>
+  );
 
+  if (reviewing) return <div>{header}<OwnReviewList /></div>;
+
+  return (
+    <div className="space-y-2">
+      {header}
       {notice && (
         <p ref={message} tabIndex={-1} role="status" className="mx-4 rounded-control bg-surface px-3.5 py-3 text-sm font-medium text-ink">
           {notice === 'draft' ? (
@@ -466,9 +476,7 @@ function ManagedList({ canCreate }: { canCreate: boolean }) {
                     ? '没有匹配的活动'
                     : tab === 'draft'
                       ? '没有待编辑的草稿'
-                      : tab === 'review'
-                        ? '还没有送审的活动'
-                        : `没有${tabLabel}的活动`
+                      : `没有${tabLabel}的活动`
                 }
                 description={
                   term.trim()

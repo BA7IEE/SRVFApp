@@ -74,6 +74,8 @@ export interface MockOrganization {
 }
 
 export interface MockPublishReview {
+  // 与提交快照一起冻结。老记录缺失时不能拿活动现名补齐。
+  submittedTitle?: string;
   // 模拟服务保存提交当时的绑定。此字段仅用于内部核验，不加入接口返回。
   submittedByMemberId?: string;
   submittedByUserId?: string;

@@ -29,10 +29,11 @@ function returnToReview(button: HTMLButtonElement) {
 }
 
 export function EffectiveConfirmation({
-  children, disabled, onConfirm,
+  children, disabled, onConfirm, variant,
 }: {
   children: ReactNode;
   disabled?: boolean;
+  variant?: 'secondary';
   onConfirm: () => void;
 }) {
   // 使用触摸的原始位置，不能只看浏览器调整过的 click 落点。
@@ -41,6 +42,7 @@ export function EffectiveConfirmation({
   return (
     <Button
       className="flex-1"
+      variant={variant}
       disabled={disabled}
       onKeyDown={suppressRepeat}
       onPointerDown={() => { outside.current = false; }}
@@ -77,9 +79,11 @@ export function EffectiveConfirmation({
 
 // 快速完成后弹层可能已卸载，原触点正下方却是添加协办或签到。只拦同一串点击。
 // 按钮始终能立即使用，计时仅用于回收跨过弹层卸载的短期监听。
-export function rememberGesture(event: ButtonClick<HTMLButtonElement>) {
+export function rememberGesture(
+  event: ButtonClick<HTMLElement>,
+  { action = event.currentTarget, reading = false }: { action?: HTMLElement; reading?: boolean } = {},
+) {
   if (!event.detail) return;
-  const action = event.currentTarget;
   const rect = action.getBoundingClientRect();
   const { clientX, clientY } = event;
   const version = authBridge.getIdentityVersion();
@@ -87,12 +91,13 @@ export function rememberGesture(event: ButtonClick<HTMLButtonElement>) {
   const end = () => controller.abort();
   const cleanup = window.setTimeout(end, 350);
   controller.signal.addEventListener('abort', () => window.clearTimeout(cleanup), { once: true });
+  const near = (x: number, y: number) => Math.abs(x - clientX) <= 6 && Math.abs(y - clientY) <= 6;
   const stopRepeat = (next: MouseEvent) => {
     // 部分驱动跨元素时将双击拆为两次单击，因此也检查是否还在原触点。
-    const samePoint = Math.abs(next.clientX - clientX) <= 6 && Math.abs(next.clientY - clientY) <= 6;
+    const samePoint = near(next.clientX, next.clientY);
     if (
       version !== authBridge.getIdentityVersion() || !next.detail || (next.detail === 1 && !samePoint) ||
-      (next.target instanceof Node && action.contains(next.target)) ||
+      ((!reading || !samePoint) && next.target instanceof Node && action.contains(next.target)) ||
       next.clientX < rect.left || next.clientX >= rect.right || next.clientY < rect.top || next.clientY >= rect.bottom
     ) {
       end();
@@ -102,6 +107,19 @@ export function rememberGesture(event: ButtonClick<HTMLButtonElement>) {
     next.stopPropagation();
   };
   const options = { capture: true, signal: controller.signal };
+  if (reading) {
+    // 读取后列表移位，原触点可能被浏览器吸附到底栏，或让禁用的刷新键挤走焦点。
+    // 在合成鼠标事件前核对真实触点。滑动、换位置和按键不属于这次连按。
+    document.addEventListener('touchend', (e) => {
+      const touch = e.changedTouches[0];
+      if (version !== authBridge.getIdentityVersion() || !touch || e.touches.length ||
+        e.changedTouches.length !== 1 || !near(touch.clientX, touch.clientY)) {
+        end();
+        return;
+      }
+      if (e.cancelable) e.preventDefault();
+    }, { ...options, passive: false });
+  }
   document.addEventListener('mousedown', stopRepeat, options);
   document.addEventListener('click', stopRepeat, options);
   document.addEventListener('keydown', end, options);
