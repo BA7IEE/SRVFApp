@@ -53,6 +53,14 @@ function mount(entry = '/manage') {
   return client;
 }
 
+// 活动详情可以显示审核进度，但只有本人查单数据能证明本次可撤。
+function submitted(activityId: string, title: string, requestId: string, requestType: 'change' | 'initial' = 'initial') {
+  const items = [{ id: requestId, activityId, title, requestType, requestVersion: 2, submittedAt: '2026-12-30T02:30:00Z' }];
+  return vi.spyOn(api.app, 'AppMyActivityPublishReviewsControllerPending').mockResolvedValue({
+    code: 0, message: 'ok', data: {items, page: 1, pageSize: 20, total: 1},
+  } as Awaited<ReturnType<typeof api.app.AppMyActivityPublishReviewsControllerPending>>);
+}
+
 async function fixture() {
   const mine = await api.app.AppManagedActivitiesControllerDetail(id);
   const base = mine.data;
@@ -264,29 +272,37 @@ it('核对被拒绝后立即移除草稿，已送审的本人稿独立保留', a
   const removed = row('removed', '已失去权限', { relationship: 'initiator', nextAction: null });
   const sent = row('sent', '本人已送审', { relationship: 'initiator', nextAction: '等待发布审核' });
   list.mockResolvedValue(page([removed, sent]));
+  const pending = submitted(sent.activityId, sent.title, 'sent-application');
   detail.mockRejectedValue(denied);
   const client = mount();
   fireEvent.click(await screen.findByRole('button', { name: /核对进度 · 已失去权限/ }));
   await waitFor(() => expect(document.body).not.toHaveTextContent(removed.title));
   expect(JSON.stringify(client.getQueriesData({}))).not.toContain(removed.title);
-  fireEvent.click(screen.getByRole('button', { name: '已送审' }));
   const sentCard = within(screen.getByRole('article', { name: sent.title }));
   expect(sentCard.getByText('发布审核中')).toBeVisible();
   expect(sentCard.queryByRole('link', { name: '继续编辑' })).toBeNull();
   expect(sentCard.getByRole('link', { name: '查看申请' })).toHaveAttribute(
     'href',
-    '/manage/activities/sent?listStatus=review',
+    '/manage/activities/sent',
   );
+  fireEvent.click(screen.getByRole('button', { name: '已送审' }));
+  const application = within(await screen.findByRole('article', { name: sent.title }));
+  expect(application.getByText('发布申请 · 第 2 版')).toBeVisible();
+  expect(application.queryByRole('link')).toBeNull();
+  expect(application.getByRole('button', {name:/查看/})).toBeEnabled();
+  expect(pending).toHaveBeenCalledExactlyOnceWith({ page: 1, pageSize: 20 });
+  expect(document.body).not.toHaveTextContent(removed.title);
 });
 
 it('待审草稿只报告一次审核状态，撤回确认只说明首次申请，取消后保持只读', async () => {
-  const withdraw = vi.spyOn(api.app, 'AppManagedActivitiesControllerWithdrawPublishReview');
+  const legacy = vi.spyOn(api.app, 'AppManagedActivitiesControllerWithdrawPublishReview');
+  const withdraw = vi.spyOn(api.app, 'AppMyActivityPublishReviewsControllerWithdraw');
   mount('/manage/activities/act-08');
-  const withdrawButton = await screen.findByRole('button', { name: '撤回审核' });
+  const withdrawButton = await screen.findByRole('button', { name: '撤回申请' });
   expect(screen.getAllByText('发布审核中')).toHaveLength(1);
   expect(screen.queryByText('草稿')).toBeNull();
   expect(screen.queryByText(/发布审核：待审核/)).toBeNull();
-  expect(screen.getByText('如需修改，请先撤回审核。')).toBeVisible();
+  expect(screen.getByText('如需修改，请先撤回申请。')).toBeVisible();
   expect(screen.getByRole('link', { name: '查看活动设置' })).toHaveAttribute(
     'href',
     '/manage/activities/act-08/setup',
@@ -299,6 +315,7 @@ it('待审草稿只报告一次审核状态，撤回确认只说明首次申请�
   expect(dialog.queryByText(/已发布的活动/)).toBeNull();
   fireEvent.click(dialog.getByRole('button', { name: '取消' }));
   expect(withdraw).not.toHaveBeenCalled();
+  expect(legacy).not.toHaveBeenCalled();
   expect(withdrawButton).toBeVisible();
 });
 
@@ -333,17 +350,20 @@ it('活动变更撤回只停止本次变更，不把正式活动描述为回到�
     ...formal,
     data: {
       ...formal.data,
-      publishReview: { ...formal.data.publishReview, status: 'pending', requestType: 'change' },
+      publishReview: { ...formal.data.publishReview, latestRequestId: 'change-to-cancel', status: 'pending', requestType: 'change' },
     },
   });
-  const withdraw = vi.spyOn(api.app, 'AppManagedActivitiesControllerWithdrawPublishReview');
+  const legacy = vi.spyOn(api.app, 'AppManagedActivitiesControllerWithdrawPublishReview');
+  const withdraw = vi.spyOn(api.app, 'AppMyActivityPublishReviewsControllerWithdraw');
+  submitted('act-01', formal.data.activity.title, 'change-to-cancel', 'change');
   mount('/manage/activities/act-01');
-  fireEvent.click(await screen.findByRole('button', { name: '撤回变更审核' }));
+  fireEvent.click(await screen.findByRole('button', { name: '撤回变更申请' }));
   const dialog = within(await screen.findByRole('dialog'));
   expect(dialog.getByText(/已发布的活动保持原样/)).toBeVisible();
   expect(dialog.queryByText(/我的草稿/)).toBeNull();
   fireEvent.click(dialog.getByRole('button', { name: '取消' }));
   expect(withdraw).not.toHaveBeenCalled();
+  expect(legacy).not.toHaveBeenCalled();
 });
 
 it('原列表重新读取被拒绝，页面和缓存都移除曾经可见的草稿', async () => {
@@ -394,8 +414,9 @@ it('已有本人草稿的详情刷新失权，页面与查询缓存均清除原�
 it('撤回回执不是这一场时只重读实际进度，不自动再次撤回', async () => {
   const original = await api.app.AppManagedActivitiesControllerDetail('act-08');
   const detail = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail').mockResolvedValue(original);
+  const legacy = vi.spyOn(api.app, 'AppManagedActivitiesControllerWithdrawPublishReview');
   const withdraw = vi
-    .spyOn(api.app, 'AppManagedActivitiesControllerWithdrawPublishReview')
+    .spyOn(api.app, 'AppMyActivityPublishReviewsControllerWithdraw')
     .mockImplementation(async () => {
       return {
         code: 0,
@@ -403,21 +424,23 @@ it('撤回回执不是这一场时只重读实际进度，不自动再次撤回'
         data: {
           id: original.data.publishReview.latestRequestId,
           activityId: 'other',
+          requestVersion: 1,
           requestType: 'initial',
           status: 'withdrawn',
         },
-      } as Awaited<ReturnType<typeof api.app.AppManagedActivitiesControllerWithdrawPublishReview>>;
+      } as Awaited<ReturnType<typeof api.app.AppMyActivityPublishReviewsControllerWithdraw>>;
     });
   mount('/manage/activities/act-08');
-  fireEvent.click(await screen.findByRole('button', { name: '撤回审核' }));
+  fireEvent.click(await screen.findByRole('button', { name: '撤回申请' }));
   const dialog = within(await screen.findByRole('dialog'));
-  const confirm = dialog.getByRole('button', { name: '确认撤回审核' });
+  const confirm = dialog.getByRole('button', { name: '确认撤回' });
   fireEvent.click(confirm);
   fireEvent.click(confirm);
   await waitFor(() => expect(detail.mock.calls.length).toBeGreaterThan(1));
   expect(screen.getByText('发布审核中')).toBeVisible();
   expect(await screen.findByText(/未能确认撤回结果/)).toBeVisible();
-  expect(withdraw).toHaveBeenCalledOnce();
+  expect(withdraw).toHaveBeenCalledExactlyOnceWith(original.data.publishReview.latestRequestId, {activityId:'act-08'});
+  expect(legacy).not.toHaveBeenCalled();
 });
 
 it('普通本人草稿没有负责人，只能移交发起人；发布后移交负责人不改变发起人', async () => {
@@ -610,7 +633,7 @@ it('接手人只收到无本人申请的草稿，换号前的退回理由和申�
     await waitFor(() => expect(client.isFetching()).toBe(0));
     await waitFor(() => expectPrivate(client));
     expect(JSON.stringify(client.getQueriesData({}))).not.toContain(oldId);
-    expect(screen.queryByRole('button', { name: '撤回审核' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
     expect(screen.queryByText('已退回')).toBeNull();
     fireEvent.click(edit);
     expect(await screen.findByRole('dialog', { name: '编辑基本信息' })).toBeVisible();
@@ -1070,7 +1093,7 @@ it.each([false, true])(
 
 it.each([
   ['我的草稿', 'act-07'],
-  ['已送审', 'act-08'],
+  ['全部', 'act-08'],
 ])('从%s查看详情再返回，键盘焦点留在原活动', async (tab, activityId) => {
   const original = await api.app.AppManagedActivitiesControllerDetail(activityId);
   const name = original.data.activity.title;
@@ -1083,6 +1106,20 @@ it.each([
   const row = await screen.findByRole('article', { name });
   await waitFor(() => expect(within(row).getByRole('heading').closest('a')).toHaveFocus());
   expect(screen.getByRole('button', { name: tab })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('已送审只读本人申请，关闭核对后保留当前筛选，焦点归原单', async () => {
+  const detail = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail');
+  mount('/manage?listStatus=review');
+  const origin = await screen.findByRole('button',{name:/查看 无人机小组轮值/});
+  fireEvent.click(origin);
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByRole('heading',{name:'无人机小组轮值'})).toBeVisible();
+  fireEvent.click(dialog.getByRole('button',{name:'取消'}));
+  expect(origin).toHaveFocus();
+  expect(screen.getByRole('button',{name:'已送审'})).toHaveAttribute('aria-pressed','true');
+  expect(detail).not.toHaveBeenCalledWith('act-08');
+  expect(detail).not.toHaveBeenCalled();
 });
 
 it('更改移交搜索词时先暂停提交，清空搜索后保留仍有效的接手人、原因和协办选择', async () => {
@@ -1285,7 +1322,7 @@ async function reviewFixture(previousId?: string) {
 
 function expectReadOnlyReview() {
   expect(
-    screen.queryByRole('button', { name: /编辑活动|移交|提交发布审核|撤回审核|核对并发布|保存|上传/ }),
+    screen.queryByRole('button', { name: /编辑活动|移交|提交发布审核|撤回申请|核对并发布|保存|上传/ }),
   ).toBeNull();
   expect(document.querySelector('input[type=file]')).toBeNull();
 }
@@ -1536,9 +1573,10 @@ it('送审后旧申请号被错报为待审，仍须核对，重进读到同场�
     expect(JSON.stringify(local)).not.toContain(hidden);
   }
   cleanup();
+  submitted(id, pending.data.activity.title, 'pending-1');
   mount(path);
   await screen.findByText('发布审核中');
-  expect(screen.getByRole('button', { name: '撤回审核' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: '撤回申请' })).toBeVisible();
   expect(success).not.toHaveBeenCalled();
   expect(submit).toHaveBeenCalledOnce();
 });

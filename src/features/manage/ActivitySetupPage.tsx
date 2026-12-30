@@ -3996,7 +3996,7 @@ export default function ActivitySetupPage() {
             )}
             {activity.statusCode === 'draft' && pendingReview && (
               <Notice tone="warn">
-                审核期间只能查看。要修改报名表、场次、岗位或资格条件，请先撤回审核，修改后重新提审。
+                审核期间只能查看。要修改报名表、场次、岗位或资格条件，请由提交人先撤回申请，修改后重新送审。
               </Notice>
             )}
           </div>

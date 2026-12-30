@@ -21,6 +21,8 @@ import type {
   AppManagedActivityProjectionDto,
   AppManagedResponsibilitiesDto,
   AppManagedResponsibilityAssignmentDto,
+  AppMyActivityPublishReviewWithdrawalDto,
+  AppMyPendingActivityPublishReviewDto,
 } from '@/api/generated/app/types';
 import { assertPlace } from '../domain/activity-location';
 import { bj } from '@/lib/format';
@@ -1329,8 +1331,10 @@ function createReview(
   ctx: RouteContext,
   activity: MockActivity,
   requestType: MockPublishReview['requestType'],
+  submittedTitle = activity.title,
 ): MockPublishReview {
   const review: MockPublishReview = {
+    submittedTitle,
     requestId: ctx.id('pr'),
     submittedByUserId: requireUser(ctx).id,
     submittedByMemberId: requireMember(ctx).id,
@@ -1402,9 +1406,78 @@ function submitChange(
     if (next.organizationId && next.organizationId !== activity.organizationId)
       throw fail.conflict('活动审核快照无效或已过期', 20022);
     assertCoreConsistent({ ...activity, ...next });
-    return toReview(ctx.db, activity, createReview(ctx, activity, 'change'));
+    return toReview(ctx.db, activity, createReview(ctx, activity, 'change', next.title));
   };
   return keyBody ? replayable(ctx, 'review-submit', activity.id, keyBody, 20143, run) : run();
+}
+
+const MY_REVIEWS = '/api/app/v1/my/activity-publish-reviews';
+
+// 申请跟随提交时的账号和队员。交接后按活动查到的现任负责人不一定是提交人。
+function ownSubmission(
+  ctx: RouteContext,
+  activity: MockActivity,
+  review: MockPublishReview,
+) {
+  return !activity.deletedAt && !review.directPublish &&
+    review.submittedByUserId === requireUser(ctx).id &&
+    review.submittedByMemberId === requireMember(ctx).id &&
+    (review.requestType === 'change' || (review.requestType === 'initial' &&
+      (review.status !== 'pending' ||
+        (activity.statusCode === 'draft' && activity.initiatorMemberId === review.submittedByMemberId))));
+}
+
+function pendingReviews(ctx: RouteContext) {
+  requireMember(ctx);
+  const page = qNum(ctx.query, 'page', 'page' in ctx.query ? NaN : 1);
+  const pageSize = qNum(ctx.query, 'pageSize', 'pageSize' in ctx.query ? NaN : 20);
+  if (
+    Object.keys(ctx.query).some((key) => key !== 'page' && key !== 'pageSize') ||
+    !Number.isSafeInteger(page) || page < 1 ||
+    !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100
+  ) throw fail.badRequest('分页参数无效');
+  const rows = ctx.db.activities.flatMap((activity): AppMyPendingActivityPublishReviewDto[] => {
+    const review = activity.publishReview;
+    if (review?.status !== 'pending' || !ownSubmission(ctx, activity, review)) return [];
+    return [{
+      id: review.requestId,
+      activityId: activity.id,
+      requestType: review.requestType,
+      requestVersion: review.requestVersion,
+      submittedAt: review.submittedAt,
+      title: review.submittedTitle?.trim() ? review.submittedTitle : null,
+    }];
+  });
+  rows.sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt) ||
+    b.requestVersion - a.requestVersion || b.id.localeCompare(a.id));
+  return pageOf(rows, { page, pageSize });
+}
+
+function withdrawOwnReview(ctx: RouteContext): AppMyActivityPublishReviewWithdrawalDto {
+  requireMember(ctx);
+  const { reviewId } = ctx.params;
+  const { activityId } = ctx.body;
+  if (!text(activityId) || typeof activityId !== 'string' || activityId.length > 64 ||
+    !reviewId || reviewId.length > 64 || Object.keys(ctx.body).length !== 1)
+    throw fail.badRequest('请核对要撤回的申请');
+  const activity = ctx.db.activities.find((row) => row.id === activityId);
+  const review = activity?.publishReview?.requestId === reviewId
+    ? activity.publishReview
+    : activity?.previousPublishReviews?.find((row) => row.requestId === reviewId);
+  if (!activity || !review || !ownSubmission(ctx, activity, review))
+    throw fail.notFound('活动发布审核记录不存在', 20004);
+  if (activity.publishReview !== review || review.status !== 'pending')
+    throw fail.conflict('申请已不在审核中', 20033);
+  review.status = 'withdrawn';
+  touch(activity, ctx.now);
+  syncClosure(ctx.db, activity, ctx.now);
+  return {
+    id: review.requestId,
+    activityId,
+    requestType: review.requestType,
+    requestVersion: review.requestVersion,
+    status: 'withdrawn',
+  };
 }
 
 function withdrawReview(
@@ -1438,6 +1511,9 @@ function myPlaces(ctx: RouteContext) {
 }
 
 export const managedRoutes: RouteDef[] = [
+  route('GET', `${MY_REVIEWS}/pending`, pendingReviews),
+  route('POST', `${MY_REVIEWS}/:reviewId/withdraw`, withdrawOwnReview),
+
   route('GET', PLACES, (ctx) => myPlaces(ctx)),
   route('POST', PLACES, (ctx) => {
     const mine = myPlaces(ctx);

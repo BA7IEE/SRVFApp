@@ -10,19 +10,25 @@ const rights = vi.hoisted(() => ({
   activities: { canInitiateActivity: true },
 }));
 const reloadIdentity = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock('@/auth/session', () => ({
-  useSession: (selector: (s: { reloadIdentity: typeof reloadIdentity }) => unknown) =>
-    selector({ reloadIdentity }),
-  useMe: () => ({ userId: 'managed-test', memberId: 'self' }),
-  useCapabilities: () => rights,
-}));
-const requests = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), control: vi.fn() }));
+vi.mock('@/auth/session', () => {
+  const session = { status: 'authenticated', me: { userId: 'managed-test', memberId: 'self', canUseApp: true }, capabilities: rights, reloadIdentity };
+  return {
+    useSession: Object.assign((selector: (s: typeof session) => unknown) => selector(session), {
+      getState: () => session,
+      subscribe: () => () => undefined,
+    }),
+    useMe: () => session.me,
+    useCapabilities: () => rights,
+  };
+});
+const requests = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), control: vi.fn(), reviews: vi.fn() }));
 vi.mock('@/api/client', () => ({
   api: {
     app: {
       AppManagedActivitiesControllerListEffectiveDrafts: async () => ({ data: { items: [] } }),
       AppManagedActivitiesControllerList: requests.list,
       AppManagedActivitiesControllerDetail: requests.detail,
+      AppMyActivityPublishReviewsControllerPending: requests.reviews,
       AppManagedActivityControlPlaneControllerStatus: requests.control,
     },
   },
@@ -133,12 +139,12 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
   selectTab('我的草稿');
   expect(screen.queryByRole('link', { name: /合成活动甲/ })).not.toBeInTheDocument();
   expect(await screen.findByRole('link', { name: /合成活动乙/ })).toBeInTheDocument();
-  selectTab('已送审');
-  expect(screen.queryByText('没有待审核的活动')).not.toBeInTheDocument();
-  expect(screen.queryByText('还没有送审的活动')).not.toBeInTheDocument();
   requests.detail.mockResolvedValueOnce(detail('publish-review-pending'));
   fireEvent.click(screen.getByRole('button', { name: '重试加载活动详情' }));
-  const card = await screen.findByRole('link', { name: /合成活动甲/ });
+  selectTab('全部');
+  // 重读完成后活动从待核对分到送审组，原节点已卸载。
+  await screen.findByText('发布审核中');
+  const card = screen.getByRole('link', { name: /合成活动甲/ });
   expect(within(card).getByText('发布审核中')).toBeInTheDocument();
   const activity = screen.getByRole('article', { name: '合成活动甲' });
   expect(activity).toContainElement(card);
@@ -150,6 +156,17 @@ it('详情失败不会误归草稿；仅重试失败的详情，成功后恢复�
   selectTab('我的草稿');
   expect(screen.queryByRole('link', { name: /合成活动甲/ })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: /合成活动乙/ })).toBeInTheDocument();
+
+  // 本人待审来自单独的清单。上面的管理进度和报名数不能当作可撤依据或用来填补读取失败。
+  requests.reviews.mockRejectedValueOnce(new Error('synthetic review failure'));
+  selectTab('已送审');
+  await screen.findByText('暂时读不到送审申请');
+  expect(screen.queryByText('没有待审核的活动')).not.toBeInTheDocument();
+  expect(screen.queryByText('还没有送审的活动')).not.toBeInTheDocument();
+  expect(screen.queryByText('没有审核中的申请')).not.toBeInTheDocument();
+  expect(screen.queryByText(draft.title)).toBeNull();
+  expect(requests.reviews).toHaveBeenCalledExactlyOnceWith({ page: 1, pageSize: 20 });
+  expect(requests.detail).toHaveBeenCalledTimes(3);
 });
 
 it('下一页失败仍显示已加载的活动，重试只请求失败页', async () => {

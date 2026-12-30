@@ -934,7 +934,7 @@ export function seedBase(db: MockDb): void {
     ownerMemberId: 'm-01',
     closureStatus: 'publish-review-pending',
     nextAction: '等待发布审核',
-    publishReview: { requestId: 'pr-08-01', submittedByUserId: 'u-01', submittedByMemberId: 'm-01', requestType: 'initial', requestVersion: 1, status: 'pending', reviewNote: null, submittedAt: at(-1, 11, 30), reviewedAt: null, directPublish: false },
+    publishReview: { requestId: 'pr-08-01', submittedTitle: '无人机小组轮值', submittedByUserId: 'u-01', submittedByMemberId: 'm-01', requestType: 'initial', requestVersion: 1, status: 'pending', reviewNote: null, submittedAt: at(-1, 11, 30), reviewedAt: null, directPublish: false },
   });
   addSession(db, { id: 's-08a', longitude: 114.063, latitude: 22.546, activityId: 'act-08', code: 'S1', name: '轮值', startAt: at(8, 9, 0), endAt: at(8, 18, 0), locationText: '队部无人机库房', sortOrder: 0 });
   addPosition(db, { id: 'pos-08a-member', activityId: 'act-08', sessionId: 's-08a', code: 'member', name: '轮值队员', attendanceRoleCode: 'member', capacity: 6, sortOrder: 0 });
