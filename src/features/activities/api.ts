@@ -1,3 +1,4 @@
+import { useSession } from '@/auth/session';
 import { useCallback, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
@@ -103,6 +104,21 @@ export function useActivityDetail(activityId: string | undefined) {
     enabled: !!activityId,
     refetchOnMount: 'always',
   });
+}
+
+/** 重开附件会话之前重读本人及活动，不复用进入页面时的资格快照。 */
+export async function readRegistrationActivity(activityId: string) {
+  const { me, reloadIdentity } = useSession.getState();
+  const version = authBridge.getIdentityVersion();
+  const stillMe = () => {
+    const current = useSession.getState();
+    return current.status === 'authenticated' && version === authBridge.getIdentityVersion() &&
+      !!me?.memberId && current.me?.memberId === me.memberId && current.me.userId === me.userId;
+  };
+  await reloadIdentity();
+  if (!stillMe()) return null;
+  const { data } = await api.app.AppActivitiesControllerFindOne(activityId);
+  return stillMe() && data.id === activityId ? data : null;
 }
 
 /** 仅在公开详情不存在时查询本人仍有开放服务段的终止活动。 */
@@ -232,6 +248,8 @@ export function useCancelMyRegistration() {
 export function useSubmitRegistration(activityId: string, { showErrorToast = true } = {}) {
   const invalidate = useActivityInvalidation();
   return useAppMutation({
+    networkMode: 'always',
+    retry: false,
     mutationFn: (body: AppActivityRegistrationCommandDto) =>
       api.app.AppActivityRegistrationsControllerSubmit(activityId, body).then((response) => response.data),
     successMessage: '报名已提交',
@@ -246,6 +264,8 @@ export function useSubmitRegistration(activityId: string, { showErrorToast = tru
 /** 创建一次性报名附件上传会话；token 仅本次返回，只留在内存里。 */
 export function useCreateUploadSession(activityId: string) {
   return useAppMutation({
+    networkMode: 'always',
+    retry: false,
     showErrorToast: false, // 附件题内展示错误，重选时随字段清除。
     mutationFn: () =>
       api.app.AppRegistrationUploadSessionsControllerCreate(activityId).then((response) => response.data),
@@ -255,6 +275,8 @@ export function useCreateUploadSession(activityId: string) {
 /** 经后端中转上传一个附件（multipart）。 */
 export function useUploadRegistrationFile(activityId: string) {
   return useAppMutation({
+    networkMode: 'always',
+    retry: false,
     showErrorToast: false, // 附件题内展示错误，重选时随字段清除。
     mutationFn: async ({ sessionId, token, file }: { sessionId: string; token: string; file: File }) => {
       const form = new FormData();
@@ -272,6 +294,8 @@ export function useUploadRegistrationFile(activityId: string) {
 export function useAcceptInvitation({ showErrorToast = true } = {}) {
   const invalidate = useActivityInvalidation();
   return useAppMutation({
+    networkMode: 'always',
+    retry: false,
     showErrorToast,
     mutationFn: ({ invitationId, body }: { invitationId: string; body: AppActivityRegistrationCommandDto }) =>
       api.app.AppMyActivityInvitationsControllerAccept(invitationId, body).then((response) => response.data),

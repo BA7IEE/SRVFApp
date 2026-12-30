@@ -36,7 +36,7 @@ const state = vi.hoisted(() => {
     startAt: session.startAt,
     endAt: session.endAt,
     formVersion: 1,
-    registrationForm: {
+    registrationForm: { version: 1,
       fields: [
         { fieldCode: 'note', label: '报名备注', typeCode: 'short_text', required: true, sortOrder: 1 },
         { fieldCode: 'proof', label: '报名附件', typeCode: 'file', required: true, sortOrder: 2 },
@@ -48,6 +48,8 @@ const state = vi.hoisted(() => {
     registration: null as { myRegistrationId: string; myRegistrationStatusCode: string } | null,
     submit: vi.fn(),
     accept: vi.fn(),
+    access: {} as Record<string, unknown>,
+    read: vi.fn(),
     create: vi.fn(),
     upload: vi.fn(),
     insuranceSave: vi.fn(),
@@ -55,21 +57,25 @@ const state = vi.hoisted(() => {
   };
 });
 vi.mock('@/auth/session', () => ({ useMe: () => ({ userId: state.userId }) }));
-vi.mock('@/features/activities/api', () => ({
-  activityKeys: { insurance: (activityId: string) => ['activities', 'insurance', activityId] },
-  useActivityDetail: (id: string) => ({
-    isPending: false,
-    isError: false,
-    data: { ...state.activity, title: id },
-  }),
-  useMyActivity: () => ({ data: state.registration }),
-  useActivityPositions: () => ({ data: [] }),
-  useRegistrationInsurance: () => ({ data: { eligible: false } }),
-  useSubmitRegistration: () => ({ mutate: state.submit }),
-  useAcceptInvitation: () => ({ mutate: state.accept }),
-  useCreateUploadSession: () => ({ mutateAsync: state.create }),
-  useUploadRegistrationFile: () => ({ mutateAsync: state.upload }),
-}));
+vi.mock('@/features/activities/api', async () => {
+  const { useQuery } = await import('@tanstack/react-query');
+  return {
+    readRegistrationActivity: state.read,
+    activityKeys: { detail: (id: string) => ['activities', 'detail', id], insurance: (activityId: string) => ['activities', 'insurance', activityId] },
+    useActivityDetail: (id: string) => useQuery({
+      queryKey: ['activities', 'detail', id],
+      initialData: { ...state.activity, ...state.access, title: id },
+      enabled: false,
+    }),
+    useMyActivity: () => ({ data: state.registration }),
+    useActivityPositions: () => ({ data: [] }),
+    useRegistrationInsurance: () => ({ data: { eligible: false } }),
+    useSubmitRegistration: () => ({ mutate: state.submit }),
+    useAcceptInvitation: () => ({ mutate: state.accept }),
+    useCreateUploadSession: () => ({ mutateAsync: state.create }),
+    useUploadRegistrationFile: () => ({ mutateAsync: state.upload }),
+  };
+});
 vi.mock('@/features/ledger/InsurancesPage', () => ({
   default: ({ onClose }: { onClose: () => void }) => (
     <div>
@@ -98,8 +104,10 @@ beforeEach(() => {
   state.accept.mockReset();
   state.insuranceSave.mockReset();
   state.upload.mockReset();
+  state.access = {};
+  state.read.mockReset();
   state.create.mockReset();
-  state.create.mockResolvedValue({ id: 'upload-1', token: 'secret' });
+  state.create.mockResolvedValue({ id: 'upload-1', token: 'secret', formVersion: 1, expiresAt: '2031-01-01T00:00:00Z' });
   state.userId = 'user-1';
   document.body.style.overflow = '';
 });
@@ -119,9 +127,9 @@ it('必填校验后显示最近的选文件错误，并支持重试、移除和�
   state.upload.mockRejectedValueOnce(new ApiError({ code: 0, status: 0, message: '' }));
   state.upload.mockResolvedValueOnce({ originalName: '附件.pdf', size: 3 });
   state.upload.mockResolvedValueOnce({ originalName: '替换.pdf', size: 3 });
-  state.create.mockResolvedValueOnce({ id: 'first-attempt', token: 'test-token' });
-  state.create.mockResolvedValueOnce({ id: 'first-upload', token: 'test-token' });
-  state.create.mockResolvedValueOnce({ id: 'replacement', token: 'test-token' });
+  state.create.mockResolvedValueOnce({ id: 'first-attempt', token: 'test-token', formVersion: 1, expiresAt: '2031-01-01T00:00:00Z' });
+  state.create.mockResolvedValueOnce({ id: 'first-upload', token: 'test-token', formVersion: 1, expiresAt: '2031-01-01T00:00:00Z' });
+  state.create.mockResolvedValueOnce({ id: 'replacement', token: 'test-token', formVersion: 1, expiresAt: '2031-01-01T00:00:00Z' });
   const router = mount();
   const submit = () => fireEvent.click(screen.getByRole('button', { name: '提交报名' }));
   const pick = (file: File) =>
@@ -336,6 +344,132 @@ describe('受邀报名的回读状态', () => {
     expect(screen.queryByText('邀请已接受')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '接受邀请并提交报名' })).not.toBeInTheDocument();
     expect(state.accept).not.toHaveBeenCalled();
+    router.dispose();
+  });
+});
+
+describe('附件只用于本人核对过的报名表', () => {
+  const pdf = new File(['content'], '本人材料.pdf', { type: 'application/pdf' });
+  const session = (version: number) => ({
+    id: 'session-' + version, token: 'test-token', formVersion: version, expiresAt: '2031-01-01T00:00:00Z',
+  });
+  const select = () => fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [pdf] } });
+  const expired = new ApiError({ status: 404, code: 13001, message: '已失效' });
+
+  it.each([
+    { visibilityCode: 'invitation', registrationMode: 'open_apply' },
+    { registrationMode: 'invitation_only' },
+    { registrationMode: 'admin_only' },
+    { registrationMode: 'paused' },
+  ])('保留开放标记时也核对自报入口和直达权限 %o', async (access) => {
+    state.access = access;
+    const router = mount();
+    expect(await screen.findByText('当前不能报名')).toBeVisible();
+    expect(document.querySelector('input[type=file]')).toBeNull();
+    expect(state.submit).not.toHaveBeenCalled();
+    expect(state.create).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
+  it('本人持有有效邀请仍可按该岗位提交，邀请参数为空不能转成自报', async () => {
+    state.access = { publicRegistrationOpen: false, visibilityCode: 'department', registrationMode: 'open_apply' };
+    const router = mount('/activities/activity-1/register?invitation=invitation-1');
+    expect(await screen.findByRole('button', { name: '接受邀请并提交报名' })).toBeEnabled();
+    expect(screen.getByLabelText(/现场岗位/)).toBeChecked();
+    await act(() => router.navigate('/activities/activity-1/register?invitation='));
+    expect(await screen.findByText('邀请已失效')).toBeVisible();
+    expect(state.submit).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
+  it.each(['首建', '重开'])('%s拿到其他版本时不发送文件或报名', async (step) => {
+    if (step === '重开') {
+      state.create.mockResolvedValueOnce(session(1));
+      state.upload.mockRejectedValueOnce(expired);
+      state.read.mockResolvedValueOnce(state.activity);
+    }
+    state.create.mockResolvedValueOnce(session(2));
+    const router = mount();
+    select();
+    await screen.findByRole('button', { name: '重新核对报名表' });
+    expect(state.upload).toHaveBeenCalledTimes(step === '重开' ? 1 : 0);
+    expect(screen.getByRole('button', { name: '提交报名' })).toBeDisabled();
+    expect(state.submit).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
+  it.each(['撤邀', '暂停', '截止', '换题', '失去资格', '换人'])('会话失效时先核对，%s后不再开会话', async (cause) => {
+    state.upload.mockRejectedValueOnce(expired);
+    const latest = structuredClone(state.activity);
+    if (cause === '撤邀') latest.myInvitations = [];
+    if (cause === '暂停') Object.assign(latest, { registrationMode: 'paused' });
+    if (cause === '截止') Object.assign(latest, { registrationDeadline: '2020-01-01T00:00:00Z' });
+    if (cause === '换题') latest.registrationForm.fields[1].label = '另一份材料';
+    if (cause === '失去资格') latest.qualification.resultCode = 'fail';
+    state.read.mockResolvedValueOnce(cause === '换人' ? null : latest);
+    const router = mount('/activities/activity-1/register?invitation=invitation-1');
+    select();
+    await waitFor(() => expect(state.read).toHaveBeenCalledOnce());
+    expect(state.create).toHaveBeenCalledOnce();
+    expect(state.upload).toHaveBeenCalledOnce();
+    expect(state.accept).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
+  it('交表时方式变更被拒，原位再点不能重交或改为接邀', async () => {
+    state.upload.mockResolvedValue({ originalName: pdf.name, size: pdf.size });
+    const router = mount();
+    fireEvent.click(screen.getByLabelText(/上午场次/));
+    fireEvent.click(screen.getByLabelText(/现场岗位/));
+    fireEvent.change(screen.getByLabelText(/报名备注/), { target: { value: '自报材料' } });
+    select();
+    await screen.findByText(pdf.name);
+    const submit = screen.getByRole('button', { name: '提交报名' });
+    fireEvent.click(submit);
+    act(() => state.submit.mock.calls[0][1].onError(new ApiError({ code: 20120, status: 409, message: '活动未开放报名' })));
+    expect(screen.getByRole('status')).toHaveFocus();
+    expect(screen.getByRole('button', { name: '返回活动详情' })).toBeEnabled();
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    fireEvent.submit(submit.closest('form')!);
+    expect(screen.getByLabelText(/上午场次/)).toBeChecked();
+    expect(screen.getByLabelText(/上午场次/)).toBeDisabled();
+    expect(state.submit).toHaveBeenCalledOnce();
+    expect(state.accept).not.toHaveBeenCalled();
+    expect(state.upload).toHaveBeenCalledOnce();
+    router.dispose();
+  });
+
+  it('同版只重开一次，交表遇 21036 后等本人核对新版，保留原题输入', async () => {
+    state.upload.mockRejectedValueOnce(expired).mockResolvedValue({ originalName: pdf.name, size: pdf.size });
+    state.read.mockResolvedValueOnce(state.activity);
+    const router = mount('/activities/activity-1/register?invitation=invitation-1');
+    fireEvent.change(screen.getByLabelText(/报名备注/), { target: { value: '带安全绳' } });
+    select();
+    await screen.findByText(pdf.name);
+    expect(state.create).toHaveBeenCalledTimes(2);
+    expect(state.read).toHaveBeenCalledOnce();
+    const submit = screen.getByRole('button', { name: '接受邀请并提交报名' });
+    fireEvent.click(submit);
+    expect(state.accept).toHaveBeenCalledOnce();
+    act(() => state.accept.mock.calls[0][1].onError(new ApiError({ code: 21036, status: 409, message: '换表' })));
+    expect(submit).toBeDisabled();
+    expect(screen.queryByText(pdf.name)).not.toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: '重新核对报名表' });
+    state.read.mockResolvedValueOnce(state.activity);
+    fireEvent.click(retry);
+    await screen.findByText('暂时读不到新版报名表，请稍后再核对。');
+    expect(submit).toBeDisabled();
+    const next = structuredClone(state.activity);
+    next.registrationForm.version = next.formVersion = 2;
+    next.registrationForm.fields[1].label = '新附件';
+    state.read.mockResolvedValueOnce(next);
+    fireEvent.click(retry);
+    await screen.findByText('新附件');
+    expect(screen.getByLabelText(/报名备注/)).toHaveValue('带安全绳');
+    expect(screen.getByLabelText(/现场岗位/)).toBeChecked();
+    expect(state.accept).toHaveBeenCalledOnce();
+    expect(state.submit).not.toHaveBeenCalled();
     router.dispose();
   });
 });

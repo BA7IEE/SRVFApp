@@ -16,6 +16,7 @@ function Proof() {
         visibilityCode: 'self_and_registration_staff', exportable: false, sortOrder: 1,
       }}
       activityId="activity"
+      guard={{ version: 1, recheck: async () => true, invalidate: vi.fn(), onBusy: vi.fn() }}
       value={value}
       onChange={setValue}
     />
@@ -31,7 +32,7 @@ it.each(['会话', '文件', '拒绝'])('报名附件%s失败仅在原题说明�
   const alert = vi.spyOn(toast, 'error').mockImplementation(() => {});
   const token = crypto.randomUUID();
   const create = vi.spyOn(api.app, 'AppRegistrationUploadSessionsControllerCreate')
-    .mockResolvedValue({ data: { id: 's2', token } } as never);
+    .mockResolvedValue({ data: { id: 's2', token, formVersion: 1, expiresAt: '2031-01-01T00:00:00Z' } } as never);
   const upload = vi.spyOn(api, 'form')
     .mockResolvedValue({ data: { originalName: '重选.pdf', size: 1 } } as never);
   const rejection = step === '拒绝';

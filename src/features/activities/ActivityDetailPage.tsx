@@ -1,3 +1,4 @@
+import { allowsSelfRegistration, registrationStop } from './registration-access';
 import { ActivityLink } from './ActivityLink';
 import { ActivityEntry } from '@/features/manage/ActivityEntry';
 import {EffectiveAction} from '@/features/manage/EffectiveAction';
@@ -130,9 +131,9 @@ export default function ActivityDetailPage() {
     (invitation) => invitation.status === 'pending' && Date.parse(invitation.expiresAt) > now.getTime(),
   );
 
-  const handleAccept = (invitation: AppActivityDetailInvitationDto) => {
-    if (!activity) return;
-    const needsForm = activity.registrationForm?.fields.some((field) => field.required) ?? false;
+  const handleAccept = (invitation: AppActivityDetailInvitationDto, at: number) => {
+    if (!activity || registrationStop(activity, at) || Date.parse(invitation.expiresAt) <= at) return;
+    const needsForm = activity.registrationForm?.fields.some((field) => field.required || field.typeCode === 'file') ?? false;
     const session = invitation.sessionId
       ? activity.sessions.find((item) => item.id === invitation.sessionId)
       : undefined;
@@ -143,7 +144,7 @@ export default function ActivityDetailPage() {
     const validScope = (!invitation.sessionId || !!session) && (!invitation.positionId || !!position);
     const direct = validScope && !needsForm && (!hasPositions || (!!session && !!position));
     if (!direct) {
-      // 有必填表单或需要自己挑岗位：到报名页按邀请范围填完再提交。
+      // 有必填项、文件题或需要自己挑岗位：到报名页按邀请范围填完再提交。
       navigate(
         `/activities/${activityId}/register?invitation=${encodeURIComponent(invitation.invitationId)}`,
         { state: { activityListReturnTo } },
@@ -248,8 +249,9 @@ export default function ActivityDetailPage() {
   const registrationMode = asText(activity.registrationMode);
   const canScan = myStatus === 'pass';
   const blockedByRule = activity.qualification.resultCode === 'fail';
+  const stop = registrationStop(activity, now.getTime());
   const canRegister =
-    !blockedByRule && activity.publicRegistrationOpen && (!myStatus || REAPPLY_STATUSES.includes(myStatus));
+    !blockedByRule && !stop && allowsSelfRegistration(activity) && (!myStatus || REAPPLY_STATUSES.includes(myStatus));
   const registerLabel =
     myStatus === 'pending' || myStatus === 'waitlisted' ? '修改报名' : myStatus ? '重新报名' : '报名';
   const remaining = capacity === null ? null : Math.max(0, capacity - activity.passCount);
@@ -309,7 +311,9 @@ export default function ActivityDetailPage() {
                 },
                 {
                   label: '报名方式',
-                  value: registrationMode ? labelOf(REGISTRATION_MODE, registrationMode) : '—',
+                  value: activity.visibilityCode === 'invitation' && registrationMode === 'open_apply'
+                    ? '按邀请报名'
+                    : registrationMode ? labelOf(REGISTRATION_MODE, registrationMode) : '—',
                 },
                 ...(gender && gender !== 'any'
                   ? [{ label: '性别限制', value: labelOf(GENDER_REQUIREMENT, gender) }]
@@ -368,7 +372,7 @@ export default function ActivityDetailPage() {
               {blockedByRule && (!canScan || pendingInvitations.length > 0) && <QualificationNotice qualification={activity.qualification} compact />}
               {!blockedByRule && !canScan && !canRegister && !myStatus && (
                 <p className="mt-2 text-sm text-ink-2">
-                  {activity.publicRegistrationOpen ? '当前不能报名。' : '你暂时不能自助报名，请核对报名条件或查看邀请。'}
+                  {stop ?? '你暂时不能自助报名，请核对报名条件或查看邀请。'}
                 </p>
               )}
             </div>
@@ -393,8 +397,8 @@ export default function ActivityDetailPage() {
                       variant="secondary"
                       block
                       loading={accept.isPending}
-                      disabled={blockedByRule}
-                      onClick={() => handleAccept(invitation)}
+                      disabled={blockedByRule || !!stop}
+                      onClick={() => handleAccept(invitation, Date.now())}
                     >
                       接受邀请
                     </Button>
