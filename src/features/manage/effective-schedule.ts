@@ -123,17 +123,46 @@ function initialComparison(v: EffectiveComparisonDto, wholeSession?: string) {
   });
 }
 
+// 显示精度不能抹掉跨日或秒级的实际差异。
+function displayTime(iso: string) {
+  return new Date(Date.parse(iso) + 8 * 3600000).toISOString()
+    .replace('T', ' ').replace(/(?::00)?\.000Z$/, '').replace(/Z$/, '');
+}
+
+export function scheduleValues(v: EffectiveOverviewDto) {
+  return {
+    开始: displayTime(v.startAt),
+    结束: displayTime(v.endAt),
+    名额: v.capacity == null ? '不限' : v.capacity + ' 人',
+    地点: v.location,
+    集合说明: v.locationSupplement ? '「' + v.locationSupplement + '」' : '未填写',
+    坐标: v.locationLongitude == null ? '未设置' : Number(v.locationLongitude) + ', ' + Number(v.locationLatitude),
+  };
+}
+
+export function scheduleChanges(v: EffectiveComparisonDto) {
+  const previous = { ...v, overview: v.previousOverview, sessions: v.before };
+  const session = v.sessions[0];
+  const together =
+    !!v.title && !!session?.sessionId && session.sessionId === v.before[0]?.sessionId &&
+    session.name === v.title && session.name === v.before[0].name &&
+    linked(previous) && linked(v);
+  const rows = together
+    ? [{ id: '', name: '整场和唯一场次' }]
+    : [{ id: '', name: '整场安排' }, ...v.sessions.map((s) => ({ id: s.sessionId, name: s.name }))];
+  return rows.flatMap(({ id, name }) => {
+    const old = scheduleValues(readSchedule(previous, id));
+    const next = scheduleValues(readSchedule(v, id));
+    const changes = (Object.keys(next) as (keyof typeof next)[]).flatMap((label) =>
+      old[label] === next[label] ? [] : [{ label, before: old[label], after: next[label] }],
+    );
+    return changes.length ? [{ id, name, changes, together }] : [];
+  });
+}
+
 export function comparison(v: EffectiveComparisonDto, wholeSession?: string) {
   if (v.statusCode === 'draft') return initialComparison(v, wholeSession);
-  const rows = [{ id: '', name: '整场安排' }, ...v.sessions.map((s) => ({ id: s.sessionId, name: s.name }))];
-  return rows.flatMap(({ id, name }) => {
-    const old = summary(readSchedule({ ...v, overview: v.previousOverview, sessions: v.before }, id));
-    const next = summary(readSchedule(v, id));
-    const lines = next.flatMap((value, i) =>
-      value !== old[i]
-        ? [['开始', '结束', '地点', '名额', '坐标'][i] + '　' + old[i] + ' → ' + value]
-        : [],
-    );
-    return lines.length ? [{ name, lines }] : [];
-  });
+  return scheduleChanges(v).map(({ name, changes }) => ({
+    name, lines: changes.map(({ label, before, after }) => label + '　' + before + ' → ' + after),
+  }));
 }
