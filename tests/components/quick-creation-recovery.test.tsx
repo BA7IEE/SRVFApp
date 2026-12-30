@@ -554,3 +554,25 @@ it('选择过的草稿照片通过可见按钮操作，不让键盘先落在隐�
   expect(button('选择封面')).toBeEnabled();
   expect(button('选择相册图片')).toBeEnabled();
 });
+
+it('专业创建仅受邀时不开放申请，切回普通创建仍保留限制', async () => {
+  await login();
+  await begin();
+  complete();
+  fireEvent.click(screen.getByText('更多创建方式'));
+  fireEvent.click(screen.getByRole('radio', { name: '专业创建' }));
+  fireEvent.click(button('下一步'));
+  fireEvent.click(button('下一步'));
+  fill('活动可见范围', 'invitation');
+  expect(field('报名方式')).toHaveValue('invitation_only');
+  expect(field('报名方式').querySelector('option[value="open_apply"]')).toBeDisabled();
+  fill('报名方式', 'paused');
+  fill('活动可见范围', 'internal');
+  fill('活动可见范围', 'invitation');
+  expect(field('报名方式')).toHaveValue('paused');
+  fireEvent.click(screen.getByText(/更多创建方式/));
+  fireEvent.click(screen.getByRole('radio', { name: '快速创建' }));
+  fireEvent.click(button('更多设置（选填）'));
+  expect(field('报名方式')).toHaveValue('paused');
+  expect(field('活动可见范围')).toHaveValue('invitation');
+});

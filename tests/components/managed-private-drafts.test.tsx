@@ -7,6 +7,7 @@ import { ApiError } from '@/api/errors';
 import type { AppManagedActivityListItemDto as Item } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useSession } from '@/auth/session';
+import { recruitmentNotice, registrationProblem, sameInitialPublication } from '@/features/manage/activity-recruitment';
 import ManageHomePage from '@/features/manage/ManageHomePage';
 import ManagedActivityPage from '@/features/manage/ManagedActivityPage';
 import ActivitySetupPage from '@/features/manage/ActivitySetupPage';
@@ -1658,4 +1659,98 @@ it('本人草稿没有场次也没有成果设置时就地引导，不能跳过�
   expect(screen.getByRole('button', { name: '编辑活动' })).toBeEnabled();
   expect(submit).not.toHaveBeenCalled();
   expect(publish).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['department', 'open_apply', false, true],
+  ['internal', 'open_apply', false, true],
+  ['invitation', 'open_apply', false, true],
+  ['internal', 'invitation_only', true, true],
+  ['department', 'open_apply', false, false],
+  ['invitation', 'open_apply', true, false],
+] as const)('报名设置冲突时不可直接发布或送审 %s %s %s %s', async (visibilityCode, registrationModeCode, isPublicRegistration, direct) => {
+  const { mine, detail, current, target, preview, confirm, submit } = await directFixture('same');
+  try {
+    const flags = { visibilityCode, registrationModeCode, isPublicRegistration };
+    Object.assign(mine.data.activity, flags);
+    Object.assign(target, flags);
+    detail.mockResolvedValue(mine);
+    if (!direct) useSession.setState({ capabilities: { ...current, activities: { ...current.activities, canDirectPublishOwnActivity: false } } });
+    mount(path);
+    expect(await screen.findByText(/请在「编辑活动」中重新选择报名方式/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /核对并发布|确认直接发布|提交发布审核/ })).toBeNull();
+    expect(preview).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '编辑活动' }));
+    const mode = screen.getByLabelText('报名方式');
+    expect(mode).toHaveValue('');
+    expect(mode).toBeVisible();
+  } finally {
+    useSession.setState({ capabilities: current });
+  }
+});
+
+it('改为仅受邀可见时联动报名方式，放宽可见范围不会自动开放申请', async () => {
+  const { mine, detail } = await fixture();
+  Object.assign(mine.data.activity, { visibilityCode: 'internal', registrationModeCode: 'open_apply', isPublicRegistration: true });
+  detail.mockResolvedValue(mine);
+  const update = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate').mockResolvedValue(mine);
+  mount(path);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
+  const mode = screen.getByLabelText('报名方式');
+  const visibility = screen.getByLabelText('活动可见范围');
+  fireEvent.change(visibility, { target: { value: 'invitation' } });
+  expect(mode).toHaveValue('invitation_only');
+  expect(within(mode).getByRole('option', { name: '队员可申请', hidden: true })).toBeDisabled();
+  fireEvent.change(visibility, { target: { value: 'department' } });
+  expect(mode).toHaveValue('invitation_only');
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(update).toHaveBeenCalledOnce());
+  expect(update.mock.calls[0][1]).toMatchObject({ visibilityCode: 'department', registrationModeCode: 'invitation_only' });
+});
+
+it.each(['title', 'visibility', 'open', 'unset'] as const)('旧稿自主报名已关闭，只有明确选择才打开 %s', async (action) => {
+  const { mine, detail } = await fixture();
+  Object.assign(mine.data.activity, {
+    visibilityCode: 'internal',
+    registrationModeCode: action === 'unset' ? null : 'open_apply',
+    isPublicRegistration: false,
+  });
+  detail.mockResolvedValue(mine);
+  const update = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate').mockResolvedValue(mine);
+  mount(path);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑活动' }));
+  const mode = screen.getByLabelText('报名方式');
+  expect(mode).toHaveValue('');
+  if (action !== 'unset') expect(mode).toHaveFocus();
+  if (action === 'visibility') fireEvent.change(screen.getByLabelText('活动可见范围'), { target: { value: 'department' } });
+  else if (action === 'open') fireEvent.change(mode, { target: { value: 'open_apply' } });
+  else fireEvent.change(screen.getByLabelText(/活动标题/), { target: { value: '只改标题' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(update).toHaveBeenCalledOnce());
+  const patch = update.mock.calls[0][1];
+  if (action === 'open') expect(patch).toMatchObject({ registrationModeCode: 'open_apply', isPublicRegistration: true });
+  else {
+    expect(patch).not.toHaveProperty('registrationModeCode');
+    expect(patch).not.toHaveProperty('isPublicRegistration');
+  }
+});
+
+it('首发候选与预览同值仍核自报开关，缺项不能当作已关闭', async () => {
+  const { current, target } = await directFixture('same');
+  try {
+    const open = { ...target, registrationModeCode: 'open_apply', isPublicRegistration: true };
+    expect(sameInitialPublication(open, open.organizationName, open)).toBe(true);
+    for (const visibilityCode of ['internal', 'department', 'invitation']) {
+      const closed = { ...open, visibilityCode, isPublicRegistration: false };
+      expect(sameInitialPublication(closed, closed.organizationName, closed)).toBe(false);
+      expect(recruitmentNotice(visibilityCode, false, 'open_apply')).toBe('发布后不发招募通知');
+      expect(recruitmentNotice(visibilityCode, undefined, 'open_apply')).toBe('招募通知待核对');
+    }
+    expect(registrationProblem({ registrationModeCode: 'open_apply' })).toMatch(/无法核对/);
+    expect(sameInitialPublication(open, open.organizationName, { ...open, registrationModeCode: '' })).toBe(false);
+  } finally {
+    useSession.setState({ capabilities: current });
+  }
 });

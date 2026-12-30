@@ -246,6 +246,12 @@ function initialForm(): FormState {
   };
 }
 
+function withInvitationMode(form: FormState): FormState {
+  return form.visibilityCode === 'invitation' && form.registrationModeCode === 'open_apply'
+    ? { ...form, registrationModeCode: 'invitation_only' }
+    : form;
+}
+
 function defaultSession(form: FormState, index: number): SessionDraft {
   return {
     key: nextKey(),
@@ -1062,7 +1068,9 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
       return original;
     }
     const restored = readQuickInput(access.owner, access.organizations);
-    return restored ? { ...original, ...restored } : original;
+    if (!restored) return original;
+    const next = { ...original, ...restored };
+    return withInvitationMode(next);
   });
   const [checkpoint, setCheckpoint] = useState<'empty' | 'restored' | 'saved' | 'failed'>(
     draftForm === original ? 'empty' : 'restored',
@@ -1185,7 +1193,7 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
    * 活动改了它们就一起改；场次自己改过之后不再跟随。
    */
   const updateForm = (current: FormState, values: Partial<FormState>) => {
-      const next = { ...current, ...values };
+      const next = withInvitationMode({ ...current, ...values });
       if (values.organizationId !== undefined && values.organizationId !== form.organizationId) {
         next.metricSetId = '';
         next.metricChoice = '';
@@ -1247,9 +1255,6 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
     }
     const next = updateForm({ ...draftForm, organizationId: form.organizationId }, values);
     // 只有系统带入的结束时间才跟随开始时间，手动选定后跨年、刷新也不覆盖。
-    if (values.visibilityCode === 'invitation' && next.registrationModeCode === 'open_apply') {
-      next.registrationModeCode = 'invitation_only';
-    }
     if (values.endAt !== undefined) next.endEdited = true;
     if (values.startAt && !next.endEdited) {
       const duration = time(form.endAt) - time(form.startAt);
@@ -1977,7 +1982,7 @@ function ActivityCreationForm({ scope, access, online, checking, checkFailed, ve
           onChange={(event) => patch({ registrationModeCode: event.target.value as RegistrationMode })}
         >
           {Object.keys(REGISTRATION_MODE).map((code) => (
-            <option key={code} value={code} disabled={mode === 'quick' && form.visibilityCode === 'invitation' && code === 'open_apply'}>
+            <option key={code} value={code} disabled={form.visibilityCode === 'invitation' && code === 'open_apply'}>
               {mode === 'quick' ? registrationLabel[code as RegistrationMode] : labelOf(REGISTRATION_MODE, code)}
             </option>
           ))}

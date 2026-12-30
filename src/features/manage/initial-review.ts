@@ -6,6 +6,7 @@ import { isApiError, isResultUnknown } from '@/api/errors';
 import type { AppManagedActivityDetailDto as Detail } from '@/api/generated/app/types';
 import { useAppMutation } from '@/lib/query';
 import { toast } from '@/ui/Toast';
+import { registrationProblem } from './activity-recruitment';
 import { manageKeys, useCommandKey, type useManagedActivity } from './api';
 import { accessDenied, awaitingReview, ownDraft, useManagementScope } from './managed-access';
 
@@ -93,7 +94,8 @@ async function reviewState(current: Detail, attempt: Attempt, explicit: boolean)
     !unchanged
   )
     return;
-  if (explicit && attempt.phase !== 'received') return sameVersion(attempt, current) ? 'retry' : 'changed';
+  if (explicit && attempt.phase !== 'received')
+    return sameVersion(attempt, current) && !registrationProblem(activity) ? 'retry' : 'changed';
 }
 
 /** 首次送审和随后只读核对共用一个入口。离开本页、换人或另一次核对后，不再处理旧响应。 */
@@ -204,7 +206,8 @@ export function useInitialReview(
         !draft ||
         !ownDraft(draft, viewer.memberId) ||
         awaitingReview(draft) ||
-        draft.publishReview.emergencyDraft
+        draft.publishReview.emergencyDraft ||
+        registrationProblem(draft.activity)
       )
         return;
       if (
