@@ -1,20 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { FileText, X } from 'lucide-react';
 import type {
   AppActivityRegistrationAnswerCommandDto,
   AppRegistrationFormFieldDto,
-  AppRegistrationUploadAttachmentDto,
 } from '@/api/generated/app/types';
 import { isApiError, isResultUnknown, errorMessage } from '@/api/errors';
 import { fmtBytes } from '@/lib/format';
 import { Checkbox, Field, FilePicker, IconButton, Input, Radio, Textarea } from '@/ui';
 import { useCreateUploadSession, useUploadRegistrationFile } from '../api';
 
-/** 附件题目的已上传结果：只留会话 id 与展示信息，上传 token 不进状态。 */
+/** 附件题目的已上传结果：只留会话 id、有效期与展示信息，上传 token 不进状态。 */
 export interface FileAnswer {
   uploadSessionId: string;
   originalName: string;
   size: number;
+  expiresAt: string;
 }
 
 export type FieldValue = string | boolean | string[] | FileAnswer | null | undefined;
@@ -133,25 +133,34 @@ export function buildAnswers(
   return answers;
 }
 
+export interface UploadGuard {
+  version: number | null;
+  recheck: () => Promise<boolean>;
+  invalidate: (reason: 'changed' | 'expired') => void;
+  onBusy: (busy: boolean) => void;
+}
+
 function FileField({
   field,
   value,
   error,
   onChange,
   activityId,
+  guard,
 }: {
   field: AppRegistrationFormFieldDto;
   value: FieldValue;
   error?: string;
   onChange: (value: FieldValue) => void;
   activityId: string;
+  guard: UploadGuard;
 }) {
   const create = useCreateUploadSession(activityId);
   const upload = useUploadRegistrationFile(activityId);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const mounted = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -168,44 +177,68 @@ function FileField({
       setFailure('请选择不超过 10 MB 的文件');
       return;
     }
+    if (busy) return;
+    if (!navigator.onLine) {
+      setFailure('当前未联网，请联网后重新选择文件。');
+      return;
+    }
+    if (guard.version == null) {
+      guard.invalidate('changed');
+      return;
+    }
+    guard.onBusy(true);
     setBusy(true);
     setFailure(null);
     try {
-      let session = await create.mutateAsync();
-      if (!mounted.current) return;
-      let attachment: AppRegistrationUploadAttachmentDto;
-      try {
-        attachment = await upload.mutateAsync({
-          sessionId: session.id,
-          token: session.token,
-          file: candidate,
-        });
-      } catch (uploadError) {
-        // 会话失效（13001）：换一个新会话再传一次；其他错误原样抛出。
-        if (!isApiError(uploadError) || uploadError.code !== 13001) throw uploadError;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt && !(await guard.recheck())) return;
         if (!mounted.current) return;
-        session = await create.mutateAsync();
+        const session = await create.mutateAsync();
         if (!mounted.current) return;
-        attachment = await upload.mutateAsync({
-          sessionId: session.id,
-          token: session.token,
-          file: candidate,
-        });
+        if (session.formVersion !== guard.version) {
+          guard.invalidate('changed');
+          return;
+        }
+        if (!(Date.parse(session.expiresAt) > Date.now())) {
+          if (!attempt) continue;
+          guard.invalidate('expired');
+          return;
+        }
+        try {
+          const attachment = await upload.mutateAsync({
+            sessionId: session.id, token: session.token, file: candidate,
+          });
+          if (!mounted.current) return;
+          if (Date.parse(session.expiresAt) <= Date.now()) {
+            guard.invalidate('expired');
+            return;
+          }
+          onChange({
+            uploadSessionId: session.id, expiresAt: session.expiresAt,
+            originalName: attachment.originalName, size: attachment.size,
+          });
+          return;
+        } catch (error) {
+          if (!mounted.current) return;
+          if (!attempt && isApiError(error) && error.code === 13001) continue;
+          throw error;
+        }
       }
-      if (mounted.current)
-        onChange({
-          uploadSessionId: session.id,
-          originalName: attachment.originalName,
-          size: attachment.size,
-        });
     } catch (uploadError) {
       if (mounted.current) {
+        if (isApiError(uploadError) && (uploadError.code === 13001 || uploadError.code === 21036)) {
+          guard.invalidate(uploadError.code === 13001 ? 'expired' : 'changed');
+          return;
+        }
         setFailure(isResultUnknown(uploadError)
           ? '未收到附件上传结果，请重新选择文件。'
           : errorMessage(uploadError));
       }
     } finally {
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        guard.onBusy(false);
+        setBusy(false);
+      }
     }
   };
 
@@ -221,7 +254,9 @@ function FileField({
           <FileText aria-hidden size={18} className="shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-medium text-ink">{file.originalName}</span>
-            <span className="block text-xs text-ink-2">{fmtBytes(file.size)} · 已上传</span>
+            <span className="block text-xs text-ink-2">
+              {fmtBytes(file.size)} · <span className="inline-block">已上传，未交表</span>
+            </span>
           </span>
           <IconButton label={`移除「${field.label}」的附件`} size="sm" onClick={() => onChange(null)}>
             <X size={16} />
@@ -247,12 +282,14 @@ export function RegistrationField({
   error,
   onChange,
   activityId,
+  guard,
 }: {
   field: AppRegistrationFormFieldDto;
   value: FieldValue;
   error?: string;
   onChange: (value: FieldValue) => void;
   activityId: string;
+  guard: UploadGuard;
 }) {
   const id = `registration-${field.fieldCode}`;
   const hint = field.helpText ?? undefined;
@@ -362,7 +399,7 @@ export function RegistrationField({
     }
     case 'file':
       return (
-        <FileField field={field} value={value} error={error} onChange={onChange} activityId={activityId} />
+        <FileField field={field} value={value} error={error} onChange={onChange} activityId={activityId} guard={guard} />
       );
     case 'confirmation':
       return (

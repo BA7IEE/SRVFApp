@@ -12,7 +12,7 @@ const state = vi.hoisted(() => {
     title: '合成活动', qualification, sessions: [session], requiresInsurance: true,
     myInvitations: [{ invitationId: 'invitation-1', sessionId: 'session-1', positionId: 'position-1', status: 'pending', expiresAt: '2031-01-01T00:00:00Z' }],
     publicRegistrationOpen: true, startAt: session.startAt, endAt: session.endAt,
-    formVersion: 1, registrationForm: { fields: [
+    formVersion: 1, registrationForm: { version: 1, fields: [
       { fieldCode: 'note', label: '报名备注', typeCode: 'short_text', required: true, sortOrder: 1 },
       { fieldCode: 'proof', label: '报名附件', typeCode: 'file', required: true, sortOrder: 2 },
     ] },
@@ -31,7 +31,7 @@ vi.mock('@/features/activities/api', async () => {
     }),
     useSubmitRegistration: () => ({ mutate: state.submit }),
     useAcceptInvitation: () => ({ mutate: state.accept }),
-    useCreateUploadSession: () => ({ mutateAsync: async () => ({ id: 'upload-1', token: 'secret' }) }),
+    useCreateUploadSession: () => ({ mutateAsync: async () => ({ id: 'upload-1', token: 'secret', formVersion: 1, expiresAt: '2031-01-01T00:00:00Z' }) }),
     useUploadRegistrationFile: () => ({ mutateAsync: state.upload }),
   };
 });

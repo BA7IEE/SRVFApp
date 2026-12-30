@@ -1,3 +1,4 @@
+import { allowsSelfRegistration, registrationStop } from './registration-access';
 import { registrationFilterQuery } from './navigation';
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
@@ -125,7 +126,8 @@ export default function MyRegistrationDetailPage() {
   );
   const viewLedger = (activityUnavailable || mine.data?.statusCode === 'terminated') && !canFinishCheckout;
   const activityInfo = activity ?? own;
-  const canReapply = !stopLabel && REAPPLY.includes(status) && !!activity?.publicRegistrationOpen;
+  const canReapply = !stopLabel && REAPPLY.includes(status) && !!activity &&
+    allowsSelfRegistration(activity) && !registrationStop(activity, now);
   const activeRegistration = CANCELLABLE.includes(status);
   const started = now >= start || activity?.phase === 'ongoing' || activity?.phase === 'ended' ||
     own?.statusCode === 'terminated' || own?.statusCode === 'completed';

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -8,6 +8,9 @@ import type {
   AppActivityDetailInvitationDto,
   AppActivityRegistrationCommandDto,
 } from '@/api/generated/app/types';
+import { isApiError } from '@/api/errors';
+import { authBridge } from '@/api/auth-bridge';
+import { allowsSelfRegistration, registrationStop, validInvitation } from './registration-access';
 import { fmtDateTime } from '@/lib/format';
 import { ActivityFacts } from './components/ActivityFacts';
 import { activityListReturnPath } from './navigation';
@@ -19,6 +22,7 @@ import InsurancesPage from '@/features/ledger/InsurancesPage';
 import { Button, ButtonLink, Card, ErrorState, Section, Skeleton, TopBar } from '@/ui';
 import {
   activityKeys,
+  readRegistrationActivity,
   useAcceptInvitation,
   useActivityDetail,
   useMyActivity,
@@ -60,18 +64,31 @@ function initialPreferences(invitation: AppActivityDetailInvitationDto | undefin
   return { [invitation.sessionId]: invitation.positionId ? [invitation.positionId] : [] };
 }
 
+function registrationSnapshot(activity: AppActivityDetailDto, invitation?: AppActivityDetailInvitationDto) {
+  const scope = invitationSessions(activity.sessions, invitation).map((session) => [
+    session.id, session.qualification.resultCode,
+    session.positions.map((position) => [position.id, position.qualification.resultCode]),
+  ]);
+  return JSON.stringify([activity.formVersion, activity.registrationForm, invitation, scope]);
+}
+
+type ReviewReason = 'changed' | 'expired' | 'unavailable' | 'closed';
+
 function RegisterForm({
   activity,
   activityId,
   invitation,
   onOpenInsurance,
+  onBackToActivity,
 }: {
   activity: AppActivityDetailDto;
   activityId: string;
   invitation: AppActivityDetailInvitationDto | undefined;
   onOpenInsurance: () => void;
+  onBackToActivity: () => void;
 }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const insurance = useRegistrationInsurance(activityId, activity.requiresInsurance);
   const submit = useSubmitRegistration(activityId, { showErrorToast: false });
   const accept = useAcceptInvitation({ showErrorToast: false });
@@ -96,6 +113,107 @@ function RegisterForm({
   );
   const deadline = asText(activity.registrationDeadline);
   const pending = submit.isPending || accept.isPending;
+  const [uploads, setUploads] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const [review, setReview] = useState<ReviewReason | null>(null);
+  const [notice, setNotice] = useState('');
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const snapshot = registrationSnapshot(activity, invitation);
+  const [previous, setPrevious] = useState({ snapshot, fields, version: activity.formVersion });
+  const version = activity.registrationForm?.version === activity.formVersion ? activity.formVersion : null;
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const liveSnapshot = useRef(snapshot);
+  useLayoutEffect(() => { liveSnapshot.current = snapshot; }, [snapshot]);
+  useEffect(() => {
+    if (!notice || !noticeRef.current) return;
+    noticeRef.current.focus({ preventScroll: true });
+    noticeRef.current.scrollIntoView?.({ block: 'center' });
+  }, [notice]);
+
+  // 包括切回应用后的后台刷新。新题目首次显示时就不能带出旧文件、承诺或失效岗位。
+  if (snapshot !== previous.snapshot) {
+    setPrevious({ snapshot, fields, version: activity.formVersion });
+    setValues(Object.fromEntries(fields.flatMap((field) => {
+      const old = previous.fields.find((item) => item.fieldCode === field.fieldCode);
+      if (!old || field.typeCode === 'file' || field.typeCode === 'confirmation') return [];
+      const unchanged = JSON.stringify({ ...old, sortOrder: 0 }) === JSON.stringify({ ...field, sortOrder: 0 });
+      return unchanged ? [[field.fieldCode, values[field.fieldCode]]] : [];
+    })));
+    setPreferences(Object.fromEntries(sessions.flatMap((session) => {
+      const selected = preferences[session.id];
+      if (!selected || session.qualification.resultCode === 'fail') return [];
+      return [[session.id, selected.filter((id) => session.positions.some((position) =>
+        position.id === id && position.qualification.resultCode !== 'fail'))]];
+    })));
+    setErrors({});
+    setPreferenceError(null);
+    setFailure(null);
+    setUploads(0);
+    setChecking(false);
+    if (review !== 'changed' || previous.version !== activity.formVersion) {
+      setReview(null);
+      setNotice(fields.some((field) => field.typeCode === 'file')
+        ? '报名要求已更新。请重新选择文件，核对其他答案后再提交。'
+        : '报名要求已更新。请核对场次和答案后再提交。');
+    }
+    rotate();
+  }
+
+  function invalidate(reason: Exclude<ReviewReason, 'closed'>) {
+    setReview(reason);
+    setNotice(reason === 'changed' ? '报名表已更新，请先核对最新要求。'
+      : reason === 'expired' ? '附件已失效，请核对后重新选择文件。'
+      : '暂时无法核实报名条件，请联网后重新核对。');
+    setValues((current) => Object.fromEntries(Object.entries(current).filter(([, value]) => !isFileAnswer(value))));
+    setFailure(null);
+  }
+
+  async function recheck() {
+    setChecking(true);
+    const current = () => active.current && liveSnapshot.current === snapshot;
+    try {
+      const latest = await readRegistrationActivity(activityId);
+      if (!current()) return false;
+      if (!latest) {
+        invalidate('unavailable');
+        return false;
+      }
+      const invited = latest.myInvitations.find((item) => item.invitationId === invitation?.invitationId);
+      const now = Date.now();
+      const valid = !registrationStop(latest, now) && latest.qualification.resultCode !== 'fail' &&
+        (invitation ? validInvitation(latest, invited, now) : allowsSelfRegistration(latest));
+      const same = registrationSnapshot(latest, invited) === snapshot;
+      const queryKey = activityKeys.detail(activityId);
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      if (!current()) return false;
+      queryClient.setQueryData(queryKey, latest);
+      if (!valid || !same) return false;
+      if (review === 'changed' || (latest.registrationForm && version == null)) {
+        setNotice('暂时读不到新版报名表，请稍后再核对。');
+        return false;
+      }
+      if (review) {
+        setReview(null);
+        setNotice('已核对报名条件，请重新选择文件，检查无误后再提交。');
+      }
+      return true;
+    } catch (error) {
+      if (current() && isApiError(error) && [401, 403, 404].includes(error.status)) {
+        // 当前身份已不能读这份表，卸载输入并按现有详情查询重新验权。
+        await queryClient.resetQueries({ queryKey: activityKeys.detail(activityId), exact: true });
+      } else if (current()) {
+        setReview(review ?? 'unavailable');
+        setNotice('暂时无法核实报名条件，请联网后重新核对。');
+      }
+      return false;
+    } finally {
+      if (current()) setChecking(false);
+    }
+  }
 
   // 表单一改就是新意图：提交过之后每次修改都换操作键；不改内容直接重试沿用同一个键。
   const touch = () => {
@@ -121,7 +239,25 @@ function RegisterForm({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (pending) return;
+    if (pending || uploads || checking || review) return;
+    if (!navigator.onLine) {
+      setNotice('当前未联网，报名尚未提交。请联网后再次提交。');
+      return;
+    }
+    const now = Date.now();
+    if (registrationStop(activity, now) || (invitation && !validInvitation(activity, invitation, now))) {
+      invalidate('unavailable');
+      return;
+    }
+    if (activity.registrationForm && version == null) {
+      invalidate('changed');
+      return;
+    }
+    if (Object.values(values).some((value) => isFileAnswer(value) && !(Date.parse(value.expiresAt) > now))) {
+      invalidate('expired');
+      return;
+    }
+    setNotice('');
     attempted.current = true;
     const nextErrors = validateFields(fields, values);
     const preferenceIssue = activity.sessions.length > 0 ? validatePreferences(sessions, preferences) : null;
@@ -142,13 +278,18 @@ function RegisterForm({
     const onSuccess = (receipt: { registrationId: string }) =>
       navigate(`/my/registrations/${receipt.registrationId}`, { replace: true });
     const onError = (error: unknown) => {
+      if (isApiError(error) && error.code === 20120) {
+        // 旧入口已被拒绝，不能将原文件或提交意图切换到另一份邀请。
+        setFailure(null);
+        setReview('closed');
+        setNotice('这次报名未被受理。请返回活动详情，核对报名方式和邀请。');
+        return;
+      }
       const info = describeRegistrationError(error);
       if (info.rotate) rotate();
-      if (info.section === 'files') {
-        // 附件会话已失效：清掉已上传的文件，让队员重新上传。
-        setValues((previous) =>
-          Object.fromEntries(Object.entries(previous).filter(([, value]) => !isFileAnswer(value))),
-        );
+      if (info.reload || info.section === 'files') {
+        invalidate(info.reload ? 'changed' : 'expired');
+        return;
       }
       setFailure(
         info.section === 'preferences' && activity.sessions.length === 0
@@ -162,6 +303,23 @@ function RegisterForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4 pt-4">
+      {notice && (
+        <Section>
+          <div ref={noticeRef} tabIndex={-1} role="status" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
+            <p>{notice}</p>
+            {review === 'closed' ? (
+              <Button type="button" variant="secondary" className="mt-2" onClick={onBackToActivity}>
+                返回活动详情
+              </Button>
+            ) : review && (
+              <Button type="button" variant="secondary" className="mt-2" loading={checking}
+                disabled={uploads > 0} onClick={() => void recheck()}>
+                重新核对报名表
+              </Button>
+            )}
+          </div>
+        </Section>
+      )}
       {(preferenceError || Object.keys(errors).length > 0) && (
         <RegistrationErrorBanner info={{
           section: 'form',
@@ -198,12 +356,14 @@ function RegisterForm({
           hint={invitation?.sessionId ? '请在邀请范围内选择。' : '选择你要参加的场次和岗位。'}
         >
           <div ref={preferencesRef} className="scroll-mt-16">
-            <PreferencePicker
-              sessions={sessions}
-              value={preferences}
-              onChange={changePreferences}
-              error={preferenceError}
-            />
+            <fieldset className="min-w-0" disabled={!!review || checking || pending}>
+              <PreferencePicker
+                sessions={sessions}
+                value={preferences}
+                onChange={changePreferences}
+                error={preferenceError}
+              />
+            </fieldset>
           </div>
           {failure?.section === 'preferences' && (
             <RegistrationErrorBanner info={failure} className="mt-2.5" />
@@ -214,17 +374,25 @@ function RegisterForm({
       {fields.length > 0 && (
         <Section title="报名信息">
           <div ref={formRef} className="scroll-mt-16">
-            <Card className="space-y-5">
-              {fields.map((field) => (
-                <RegistrationField
-                  key={field.fieldCode}
-                  field={field}
-                  value={values[field.fieldCode]}
-                  error={errors[field.fieldCode]}
-                  onChange={(value) => setValue(field.fieldCode, value)}
-                  activityId={activityId}
-                />
-              ))}
+            <Card>
+              <fieldset key={snapshot} className="min-w-0 space-y-5" disabled={!!review || pending || checking}>
+                {fields.map((field) => (
+                  <RegistrationField
+                    key={field.fieldCode}
+                    field={field}
+                    guard={{
+                      version: version ?? null,
+                      recheck,
+                      invalidate,
+                      onBusy: (busy) => setUploads((count) => count + (busy ? 1 : -1)),
+                    }}
+                    value={values[field.fieldCode]}
+                    error={errors[field.fieldCode]}
+                    onChange={(value) => setValue(field.fieldCode, value)}
+                    activityId={activityId}
+                  />
+                ))}
+              </fieldset>
             </Card>
           </div>
           {(failure?.section === 'form' || failure?.section === 'files') && (
@@ -270,7 +438,7 @@ function RegisterForm({
       )}
 
       <div className="px-4">
-        <Button type="submit" variant="primary" block loading={pending}>
+        <Button type="submit" variant="primary" block loading={pending} disabled={!!review || checking || uploads > 0}>
           {invitation ? '接受邀请并提交报名' : '提交报名'}
         </Button>
         <p className="mt-2 text-center text-sm text-ink-2">
@@ -288,7 +456,7 @@ export default function RegisterPage() {
   const me = useMe();
   return (
     <RegisterActivity
-      key={JSON.stringify([activityId, invitationId, me?.userId ?? null])}
+      key={JSON.stringify([activityId, invitationId, me?.userId, me?.memberId, authBridge.getIdentityVersion()])}
       activityId={activityId}
       invitationId={invitationId}
     />
@@ -322,7 +490,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
   const mine = useMyActivity(activityId);
   const activity = detail.data;
 
-  if (detail.isPending) {
+  if (detail.isPending || (detail.isFetching && !detail.isFetchedAfterMount)) {
     return (
       <div>
         <TopBar title="报名" back={backToActivity} />
@@ -340,17 +508,10 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
     );
   }
 
-  const deadline = asText(activity.registrationDeadline);
   const myStatus = mine.data?.myRegistrationStatusCode;
   const invitation = activity.myInvitations.find((item) => item.invitationId === invitationId);
-  const invitationExpired =
-    !!invitationId &&
-    (!invitation || invitation.status !== 'pending' || Date.parse(invitation.expiresAt) <= now.getTime());
-  const closedReason =
-    deadline && Date.parse(deadline) <= now.getTime()
-      ? '报名已截止。'
-      : '你暂时不能自助报名，请核对报名条件或查看邀请。';
-
+  const invitationExpired = invitationId !== null && !validInvitation(activity, invitation, now.getTime());
+  const stop = registrationStop(activity, now.getTime());
   const blocked = invitation?.status === 'accepted'
     ? { title: '邀请已接受', description: '可查看你在这场活动的报名状态。' }
     : invitationExpired
@@ -359,9 +520,9 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
         ? { title: '你已报名通过', description: '不需要重复报名。' }
         : activity.qualification.resultCode === 'fail'
           ? { title: '不符合报名资格', description: null }
-        : !invitationId && !activity.publicRegistrationOpen
-          ? { title: '当前不能报名', description: closedReason }
-          : null;
+          : stop || (!invitation && !allowsSelfRegistration(activity))
+            ? { title: '当前不能报名', description: stop ?? '你暂时不能自助报名，请核对报名条件或查看邀请。' }
+            : null;
 
   if (blocked) {
     return (
@@ -400,6 +561,7 @@ function RegisterActivity({ activityId, invitationId }: { activityId: string; in
         activityId={activityId}
         invitation={invitation}
         onOpenInsurance={() => setInsuranceOpen(true)}
+        onBackToActivity={backToActivity}
       />
       {insuranceOpen &&
         createPortal(

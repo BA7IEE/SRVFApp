@@ -9,7 +9,7 @@ export interface RegistrationErrorInfo {
   message: string;
   /** 下一步怎么做。 */
   next: string;
-  /** 表单版本失效：需要整页刷新。 */
+  /** 表单版本失效：需本人重新核对后再填写。 */
   reload?: boolean;
   /** 操作键与上一次请求不一致：下次提交前要换键。 */
   rotate?: boolean;
@@ -29,7 +29,7 @@ const NEXT_STEPS: Record<
   21032: { section: 'preferences', next: '名额已满，可以换一个场次或岗位再试。' },
   21034: { section: 'page', next: '该活动对性别有要求，无法报名。' },
   21035: { section: 'preferences', next: '请至少选择一个场次，并在该场次下选择岗位。' },
-  21036: { section: 'form', next: '报名表已更新。请刷新页面后重新填写。', reload: true },
+  21036: { section: 'form', next: '报名表已更新，请先核对最新要求。', reload: true },
   21037: { section: 'form', next: '有一项填写不符合要求，请按提示修改后重新提交。' },
   21038: { section: 'page', next: '该活动需要从活动详情页进入报名流程。' },
   21040: {
