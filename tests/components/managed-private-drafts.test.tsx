@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -655,6 +655,71 @@ it('进入我的草稿只补读最近的一份普通初稿，露出退回意见�
   expect(detail.mock.calls.map(([key]) => key)).toEqual([examples[0].activityId]);
 });
 
+async function directFixture(scenario: string) {
+  const { mine, detail, broad } = await fixture();
+  const current = useSession.getState().capabilities!;
+  useSession.setState({
+    capabilities: { ...current, activities: { ...current.activities, canDirectPublishOwnActivity: true } },
+  });
+  const a = mine.data.activity;
+  const db = getDb();
+  const member = db.members.find(({ id }) => id === 'm-01')!;
+  const department = db.organizations.find(({ id }) => id === a.organizationId)!;
+  if (scenario !== 'missing-organization') member.organizationIds.push(department.id);
+  const target = {
+    activityId: a.id,
+    organizationId: scenario === 'target-id' ? 'other' : a.organizationId,
+    organizationName: scenario === 'target-name' ? '合成演训队' : department.name,
+    statusCode: 'draft',
+    title: a.title,
+    visibilityCode: scenario === 'target-visibility' ? 'department' : 'internal',
+    registrationModeCode: 'admin_only',
+    isOnline: false,
+    requiresInsurance: true,
+    isPublicRegistration: false,
+    sessions: [],
+    overview: {
+      startAt: a.startAt,
+      endAt: a.endAt,
+      capacity: null,
+      location: a.location,
+      locationSupplement: '',
+      locationLongitude: null,
+      locationLatitude: null,
+    },
+  };
+  const readTarget = vi
+    .spyOn(api.app, 'AppManagedActivitiesControllerGetEffectiveTarget')
+    .mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: { items: [target] },
+    });
+  const preview = vi.spyOn(api.app, 'AppManagedActivitiesControllerPreviewEffective').mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: {
+      ...target,
+      organizationId: scenario === 'preview-id' ? 'other' : target.organizationId,
+      organizationName: scenario === 'preview-name' ? '合成演训队' : target.organizationName,
+      visibilityCode: scenario === 'preview-visibility' ? 'department' : target.visibilityCode,
+      registrationModeCode: scenario === 'preview-registration' ? 'open_apply' : target.registrationModeCode,
+      isPublicRegistration: scenario === 'preview-recruitment' ? true : target.isPublicRegistration,
+      activityId: scenario === 'wrong-preview' ? 'other' : id,
+      title: scenario === 'wrong-preview' ? secret : target.title,
+      previousOverview: target.overview,
+      before: [],
+      snapshotHash: 'synthetic-version',
+      recipientCount: 0,
+    },
+  });
+  const confirm = vi
+    .spyOn(api.app, 'AppManagedActivitiesControllerConfirmEffective')
+    .mockRejectedValue(new ApiError({ method: 'POST', status: 0, code: -1, message: '合成断网' }));
+  const submit = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreatePublishReview');
+  return { mine, detail, broad, current, a, target, readTarget, preview, confirm, submit };
+}
+
 it.each([
   'wrong-preview',
   'confirmation-lost',
@@ -670,67 +735,7 @@ it.each([
 ])(
   '本人直发须先核对本场并明确确认，%s 不变成重复发布',
   async (scenario) => {
-    const { mine, detail, broad } = await fixture();
-    const current = useSession.getState().capabilities!;
-    useSession.setState({
-      capabilities: { ...current, activities: { ...current.activities, canDirectPublishOwnActivity: true } },
-    });
-    const a = mine.data.activity;
-    const db = getDb();
-    const member = db.members.find(({ id }) => id === 'm-01')!;
-    const department = db.organizations.find(({ id }) => id === a.organizationId)!;
-    if (scenario !== 'missing-organization') member.organizationIds.push(department.id);
-    const target = {
-      activityId: a.id,
-      organizationId: scenario === 'target-id' ? 'other' : a.organizationId,
-      organizationName: scenario === 'target-name' ? '合成演训队' : department.name,
-      statusCode: 'draft',
-      title: a.title,
-      visibilityCode: scenario === 'target-visibility' ? 'department' : 'internal',
-      registrationModeCode: 'admin_only',
-      isOnline: false,
-      requiresInsurance: true,
-      isPublicRegistration: false,
-      sessions: [],
-      overview: {
-        startAt: a.startAt,
-        endAt: a.endAt,
-        capacity: null,
-        location: a.location,
-        locationSupplement: '',
-        locationLongitude: null,
-        locationLatitude: null,
-      },
-    };
-    const readTarget = vi
-      .spyOn(api.app, 'AppManagedActivitiesControllerGetEffectiveTarget')
-      .mockResolvedValue({
-        code: 0,
-        message: 'ok',
-        data: { items: [target] },
-      });
-    const preview = vi.spyOn(api.app, 'AppManagedActivitiesControllerPreviewEffective').mockResolvedValue({
-      code: 0,
-      message: 'ok',
-      data: {
-        ...target,
-        organizationId: scenario === 'preview-id' ? 'other' : target.organizationId,
-        organizationName: scenario === 'preview-name' ? '合成演训队' : target.organizationName,
-        visibilityCode: scenario === 'preview-visibility' ? 'department' : target.visibilityCode,
-        registrationModeCode: scenario === 'preview-registration' ? 'open_apply' : target.registrationModeCode,
-        isPublicRegistration: scenario === 'preview-recruitment' ? true : target.isPublicRegistration,
-        activityId: scenario === 'wrong-preview' ? 'other' : id,
-        title: scenario === 'wrong-preview' ? secret : target.title,
-        previousOverview: target.overview,
-        before: [],
-        snapshotHash: 'synthetic-version',
-        recipientCount: 0,
-      },
-    });
-    const confirm = vi
-      .spyOn(api.app, 'AppManagedActivitiesControllerConfirmEffective')
-      .mockRejectedValue(new ApiError({ method: 'POST', status: 0, code: -1, message: '合成断网' }));
-    const submit = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreatePublishReview');
+    const { mine, detail, broad, current, a, readTarget, preview, confirm, submit } = await directFixture(scenario);
     try {
       const client = mount(path);
       if (scenario.startsWith('target-') || scenario === 'missing-organization') {
@@ -792,6 +797,180 @@ it.each([
     }
   },
 );
+
+it.each([
+  'reconnect-idle',
+  'reconnect-offline-check',
+  'reconnect-detail',
+  'reconnect-target',
+  'reconnect-sessions',
+  'reconnect-metric',
+  'reconnect-again',
+  'reconnect-cancel',
+  'reconnect-changed',
+  'reconnect-denied',
+  'reconnect-revoked',
+])('直发回执丢失后只读重查，%s 不能自动重发或换用新操作', async (scenario) => {
+  const { mine, detail, current, a, target, readTarget, preview, confirm, submit } = await directFixture(scenario);
+  try {
+    const client = mount(path);
+    fireEvent.click(await screen.findByRole('button', { name: '核对并发布' }));
+    fireEvent.click(await screen.findByRole('button', { name: '核对发布范围' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认直接发布' }));
+    const check = await screen.findByRole('button', { name: '核对发布结果' });
+    const offline = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    act(() => onlineManager.setOnline(false));
+    if (scenario === 'reconnect-offline-check') fireEvent.click(check);
+    expect(confirm).toHaveBeenCalledOnce();
+    const previous = detail.mock.calls.length;
+    let resume!: () => void;
+    const wait = new Promise<void>((resolve) => { resume = resolve; });
+    const lost = new ApiError({ method: 'GET', status: 0, code: -1, message: '读取中断' });
+    detail.mockImplementationOnce(async () => {
+      await wait;
+      if (scenario === 'reconnect-detail') throw lost;
+      if (scenario === 'reconnect-denied') throw denied;
+      return mine;
+    });
+    if (scenario === 'reconnect-target') readTarget.mockRejectedValue(lost);
+    const sessions = vi.spyOn(api.app, 'AppManagedActivitiesControllerListSessions');
+    const metrics = vi.spyOn(api.app, 'AppManagedActivityMetricsControllerGet');
+    if (scenario === 'reconnect-sessions') sessions.mockRejectedValue(lost);
+    if (scenario === 'reconnect-metric') metrics.mockRejectedValue(lost);
+    if (scenario === 'reconnect-changed') readTarget.mockResolvedValue({
+      code: 0, message: 'ok', data: { items: [{ ...target, overview: { ...target.overview, capacity: 22 } }] },
+    });
+    if (scenario === 'reconnect-revoked') readTarget.mockResolvedValue({ code: 0, message: 'ok', data: { items: [] } });
+    offline.mockReturnValue(true);
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(detail.mock.calls.length).toBeGreaterThan(previous));
+    expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
+    await act(async () => resume());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(preview).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    if (scenario === 'reconnect-denied' || scenario === 'reconnect-revoked') {
+      if (scenario === 'reconnect-denied') {
+        expect(await screen.findByText('读不到这个活动')).toBeVisible();
+        expect(document.body).not.toHaveTextContent(a.title);
+        expect(document.activeElement).toHaveTextContent('读不到这个活动');
+        expect(document.body).not.toHaveFocus();
+      } else {
+        expect(await screen.findByRole('button', { name: '提交发布审核' })).toBeVisible();
+        expect(document.activeElement?.id).toBe('managed-draft-title');
+      }
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: /确认直接发布|核对发布结果/ })).toBeNull();
+      if (scenario === 'reconnect-revoked') {
+        readTarget.mockResolvedValue({ code: 0, message: 'ok', data: { items: [target] } });
+        await act(async () => { await client.invalidateQueries({ queryKey: ['effective'] }); });
+        expect(await screen.findByRole('button', { name: '核对并发布' })).toBeVisible();
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(confirm).toHaveBeenCalledOnce();
+      }
+      return;
+    }
+
+    if (scenario === 'reconnect-changed') {
+      const refresh = await screen.findByRole('button', { name: '活动有变化，重新核对' });
+      expect(screen.getByRole('dialog', { name: '核对发布结果' })).toHaveFocus();
+      expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
+      fireEvent.click(refresh);
+      expect(await screen.findByRole('button', { name: '核对并发布' })).toBeVisible();
+      expect(preview).toHaveBeenCalledOnce();
+      expect(confirm).toHaveBeenCalledOnce();
+      return;
+    }
+    if (['reconnect-detail', 'reconnect-target', 'reconnect-sessions', 'reconnect-metric'].includes(scenario)) {
+      const reload = await waitFor(() =>
+        within(screen.getByRole('dialog', { name: '核对发布结果' })).getByRole('button', { name: /重新核对/ }),
+      );
+      expect(screen.getByRole('dialog')).toHaveTextContent('没有收到发布回执');
+      readTarget.mockResolvedValue({ code: 0, message: 'ok', data: { items: [target] } });
+      sessions.mockRestore();
+      metrics.mockRestore();
+      expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
+      fireEvent.click(reload);
+    }
+    const again = await screen.findByRole('button', { name: '核对发布结果' });
+    const dialog = screen.getByRole('dialog', { name: '核对发布结果' });
+    expect(dialog).toHaveFocus();
+    expect(dialog).toHaveTextContent(/未收到.*回执|没有收到.*回执/);
+    expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
+    if (scenario === 'reconnect-cancel') {
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(document.activeElement?.id).toBe('managed-draft-title');
+      expect(confirm).toHaveBeenCalledOnce();
+      return;
+    }
+    fireEvent.click(again);
+    let retry = await screen.findByRole('button', { name: '确认直接发布' });
+    if (scenario === 'reconnect-again') {
+      act(() => onlineManager.setOnline(false));
+      act(() => onlineManager.setOnline(true));
+      const second = await screen.findByRole('button', { name: '核对发布结果' });
+      expect(screen.queryByRole('button', { name: '确认直接发布' })).toBeNull();
+      expect(confirm).toHaveBeenCalledOnce();
+      fireEvent.click(second);
+      retry = await screen.findByRole('button', { name: '确认直接发布' });
+    }
+    expect(retry).not.toHaveFocus();
+    expect(confirm).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    await screen.findByRole('button', { name: '核对发布结果' });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[1]).toEqual(confirm.mock.calls[0]);
+    expect(preview).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    act(() => onlineManager.setOnline(true));
+    act(() => useSession.setState({ capabilities: current }));
+  }
+});
+
+it('初发确认仍在等待回执时重连，不能另开一次发布或先重试', async () => {
+  const { current, confirm, readTarget, preview, submit } = await directFixture('sending');
+  let release!: () => void;
+  const response = new Promise<void>((resolve) => { release = resolve; });
+  confirm.mockImplementationOnce(async () => {
+    await response;
+    throw new ApiError({ method: 'POST', status: 0, code: -1, message: '回执中断' });
+  });
+  try {
+    const client = mount(path);
+    fireEvent.click(await screen.findByRole('button', { name: '核对并发布' }));
+    fireEvent.click(await screen.findByRole('button', { name: '核对发布范围' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认直接发布' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const before = readTarget.mock.calls.length;
+    act(() => onlineManager.setOnline(false));
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(readTarget.mock.calls.length).toBeGreaterThan(before));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(await screen.findByText(/正在等待发布回执/)).toBeVisible();
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    expect(screen.queryByRole('button', { name: /核对发布范围|确认直接发布|核对发布结果/ })).toBeNull();
+    expect(confirm).toHaveBeenCalledOnce();
+    await act(async () => release());
+    const check = await screen.findByRole('button', { name: '核对发布结果' });
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    fireEvent.click(check);
+    const retry = await screen.findByRole('button', { name: '确认直接发布' });
+    expect(confirm).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    await screen.findByRole('button', { name: '核对发布结果' });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[1]).toEqual(confirm.mock.calls[0]);
+    expect(preview).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    release();
+    act(() => onlineManager.setOnline(true));
+    act(() => useSession.setState({ capabilities: current }));
+  }
+});
 
 it('一份初稿失权时不接着逐行读取其余初稿，仍能查看同页其余场次', async () => {
   const { row, detail, list, page } = await fixture();

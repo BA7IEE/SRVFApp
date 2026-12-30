@@ -24,6 +24,10 @@ function inside(e: TouchEvent<HTMLButtonElement>) {
     touch.clientY >= box.top && touch.clientY < box.bottom;
 }
 
+function returnToReview(button: HTMLButtonElement) {
+  button.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+}
+
 export function EffectiveConfirmation({
   children, disabled, onConfirm,
 }: {
@@ -40,11 +44,28 @@ export function EffectiveConfirmation({
       disabled={disabled}
       onKeyDown={suppressRepeat}
       onPointerDown={() => { outside.current = false; }}
-      onTouchStart={(e) => { outside.current = e.touches.length !== 1 || !inside(e); }}
-      onTouchEnd={(e) => { outside.current ||= !inside(e); }}
-      onTouchCancel={() => { outside.current = true; }}
+      onTouchStart={(e) => {
+        outside.current = e.touches.length !== 1 || !inside(e);
+        if (outside.current) returnToReview(e.currentTarget);
+      }}
+      onTouchEnd={(e) => {
+        outside.current ||= !inside(e);
+        if (outside.current) returnToReview(e.currentTarget);
+      }}
+      onTouchCancel={(e) => {
+        outside.current = true;
+        returnToReview(e.currentTarget);
+      }}
+      onMouseDown={(e) => {
+        // 浏览器把键外触摸合成为键内鼠标事件。在 click 之前阻止默认聚焦，
+        // 否则下一次回车或空格会激活这个未被选中的按钮。
+        if (outside.current) e.preventDefault();
+      }}
       onClick={(e) => {
-        if (e.detail && outside.current) return;
+        if (e.detail && outside.current) {
+          returnToReview(e.currentTarget);
+          return;
+        }
         rememberGesture(e);
         onConfirm();
       }}

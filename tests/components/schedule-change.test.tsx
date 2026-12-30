@@ -357,6 +357,33 @@ it('浏览器将键外的触点吸附到确认键时丢弃该点击，下一次�
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
 });
 
+it.each([
+  [239, 579], [239, 633], [83, 600], [349, 600],
+])('确认键外 (%i, %i) 的吸附事件不能留下可被回车或空格激活的焦点', async (clientX, clientY) => {
+  const { write } = await open();
+  const dialog = await review();
+  const confirm = button('确认立即生效');
+  vi.spyOn(confirm, 'getBoundingClientRect').mockReturnValue(new DOMRect(88, 584, 256, 44));
+  const point = { clientX, clientY, identifier: 1 };
+  // 浏览器会将随后的鼠标事件挪到键内，甚至让原已获焦的确认键保持焦点。
+  confirm.focus();
+  fireEvent.pointerDown(confirm, { ...point, pointerType: 'touch' });
+  fireEvent.touchStart(confirm, { touches: [point], changedTouches: [point] });
+  fireEvent.touchEnd(confirm, { touches: [], changedTouches: [point] });
+  const snapped = { detail: 1, clientX: 239, clientY: 586 };
+  expect(fireEvent.mouseDown(confirm, snapped)).toBe(false);
+  fireEvent.click(confirm, snapped);
+  expect(dialog).toHaveFocus();
+  expect(write).not.toHaveBeenCalled();
+
+  // 新的一次明确键盘选择不受上一手势影响。
+  confirm.focus();
+  expect(fireEvent.keyDown(confirm, { key: ' ', repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(true);
+  fireEvent.click(confirm, { detail: 0 });
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+});
+
 it('输入法确认和按住回车不触发写入，键盘正常单次可确认', async () => {
   const { write } = await open();
   await review();

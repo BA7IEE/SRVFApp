@@ -3,7 +3,7 @@ import { attendancePriority } from './attendance-priority';
 import { PublishedImages } from './PublishedImages';
 import { recruitmentNotice, registrationLabel } from './activity-recruitment';
 import { DraftPublishCheck, useDraftPublishCheck } from './DraftPublishCheck';
-import { EffectiveAction } from './EffectiveAction';
+import { EffectiveAction, PublicationCheck, usePublicationReceipt } from './EffectiveAction';
 import { accessDenied, awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
 import { useManagementReturn } from './useManagementReturn';
 import { managementRange } from './management-task';
@@ -379,6 +379,7 @@ function LifecycleCard({
   onClone,
   draftTools,
   publishCheck,
+  receipt,
   onPublished,
   onRefreshReview,
   refreshingReview,
@@ -394,6 +395,7 @@ function LifecycleCard({
   onClone: () => void;
   draftTools: ReactNode;
   publishCheck: ReturnType<typeof useDraftPublishCheck>;
+  receipt: ReturnType<typeof usePublicationReceipt>;
   onPublished: () => void;
   organizationName?: string;
   onRefreshReview: () => void;
@@ -520,6 +522,7 @@ function LifecycleCard({
               </Button>
               {ready && (
                 <EffectiveAction
+                  receipt={receipt}
                   onPublished={onPublished}
                   id={activity.id}
                   draft={detail}
@@ -533,6 +536,13 @@ function LifecycleCard({
               )}
             </div>
             {!ready && prerequisites}
+            {!ready && !publishReview.emergencyDraft && (refreshingReview || !publishCheck.result) && (
+              <PublicationCheck
+                receipt={receipt}
+                retry={publishCheck.failed && !refreshingReview ? publishCheck.retry : undefined}
+                label="重新核对场次和成果"
+              />
+            )}
           </>
         )}
         {status === 'published' && isOwner && reviewPending && (
@@ -2044,6 +2054,21 @@ function ManagedActivity() {
   const registrations = useRegistrationCount(activityId, readRegistrations);
   const passed = useRegistrationCount(activityId, readRegistrations, 'pass');
   const publishCheck = useDraftPublishCheck(readyToEdit && !scope.publishReview.emergencyDraft ? scope : undefined);
+  const receipt = usePublicationReceipt(
+    firstReview.locked || accessDenied(detail.error) ||
+    (!!scope && (!readyToEdit || scope.publishReview.emergencyDraft)) ||
+    (!!publishCheck.result && !publishCheck.ready),
+  );
+  // 断网重读时原发布入口会卸载。弹层没有可归还的焦点时，读当前标题或拒绝原因。
+  const awaitingPublication = useRef(false);
+  const unavailable = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const closed = awaitingPublication.current && !receipt.pending;
+    awaitingPublication.current = !!receipt.pending;
+    if (!closed || document.activeElement !== document.body) return;
+    const heading = pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title');
+    (heading ?? unavailable.current)?.focus();
+  }, [receipt.pending]);
   const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && publishCheck.ready;
   const reviewActivityId = reviewOpen ? activityId : undefined;
   const timePolicy = useTimePolicyReadiness(reviewActivityId);
@@ -2368,7 +2393,10 @@ function ManagedActivity() {
     return (
       <div>
         <TopBar title="活动详情" back={listBack} />
-        <div className="px-4 pt-4">
+        <div ref={unavailable} tabIndex={-1} className="px-4 pt-4">
+          {!accessDenied(detail.error) && (
+            <PublicationCheck receipt={receipt} retry={detail.isFetching ? undefined : () => void detail.refetch()} />
+          )}
           <ErrorState
             title="读不到这个活动"
             description="活动可能已被删除，或者你不是它的发起人、负责人或协办人。"
@@ -2465,6 +2493,7 @@ function ManagedActivity() {
       onClone={() => void clone()}
       draftTools={activity.statusCode === 'draft' ? links : null}
       publishCheck={publishCheck}
+      receipt={receipt}
       onPublished={() => setFeedback('published')}
       onRefreshReview={() => void invalidate()}
       refreshingReview={detail.isFetching}

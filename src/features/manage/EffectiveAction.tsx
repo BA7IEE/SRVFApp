@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { onlineManager, replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   api,
   type EffectiveTargetDto,
@@ -12,6 +12,7 @@ import { authBridge } from '@/api/auth-bridge';
 import { withSignal } from '@/api/transport';
 import type { AppManagedActivityDetailDto as Detail } from '@/api/generated/app/types';
 import { ALLOCATION_MODE } from '@/lib/labels';
+import { useOnline } from '@/lib/hooks';
 import { useAppMutation } from '@/lib/query';
 import { useCommandKey } from './api';
 import {
@@ -28,9 +29,63 @@ import { ScheduleChange } from './ScheduleChange';
 import { audience, sameInitialPublication } from './activity-recruitment';
 import { comparison } from './effective-schedule';
 
+type Review = { data: EffectiveComparisonDto; command: ConfirmEffectiveDto };
+type Publication = { review: Review; sending: boolean };
+type DraftVersion = Pick<Detail['activity'], 'workflowRevision' | 'updatedAt' | 'allocationModeCode'>;
+type Pending = Publication & DraftVersion;
+
+function sameDraftVersion(a: DraftVersion, b: DraftVersion) {
+  return a.workflowRevision === b.workflowRevision && a.updatedAt === b.updatedAt &&
+    a.allocationModeCode === b.allocationModeCode;
+}
+
+// 当前详情页按身份和活动重挂。核对期间子面板会随权限、场次和成果重读而卸载，
+// 只有已提交但回执不明的原操作留在本页内存。退出、换人都不写入本机存储。
+export function usePublicationReceipt(retired: boolean) {
+  const [pending, keep] = useState<Pending>();
+  if (retired && pending) keep(undefined);
+  return { pending, keep };
+}
+type Receipt = ReturnType<typeof usePublicationReceipt>;
+
+// 恢复的是同一份待核操作。只要已核对过的安排或范围不同，就不能沿用旧确认。
+function samePreview(review: Review, next: EffectiveTargetDto) {
+  const { data } = review;
+  return sameInitialPublication(data, data.organizationName, next) &&
+    replaceEqualDeep(data.overview, next.overview) === data.overview &&
+    replaceEqualDeep(data.sessions, next.sessions) === data.sessions;
+}
+
+export function PublicationCheck({
+  receipt, retry, label = '重新核对活动',
+}: { receipt: Receipt; retry?: () => void; label?: string }) {
+  if (!receipt.pending) return null;
+  const { sending } = receipt.pending;
+  return (
+    <Sheet
+      open
+      title="核对发布结果"
+      className="animate-none"
+      onClose={() => { if (!sending) receipt.keep(undefined); }}
+      footer={!sending && retry && (
+        <Button block onKeyDown={suppressRepeat} onClick={(e) => { rememberGesture(e); retry(); }}>
+          {label}
+        </Button>
+      )}
+    >
+      <p role="status" className="text-sm text-pretty text-ink-2">
+        {sending ? '正在等待发布回执，请勿重复操作。' : (
+          <>没有收到发布回执。{retry ? '暂时无法核对，只会重新读取，不会再次发布。' : '正在核对活动和发布权限…'}</>
+        )}
+      </p>
+    </Sheet>
+  );
+}
+
 export function EffectiveAction({
   id,
   draft,
+  receipt,
   organizationName,
   metricLabel,
   wholeSession,
@@ -41,6 +96,7 @@ export function EffectiveAction({
 }: {
   id: string;
   draft?: Detail;
+  receipt?: Receipt;
   organizationName?: string;
   metricLabel?: string;
   wholeSession?: string;
@@ -82,9 +138,17 @@ export function EffectiveAction({
   });
   const [selected, set] = useState<EffectiveTargetDto>();
   const client = useQueryClient();
+  const keep = receipt?.keep;
+  const revoked = !checkTarget || accessDenied(q.error) ||
+    (q.isFetchedAfterMount && q.isSuccess && !q.isFetching && !q.data);
+  if (selected && (revoked || q.isFetching || q.isError)) set(undefined);
+  useLayoutEffect(() => {
+    if (revoked) keep?.(undefined);
+  }, [revoked, keep]);
   const refresh = (recheck = false) => {
     if (recheck) recheckFocus?.request();
     set(undefined);
+    receipt?.keep(undefined);
     void client.invalidateQueries();
   };
   if (!eligible || !scope.memberId) return null;
@@ -97,6 +161,16 @@ export function EffectiveAction({
         loading={q.isFetching}
         error={q.error}
         reload={async () => (await q.refetch({ throwOnError: true })).data}
+      />
+    );
+  }
+  const pending = receipt?.pending;
+  if (checkTarget && pending && !accessDenied(q.error) && (q.isError || q.isFetching || !q.isFetchedAfterMount)) {
+    return (
+      <PublicationCheck
+        receipt={receipt}
+        retry={q.isError && !q.isFetching ? () => void q.refetch() : undefined}
+        label="重新核对发布权限"
       />
     );
   }
@@ -124,8 +198,14 @@ export function EffectiveAction({
         提交发布审核
       </Button>
     ) : null;
-  if (!Object.hasOwn(ALLOCATION_MODE, draft.activity.allocationModeCode) ||
-      !sameInitialPublication(draft.activity, organizationName, target)) {
+  // 若查询在请求结束前重挂了面板，原请求仍由同一次操作收尾。
+  if (receipt?.pending?.sending && selected !== target) return <PublicationCheck receipt={receipt} />;
+  const verified = Object.hasOwn(ALLOCATION_MODE, draft.activity.allocationModeCode) &&
+    sameInitialPublication(draft.activity, organizationName, target);
+  if (pending && (!verified || !sameDraftVersion(pending, draft.activity) || !samePreview(pending.review, target))) {
+    return <PublicationCheck receipt={receipt} retry={() => refresh(true)} label="活动有变化，重新核对" />;
+  }
+  if (!verified) {
     return (
       <div className="w-full space-y-2">
         <p role="alert" className="text-sm text-danger-ink">
@@ -140,19 +220,30 @@ export function EffectiveAction({
       <Button
         ref={recheckFocus?.attach}
         variant={emphasis}
-        disabled={busy}
+        disabled={busy || !!pending}
         onClick={() => set(target)}
       >
         核对并发布
       </Button>
-      {selected === target && (
+      {(selected === target || pending) && (
         <Editor
           key={scope.key + id}
           target={target}
+          pending={pending}
+          onReceipt={(next) => {
+            if (next && !next.sending) {
+              // 失权、退出或已读到发布结果后，迟到的失败不能重建旧操作。
+              receipt?.keep((saved) => saved?.review === next.review ? { ...saved, sending: false } : saved);
+              return;
+            }
+            set(target);
+            const { workflowRevision, updatedAt, allocationModeCode } = draft.activity;
+            receipt?.keep(next && { ...next, workflowRevision, updatedAt, allocationModeCode });
+          }}
           activity={draft.activity}
           metricLabel={metricLabel}
           wholeSession={wholeSession}
-          close={() => set(undefined)}
+          close={() => { set(undefined); receipt?.keep(undefined); }}
           done={(result) => {
             if (result === 'published') onPublished?.();
             refresh(result === 'recheck');
@@ -165,6 +256,8 @@ export function EffectiveAction({
 
 function Editor({
   target: t,
+  pending,
+  onReceipt,
   activity,
   wholeSession,
   metricLabel,
@@ -172,6 +265,8 @@ function Editor({
   done,
 }: {
   target: EffectiveTargetDto;
+  pending?: Pending;
+  onReceipt: (next?: Publication) => void;
   activity: Detail['activity'];
   wholeSession?: string;
   metricLabel?: string;
@@ -189,11 +284,26 @@ function Editor({
       return data?.activityId === t.activityId && !!data.receiptId;
     },
   });
-  const [review, show] = useState<{ data: EffectiveComparisonDto; command: ConfirmEffectiveDto }>();
+  const [review, show] = useState<Review | undefined>(pending?.review);
   const [error, fail] = useState('');
   const [conflict, setConflict] = useState('');
-  const [busy, wait] = useState(false);
-  const [unknown, uncertain] = useState(false);
+  const [working, wait] = useState(false);
+  const busy = working || pending?.sending === true;
+  const online = useOnline();
+  // 本次读回只解锁当前面板的重试。若权限或场次再次重读，先回到待核状态。
+  const [unknown, uncertain] = useState(!!pending);
+  useLayoutEffect(() => {
+    if (!pending || pending.sending || unknown) return;
+    return onlineManager.subscribe((connected) => {
+      if (!connected) {
+        uncertain(true);
+        fail('');
+      }
+    });
+  }, [pending, unknown]);
+  let notice = error;
+  if (unknown && !online) notice = '没有收到发布回执。网络已断开，联网后请核对结果。';
+  else if (unknown && !notice) notice = '没有收到发布回执，请先核对结果。';
   const lock = useRef(false);
   const content = useRef<HTMLDivElement>(null);
   // 操作区切换时保留同一弹层，将焦点交回有标题的面板，不默认选中确认按钮。
@@ -203,9 +313,9 @@ function Editor({
     if (!busy) body?.parentElement?.scrollTo?.({ top: 0 });
   }, [review, conflict, unknown, busy]);
   async function proceed() {
-    if (lock.current || conflict) return;
+    if (lock.current || busy || conflict) return;
     if (!navigator.onLine) {
-      fail('网络已断开，请联网后再试。');
+      if (!unknown) fail('网络已断开，请联网后再试。');
       return;
     }
     const version = scope.version;
@@ -228,14 +338,11 @@ function Editor({
         ) {
           const { data } = await api.app.AppManagedActivitiesControllerGetEffectiveTarget(t.activityId);
           if (version !== authBridge.getIdentityVersion()) return;
-          if (data.items.length === 1 &&
-              current.activity.allocationModeCode === activity.allocationModeCode &&
-              current.activity.updatedAt === activity.updatedAt &&
-              current.activity.workflowRevision === activity.workflowRevision &&
+          if (review && data.items.length === 1 && sameDraftVersion(current.activity, activity) &&
               sameInitialPublication(current.activity, t.organizationName, data.items[0]) &&
-              sameInitialPublication(t, t.organizationName, data.items[0])) {
+              samePreview(review, data.items[0])) {
             uncertain(false);
-            fail('活动仍是草稿。请核对内容，确认后再尝试发布。');
+            fail('目前仍是草稿。请核对内容，确认后将用原操作重试。');
             return;
           }
         }
@@ -261,9 +368,7 @@ function Editor({
         if (!ownDraft(current, scope.memberId) || awaitingReview(current) ||
             current.publishReview.emergencyDraft ||
             !sameInitialPublication(current.activity, t.organizationName, data) ||
-            current.activity.allocationModeCode !== activity.allocationModeCode ||
-            current.activity.workflowRevision !== activity.workflowRevision ||
-            current.activity.updatedAt !== activity.updatedAt) {
+            !sameDraftVersion(current.activity, activity)) {
           setConflict('活动或录取方式已变化，本次未发布。');
           return;
         }
@@ -277,10 +382,12 @@ function Editor({
           },
         });
       } else {
+        onReceipt({ review, sending: true });
         const confirmed = await confirm.mutateAsync(review.command);
         if (version !== authBridge.getIdentityVersion()) return;
         if (!confirmed) {
           uncertain(true);
+          onReceipt({ review, sending: false });
           fail('尚未收到本场活动的回执，请核对结果。');
           return;
         }
@@ -292,12 +399,13 @@ function Editor({
         toast.error('当前无法操作，请核对活动和权限。');
         done();
       } else if (unknown) {
-        fail('暂时无法核对发布结果，请联网后再核对。');
+        fail('没有收到发布回执。暂时无法核对，请稍后再试。');
       } else if (review && isResultUnknown(e)) {
         uncertain(true);
+        onReceipt({ review, sending: false });
         fail('没有收到发布回执，请先核对结果。');
       } else {
-        uncertain(false);
+        if (review) onReceipt();
         if (isApiError(e) && e.code === 20144) {
           show(undefined);
           setConflict('活动或名单有变化，本次未发布。');
@@ -327,15 +435,15 @@ function Editor({
     <Sheet
       open
       className="animate-none"
-      title={unknown ? '核对发布结果' : review ? '确认发布' : '发布前核对'}
+      title={pending?.sending ? '正在等待发布回执' : unknown ? '核对发布结果' : review ? '确认发布' : '发布前核对'}
       onClose={() => {
-        if (!lock.current) close();
+        if (!lock.current && !busy) close();
       }}
       footer={
         <>
-          {error && (
+          {notice && !pending?.sending && (
             <p role="alert" className="mb-2 text-sm text-danger">
-              {error}
+              {notice}
             </p>
           )}
           <div className="flex gap-2">
@@ -344,6 +452,7 @@ function Editor({
                 disabled={busy}
                 variant="secondary"
                 onClick={() => {
+                  onReceipt();
                   show(undefined);
                   fail('');
                 }}
