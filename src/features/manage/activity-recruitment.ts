@@ -1,3 +1,4 @@
+import type { EffectiveTargetDto } from '@/api/client';
 import type { AppManagedActivityProjectionDto } from '@/api/generated/app/types';
 import { ALLOCATION_MODE, labelOf } from '@/lib/labels';
 
@@ -32,4 +33,48 @@ export function registrationSummary(activity: AppManagedActivityProjectionDto) {
 export function admissionNote(activity: AppManagedActivityProjectionDto) {
   if (activity.registrationModeCode === 'open_apply' && activity.allocationModeCode === 'first_come')
     return '符合条件的队员可能直接录取或进入候补。';
+}
+
+// 首发详情只带部门编号。名称由同一编号的部门选项核对，不用预览值填补上一步缺项。
+export function sameInitialPublication(
+  activity: AppManagedActivityProjectionDto | EffectiveTargetDto,
+  organizationName: string | undefined,
+  next: EffectiveTargetDto,
+) {
+  const activityId = 'id' in activity ? activity.id : activity.activityId;
+  return (
+    activity.statusCode === 'draft' &&
+    next.statusCode === 'draft' &&
+    !!activityId && activityId === next.activityId &&
+    !!activity.title && activity.title === next.title &&
+    !!activity.organizationId && activity.organizationId === next.organizationId &&
+    !!organizationName?.trim() && organizationName === next.organizationName &&
+    ['internal', 'department', 'invitation'].includes(next.visibilityCode) &&
+    activity.visibilityCode === next.visibilityCode &&
+    Object.hasOwn(registrationLabel, next.registrationModeCode) &&
+    activity.registrationModeCode === next.registrationModeCode &&
+    typeof next.isPublicRegistration === 'boolean' && activity.isPublicRegistration === next.isPublicRegistration &&
+    typeof next.isOnline === 'boolean' && activity.isOnline === next.isOnline &&
+    typeof next.requiresInsurance === 'boolean' && activity.requiresInsurance === next.requiresInsurance
+  );
+}
+
+export function audience(t: EffectiveTargetDto, activity: AppManagedActivityProjectionDto) {
+  const audience =
+    (
+      {
+        department: '仅承办部门可见 · ' + t.organizationName,
+        internal: '队内可见',
+        invitation: '仅受邀者',
+      } as Record<string, string>
+    )[t.visibilityCode] ?? '请核对可见范围';
+  const notify = recruitmentNotice(t.visibilityCode, t.isPublicRegistration, t.registrationModeCode);
+  const note = admissionNote(activity);
+  return [
+    audience,
+    '招募 · ' + notify,
+    registrationSummary(activity),
+    ...(note ? [note] : []),
+    ...(t.requiresInsurance ? ['参加须有有效保险'] : []),
+  ];
 }
