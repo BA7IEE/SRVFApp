@@ -667,23 +667,6 @@ export function useProxyPunch(activityId: string, sessionId: string) {
   );
 }
 
-export interface EarlyDepartureInput {
-  participationIdentityId: string;
-  reason: string;
-  eventKey: string;
-}
-
-export function useEarlyDepartureClose(activityId: string, sessionId: string) {
-  return useOnsiteCommand(
-    activityId,
-    (input: EarlyDepartureInput) =>
-      api.app
-        .AppManagedActivityOnsitePunchesControllerEarlyClose(activityId, sessionId, input)
-        .then((r) => r.data),
-    { livePunch: true, successMessage: '已按提前离场闭合' },
-  );
-}
-
 export interface BulkPunchInput {
   operationKey: string;
   actionCode: 'check_in' | 'check_out';

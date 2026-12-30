@@ -1,3 +1,4 @@
+import { useIndependentOnsiteTargets } from './use-independent-onsite-targets';
 import { managedReturnSearch } from '../manage/managed-activity-filter';
 import { useDetailBack } from '../manage/useDetailBack';
 import {useManagementReturn} from '../manage/useManagementReturn';
@@ -20,7 +21,7 @@ import { api } from '@/api/client';
 import { useSettings } from '@/api/settings';
 import { authBridge } from '@/api/auth-bridge';
 import { useSession } from '@/auth/session';
-import { ONSITE_WRITE_CHANGED, hasOnsitePendingWrite, matchesEarlyReceiptTarget, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteWriteStorageKey, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
+import { ONSITE_WRITE_CHANGED, type OnsitePendingWrite, matchesEarlyReceiptTarget, isDefinitiveOnsiteRejection, onsiteWriteScope, onsiteStorageChanged, readOnsitePendingWrite, releaseOnsiteWrite, reserveOnsiteWrite } from './onsite-write-guard';
 import {
   discardImportPreview,
   findImportJob,
@@ -99,7 +100,6 @@ import {
   useDemoLocation,
   useDemoMemberCredential,
   useDemoSnapshot,
-  useEarlyDepartureClose,
   useExecuteImportPreview,
   useImportPreview,
   useIntentKey,
@@ -1029,13 +1029,13 @@ function JobFailureList({
 }
 
 type ProxyBulkProps = TabProps & {
+  roster: ReturnType<typeof useSessionRoster>;
   unknownOutcome: boolean;
   onUnknown: () => void;
 };
 
 function ProxyBulkTab(props: ProxyBulkProps) {
-  const { activityId, session } = props;
-  const roster = useSessionRoster(activityId, session.sessionId, true);
+  const { roster } = props;
   if (isRosterAccessDenied(roster.error) || !roster.data) {
     return (
       <Card>
@@ -1050,15 +1050,15 @@ function ProxyBulkTab(props: ProxyBulkProps) {
       </Card>
     );
   }
-  return <ProxyBulkForms {...props} roster={roster} />;
+  return <ProxyBulkForms {...props} />;
 }
 
-function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, roster }: ProxyBulkProps & {
-  roster: ReturnType<typeof useSessionRoster>;
-}) {
+function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, roster }: ProxyBulkProps) {
   const source = useSettings((state) => state.source);
   const accountId = useSession((state) => state.me?.userId ?? '');
-  const context = JSON.stringify([source, accountId, activityId, session.sessionId]);
+  // 待核记录沿用原账号存储范围，迟到的回执只能由发起查询时的成员接收。
+  const memberId = useSession((state) => state.me?.memberId);
+  const context = JSON.stringify([source, accountId, memberId, activityId, session.sessionId]);
   const contextRef = useRef(context);
   useLayoutEffect(() => {
     contextRef.current = context;
@@ -1070,7 +1070,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const [lookupMessage, setLookupMessage] = useState('');
   const [proxyReceipt, setProxyReceipt] = useState<{ eventId: string; occurredAt: string; actionCode: PunchAction } | null>(null);
   const [receiptContext, setReceiptContext] = useState(context);
-  const [guard, setGuard] = useState<{ context: string; scope: string; state: 'checking' | 'ready' | 'blocked' | 'unavailable' }>({
+  const [guard, setGuard] = useState<{ context: string; scope: string; pending?: OnsitePendingWrite | null; state: 'checking' | 'ready' | 'blocked' | 'unavailable' }>({
     context: '', scope: '', state: 'checking',
   });
   useEffect(() => {
@@ -1082,11 +1082,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     let scope = '';
     const refreshGuard = () => {
       if (!active || !scope) return;
-      try { setGuard({ context, scope, state: hasOnsitePendingWrite(scope) ? 'blocked' : 'ready' }); }
+      try {
+        const pending = readOnsitePendingWrite(scope);
+        setGuard({ context, scope, pending, state: pending ? 'blocked' : 'ready' });
+      }
       catch { setGuard({ context, scope, state: 'unavailable' }); }
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || (scope && event.key === onsiteWriteStorageKey(scope))) refreshGuard();
+      if (scope && onsiteStorageChanged(scope, event.key)) refreshGuard();
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener(ONSITE_WRITE_CHANGED, refreshGuard);
@@ -1104,19 +1107,14 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const participants = [...new Map(
     flattenPages(roster.data?.pages).map((item) => [item.participationIdentityId, item]),
   ).values()];
-  const present = participants.filter((item) => item.state === 'present');
   const loading = roster.isPending;
   const online = useOnline();
   const proxy = useProxyPunch(activityId, session.sessionId);
-  const early = useEarlyDepartureClose(activityId, session.sessionId);
   const bulk = useBulkPunchJob(activityId, session.sessionId);
   const proxyKey = useIntentKey();
-  const earlyKey = useIntentKey();
   const bulkKey = useIntentKey();
   const [proxyId, setProxyId] = useState('');
   const [proxyReason, setProxyReason] = useState('');
-  const [earlyId, setEarlyId] = useState('');
-  const [earlyReason, setEarlyReason] = useState('');
   const [term,setTerm]=useState('');
   const [selectedOnly,setSelectedOnly]=useState(false);
   const searchRef=useRef<HTMLInputElement>(null);
@@ -1127,7 +1125,10 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   const [jobReference, setJobReference] = useState<{ context: string; id: string } | null>(null);
   const jobId = jobReference?.context === context ? jobReference.id : null;
   const job = useBulkJob(activityId, jobId);
-  const proxyTargets = participants.filter((item) => item.allowedAction !== null);
+  const earlyPending = guard.context === context && guard.pending?.kind === 'early' ? guard.pending : null;
+  const independent = useIndependentOnsiteTargets(earlyPending, participants.map(item => item.participationIdentityId));
+  const proxyTargets = participants.filter(item => item.allowedAction !== null &&
+    (!earlyPending || (item.allowedAction === 'check_out' && independent(item.participationIdentityId))));
   const proxyTarget = proxyTargets.find((item) => item.participationIdentityId === proxyId);
   const proxyAction = proxyTarget?.allowedAction;
   const bulkTargets = participants.filter((item) => item.allowedAction === bulkAction);
@@ -1143,12 +1144,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       : selected.some((item) => item.locationRequired),
     bulkMode === 'session-all',
   );
-  const earlyValue = earlyId || present[0]?.participationIdentityId || '';
-  const [confirm, setConfirm] = useState<{ type: 'proxy' | 'bulk' | 'early'; fingerprint: string } | null>(null);
-  const [earlyReceipt, setEarlyReceipt] = useState<{ context: string; receipt: AppActivityPunchReceiptDto } | null>(null);
+  const [confirm, setConfirm] = useState<{ type: 'proxy' | 'bulk'; fingerprint: string } | null>(null);
   const proxyFingerprint = JSON.stringify([proxyId, proxyAction, proxyReason, proxyLocation.position]);
-  const earlyFingerprint = JSON.stringify([earlyValue, earlyReason]);
-  const earlyTarget = present.find((item) => item.participationIdentityId === earlyValue);
   const bulkFingerprint = JSON.stringify([
     bulkAction,
     bulkMode,
@@ -1157,7 +1154,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     bulkLocation.position,
   ]);
   const guardReady = guard.context === context && guard.state === 'ready';
-  const busy = proxy.isPending || early.isPending || bulk.isPending || unknownOutcome || !guardReady;
+  const busy = proxy.isPending || bulk.isPending || unknownOutcome || !guardReady;
+  const proxyBusy = busy && (!earlyPending || proxy.isPending || bulk.isPending || unknownOutcome);
   const firstPage: (AppManagedSessionRosterPageDto & { readStartedAt?: number }) | undefined = roster.data?.pages[0];
   const deadline = Date.parse(firstPage?.checkOutDeadline ?? '');
   const [expiredAt, setExpiredAt] = useState<number>();
@@ -1189,7 +1187,6 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     };
   }, [reread]);
   // One cutoff timer, including pages left open through an early termination.
-  // Never present the zero-hour action as an alternative to a late checkout.
   useEffect(() => {
     if (!Number.isFinite(deadline) || firstPage?.canPostEndCheckout) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1212,15 +1209,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     };
   }, [deadline, firstPage?.canPostEndCheckout, reread]);
   // A fast device clock can trigger an early refresh. If the current
-  // roster still offers live punches, keep them available. Never use the
-  // separate zero-hour action after the local cutoff as a fallback.
+  // roster still offers live punches, keep them available.
   const localCutoff = !!firstPage && expiredAt === deadline;
   const readPastDeadline = (firstPage?.readStartedAt ?? 0) > deadline;
   const fresh = !localCutoff || readPastDeadline;
   const ready = online && !rechecking && fresh && !loading && !roster.error && roster.fetchStatus === 'idle';
   const afterWindow = firstPage?.canPostEndCheckout === true ||
     (localCutoff && fresh && proxyTargets.length === 0);
-  const canEarly = !localCutoff && !afterWindow && ready && !!earlyTarget && !!earlyReason.trim() && earlyReason.trim().length <= 500;
   const canProxy = !afterWindow && ready && !!proxyAction && !!proxyReason.trim() && proxyReason.trim().length <= 500;
   const canBulk = !afterWindow && ready && !!bulkReason.trim() && !bulkLocation.missing && (
     bulkMode === 'session-all' ? !demo.available && (!!roster.hasNextPage || bulkTargets.length > 0)
@@ -1242,11 +1237,11 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     if (terminalJob) refresh();
   }, [terminalJob, refresh]);
 
-  const reserve = async (kind: 'proxy' | 'bulk' | 'early', operationKey: string, payload: unknown): Promise<string | null> => {
+  const reserve = async (kind: 'proxy' | 'bulk', operationKey: string, payload: unknown): Promise<string | null> => {
     if (source === 'mock') return '';
     const scope = guard.scope;
     const version = authBridge.getIdentityVersion();
-    if (!scope || !accountId || !guardReady) return null;
+    if (!scope || !accountId || (!guardReady && !(kind === 'proxy' && earlyPending))) return null;
     const connectedAt = connection.current;
     setGuard({ context, scope, state: 'checking' });
     try {
@@ -1255,7 +1250,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         if (contextRef.current === context) setGuard({ context, scope, state: 'blocked' });
         return null;
       }
-      if (contextRef.current !== context || useSession.getState().me?.userId !== accountId || authBridge.getIdentityVersion() !== version) {
+      if (contextRef.current !== context || useSession.getState().me?.userId !== accountId || useSession.getState().me?.memberId !== memberId || authBridge.getIdentityVersion() !== version) {
         // No business request has been sent, so this reservation is safe to release.
         await releaseOnsiteWrite(scope, operationKey);
         return null;
@@ -1265,7 +1260,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         toast.info('网络已变化，尚未提交。请重新核对名单。');
         return null;
       }
-      if (kind !== 'early' && pastCheckoutDeadline(deadline) && !readPastDeadline) {
+      if (pastCheckoutDeadline(deadline) && !readPastDeadline) {
         // Time crossed the boundary while this tab was waiting to write.
         await releaseOnsiteWrite(scope, operationKey);
         setExpiredAt(deadline);
@@ -1280,7 +1275,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     }
   };
 
-  const settle = (scope: string, operationKey: string, kind: 'proxy' | 'bulk' | 'early', error?: unknown) => {
+  const settle = (scope: string, operationKey: string, kind: 'proxy' | 'bulk', error?: unknown) => {
     if (source === 'mock') {
       if (error && (isResultUnknown(error) || (isApiError(error) && error.status >= 500))) onUnknown();
       return;
@@ -1291,18 +1286,16 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       if (contextRef.current === context) setGuard({ context, scope, state: 'blocked' });
       return;
     }
-    void releaseOnsiteWrite(scope, operationKey).then(() => {
-      if (contextRef.current === context) setGuard({ context, scope, state: 'ready' });
-    }).catch(() => {
+    void releaseOnsiteWrite(scope, operationKey).catch(() => {
       if (contextRef.current === context) setGuard({ context, scope, state: 'unavailable' });
     });
   };
 
   const lookupPendingReceipt = async () => {
-    if (lookingUp.current || source !== 'real' || guard.context !== context || guard.state !== 'blocked' || !guard.scope || proxy.isPending || early.isPending || bulk.isPending) return;
+    if (lookingUp.current || source !== 'real' || guard.context !== context || guard.state !== 'blocked' || !guard.scope || proxy.isPending || bulk.isPending) return;
     const scope = guard.scope;
     const version = authBridge.getIdentityVersion();
-    const stillCurrent = () => contextRef.current === context && useSession.getState().me?.userId === accountId && authBridge.getIdentityVersion() === version;
+    const stillCurrent = () => contextRef.current === context && useSession.getState().me?.userId === accountId && useSession.getState().me?.memberId === memberId && authBridge.getIdentityVersion() === version;
     lookingUp.current = true;
     setLookupBusy(true);
     setReceiptContext(context);
@@ -1348,7 +1341,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         refresh();
       }
     } catch {
-      if (stillCurrent()) setLookupMessage('暂时无法核对结果，请稍后重试；请勿重复提交。');
+      if (stillCurrent()) setLookupMessage('暂时无法核对结果，请稍后再查原操作。请勿重复提交。');
     } finally {
       lookingUp.current = false;
       setLookupBusy(false);
@@ -1356,7 +1349,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
   };
 
   const submitProxy = async () => {
-    if (!canProxy || !proxyAction || busy || reserving.current || confirm?.fingerprint !== proxyFingerprint) return;
+    if (!canProxy || !proxyAction || proxyBusy || reserving.current || confirm?.fingerprint !== proxyFingerprint) return;
     const reason = proxyReason.trim();
     const payload = {
       actionCode: proxyAction,
@@ -1378,38 +1371,6 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
       setProxyId('');
     } catch (error) {
       settle(scope, eventKey, 'proxy', error);
-    }
-  };
-
-  const submitEarly = async () => {
-    if (!canEarly || busy || reserving.current || confirm?.type !== 'early' || confirm.fingerprint !== earlyFingerprint) return;
-    const payload = { participationIdentityId: earlyValue, reason: earlyReason.trim() };
-    const eventKey = earlyKey.next(payload);
-    reserving.current = true;
-    const scope = await reserve('early', eventKey, payload);
-    reserving.current = false;
-    setConfirm(null);
-    if (scope === null) return;
-    try {
-      if (pastCheckoutDeadline(deadline)) {
-        setExpiredAt(deadline);
-        void reread();
-        // No request was dispatched. Release this reservation, not a pending write.
-        settle(scope, eventKey, 'early');
-        toast.info('已过签退截止时间，请在考勤整理里核对离开时间。');
-        return;
-      }
-      const result = await early.mutateAsync({ ...payload, eventKey });
-      if (!result || result.eventTypeCode !== 'early_departure_close' || result.segmentStatusCode !== 'closed_zero' || typeof result.eventId !== 'string' || !result.eventId || typeof result.occurredAt !== 'string' || !Number.isFinite(Date.parse(result.occurredAt))) throw new Error('提前离场处理结果不完整');
-      settle(scope, eventKey, 'early');
-      if (contextRef.current === context) {
-        setEarlyReceipt({ context, receipt: result });
-        earlyKey.reset();
-        setEarlyReason('');
-        setEarlyId('');
-      }
-    } catch (error) {
-      settle(scope, eventKey, 'early', error);
     }
   };
 
@@ -1459,9 +1420,11 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
     <>
       {(unknownOutcome || (guard.context === context && guard.state === 'blocked')) && (
         <div role="alert" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
-          没有收到操作结果，可能已经生效。请先到打卡记录或批任务核对；当前页面暂停再次提交。
+          {earlyPending
+            ? '没有收到操作结果。请核对原提前离场记录。其他队员可在下方单人代签区签退。'
+            : '没有收到操作结果，可能已经生效。请先到打卡记录或批任务核对；当前页面暂停再次提交。'}
           {source === 'real' && guard.state === 'blocked' && (
-            <Button className="mt-2" size="sm" variant="secondary" loading={lookupBusy} disabled={lookupBusy || proxy.isPending || early.isPending || bulk.isPending} onClick={() => void lookupPendingReceipt()}>
+            <Button className="mt-2" size="sm" variant="secondary" loading={lookupBusy} disabled={lookupBusy || proxy.isPending || bulk.isPending} onClick={() => void lookupPendingReceipt()}>
               核查操作结果
             </Button>
           )}
@@ -1502,7 +1465,7 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
               size="sm"
               variant="ghost"
               className="px-1 text-navy"
-              disabled={roster.isFetching || busy || !online}
+              disabled={roster.isFetching || proxyBusy || !online}
               onClick={() => void roster.refetch()}
             >
               刷新名单
@@ -1602,7 +1565,8 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         </div>
       </Card>
       <details className="space-y-2">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-navy">单人代签与提前离场闭合</summary>
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-navy">单人代签</summary>
+      {!loading && proxyTargets.length === 0 && ready && <p className="text-sm text-ink-2">当前没有可代签的队员。</p>}
       {!loading && proxyTargets.length > 0 && (
         <Card>
           <CardHeader title="代签" subtitle="队员不方便扫码时由你代为记录，会记入操作记录" />
@@ -1611,12 +1575,12 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
               id="proxy-member"
               value={proxyTarget ? proxyId : ''}
               onChange={(event) => setProxyId(event.target.value)}
-              disabled={busy || !ready}
+              disabled={proxyBusy || !ready}
             >
               <option value="">请选择队员</option>
               {proxyTargets.map((item) => (
                 <option key={item.participationIdentityId} value={item.participationIdentityId}>
-                  {item.memberLabel}（{item.allowedAction ? ACTION_LABEL[item.allowedAction] : ''}）
+                  {item.memberLabel}{earlyPending && item.positionName ? ` · ${item.positionName}` : ''}（{item.allowedAction ? ACTION_LABEL[item.allowedAction] : ''}）
                 </option>
               ))}
             </Select>
@@ -1636,63 +1600,12 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
             className="mt-3"
             block
             loading={proxy.isPending}
-            disabled={!canProxy || busy}
+            disabled={!canProxy || proxyBusy}
             onClick={() => setConfirm({ type: 'proxy', fingerprint: proxyFingerprint })}
           >
             提交代签
           </Button>
           {proxy.data && <ReceiptLine receipt={proxy.data} />}
-        </Card>
-      )}
-
-      {!localCutoff && (
-        <Card>
-          <CardHeader
-            title="提前离场闭合"
-            subtitle="提前离开将结束这段出勤，本段时长和贡献分都记为 0。"
-          />
-          {!ready ? (
-            <p className="mt-3 text-sm text-ink-2">请先加载本场次名单。</p>
-          ) : present.length === 0 ? (
-            <p className="mt-3 text-sm text-ink-2">现在没有在场未签退的队员。</p>
-          ) : (
-            <>
-              <Field className="mt-3" label="提前离场队员" htmlFor="early-member" required>
-                <Select
-                  id="early-member"
-                  value={earlyValue}
-                  onChange={(event) => setEarlyId(event.target.value)}
-                >
-                  {present.map((item) => (
-                    <option key={item.participationIdentityId} value={item.participationIdentityId}>
-                      {item.memberLabel}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field className="mt-3" label="提前离场原因" htmlFor="early-reason" required>
-                <Textarea
-                  id="early-reason"
-                  rows={2}
-                  value={earlyReason}
-                  maxLength={500}
-                  onChange={(event) => setEarlyReason(event.target.value)}
-                  placeholder="例如：队员身体不适，先行离开"
-                />
-              </Field>
-              <Button
-                className="mt-3"
-                variant="secondary"
-                block
-                loading={early.isPending}
-                disabled={!canEarly || busy}
-                onClick={() => setConfirm({ type: 'early', fingerprint: earlyFingerprint })}
-              >
-                按提前离场闭合
-              </Button>
-              {earlyReceipt?.context === context && <ReceiptLine receipt={earlyReceipt.receipt} />}
-            </>
-          )}
         </Card>
       )}
 
@@ -1707,22 +1620,13 @@ function ProxyBulkForms({ activityId, session, demo, unknownOutcome, onUnknown, 
         title="确认代签"
         description={
           proxyAction
-            ? `为${proxyTarget?.memberLabel}${ACTION_LABEL[proxyAction]}。${proxyLocation.missing ? proxyLocationNotice : '本次操作将记入考勤记录'}。`
+            ? `为${proxyTarget?.memberLabel}${earlyPending && proxyTarget?.positionName ? ` · ${proxyTarget.positionName}` : ''}${ACTION_LABEL[proxyAction]}。${proxyLocation.missing ? proxyLocationNotice : '本次操作将记入考勤记录'}。`
             : '该队员当前不可代签。'
         }
         confirmLabel="确认代签"
         onConfirm={submitProxy}
         onCancel={() => setConfirm(null)}
-        loading={busy}
-      />
-      <ConfirmDialog
-        open={confirm?.type === 'early' && confirm.fingerprint === earlyFingerprint && canEarly}
-        title="确认提前离场"
-        description={`为${earlyTarget?.memberLabel ?? '该队员'}结束这段出勤，这段时长和贡献分都记为 0，原因会记入记录。`}
-        confirmLabel="确认提前离场"
-        onConfirm={() => void submitEarly()}
-        onCancel={() => setConfirm(null)}
-        loading={busy}
+        loading={proxyBusy}
       />
       <ConfirmDialog
         open={confirm?.type === 'bulk' && confirm.fingerprint === bulkFingerprint && canBulk}
@@ -2864,6 +2768,7 @@ export default function OnsitePage() {
   const detailBack = useDetailBack(activityId);
   const preparing = useIsMutating({ mutationKey: onsiteKeys.preparationWrite(activityId) }) > 0;
   const accountId = useSession((state) => state.me?.userId ?? '');
+  const memberId = useSession((state) => state.me?.memberId);
   const source = useSettings((state) => state.source);
   const activity = useOnsiteActivity(activityId);
   const listBack=useManagementReturn(activityId);
@@ -2885,6 +2790,11 @@ export default function OnsitePage() {
   const [enteredAt] = useState(now);
   const session = pickedSessionId ? sessions.find((item) => item.sessionId === pickedSessionId) : sessions.find((item) => Date.parse(item.checkInOpenAt) <= enteredAt && enteredAt <= Date.parse(item.checkOutCloseAt)) ?? sessions[0];
   const sessionId = session?.sessionId ?? '';
+  // 沿用代签分区原有的名单查询。只打开打卡记录不会另取名单。
+  const roster = useSessionRoster(activityId, sessionId, !!visited.proxy && !!session && !sessionsQuery.isError);
+  const visibleRoster = visited.proxy && roster.isSuccess && !roster.isFetching && roster.isFetchedAfterMount
+    ? flattenPages(roster.data.pages)
+    : [];
   const demo = useDemoSnapshot(activityId, sessionId);
   const checking=(activity.data?.activity?.statusCode==='terminated'||activity.data?.activity?.statusCode==='completed'||Date.parse(activity.data?.activity?.endAt??'')<now);
   const reviewEntry = useRef(params.get('tab') === 'review');
@@ -2990,9 +2900,9 @@ export default function OnsitePage() {
                 </div>
               )}
               {visited.records && (
-                <div key={JSON.stringify(['records', source, accountId, authBridge.getIdentityVersion(), activityId, sessionId])} className="space-y-4" hidden={tab !== 'records'}>
+                <div key={JSON.stringify(['records', source, accountId, memberId, authBridge.getIdentityVersion(), activityId, sessionId])} className="space-y-4" hidden={tab !== 'records'}>
                   {source === 'real' && accountId && (
-                    <PunchCorrectionPanel activityId={activityId} sessionId={sessionId} accountId={accountId}
+                    <PunchCorrectionPanel roster={visibleRoster} activityId={activityId} sessionId={sessionId} accountId={accountId}
                       ended={(session.activityStatusCode ?? activity.data?.activity.statusCode) === 'terminated' ||
                         now < Date.parse(session.checkInOpenAt) || now > Date.parse(session.checkOutCloseAt) ||
                         (!!activity.data?.activity.endAt && now > Date.parse(activity.data.activity.endAt))} />
@@ -3003,7 +2913,8 @@ export default function OnsitePage() {
               {visited.proxy && (
                 <div key={`proxy-${session.sessionId}`} className="space-y-4" hidden={tab !== 'proxy'}>
                   <ProxyBulkTab
-                    key={JSON.stringify([source, accountId, authBridge.getIdentityVersion(), activityId, sessionId])}
+                    roster={roster}
+                    key={JSON.stringify([source, accountId, memberId, authBridge.getIdentityVersion(), activityId, sessionId])}
                     activityId={activityId}
                     session={session}
                     demo={demo}
@@ -3021,7 +2932,7 @@ export default function OnsitePage() {
                 </div>
               )}
               {visited.import && (
-                <div key={JSON.stringify(['import', source, accountId, authBridge.getIdentityVersion(), activityId, sessionId])} className="space-y-4" hidden={tab !== 'import'}>
+                <div key={JSON.stringify(['import', source, accountId, memberId, authBridge.getIdentityVersion(), activityId, sessionId])} className="space-y-4" hidden={tab !== 'import'}>
                   <ImportTab activityId={activityId} session={session} sessions={sessions} demo={demo} />
                 </div>
               )}

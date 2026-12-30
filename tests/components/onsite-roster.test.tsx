@@ -214,7 +214,7 @@ it('手机时钟偏快，只在最后一页有可代签队员时仍能选到', a
   const {read} = pagedRoster(true);
   await mount();
   await waitFor(()=>expect(read.mock.calls.some(c=>c[2]?.page===2 || c[2]?.pageSize===100)).toBe(true));
-  fireEvent.click(await screen.findByText('单人代签与提前离场闭合'));
+  fireEvent.click(await screen.findByText(/^单人代签/));
   const member = await screen.findByRole('combobox',{name:/^队员/});
   await waitFor(()=>expect(member).toBeEnabled());
   expect(within(member).getByText(/名单队员51/)).toBeVisible();
@@ -541,8 +541,8 @@ it('停留在现场页跨过签退截止，刷新权限后不再提供提前离�
     .mockResolvedValueOnce(response({...data,canPostEndCheckout:false}))
     .mockResolvedValue(response({...data,canPostEndCheckout:true}));
   await mount();
-  fireEvent.click(await screen.findByText('单人代签与提前离场闭合'));
-  expect(await screen.findByRole('button',{name:'按提前离场闭合'})).toBeVisible();
+  fireEvent.click(await screen.findByText(/^单人代签/));
+  expect(screen.queryByRole('button',{name:'按提前离场闭合'})).toBeNull();
   expect(await screen.findByText('考勤整理',undefined,{timeout:2500})).toBeVisible();
   await waitFor(()=>expect(read).toHaveBeenCalledTimes(2));
   expect(screen.queryByText('按提前离场闭合')).toBeNull();
@@ -906,24 +906,42 @@ it('换同名同尺寸 CSV 或改原因均要求新预览，只执行最后一�
 });
 
 describe('真实模式提前离场', () => {
-  it('只展示本场在场队员，明确零工时零分、原因必填并二次确认', async () => {
-    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [eligible, ineligible], total: 2, page: 1, pageSize: 50 }));
-    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockResolvedValue(response({ eventId: 'evt', eventTypeCode: 'early_departure_close', occurredAt: at, segmentStatusCode: 'closed_zero', serverTime: at, geoVerified: false, lowAccuracy: false, nextAllowedAction: 'check_in' }));
+  it('在场队员只能正常签退，不提供整段记零或自动代签', async () => {
+    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [{ ...ineligible, allowedAction: 'check_out' }], total: 1, page: 1, pageSize: 50 }));
+    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose');
+    const proxy = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerProxyPunch');
     await mount();
-    expect(await screen.findByText(/本段时长和贡献分都记为 0/)).toBeInTheDocument();
-    const select = await screen.findByLabelText(/^提前离场队员/);
-    expect(within(select).getByRole('option', { name: '测试成员乙' })).toBeInTheDocument();
-    expect(within(select).queryByRole('option', { name: '测试成员甲' })).not.toBeInTheDocument();
-    const button = screen.getByRole('button', { name: '按提前离场闭合' });
-    expect(button).toBeDisabled();
-    fireEvent.change(screen.getByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
+    fireEvent.click(await screen.findByText(/^单人代签/));
+    expect(await screen.findByText('测试成员乙（签退）')).toBeInTheDocument();
+    expect(screen.queryByText(/提前离场闭合|确认提前离场|本段时长和贡献分都记为 0/)).toBeNull();
     expect(close).not.toHaveBeenCalled();
-    expect(screen.getByText(/这段时长和贡献分都记为 0，原因会记入记录/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
-    await waitFor(() => expect(close).toHaveBeenCalledOnce());
-    expect(close.mock.calls[0]?.[2]).toMatchObject({ participationIdentityId: 'ineligible', reason: '身体不适' });
+    expect(proxy).not.toHaveBeenCalled();
+  });
+  it('原单未知时保留本人保护，刷新后只给同名另一人代签退', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'early', 'old-event', { participationIdentityId: 'ineligible' });
+    const before = localStorage.getItem(`srvf.onsite.pending.v1.${scope}`);
+    const original = { ...ineligible, positionName: '北门', allowedAction: 'check_out' as const };
+    const peer = { ...original, participationIdentityId: 'another-member', positionName: '南门' };
+    const list = vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster')
+      .mockResolvedValue(response({ items: [original, peer, eligible], total: 3, page: 1, pageSize: 50 }));
+    vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt').mockResolvedValue(response({ status: 'unknown' }));
+    const proxy = vi.spyOn(api.app, 'AppManagedActivityOnsiteOperationsControllerProxyPunch').mockRejectedValue(new Error('offline'));
+    await mount();
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
+    await screen.findByText(/暂时查不到结果/);
+    fireEvent.click(screen.getByRole('button', { name: '刷新名单' }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByText('单人代签'));
+    const select = await screen.findByRole('combobox', { name: /^队员/ });
+    expect([...select.querySelectorAll('option')].map(option => option.value)).toEqual(['', 'another-member']);
+    fireEvent.change(select, { target: { value: 'another-member' } });
+    fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '现场核实' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交代签' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认代签' }));
+    await waitFor(() => expect(proxy).toHaveBeenCalledExactlyOnceWith('activity-one', 'session-one',
+      expect.objectContaining({ participationIdentityId: 'another-member', actionCode: 'check_out' })));
+    expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).toBe(before);
   });
   it('名单权限被拒绝时不提供提前离场提交', async () => {
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockRejectedValue(new ApiError({ code: 30100, status: 403, message: '无权操作' }));
@@ -933,35 +951,21 @@ describe('真实模式提前离场', () => {
     expect(screen.queryByRole('button', { name: '按提前离场闭合' })).not.toBeInTheDocument();
     expect(close).not.toHaveBeenCalled();
   });
-  it('确认后等待浏览器锁时切换账号，不得以新账号执行旧意图', async () => {
+  it('核查旧操作等待浏览器锁时切换账号，保留旧记录且不显示原回执', async () => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'early', 'saved-early-key', { participationIdentityId: 'ineligible' });
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
-    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose');
+    vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt').mockResolvedValue(response({ status: 'committed', eventId: 'evt', occurredAt: at, actionCode: 'early_departure_close', participationIdentityId: 'ineligible' }) as never);
     await mount();
-    fireEvent.change(await screen.findByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
-    const button = screen.getByRole('button', { name: '按提前离场闭合' });
-    await waitFor(() => expect(button).toBeEnabled());
     let release!: () => void;
     let locked = false;
     Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_name: string, _options: unknown, callback: () => unknown) => new Promise((resolve) => { locked = true; release = () => resolve(callback()); }) } });
-    fireEvent.click(button);
-    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
+    fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
     await waitFor(() => expect(locked).toBe(true));
     act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
     await act(async () => release());
-    expect(close).not.toHaveBeenCalled();
-  });
-  it('响应缺少可信回执时保留锁，不当作已完成', async () => {
-    vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
-    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockResolvedValue(response({ eventTypeCode: 'early_departure_close' }) as never);
-    await mount();
-    fireEvent.change(await screen.findByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
-    const button = screen.getByRole('button', { name: '按提前离场闭合' });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
-    expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
-    expect(close).toHaveBeenCalledOnce();
-    expect(button).toBeDisabled();
+    expect(screen.queryByText(/已确认提前离场/)).toBeNull();
+    expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
   });
   it.each([true, false])('只在提前离场处理结果与原目标匹配=%s 时解除待确认', async (matches) => {
     const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
@@ -979,39 +983,39 @@ describe('真实模式提前离场', () => {
       expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
     }
   });
-  it('回执请求期间切换账号，不释放原账号待确认记录', async () => {
+  it.each(['operator-two', 'operator-one'])('查询途中换为 %s 的另一成员，不释放原身份待确认记录', async (userId) => {
     const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
     await reserveOnsiteWrite(scope, 'early', 'saved-early-key', { participationIdentityId: 'ineligible', reason: 'private reason' });
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
     let resolveReceipt!: (value: ReturnType<typeof response>) => void;
     vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt').mockReturnValue(new Promise((resolve) => { resolveReceipt = resolve as typeof resolveReceipt; }));
     await mount();
+    act(() => useSession.setState({ me: { userId: 'operator-one', memberId: 'member-A' } as never }));
     fireEvent.click(await screen.findByRole('button', { name: '核查操作结果' }));
     await waitFor(() => expect(resolveReceipt).toBeDefined());
-    act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
+    act(() => useSession.setState({ me: { userId, memberId: 'member-B' } as never }));
     await act(async () => resolveReceipt(response({ status: 'committed', eventId: 'evt', occurredAt: at, participationIdentityId: 'ineligible', actionCode: 'early_departure_close' })));
     expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).not.toBeNull();
     expect(screen.queryByText(/已确认提前离场/)).not.toBeInTheDocument();
   });
-  it('请求结果未知后，刷新页面仍阻止再次提交且不丢失待核对记录', async () => {
+  it.each(['unknown', 'incomplete', 'offline', 'forbidden'])('刷新恢复旧请求仅查原单，%s 不释放、不改签退', async (result) => {
+    const scope = await onsiteWriteScope('real', 'operator-one', 'activity-one', 'session-one');
+    await reserveOnsiteWrite(scope, 'early', 'saved-early-key', { participationIdentityId: 'ineligible' });
+    const before = localStorage.getItem(`srvf.onsite.pending.v1.${scope}`);
     vi.spyOn(api.app, 'AppManagedActivityAttendancesControllerListSessionRoster').mockResolvedValue(response({ items: [ineligible], total: 1, page: 1, pageSize: 50 }));
-    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose').mockRejectedValue(new Error('synthetic network failure'));
-    await mount();
-    fireEvent.change(await screen.findByLabelText(/^提前离场原因/), { target: { value: '身体不适' } });
-    const button = screen.getByRole('button', { name: '按提前离场闭合' });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    fireEvent.click(screen.getByRole('button', { name: '确认提前离场' }));
-    await screen.findByText(/没有收到操作结果/);
-    expect(close).toHaveBeenCalledOnce();
-    cleanup();
+    const close = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyClose');
+    const lookup = vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt');
+    if (result === 'offline') lookup.mockRejectedValue(new Error('offline'));
+    else if (result === 'forbidden') lookup.mockRejectedValue(new ApiError({ code: 30100, status: 403, message: '无权操作' }));
+    else lookup.mockResolvedValue(response({ status: result === 'unknown' ? 'unknown' : 'committed' }) as never);
     await mount();
     expect(await screen.findByText(/没有收到操作结果/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '按提前离场闭合' })).toBeDisabled();
-    vi.spyOn(api.app, 'AppManagedActivityOnsitePunchesControllerEarlyCloseReceipt').mockResolvedValue(response({ status: 'unknown' }));
+    expect(lookup).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '核查操作结果' }));
-    expect(await screen.findByText(/暂时查不到结果/)).toBeInTheDocument();
-    expect(close).toHaveBeenCalledOnce();
+    expect(await screen.findByText(result === 'unknown' ? /暂时查不到结果/ : /暂时无法核对结果/)).toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledWith('activity-one', 'session-one', { eventKey: 'saved-early-key' });
+    expect(close).not.toHaveBeenCalled();
+    expect(localStorage.getItem(`srvf.onsite.pending.v1.${scope}`)).toBe(before);
   });
 });
 
@@ -1175,7 +1179,7 @@ describe('真实数据源现场作业', () => {
     const submit = screen.getByRole('button', { name: '提交代签' });
     expect(submit).toBeDisabled();
     const notice = '当前未获取到定位，将以工作人员代签方式记录';
-  fireEvent.click(await screen.findByText('单人代签与提前离场闭合'));
+  fireEvent.click(await screen.findByText(/^单人代签/));
     expect(screen.getByText(notice)).toBeVisible();
     fireEvent.change(screen.getByLabelText(/^代签原因/), { target: { value: '  已现场核对本人  ' } });
     fireEvent.click(submit);

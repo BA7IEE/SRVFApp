@@ -110,7 +110,7 @@ const biz = {
   outsideWindow: () => fail.conflict('当前不在可打卡时段或打卡凭证无效', 22089),
   openSegmentExists: () => fail.conflict('当前已有未闭合服务段，不能重复签到', 22092),
   checkOutRequiresOpen: () => fail.conflict('请先完成签到再签退或特殊闭合', 22093),
-  earlyDepartureReason: () => fail.badRequest('特殊提前离场必须填写原因', 22095),
+  earlyDepartureReason: () => fail.badRequest('提前离场清零已停用，请核对原打卡记录', 22095),
   eventAlreadyVoided: () => fail.conflict('该现场事件已被作废或替代', 22096),
   offlinePackageInvalid: () => fail.conflict('离线考勤包不存在或无效', 22097),
   offlinePackageExpired: () => fail.conflict('离线考勤包已过期', 22098),
@@ -1299,7 +1299,7 @@ export const onsiteRoutes: RouteDef[] = [
   route('GET', `${PREFIX}/check-ins`, (ctx) => {
     const { activity } = readable(ctx);
     const rows = buildSegments(ctx.db, activity.id)
-      .filter((segment) => segment.status === 'closed_valid' || segment.status === 'closed_zero')
+      .filter((segment) => segment.status === 'open' || segment.status === 'closed_valid' || segment.status === 'closed_zero')
       .sort((a, b) => Date.parse(b.checkInAt) - Date.parse(a.checkInAt) || b.id.localeCompare(a.id))
       .map((segment) => checkInDto(ctx.db, activity, segment));
     return pageOf(rows, ctx.query);
@@ -1469,45 +1469,15 @@ export const onsiteRoutes: RouteDef[] = [
   }),
 
   route('POST', `${ONSITE}/sessions/:sessionId/early-departure-close`, (ctx) => {
-    const reason = reasonOf(ctx.body, biz.earlyDepartureReason);
-    const eventKey = eventKeyOf(ctx.body);
+    reasonOf(ctx.body, biz.earlyDepartureReason);
+    eventKeyOf(ctx.body);
     const identityId = ctx.body.participationIdentityId;
     if (typeof identityId !== 'string' || identityId.length === 0) throw biz.badRequest();
     const { activity } = writable(ctx, ['published', 'terminated']);
     const session = sessionOf(ctx, activity);
-    const participation = participationOf(ctx.db, activity.id, session.id, identityId);
-
-    const replay = ctx.db.punchEvents.find((event) => event.eventKey === eventKey);
-    if (replay) {
-      if (
-        replay.memberId !== participation.memberId ||
-        replay.eventTypeCode !== 'early_departure_close' ||
-        replay.reason !== reason
-      ) {
-        throw biz.idempotencyConflict();
-      }
-      return receiptOf(replay, nextActionOf(ctx.db, participation.id, activity.id, session.id), ctx.now);
-    }
-
-    // 活动终止后仍可由工作人员闭合未签退记录。
-    const inWindow =
-      ctx.now.getTime() >= Date.parse(sessionPeriod(activity, session).startAt) &&
-      (ctx.now.getTime() <= Date.parse(checkoutDeadline(activity, session)) || activity.statusCode === 'terminated');
-    if (!inWindow) throw biz.outsideWindow();
-    if (!openSegmentOf(ctx.db, activity.id, session.id, participation.id)) throw biz.checkOutRequiresOpen();
-
-    const event = recordPunch(ctx.db, {
-      activity,
-      session,
-      participation,
-      action: 'early_departure_close',
-      eventKey,
-      sourceCode: 'staff',
-      now: ctx.now,
-      id: ctx.id('pe'),
-      reason,
-    });
-    return receiptOf(event, 'check_in', ctx.now);
+    participationOf(ctx.db, activity.id, session.id, identityId);
+    // 演示事件没有原操作人的绑定证据，不能用事件键代替本人核验。
+    throw biz.badRequest();
   }),
 
   route('POST', `${ONSITE}/punch-events/:eventId/void`, (ctx) => correctEvent(ctx, 'void')),

@@ -1,8 +1,9 @@
+import { useIndependentOnsiteTargets } from './use-independent-onsite-targets';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
 import { errorMessage, isApiError } from '@/api/errors';
-import type { AppManagedCorrectionReceiptDto, AppManagedPunchEventDto } from '@/api/generated/app/types';
+import type { AppManagedCorrectionReceiptDto, AppManagedPunchEventDto, AppManagedSessionRosterItemDto } from '@/api/generated/app/types';
 import { getSettings } from '@/api/settings';
 import { withSignal } from '@/api/transport';
 import { useSession } from '@/auth/session';
@@ -28,7 +29,7 @@ import { onsiteKeys, useIntentKey, useOnsiteRefresh } from './onsite-api';
 import {
   ONSITE_WRITE_CHANGED,
   onsiteWriteScope,
-  onsiteWriteStorageKey,
+  onsiteStorageChanged,
   readOnsitePendingWrite,
   releaseOnsiteWrite,
   reserveOnsiteWrite,
@@ -37,7 +38,7 @@ import {
 
 type Action = 'void' | 'replace';
 const ACTION = { void: '作废', replace: '替代' };
-const EVENT = { check_in: '签到', check_out: '签退', early_departure_close: '签退（提前离场）' };
+const EVENT = { check_in: '签到', check_out: '签退', early_departure_close: '历史提前离场（本段零工时、零贡献）' };
 const STATE = { active: '有效', voided: '已作废', replaced: '已替代' };
 const UNKNOWN = '暂未查到已提交的处理结果，操作可能仍在处理中。请稍后再次核查，不要重复提交。';
 const TIMEOUT_MS = 15_000;
@@ -81,14 +82,17 @@ export function PunchCorrectionPanel({
   activityId,
   sessionId,
   accountId,
+  roster = [],
   ended = false,
 }: {
+  roster?: Pick<AppManagedSessionRosterItemDto, 'memberLabel' | 'participationIdentityId' | 'positionName'>[];
   ended?: boolean;
   activityId: string;
   sessionId: string;
   accountId: string;
 }) {
   const [version] = useState(authBridge.getIdentityVersion);
+  const [memberId] = useState(() => useSession.getState().me?.memberId);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -99,10 +103,11 @@ export function PunchCorrectionPanel({
   const stillCurrent = () =>
     mounted.current &&
     useSession.getState().me?.userId === accountId &&
+    useSession.getState().me?.memberId === memberId &&
     authBridge.getIdentityVersion() === version &&
     getSettings().source === 'real';
   const events = useInfiniteList(
-    [...onsiteKeys.activity(activityId), 'punch-events', sessionId, accountId, version],
+    [...onsiteKeys.activity(activityId), 'punch-events', sessionId, accountId, memberId, version],
     async (page) => {
       if (!stillCurrent()) throw new Error('登录状态已变更，请重新进入。');
       return api.app
@@ -122,9 +127,42 @@ export function PunchCorrectionPanel({
   const running = useRef(false);
   const [message, setMessage] = useState('');
   const pendingCorrection = guard?.pending?.kind === 'correction' ? guard.pending : null;
-  const event = rows.find((row) => row.eventId === selected);
+  const positions = new Map<string, string>();
+  for (const item of roster) {
+    if (!item.participationIdentityId) continue;
+    const key = JSON.stringify([item.participationIdentityId, item.memberLabel]);
+    const position = item.positionName?.trim() ?? '';
+    positions.set(key, positions.has(key) && positions.get(key) !== position ? '' : position);
+  }
+  const labels = new Map<string, string>();
+  const groups = new Map<string, AppManagedPunchEventDto[]>();
+  for (const row of rows) {
+    const position = positions.get(JSON.stringify([row.participationIdentityId, row.memberLabel]));
+    labels.set(row.eventId, position ? `${row.memberLabel} · ${position}` : row.memberLabel);
+    const key = JSON.stringify([row.memberLabel, row.eventType, fmtDateTime(row.occurredAt)]);
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  const unclear = new Set<string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const names = new Set(group.map(row => labels.get(row.eventId)));
+    if (names.size !== group.length || names.has(group[0].memberLabel)) {
+      for (const row of group) unclear.add(row.eventId);
+    }
+  }
+  // 接口按事件发生时间倒序分页。末行所在的展示分钟可能还有未加载的同名记录。
+  const last = rows.at(-1);
+  const pendingMinute = events.hasNextPage && last ? fmtDateTime(last.occurredAt) : null;
+  const ambiguous = (row: AppManagedPunchEventDto) =>
+    unclear.has(row.eventId) || (pendingMinute !== null && fmtDateTime(row.occurredAt) === pendingMinute);
+  const selection = (row: AppManagedPunchEventDto) =>
+    JSON.stringify([row.eventId, row.participationIdentityId, labels.get(row.eventId), row.eventType, row.occurredAt]);
+  const event = rows.find((row) => selection(row) === selected && !ambiguous(row));
+  const independent = useIndependentOnsiteTargets(guard?.pending, rows.map(row => row.participationIdentityId));
   const editable =
-    event?.state === 'active' && event.canCorrect === true && !events.error && !events.isFetching;
+    event?.state === 'active' && independent(event.participationIdentityId) && event.canCorrect === true && !events.error && !events.isFetching;
 
   useEffect(() => {
     let active = true;
@@ -139,7 +177,7 @@ export function PunchCorrectionPanel({
       }
     };
     const onStorage = (change: StorageEvent) => {
-      if (change.key === null || change.key === onsiteWriteStorageKey(scope)) update();
+      if (onsiteStorageChanged(scope, change.key)) update();
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener(ONSITE_WRITE_CHANGED, update);
@@ -196,7 +234,7 @@ export function PunchCorrectionPanel({
     } catch {
       if (stillCurrent()) {
         setConfirm(null);
-        setMessage('暂时无法核对操作状态，请稍后重试；请勿重复提交。');
+        setMessage('暂时无法核对操作状态，请稍后再查原操作。请勿重复提交。');
       }
     } finally {
       running.current = false;
@@ -210,7 +248,7 @@ export function PunchCorrectionPanel({
     if (
       !guard ||
       guardError ||
-      guard.pending ||
+      !independent(event?.participationIdentityId ?? '') ||
       !confirm ||
       !event ||
       !editable ||
@@ -222,7 +260,7 @@ export function PunchCorrectionPanel({
     const target = { targetEventId: event.eventId, actionCode: confirm };
     void run(async () => {
       const body = { reason: trimmed, operationKey: key.next({ ...target, reason: trimmed }) };
-      if (!(await reserveOnsiteWrite(scope, 'correction', body.operationKey, body, target))) {
+      if (!(await reserveOnsiteWrite(scope, 'correction', body.operationKey, { ...body, participationIdentityId: event.participationIdentityId }, target))) {
         if (stillCurrent()) {
           setConfirm(null);
           setMessage('本场次已有待核对操作，请先查询处理结果。');
@@ -272,7 +310,7 @@ export function PunchCorrectionPanel({
   };
 
   const open = (row: AppManagedPunchEventDto) => {
-    setSelected(row.eventId);
+    setSelected(selection(row));
     setReason('');
     setConfirm(null);
     setMessage('');
@@ -293,7 +331,7 @@ export function PunchCorrectionPanel({
       )}
       {guard?.pending && (
         <div className="mt-2 space-y-2">
-          <p className="text-sm text-warn">本场次有操作待核对，暂不能再次更正。</p>
+          <p className="text-sm text-warn">{guard.pending.kind === 'early' ? '原提前离场操作待核对，仅可更正其他队员的记录。' : '本场次有操作待核对，暂不能再次更正。'}</p>
           {pendingCorrection ? (
             <Button
               size="sm"
@@ -309,6 +347,11 @@ export function PunchCorrectionPanel({
           )}
         </div>
       )}
+      {unclear.size > 0 && (
+        <p role="status" className="mt-2 text-sm text-warn">
+          有同名同时间的记录暂时无法区分。请在「代签与批量」或「核对名单」查看本场次岗位，再回到「打卡记录」。同岗或信息不足时不能更正。
+        </p>
+      )}
       <PageState
         loading={events.isPending}
         error={!events.data ? events.error : undefined}
@@ -320,9 +363,9 @@ export function PunchCorrectionPanel({
           {rows.map((row) => (
             <ListRow
               key={row.eventId}
-              title={row.memberLabel}
+              title={labels.get(row.eventId) ?? row.memberLabel}
               subtitle={`${EVENT[row.eventType]} · ${fmtDateTime(row.occurredAt)}`}
-              meta={<StatusBadge tone="neutral">{STATE[row.state]}</StatusBadge>}
+              meta={<StatusBadge tone="neutral">{row.eventType === 'early_departure_close' && row.state === 'active' ? '历史记录' : STATE[row.state]}</StatusBadge>}
               trailing={
                 row.state === 'active' &&
                 row.canCorrect && (
@@ -330,7 +373,7 @@ export function PunchCorrectionPanel({
                     size="sm"
                     variant="secondary"
                     disabled={
-                      !guard || !!guard.pending || guardError || !!events.error || events.isFetching || busy
+                      !guard || ambiguous(row) || !independent(row.participationIdentityId) || guardError || !!events.error || events.isFetching || busy
                     }
                     onClick={() => open(row)}
                   >
@@ -341,6 +384,11 @@ export function PunchCorrectionPanel({
             />
           ))}
         </List>
+        {pendingMinute !== null && !events.error && (
+          <p role="status" className="mt-2 text-sm text-warn">
+            {pendingMinute} 的记录还没核对完，请点「加载更多」后再更正。
+          </p>
+        )}
         {events.error ? (
           <ErrorState
             title="事件加载失败"
@@ -361,14 +409,14 @@ export function PunchCorrectionPanel({
           onClose={() => {
             if (!busy) setSelected('');
           }}
-          title={`更正 · ${event.memberLabel}`}
+          title={`更正 · ${labels.get(event.eventId)}`}
           description={`${EVENT[event.eventType]} · ${fmtDateTime(event.occurredAt)}。${ended ? '当前不在本场次打卡时间内，错误记录可作废后核对。' : '替代使用服务器当前时间，不能指定时间。'}`}
           footer={
             <div className="flex gap-2">
               {!ended && <Button
                 block
                 variant="secondary"
-                disabled={!editable || !reason.trim() || !!guard?.pending || guardError || busy}
+                disabled={!editable || !reason.trim() || !guard || guardError || busy}
                 onClick={() => setConfirm('replace')}
               >
                 替代
@@ -376,7 +424,7 @@ export function PunchCorrectionPanel({
               <Button
                 block
                 variant="danger"
-                disabled={!editable || !reason.trim() || !!guard?.pending || guardError || busy}
+                disabled={!editable || !reason.trim() || !guard || guardError || busy}
                 onClick={() => setConfirm('void')}
               >
                 作废
@@ -405,7 +453,7 @@ export function PunchCorrectionPanel({
         title={confirm ? `确认${ACTION[confirm]}原始事件` : '确认更正'}
         description={
           event && confirm
-            ? `${event.memberLabel} · ${EVENT[event.eventType]} · ${fmtDateTime(event.occurredAt)}。${confirm === 'replace' ? '替代将使用服务器当前时间。' : '作废后原事件不再计入考勤。'} 原始事件将保留，操作会记入审计。`
+            ? `${labels.get(event.eventId)} · ${EVENT[event.eventType]} · ${fmtDateTime(event.occurredAt)}。${confirm === 'replace' ? '替代将使用服务器当前时间。' : '作废后原事件不再计入考勤。'} 原始事件将保留，操作会记入审计。`
             : ''
         }
         confirmLabel={confirm ? `确认${ACTION[confirm]}` : '确认'}
