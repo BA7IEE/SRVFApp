@@ -1,9 +1,35 @@
+import type { AppManagedActivityProjectionDto } from '@/api/generated/app/types';
+import { admissionNote, recruitmentNotice, registrationLabel, registrationSummary } from './activity-recruitment';
 import type {
   EffectiveComparisonDto,
   EffectivePreviewDto,
   EffectiveTargetDto,
   EffectiveOverviewDto,
 } from '@/api/client';
+
+// 首发详情只带部门编号。名称由同一编号的部门选项核对，不用预览值填补上一步缺项。
+export function sameInitialPublication(
+  activity: AppManagedActivityProjectionDto | EffectiveTargetDto,
+  organizationName: string | undefined,
+  next: EffectiveTargetDto,
+) {
+  const activityId = 'id' in activity ? activity.id : activity.activityId;
+  return (
+    activity.statusCode === 'draft' &&
+    next.statusCode === 'draft' &&
+    !!activityId && activityId === next.activityId &&
+    !!activity.title && activity.title === next.title &&
+    !!activity.organizationId && activity.organizationId === next.organizationId &&
+    !!organizationName?.trim() && organizationName === next.organizationName &&
+    ['internal', 'department', 'invitation'].includes(next.visibilityCode) &&
+    activity.visibilityCode === next.visibilityCode &&
+    Object.hasOwn(registrationLabel, next.registrationModeCode) &&
+    activity.registrationModeCode === next.registrationModeCode &&
+    typeof next.isPublicRegistration === 'boolean' && activity.isPublicRegistration === next.isPublicRegistration &&
+    typeof next.isOnline === 'boolean' && activity.isOnline === next.isOnline &&
+    typeof next.requiresInsurance === 'boolean' && activity.requiresInsurance === next.requiresInsurance
+  );
+}
 
 export function timeText(iso: string) {
   return new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(0, 16);
@@ -90,26 +116,54 @@ function summary(v: EffectiveOverviewDto) {
     v.locationLongitude == null ? '' : [v.locationLongitude, v.locationLatitude].join(', '),
   ];
 }
-export function comparison(v: EffectiveComparisonDto) {
-  const initial = v.statusCode === 'draft';
+function initialComparison(v: EffectiveComparisonDto, wholeSession?: string) {
+  const first = v.sessions[0];
+  const root = v.overview;
+  const same =
+    !!first?.sessionId && first.name === v.title && !!v.title &&
+    typeof root.locationSupplement === 'string' && root.capacity !== undefined &&
+    root.locationLongitude !== undefined && root.locationLatitude !== undefined && linked(v);
+  const differentCoordinates = v.sessions.some(
+    (s) => s.longitude !== root.locationLongitude || s.latitude !== root.locationLatitude,
+  );
+  const rows = [{ id: '', name: '整场安排' }];
+  // 已有稿不推断场次来源。即使全部安排相同，也要说明原有场次。
+  if (same && first.sessionId !== wholeSession) {
+    rows.push({ id: first.sessionId, name: '第 1 场与整场安排相同' });
+  } else if (!same) {
+    v.sessions.forEach((session, index) => {
+      const label = '第 ' + (index + 1) + ' 场';
+      const name = session.name === v.title ? label : label + ' · ' + session.name;
+      rows.push({ id: session.sessionId, name });
+    });
+  }
+  return rows.map(({ id, name }) => {
+    if (same && id) return { name, lines: [] };
+    const [start, end, place, capacity, coordinates] = summary(readSchedule(v, id));
+    const lines = [
+      start + ' – ' + (end.slice(0, 10) === start.slice(0, 10) ? end.slice(11) : end),
+      place + ' · ' + capacity,
+    ];
+    if (differentCoordinates) lines.push(coordinates ? '坐标 ' + coordinates : '未提供坐标');
+    return { name, lines };
+  });
+}
+
+export function comparison(v: EffectiveComparisonDto, wholeSession?: string) {
+  if (v.statusCode === 'draft') return initialComparison(v, wholeSession);
   const rows = [{ id: '', name: '整场安排' }, ...v.sessions.map((s) => ({ id: s.sessionId, name: s.name }))];
   return rows.flatMap(({ id, name }) => {
     const old = summary(readSchedule({ ...v, overview: v.previousOverview, sessions: v.before }, id));
     const next = summary(readSchedule(v, id));
-    const lines = initial
-      ? [
-          next[0] + ' – ' + (next[1].slice(0, 10) === next[0].slice(0, 10) ? next[1].slice(11) : next[1]),
-          next[2] + ' · ' + next[3],
-        ]
-      : next.flatMap((value, i) =>
-          value !== old[i]
-            ? [['开始', '结束', '地点', '名额', '坐标'][i] + '　' + old[i] + ' → ' + value]
-            : [],
-        );
+    const lines = next.flatMap((value, i) =>
+      value !== old[i]
+        ? [['开始', '结束', '地点', '名额', '坐标'][i] + '　' + old[i] + ' → ' + value]
+        : [],
+    );
     return lines.length ? [{ name, lines }] : [];
   });
 }
-export function audience(t: EffectiveTargetDto) {
+export function audience(t: EffectiveTargetDto, activity: AppManagedActivityProjectionDto) {
   const audience =
     (
       {
@@ -118,24 +172,13 @@ export function audience(t: EffectiveTargetDto) {
         invitation: '仅受邀者',
       } as Record<string, string>
     )[t.visibilityCode] ?? '请核对可见范围';
-  const notify = !t.isPublicRegistration
-    ? '不发送公开招募通知'
-    : t.visibilityCode === 'department'
-      ? '通知承办部门成员'
-      : '发送队内招募通知';
-  const mode =
-    (
-      {
-        open_apply: '开放申请',
-        invitation_only: '仅限邀请',
-        admin_only: '由管理员安排',
-        paused: '暂停报名',
-      } as Record<string, string>
-    )[t.registrationModeCode] ?? '按活动报名设置';
+  const notify = recruitmentNotice(t.visibilityCode, t.isPublicRegistration, t.registrationModeCode);
+  const note = admissionNote(activity);
   return [
     audience,
-    notify,
-    mode + '，资格和录取按原规则执行',
+    '招募 · ' + notify,
+    registrationSummary(activity),
+    ...(note ? [note] : []),
     ...(t.requiresInsurance ? ['参加须有有效保险'] : []),
   ];
 }

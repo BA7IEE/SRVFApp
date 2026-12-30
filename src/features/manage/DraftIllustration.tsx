@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { readDraftMedia, type VerifyCreatedDraft } from './created-draft';
 import { api } from '@/api/client';
 import { authBridge } from '@/api/auth-bridge';
 import { ACTIVITY_MARKDOWN_LIMIT, markdownBody, markdownContent } from '@/features/activities/ActivityMarkdown';
@@ -13,11 +14,12 @@ type Props = {
   change: (value: Illustration | null) => void;
   activityId?: string;
   disabled: boolean;
+  verifyDraft?: VerifyCreatedDraft;
   onBusy?: (busy: boolean) => void;
   onSaved?: () => void;
 };
 
-export function DraftIllustration({ body, image, change, activityId, disabled, onBusy, onSaved }: Props) {
+export function DraftIllustration({ body, image, change, activityId, disabled, onBusy, onSaved, verifyDraft }: Props) {
   const [placing, setPlacing] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -49,10 +51,9 @@ export function DraftIllustration({ body, image, change, activityId, disabled, o
     onBusy?.(true);
     setMessage('');
     try {
-      const result = await api.app.AppManagedActivitiesControllerDetail(activityId);
+      const row = await readDraftMedia(activityId, verifyDraft);
       if (!current()) return;
-      const row = result.data.activity;
-      if (result.code !== 0 || row.id !== activityId || row.statusCode !== 'draft' ||
+      if (row?.id !== activityId || row.statusCode !== 'draft' ||
           !Number.isFinite(Date.parse(row.updatedAt))) throw Error();
       const original = markdownBody(row.content);
       if (attempted.current !== null && original === attempted.current) {
@@ -67,6 +68,7 @@ export function DraftIllustration({ body, image, change, activityId, disabled, o
       if (confirmed.current?.owner !== activityId || confirmed.current.file !== image.file) {
         const id = await uploadActivityImage(activityId, image.file);
         if (!current() || !id) return;
+        if (verifyDraft) await verifyDraft();
         confirmed.current = { owner: activityId, file: image.file, id };
       }
       const next = original.slice(0, image.offset) + '\n![](attachment:' + confirmed.current.id + ')\n' + original.slice(image.offset);
@@ -80,6 +82,7 @@ export function DraftIllustration({ body, image, change, activityId, disabled, o
       });
       if (!current()) return;
       if (saved.code !== 0 || saved.data.activity.id !== activityId || markdownBody(saved.data.activity.content) !== next) throw Error();
+      if (verifyDraft) await verifyDraft(saved.data);
       onSaved?.();
     } catch {
       if (current()) setMessage('插图尚未确认。请核对原草稿，重试会先读取正文。');

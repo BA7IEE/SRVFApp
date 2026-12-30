@@ -11,10 +11,11 @@ import {
 
 interface Props extends SavedMapLocation {
   address: string;
+  compact?: boolean;
   onSelect: (location: MapLocation) => void;
 }
 
-export function MapLocationPicker({ address, onSelect, ...saved }: Props) {
+export function MapLocationPicker({ address, onSelect, compact, ...saved }: Props) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<MapLocation | null>(null);
   const [notice, setNotice] = useState('');
@@ -87,7 +88,11 @@ export function MapLocationPicker({ address, onSelect, ...saved }: Props) {
     }
   }
 
-  if (!mapConfigured()) return <p className="text-sm text-ink-3">地图暂不可用，请选择常用地点或稍后再试。</p>;
+  if (!mapConfigured()) return (
+    <p className="text-sm text-balance text-ink-2">
+      {compact ? '地图暂不可用' : '地图暂不可用，请选择常用地点或稍后再试。'}
+    </p>
+  );
 
   return (
     <div className="space-y-2">

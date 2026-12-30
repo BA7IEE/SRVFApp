@@ -1,6 +1,8 @@
 import { activityListReturnPath } from '../activities/navigation';
 import { attendancePriority } from './attendance-priority';
 import { PublishedImages } from './PublishedImages';
+import { recruitmentNotice, registrationLabel } from './activity-recruitment';
+import { DraftPublishCheck, useDraftPublishCheck } from './DraftPublishCheck';
 import { EffectiveAction } from './EffectiveAction';
 import { accessDenied, awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
 import { useManagementReturn } from './useManagementReturn';
@@ -11,7 +13,7 @@ import { activityVisibility, activityVisibilityLabel } from '@/lib/activity-visi
 import { ActivityBodyEditor } from './ActivityBodyEditor';
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, ChevronDown, MapPin, Pencil, RefreshCw, Trash2, UserPlus, Video } from 'lucide-react';
 import { api } from '@/api/client';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
@@ -262,8 +264,10 @@ function OverviewCard({
   registrations,
   passed,
   schedule,
+  justPublished,
 }: {
   schedule?: ReactNode;
+  justPublished: boolean;
   detail: Detail;
   registrations: CountQuery | undefined;
   passed: CountQuery | undefined;
@@ -294,7 +298,7 @@ function OverviewCard({
     const PlaceIcon = activity.isOnline ? Video : MapPin;
     return (
       <section aria-label="活动概览" className="space-y-1.5 px-1">
-        <h2 className="mb-2 text-xl leading-snug font-semibold wrap-anywhere text-ink">{activity.title}</h2>
+        <h2 id="managed-draft-title" tabIndex={-1} className="mb-2 text-xl leading-snug font-semibold wrap-anywhere text-ink">{activity.title}</h2>
         <div className="flex items-start gap-2 text-sm tabular text-ink">
           <CalendarDays size={16} className="mt-0.5 shrink-0 text-ink-2" strokeWidth={1.8} aria-hidden />
           <span className="flex flex-wrap gap-x-2">
@@ -320,7 +324,13 @@ function OverviewCard({
   const badge = closureBadge(activity.statusCode, closure.status);
   return (
     <section aria-label="活动概览" className="space-y-1 px-1">
+      <h2 id="managed-activity-title" tabIndex={-1} className="text-xl leading-snug font-semibold wrap-anywhere text-balance text-ink">
+        {activity.title}
+      </h2>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span role="status" className="text-sm font-medium text-ok-ink empty:hidden">
+          {justPublished && '活动已发布'}
+        </span>
         {activity.statusCode === 'published' ? (
           <PhaseBadge startAt={activity.startAt} endAt={activity.endAt} />
         ) : (
@@ -358,6 +368,7 @@ function closedArchiveHint(readiness: Detail['settledArchiveReadiness']): string
 
 function LifecycleCard({
   detail,
+  organizationName,
   meId,
   ownerMemberId,
   canReadRegistrations,
@@ -367,6 +378,8 @@ function LifecycleCard({
   onOpen,
   onClone,
   draftTools,
+  publishCheck,
+  onPublished,
   onRefreshReview,
   refreshingReview,
 }: {
@@ -380,6 +393,9 @@ function LifecycleCard({
   onOpen: (dialog: DialogState) => void;
   onClone: () => void;
   draftTools: ReactNode;
+  publishCheck: ReturnType<typeof useDraftPublishCheck>;
+  onPublished: () => void;
+  organizationName?: string;
   onRefreshReview: () => void;
   refreshingReview: boolean;
 }) {
@@ -438,6 +454,9 @@ function LifecycleCard({
 
   const canClone = status === 'draft' ? isInitiator && !reviewPending : isOwner;
   const returned = status === 'draft' && publishReview.status === 'returned';
+  const canCheck = !publishReview.emergencyDraft && !refreshingReview;
+  const ready = canCheck && publishCheck.ready;
+  const prerequisites = canCheck && <DraftPublishCheck detail={detail} check={publishCheck} />;
   const reviewText =
     publishReview.status && publishReview.requestType && publishReview.status !== 'approved'
       ? `${publishReview.requestType === 'initial' ? '发布审核' : '变更审核'}：${REVIEW_STATUS[publishReview.status] ?? publishReview.status}`
@@ -484,21 +503,36 @@ function LifecycleCard({
       <div className="flex flex-wrap gap-2">
         {status === 'draft' && isInitiator && !reviewPending && (
           <>
-            <Button
-              variant={returned ? 'primary' : 'secondary'}
-              disabled={busy || refreshingReview}
-              onClick={() => onOpen({ kind: 'edit' })}
+            {ready && prerequisites}
+            {/* 条件返回和详情重读都保留编辑按钮，重读期间原地禁用，不能沿用旧稿编辑。 */}
+            <div
+              className={ready
+                ? 'flex w-full flex-wrap items-center gap-2 [&>button]:grow [&>button]:px-2'
+                : 'flex w-full flex-wrap items-center gap-2'}
+              onClickCapture={publishCheck.acknowledge}
             >
-              编辑活动
-            </Button>
-            {!publishReview.emergencyDraft && !refreshingReview && (
-              <EffectiveAction
-                id={activity.id}
-                draft={detail}
-                busy={busy}
-                onSubmitReview={() => onOpen({ kind: 'submit-review' })}
-              />
-            )}
+              <Button
+                variant={returned ? 'primary' : 'secondary'}
+                disabled={busy || refreshingReview}
+                onClick={() => onOpen({ kind: 'edit' })}
+              >
+                编辑活动
+              </Button>
+              {ready && (
+                <EffectiveAction
+                  onPublished={onPublished}
+                  id={activity.id}
+                  draft={detail}
+                  organizationName={organizationName}
+                  metricLabel={publishCheck.result?.metrics.label}
+                  wholeSession={publishCheck.result?.wholeSession}
+                  recheckFocus={publishCheck.recheckFocus}
+                  busy={busy}
+                  onSubmitReview={() => onOpen({ kind: 'submit-review' })}
+                />
+              )}
+            </div>
+            {!ready && prerequisites}
           </>
         )}
         {status === 'published' && isOwner && reviewPending && (
@@ -599,7 +633,9 @@ function BasicInfoCard({
       ? [{ label: '发起人兼负责人', value: memberLine(detail.initiator) }]
       : [
           { label: '发起人', value: memberLine(detail.initiator) },
-          { label: '负责人', value: memberLine(detail.owner) },
+          ...(activity.statusCode === 'draft' && !detail.owner && detail.initiator ? [] : [
+            { label: '负责人', value: memberLine(detail.owner) },
+          ]),
         ]),
     ...(activity.statusCode === 'draft' ? [] : [{ label: '我的职责', value: duty }]),
     { label: '最近更新', value: fmtRelative(activity.updatedAt) },
@@ -1573,6 +1609,7 @@ function ResponsibilitiesCard({
   const data = responsibilities.data;
   const isInitiator = !!data?.initiator && data.initiator.id === meId;
   const isOwner = data?.owner?.memberId === meId;
+  const ownerOnPublish = status === 'draft' && !data?.owner && !!data?.initiator && !data.legacyUnassigned;
   const canTransferInitiator =
     isInitiator && status === 'draft' && !reviewPending && (!data?.owner || isOwner);
   return (
@@ -1627,15 +1664,15 @@ function ResponsibilitiesCard({
                 ) : undefined
               }
             />
-            <ListRow
-              title={data.owner?.member.label ?? '未指定'}
+            {data.owner && <ListRow
+              title={data.owner.member.label}
               subtitle={
-                <>负责人{data.owner && <span className="block tabular">{data.owner.member.memberNo}</span>}</>
+                <>负责人<span className="block tabular">{data.owner.member.memberNo}</span></>
               }
-              leading={<Avatar name={data.owner?.member.label ?? '？'} />}
+              leading={<Avatar name={data.owner.member.label} />}
               chevron={false}
               trailing={
-                isOwner && data.owner ? (
+                isOwner ? (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -1646,7 +1683,7 @@ function ResponsibilitiesCard({
                   </Button>
                 ) : undefined
               }
-            />
+            />}
             {data.collaborators.map((collaborator) => (
               <ListRow
                 key={collaborator.id}
@@ -1681,10 +1718,17 @@ function ResponsibilitiesCard({
               />
             ))}
           </List>
-          {data.collaborators.length === 0 && (
+          {ownerOnPublish && <p className="text-sm text-ink-2">发布时如仍未指定负责人，由发起人担任负责人。发起活动不会自动报名。</p>}
+          {data.owner && data.collaborators.length === 0 && (
             <p className="text-sm text-ink-2">还没有协办人；负责人可以添加协办人来分担报名与考勤。</p>
           )}
-          {data.legacyUnassigned && <p className="text-sm text-ink-2">这是历史活动，尚未指定负责人。</p>}
+          {!data.owner && !ownerOnPublish && (
+            <p className="text-sm text-ink-2">
+              {status === 'draft' && !data.initiator
+                ? '当前没有发起人，请联系管理员核对活动职责。'
+                : '请联系管理员核对负责人。'}
+            </p>
+          )}
         </>
       )}
     </Card>
@@ -1909,6 +1953,13 @@ function ManagedActivity() {
   const now = useNow(60_000);
   const [search, setSearch] = useSearchParams();
   const returnToManagement = useManagementReturn(activityId ?? '');
+  // 成功提示只属于这次进入的页面和当前身份。刷新、历史返回或换人不重播。
+  const navigation = useNavigationType();
+  const [feedback, setFeedback] = useState<'created' | 'published' | null>(() =>
+    navigation === 'REPLACE' && state?.createdDraftId === activityId && state?.quickCreatedVersion === viewer.version
+      ? 'created'
+      : null,
+  );
   const [leaving, setLeaving] = useState<TransferNotice | null>(null);
   const [checkingOwner, setCheckingOwner] = useState(false);
   const queryClient = useQueryClient();
@@ -1960,6 +2011,22 @@ function ManagedActivity() {
     !firstReview.locked && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
       ? detail.data
       : undefined;
+  const pageRoot = useRef<HTMLDivElement>(null);
+  const lastStatus = useRef<string | undefined>(undefined);
+  // 本页按活动和身份重挂。仅在刚建稿或重读证实已发布时，把焦点交给当前标题。
+  useEffect(() => {
+    if (!scope) return;
+    const created = lastStatus.current === undefined && state?.createdDraftId === scope.activity.id && ownDraft(scope, meId);
+    const published = lastStatus.current === 'draft' && scope.activity.statusCode === 'published';
+    if (created || published) {
+      const heading = pageRoot.current?.querySelector(created ? '#managed-draft-title' : '#managed-activity-title');
+      if (heading instanceof HTMLElement) {
+        pageRoot.current?.scrollIntoView?.({ block: 'start' });
+        heading.focus({ preventScroll: true });
+      }
+    }
+    lastStatus.current = scope.activity.statusCode;
+  }, [scope, meId, state?.createdDraftId]);
   const currentOwner = !!meId && scope?.myResponsibility?.responsibilityType === 'owner' && scope.owner?.id === meId;
   const showResponsibilities = !!scope && (currentOwner || (!!meId && scope.initiator?.id === meId)) &&
     !(scope.activity.statusCode === 'draft' && awaitingReview(scope));
@@ -1976,7 +2043,8 @@ function ManagedActivity() {
   const organizations = useOrganizationOptions();
   const registrations = useRegistrationCount(activityId, readRegistrations);
   const passed = useRegistrationCount(activityId, readRegistrations, 'pass');
-  const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && !scope.publishReview.emergencyDraft;
+  const publishCheck = useDraftPublishCheck(readyToEdit && !scope.publishReview.emergencyDraft ? scope : undefined);
+  const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && publishCheck.ready;
   const reviewActivityId = reviewOpen ? activityId : undefined;
   const timePolicy = useTimePolicyReadiness(reviewActivityId);
   const contributionPolicy = useContributionPolicySelection(reviewActivityId, true);
@@ -2258,20 +2326,20 @@ function ManagedActivity() {
   if (firstReview.locked && !accessDenied(detail.error)) {
     const modal = dialog.kind === 'submit-review';
     const checking = firstReview.busy || detail.isFetching;
+    const checkedDraft = detail.data && ((detail.isSuccess && detail.isFetchedAfterMount) || firstReview.startedHere) &&
+      ownDraft(detail.data, meId) ? detail.data.activity : undefined;
     return (
       <div>
         <TopBar title="送审进度" back={listBack} />
         <div className="space-y-4 px-4 pt-3">
-          {detail.data && ((detail.isSuccess && detail.isFetchedAfterMount) || firstReview.startedHere) && ownDraft(detail.data, meId) && (
-            <ReviewSummary activity={detail.data.activity} />
-          )}
+          {checkedDraft && <ReviewSummary activity={checkedDraft} organizationName={organizations.data?.find((org) => org.organizationId === checkedDraft.organizationId)?.name} />}
           {modal ? (
-            <TimePolicyPublishDialog open awaitingReceipt received={firstReview.received} busy={checking}
-              checking={false} error={false} revision={undefined} setupPath={`/manage/activities/${activityId}/setup`}
+            <TimePolicyPublishDialog open awaitingReceipt activity={checkedDraft} received={firstReview.received} busy={checking}
+              checking={false} error={false} revision={undefined} setupPath={`/manage/activities/${activityId}/setup?tab=policy`}
               onConfirm={() => void firstReview.run()} onClose={close} />
           ) : (
             <>
-              <ReviewNotice busy={checking} received={firstReview.received} />
+              <ReviewNotice busy={checking} received={firstReview.received} activity={checkedDraft} />
               <Button block loading={checking} onClick={() => void firstReview.run()}>核对审核状态</Button>
             </>
           )}
@@ -2330,16 +2398,16 @@ function ManagedActivity() {
   const editable = activity.statusCode === 'draft' || activity.statusCode === 'published';
   const canEdit = isInitiator && editable && !(activity.statusCode === 'draft' && reviewPending);
   const editHint = isInitiator && activity.statusCode === 'published' ? '此处只修改活动说明' : undefined;
-  const duty = isInitiator
-    ? '发起人'
-    : isOwner
-      ? '负责人'
-      : data.myResponsibility?.responsibilityType === 'collaborator'
-        ? `协办 · ${[data.myResponsibility.canManageRegistrations && '报名管理', data.myResponsibility.canManageAttendance && '考勤管理'].filter(Boolean).join('、')}`
-        : '—';
-  const organizationName = organizations.data?.find(
-    (organization) => organization.organizationId === activity.organizationId,
-  )?.name;
+  const assignment = isOwner
+    ? '负责人'
+    : data.myResponsibility?.responsibilityType === 'collaborator'
+      ? ['协办', data.myResponsibility.canManageRegistrations && '报名管理', data.myResponsibility.canManageAttendance && '考勤管理'].filter(Boolean).join(' · ')
+      : '';
+  const duty = [isInitiator && '发起人', assignment].filter(Boolean).join('、') || '—';
+  const matches = organizations.isSuccess
+    ? organizations.data.filter((organization) => organization.organizationId === activity.organizationId)
+    : [];
+  const organizationName = matches.length === 1 ? matches[0].name : undefined;
   const showRegistrations = readRegistrations && !readDenied(registrations.error) && !readDenied(passed.error);
   const showWorkbench = readWorkbench && !readDenied(workbench.error);
   const attendanceOnly =
@@ -2383,6 +2451,7 @@ function ManagedActivity() {
   const actions = (
     <LifecycleCard
       detail={data}
+      organizationName={organizationName}
       meId={meId}
       ownerMemberId={ownerMemberId}
       canReadRegistrations={showRegistrations}
@@ -2395,17 +2464,32 @@ function ManagedActivity() {
       }}
       onClone={() => void clone()}
       draftTools={activity.statusCode === 'draft' ? links : null}
+      publishCheck={publishCheck}
+      onPublished={() => setFeedback('published')}
       onRefreshReview={() => void invalidate()}
       refreshingReview={detail.isFetching}
     />
   );
 
   return (
-    <div className="pb-8">
-      <TopBar title={activity.statusCode === 'draft' ? (reviewPending ? '送审进度' : '我的草稿') : activity.title} back={listBack} />
+    <div
+      ref={pageRoot}
+      className="pb-8"
+      onClickCapture={(event) => {
+        if (feedback && event.target instanceof Element && event.target.closest('button, a, summary')) {
+          setFeedback(null);
+        }
+      }}
+    >
+      <TopBar
+        title={activity.statusCode === 'draft' ? (
+          reviewPending ? '送审进度' : feedback === 'created' && readyToEdit ? <span role="status">草稿已创建</span> : '我的草稿'
+        ) : '管理活动'}
+        back={listBack}
+      />
       <div className="space-y-3 px-4 pt-3">
 
-        {isInitiator && !isOwner && !data.myResponsibility && activity.statusCode !== 'draft' && <p>你是发起人。报名和考勤由负责人或对应协办办理，请联系负责人分配职责。</p>}
+        {isInitiator && data.owner && !isOwner && !data.myResponsibility && activity.statusCode !== 'draft' && <p>你是发起人。报名和考勤由负责人或对应协办办理，请联系负责人分配职责。</p>}
 
         {ended && scope && (isOwner || attendanceAssistant) && detail.isFetchedAfterMount && data.activity.id === activityId && (
           <Suspense fallback={<Card><SkeletonList rows={3} /></Card>}>
@@ -2423,6 +2507,7 @@ function ManagedActivity() {
         )}
         <OverviewCard
           detail={data}
+          justPublished={feedback === 'published' && scope?.activity.statusCode === 'published'}
           registrations={showRegistrations ? registrations : undefined}
           passed={showRegistrations ? passed : undefined}
           schedule={activity.statusCode === 'published' && !reviewPending && !ended ? <EffectiveAction key={activityId} id={activityId} /> : undefined}
@@ -2466,7 +2551,12 @@ function ManagedActivity() {
         />}
 
         {activity.statusCode === 'published' && canEdit ? (
-          <PublishedImages key={activity.id} detail={data} refresh={invalidate} />
+          <PublishedImages
+            key={activity.id}
+            detail={data}
+            refresh={invalidate}
+            reload={() => detail.refetch({ cancelRefetch: false })}
+          />
         ) : <MediaCard
           key={[activity.id, canEdit, authBridge.getIdentityVersion()].join(':')}
           detail={data}
@@ -2490,8 +2580,9 @@ function ManagedActivity() {
           <KeyValue items={[
     { label: '录取方式', value: labelOf(ALLOCATION_MODE, activity.allocationModeCode) },
     { label: '名额', value: activity.capacity ? `${activity.capacity} 人` : '不限' },
-    { label: '报名方式', value: activity.registrationModeCode ? labelOf(REGISTRATION_MODE, activity.registrationModeCode) : '未设置' },
+    { label: '报名方式', value: activity.registrationModeCode ? registrationLabel[activity.registrationModeCode] : '未设置' },
     { label: '自主报名', value: activity.isPublicRegistration ? '开放' : '关闭' },
+    ...(activity.statusCode === 'draft' ? [{ label: '招募通知', value: recruitmentNotice(activity.visibilityCode, activity.isPublicRegistration, activity.registrationModeCode) }] : []),
     { label: '活动可见范围', value: activityVisibilityLabel(activity.visibilityCode) },
     { label: '保险', value: activity.requiresInsurance ? '要求有效保险' : '不要求' },
             {label:'性别限制',value:labelOf(GENDER_REQUIREMENT,activity.genderRequirementCode ?? 'any')},
@@ -2525,6 +2616,8 @@ function ManagedActivity() {
       </div>
 
       <TimePolicyPublishDialog
+        organizationName={organizationName}
+        metricLabel={publishCheck.result?.metrics.label}
         activity={activity}
         visibilityCode={activity.visibilityCode}
         open={reviewOpen}
@@ -2533,7 +2626,7 @@ function ManagedActivity() {
         revision={timePolicy.data?.revision}
         issueCodes={timePolicy.data?.issueCodes}
         contributionReview={contributionReview}
-        setupPath={`${base}/setup${contributionReview === 'position-override' ? '?tab=policy' : ''}`}
+        setupPath={`${base}/setup?tab=policy`}
         busy={busy}
         onConfirm={submitFirstReview}
         onClose={close}

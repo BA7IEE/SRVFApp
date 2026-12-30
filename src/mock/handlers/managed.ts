@@ -651,6 +651,14 @@ function toDetail(
   const { review, nextAction } = visibleWorkflow(ctx, activity);
   return {
     activity: toProjection(activity),
+    // 模拟库没有附件表。仅在已发布且确实无图时，向当前绑定的发起人投影可编辑空集。
+    ...(activity.statusCode === 'published' &&
+    ctx.user?.memberId === member.id &&
+    activity.initiatorMemberId === member.id &&
+    activity.coverImageUrl === null &&
+    activity.galleryImageUrls.length === 0
+      ? { editableCoverAttachmentId: null, editableGalleryAttachmentIds: [] }
+      : {}),
     ...(activity.statusCode === 'draft' && activity.initiatorMemberId === member.id
       ? { gradeCodes: detailGrades(db, activity) }
       : {}),

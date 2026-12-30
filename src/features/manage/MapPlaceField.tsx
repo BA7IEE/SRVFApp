@@ -2,15 +2,17 @@ import { useId, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { errorMessage } from '@/api/errors';
-import { useMe } from '@/auth/session';
+import { useManagementScope } from './managed-access';
 import { useAppMutation } from '@/lib/query';
 import { Field, Input } from '@/ui';
 import { toast } from '@/ui/Toast';
 import { locationError, type LocationPoint } from '@/lib/activity-defaults';
+import { mapConfigured } from './amap-picker';
 import { MapLocationPicker } from './MapLocationPicker';
 
 interface Props {
   online: boolean;
+  compact?: boolean;
   address: string;
   point: LocationPoint | null;
   supplement: string;
@@ -19,18 +21,18 @@ interface Props {
   onSupplement: (value: string) => void;
 }
 
-const action = 'min-h-11 rounded-control border border-hairline-strong px-3 text-brand disabled:opacity-50';
+const action = 'min-h-11 rounded-control border border-hairline-strong px-3 text-navy disabled:opacity-50';
 
-export function MapPlaceField({ online, address, point, supplement, error, onPlace, onSupplement }: Props) {
+export function MapPlaceField({ compact, online, address, point, supplement, error, onPlace, onSupplement }: Props) {
   const id = useId();
-  const user = useMe();
+  const scope = useManagementScope();
   const [expanded, setExpanded] = useState(false);
   const client = useQueryClient();
-  const queryKey = ['manage', 'my-places', user?.userId];
+  const queryKey = ['manage', 'my-places', scope.key];
   const saved = useQuery({
     queryKey,
     queryFn: async () => (await api.app.AppActivityPlacePresetsControllerList()).data,
-    enabled: !online && expanded && !!user?.userId,
+    enabled: !online && expanded && !!scope.userId,
     gcTime: 0,
     retry: false,
   });
@@ -66,12 +68,27 @@ export function MapPlaceField({ online, address, point, supplement, error, onPla
     );
 
   const usable = point && !locationError(false, address, point);
+  const selectedPreset = compact && usable && saved.data?.some((item) =>
+    item.addressText === address && item.longitude === point.longitude && item.latitude === point.latitude &&
+    (item.instruction ?? '') === supplement);
+  const selected = usable && (
+    <div className={compact ? 'min-w-0 flex-1 wrap-anywhere' : 'break-words rounded-control bg-surface-2 p-3 text-sm'}>
+      <p className={compact ? 'font-medium' : undefined}>
+        <span className={compact ? 'sr-only' : 'text-ink-2'}>地图标准地址 </span>
+        {address}
+      </p>
+      {!compact && <p className="mt-1 tabular-nums"><span className="text-ink-2">经纬度 </span>{point.longitude}, {point.latitude}</p>}
+    </div>
+  );
+  const showPlace = compact && usable && !mapConfigured();
   return (
-    <section aria-label="活动地点" className="min-w-0 space-y-2">
-      <h3 className="font-medium">线下地点（必选）</h3>
+    <section aria-label="活动地点" tabIndex={-1} className="min-w-0 space-y-2">
+      {!compact && <h3 className="font-medium">线下地点（必选）</h3>}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-0 has-[section]:w-full">
+        {showPlace ? selected : (
+        <div className={compact ? 'min-w-0 flex-1 basis-32 has-[section]:basis-full [&>p]:text-ink-2' : 'min-w-0 has-[section]:w-full'}>
           <MapLocationPicker
+            compact={compact}
             address={address}
             longitude={point?.longitude}
             latitude={point?.latitude}
@@ -81,13 +98,14 @@ export function MapPlaceField({ online, address, point, supplement, error, onPla
             }}
           />
         </div>
+        )}
         <button
           type="button"
-          className={action}
+          className={compact ? 'min-h-11 shrink-0 px-1 font-medium text-navy' : action}
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >
-          常用地点
+          {compact && usable ? '更换地点' : '常用地点'}
         </button>
       </div>
       {expanded && (
@@ -105,7 +123,7 @@ export function MapPlaceField({ online, address, point, supplement, error, onPla
               <div key={item.id} className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
-                  className="min-h-11 min-w-0 flex-1 break-words text-left text-brand"
+                  className="min-h-11 min-w-0 flex-1 break-words text-left text-navy"
                   disabled={!!locationError(false, item.addressText, item)}
                   onClick={() => {
                     onPlace(
@@ -120,7 +138,7 @@ export function MapPlaceField({ online, address, point, supplement, error, onPla
                   {item.instruction && <span className="block text-sm text-ink-2">{item.instruction}</span>}
                 </button>
                 <button
-                  className="min-h-11 shrink-0 px-2 text-sm text-ink-2"
+                  className="min-h-11 min-w-11 shrink-0 px-2 text-sm text-ink-2"
                   type="button"
                   disabled={update.isPending}
                   onClick={() => {
@@ -134,26 +152,15 @@ export function MapPlaceField({ online, address, point, supplement, error, onPla
           )}
         </div>
       )}
-      {usable ? (
-        <div className="break-words rounded-control bg-surface-2 p-3 text-sm">
-          <p>
-            <span className="text-ink-2">地图标准地址 </span>
-            {address}
-          </p>
-          <p className="mt-1 tabular-nums">
-            <span className="text-ink-2">经纬度 </span>
-            {point.longitude}, {point.latitude}
-          </p>
-        </div>
-      ) : (
-        address && <p className="text-sm text-ink-2">原地点为「{address}」，请选点补全位置。</p>
-      )}
+      {!showPlace && selected}
+      {!usable && address && <p className="text-sm text-ink-2">原地点为「{address}」，请选点补全位置。</p>}
       {error && (
         <p role="alert" className="text-sm text-danger-ink">
           {error}
         </p>
       )}
-      <Field label="具体集合点（选填）" htmlFor={id}>
+      <Field label="具体集合点（选填）" htmlFor={id}
+        className={compact && usable ? 'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 space-y-0!' : undefined}>
         <Input
           id={id}
           value={supplement}
@@ -162,7 +169,13 @@ export function MapPlaceField({ online, address, point, supplement, error, onPla
           onChange={(event) => onSupplement(event.target.value)}
         />
       </Field>
-      {usable && (
+      {compact && usable && (
+        <details className="text-sm text-ink-2">
+          <summary className="min-h-11 cursor-pointer py-3">查看坐标</summary>
+          <p className="pb-2 tabular-nums">经纬度 {point.longitude}, {point.latitude}</p>
+        </details>
+      )}
+      {usable && !selectedPreset && (!showPlace || (expanded && saved.isSuccess)) && (
         <button
           type="button"
           disabled={update.isPending}

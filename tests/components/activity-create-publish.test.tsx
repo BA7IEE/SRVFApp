@@ -62,7 +62,7 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
 
   await screen.findByLabelText(/活动标题/);
   field('活动标题', '夜间跨日演练');
-  field('活动组织', 'org-city');
+  field('承办部门', 'org-city');
   await waitFor(() => expect(screen.getByLabelText(/活动类型/)).not.toBeDisabled());
   field('活动类型', 'team_training');
   expect(screen.queryByLabelText(/录取方式/)).toBeNull();
@@ -71,6 +71,9 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
   expect(save).not.toHaveBeenCalled();
   expect(screen.getAllByText(/请在地图上选点/).length).toBeGreaterThan(0);
   fireEvent.click(screen.getByRole('button', { name: /更多设置/ }));
+  for (const group of ['报名与录取', '报名条件', '图文详情', '可见范围与通知']) {
+    fireEvent.click(screen.getByText(group, { selector: 'summary span' }));
+  }
   field('录取方式', 'lottery');
   field('活动说明', '列表短说明');
   field('报名说明', '参与装备要求');
@@ -80,6 +83,8 @@ it('普通创建提交同一活动草稿，分别保存说明和正文，截止�
   fireEvent.click(screen.getByRole('button', { name: '地图选点' }));
   field('具体集合点', '北门停车场');
   expect(screen.getByText(/合成演练场/)).toBeVisible();
+  expect(screen.getByText('查看坐标').closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(screen.getByText('查看坐标'));
   expect(screen.getByText(/114.21345/)).toBeVisible();
   expect(screen.queryByRole('textbox', { name: /地图标准地址|经纬度/ })).toBeNull();
   field('报名截止', '2030-01-02T20:01');
@@ -159,7 +164,10 @@ it('字典请求失败时停用活动类型选择，重试后才出现服务器�
 it('快速创建和模板各自保留活动范围，切换模式不会扩大范围', async () => {
   await login();
   mount();
-  const more = async () => fireEvent.click(await screen.findByRole('button', { name: /更多设置/ }));
+  const more = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: /更多设置/ }));
+    fireEvent.click(screen.getByText('可见范围与通知'));
+  };
   const visibility = () => screen.getByLabelText(/活动可见范围/) as HTMLSelectElement;
   await more();
   fireEvent.change(visibility(), { target: { value: 'invitation' } });
@@ -273,7 +281,7 @@ it('默认主组织，可切换到另一个已授权组织，改为线上时不�
   });
   const save = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreate');
   mount();
-  const organization = await screen.findByLabelText(/活动组织/);
+  const organization = await screen.findByLabelText(/承办部门/);
   expect(organization).toHaveValue('org-test');
   fireEvent.change(organization, { target: { value: 'org-city' } });
   fireEvent.change(screen.getByLabelText(/活动标题/), { target: { value: '线上会议' } });
@@ -312,7 +320,7 @@ it('只返回一个授权组织时，自动带入但仍显示选择框', async (
     data: [{ organizationId: 'org-only', name: '一组', pathLabel: '一组', source: 'membership' }],
   });
   mount();
-  const field = await screen.findByRole('combobox', { name: /活动组织/ });
+  const field = await screen.findByRole('combobox', { name: /承办部门/ });
   expect(field).toBeEnabled();
   expect(field).toHaveValue('org-only');
 });
@@ -323,7 +331,7 @@ it('首次选封面可换可移除，绑定失败后沿用同一草稿和已确�
   const media = await import('@/features/manage/activity-media');
   const upload = vi.spyOn(media, 'uploadActivityImage').mockResolvedValue('cover-a');
   const bind = vi.spyOn(api.app, 'AppManagedActivitiesControllerSetCover')
-    .mockRejectedValueOnce(new Error('断开')).mockResolvedValueOnce({ data: {} } as never);
+    .mockRejectedValueOnce(new Error('断开')).mockImplementationOnce((id) => api.app.AppManagedActivitiesControllerDetail(id));
   const original = URL.createObjectURL;
   const revoke = URL.revokeObjectURL;
   URL.createObjectURL = () => 'blob:preview';
@@ -341,7 +349,7 @@ it('首次选封面可换可移除，绑定失败后沿用同一草稿和已确�
     expect(upload).not.toHaveBeenCalled();
     const field = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name, { exact: false }), { target: { value } });
     field('活动标题', '保留标题');
-    field('活动组织', 'org-city');
+    field('承办部门', 'org-city');
     await waitFor(() => expect(screen.getByLabelText(/活动类型/)).not.toBeDisabled());
     field('活动类型', 'team_training');
     field('开始时间', '2030-01-02T20:00');
@@ -370,7 +378,7 @@ it('相册只向创建成功的草稿上传，部分失败保留附件并重试�
   const upload = vi.spyOn(media, 'uploadActivityImage')
     .mockResolvedValueOnce('a').mockRejectedValueOnce(new Error('断开')).mockResolvedValueOnce('b');
   const bind = vi.spyOn(api.app, 'AppManagedActivitiesControllerSetGallery')
-    .mockImplementation(async (id) => ({code: 0, data: {activity: {id}}}) as never);
+    .mockImplementation((id) => api.app.AppManagedActivitiesControllerDetail(id));
   const original = URL.createObjectURL;
   const revoke = URL.revokeObjectURL;
   URL.createObjectURL = () => 'blob:preview';
@@ -385,7 +393,7 @@ it('相册只向创建成功的草稿上传，部分失败保留附件并重试�
     expect(upload).not.toHaveBeenCalled();
     const field = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name, {exact:false}), {target:{value}});
     field('活动标题', '相册保文');
-    field('活动组织', 'org-city');
+    field('承办部门', 'org-city');
     await waitFor(() => expect(screen.getByLabelText(/活动类型/)).not.toBeDisabled());
     field('活动类型', 'team_training');
     field('开始时间', '2030-01-02T20:00');
