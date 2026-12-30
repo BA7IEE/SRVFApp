@@ -280,7 +280,7 @@ describe('岗位', () => {
 
   it('活动级岗位：审核中不可改；活跃报名不可删', async () => {
     await expectCode(
-      call('POST', `${BASE}/act-08/positions`, { name: '后勤', attendanceRoleCode: 'member', capacity: 1 }),
+      call('POST', `${BASE}/act-08-uav/positions`, { name: '后勤', attendanceRoleCode: 'member', capacity: 1 }),
       20032,
     );
 
@@ -411,7 +411,7 @@ describe('报名表单', () => {
   });
 
   it('读取：没有表单返回 null；治理信息只在管理端出现', async () => {
-    expect((await call('GET', `${BASE}/act-08/registration-form`)).data).toBeNull();
+    expect((await call('GET', `${BASE}/act-08-uav/registration-form`)).data).toBeNull();
     const form = (await call('GET', `${BASE}/act-07/registration-form`)).data as {
       version: number;
       fields: Record<string, unknown>[];
@@ -934,7 +934,7 @@ describe('政策选择', () => {
       20206,
     );
     await expectCode(
-      call('PATCH', `${BASE}/act-08/time-policy-selection`, {
+      call('PATCH', `${BASE}/act-08-uav/time-policy-selection`, {
         operationKey: 'op-review',
         expectedRevision: 1,
         changes: [{ scope: activityScope, selection: { mode: 'inherit', pointer: null } }],

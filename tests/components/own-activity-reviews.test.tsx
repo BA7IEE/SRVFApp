@@ -35,8 +35,8 @@ const change: Review = {
   submittedAt: '2026-12-30T01:22:30.000Z',
 };
 
-function page(items: Review[], number = 1, total = items.length) {
-  return { code: 0, message: 'ok', data: { items, page: number, pageSize: 20, total } } as Awaited<
+function page(items: Review[], number = 1, total = items.length, pageSize = 20) {
+  return { code: 0, message: 'ok', data: { items, page: number, pageSize, total } } as Awaited<
     ReturnType<typeof api.app.AppMyActivityPublishReviewsControllerPending>
   >;
 }
@@ -165,7 +165,7 @@ it('待审与已送审共用查单，撤回最后一条后状态可读，确实�
   const get = received();
   const post = withdrawal();
   const old = unnumbered();
-  const draft = getDb().activities.find((item) => item.id === 'act-08')!;
+  const draft = getDb().activities.find((item) => item.id === 'act-08-uav')!;
   mount('/manage');
   fireEvent.click(screen.getByRole('button', { name: '已送审' }));
   const row = await screen.findByRole('article', { name: draft.title });
@@ -202,18 +202,43 @@ it('撤回变更的回执和空清单都核对后，仍说明已发布活动保�
   expect(post).toHaveBeenCalledExactlyOnceWith(change.id, { activityId: change.activityId });
 });
 
+it('撤回后原触点的第二下不打开下层编辑，主动移到编辑键仍可使用', async () => {
+  const send = api.app.AppMyActivityPublishReviewsControllerWithdraw;
+  const post = withdrawal().mockImplementation(async (id, body) => {
+    await send(id, body);
+    throw new ApiError({ status: 0, code: -1, message: '回执中断' });
+  });
+  mount('/manage/activities/act-08-uav');
+  fireEvent.click(await screen.findByRole('button', { name: '撤回申请' }));
+  const point = { clientX: 106, clientY: 416 };
+  fireEvent.click(confirm(), { detail: 1, ...point });
+  await screen.findByText('未能确认撤回结果');
+  const edit = await screen.findByRole('button', { name: '编辑活动' });
+  expect(edit).toBeEnabled();
+  expect(fireEvent.touchEnd(edit, { cancelable: true, touches: [], changedTouches: [point] })).toBe(false);
+  expect(fireEvent.mouseDown(edit, { detail: 1, ...point })).toBe(false);
+  fireEvent.click(edit, { detail: 1, ...point });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('status')).toHaveFocus();
+  fireEvent.keyDown(document, { key: 'Tab' });
+  edit.focus();
+  fireEvent.click(edit);
+  await screen.findByRole('dialog', { name: '编辑基本信息' });
+  expect(post).toHaveBeenCalledOnce();
+});
+
 it('原管理详情的撤回响应丢失，只有待核提示，不把刷新后的草稿当作本次撤回的回执', async () => {
   const send = api.app.AppMyActivityPublishReviewsControllerWithdraw;
   const post = withdrawal().mockImplementation(async (id, body) => {
     await send(id, body);
     throw new ApiError({ status: 0, code: -1, message: '回执中断' });
   });
-  mount('/manage/activities/act-08');
+  mount('/manage/activities/act-08-uav');
   fireEvent.click(await screen.findByRole('button', { name: '撤回申请' }));
   fireEvent.click(confirm());
   expect(await screen.findByText('未能确认撤回结果')).toBeVisible();
   await screen.findByRole('button', { name: '编辑活动' });
-  expect(getDb().activities.find((a) => a.id === 'act-08')?.publishReview?.status).toBe('withdrawn');
+  expect(getDb().activities.find((a) => a.id === 'act-08-uav')?.publishReview?.status).toBe('withdrawn');
   expect(post).toHaveBeenCalledOnce();
   expect(document.body).not.toHaveTextContent('已撤回');
   expect(document.body).toHaveTextContent('这版已不在审核中，需要时请向审核人核实');
@@ -225,7 +250,7 @@ it.each([
 ] as const)('在原活动详情撤回被拒，焦点回到原因，拒绝码 %s', async (status, code, message) => {
   const read = received();
   const post = withdrawal().mockRejectedValue(new ApiError({ status, code, message: '拒绝' }));
-  const client = mount('/manage/activities/act-08');
+  const client = mount('/manage/activities/act-08-uav');
   fireEvent.click(await screen.findByRole('button', { name: '撤回申请' }));
   fireEvent.click(confirm());
   await screen.findByText(message);
@@ -296,6 +321,353 @@ it('回执看似相符但相同申请仍在，保留待核，不能靠重连重�
   await waitFor(() => expect(get.mock.calls.length).toBeGreaterThanOrEqual(2));
   expect(document.body).toHaveTextContent(/未能确认撤回结果/);
   expect(post).toHaveBeenCalledOnce();
+});
+
+it.each([entry, '/me?tab=activity-reviews'])(
+  '完整回执后 503，在 %s 重读能核对原版，不会再次撤回',
+  async (path) => {
+    const get = received()
+      .mockResolvedValueOnce(page([change]))
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: 50300, message: '读取中断' }))
+      .mockResolvedValue(page([]));
+    const post = withdrawal().mockResolvedValue({ code: 0, message: 'ok', data: receipt(change) });
+    mount(path);
+    await open(change);
+    fireEvent.click(confirm());
+    await screen.findByText(/暂时读不到送审申请/);
+    expect(screen.getByRole('status')).toHaveTextContent('已收到撤回回执');
+    expect(document.body).not.toHaveTextContent(/已撤回|重新查看这一版/);
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+    expect(await screen.findByText('已撤回')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('已发布的活动保持不变');
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(post).toHaveBeenCalledExactlyOnceWith(change.id, { activityId: change.activityId });
+  },
+);
+
+it('完整回执后断网暂停查单，恢复只重读，不拿写前的缓存当作矛盾证据', async () => {
+  const read = deferred<ReturnType<typeof page>>();
+  const get = received()
+    .mockResolvedValueOnce(page([initial]))
+    .mockReturnValueOnce(read.promise)
+    .mockResolvedValue(page([]));
+  const post = withdrawal().mockResolvedValue({ code: 0, message: 'ok', data: receipt(initial) });
+  mount();
+  await open();
+  fireEvent.click(confirm());
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  fireEvent.offline(window);
+  try {
+    await screen.findByText(/网络已断开/);
+    expect(screen.getByRole('status')).toHaveTextContent('已收到撤回回执');
+    expect(document.body).not.toHaveTextContent(/清单仍显示|已撤回|重新查看这一版/);
+    expect(screen.queryByRole('button', { name: /查看 周末/ })).toBeNull();
+  } finally {
+    fireEvent.online(window);
+  }
+  expect(await screen.findByText('已撤回')).toBeVisible();
+  await act(async () => read.resolve(page([initial])));
+  expect(screen.getByText('已撤回')).toBeVisible();
+  expect(screen.queryByRole('article')).toBeNull();
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it.each([initial, { ...initial, requestVersion: 3 }, { ...initial, activityId: change.activityId }])(
+  '原号仍列在清单中，不能再次撤回或把回执带到别的版本或场次 %o',
+  async (stale) => {
+    const newer = { ...initial, id: 'application-new', requestVersion: 3 };
+    const get = received()
+      .mockResolvedValueOnce(page([initial]))
+      .mockResolvedValueOnce(page([stale]))
+      .mockResolvedValue(page([newer]));
+    const post = withdrawal().mockResolvedValue({ code: 0, message: 'ok', data: receipt(initial) });
+    mount();
+    await open();
+    fireEvent.click(confirm());
+    expect(await screen.findByText('未能确认撤回结果')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('已收到撤回回执');
+    expect(document.body).not.toHaveTextContent(/已撤回|请重新查看这一版/);
+    expect(within(screen.getByRole('article')).queryByRole('button')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重新核对' }));
+    await screen.findByText('已撤回');
+    expect(screen.getByRole('status')).toHaveTextContent('第 2 版');
+    await open(newer);
+    expect(screen.getByRole('dialog')).toHaveTextContent('第 3 版');
+    expect(confirm()).toBeEnabled();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(post).toHaveBeenCalledExactlyOnceWith(initial.id, { activityId: initial.activityId });
+  },
+);
+
+it('新读取仅有第一页时不确认，第二页同号仍阻止重复撤回，完整重读一致后才确认', async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    ...initial,
+    id: 'request-' + i,
+    activityId: 'activity-' + i,
+    title: '演练组' + i,
+  }));
+  const get = received()
+    .mockResolvedValueOnce(page([initial]))
+    .mockResolvedValueOnce(page(rows, 1, 21))
+    .mockResolvedValueOnce(page([initial], 2, 21))
+    .mockResolvedValue(page(rows));
+  const post = withdrawal().mockResolvedValue({ code: 0, message: 'ok', data: receipt(initial) });
+  mount();
+  await open();
+  fireEvent.click(confirm());
+  fireEvent.click(await screen.findByRole('button', { name: '继续加载' }));
+  await screen.findByRole('article', { name: initial.title! });
+  expect(document.body).not.toHaveTextContent(/请重新查看这一版|已撤回/);
+  expect(screen.getByRole('status')).toHaveTextContent(/已收到撤回回执.*清单仍显示/);
+  expect(screen.queryByRole('button', { name: /查看 周末/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '重新核对' }));
+  await screen.findByText('已撤回');
+  expect(get.mock.calls.map(([q]) => q?.page)).toEqual([1, 1, 2, 1]);
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it('原活动详情有完整回执但重查中断时，详情已回到草稿仍能读回核对', async () => {
+  const pending = api.app.AppMyActivityPublishReviewsControllerPending;
+  const get = received()
+    .mockImplementationOnce(pending)
+    .mockRejectedValueOnce(new ApiError({ status: 503, code: 50300, message: '读取中断' }));
+  const post = withdrawal();
+  mount('/manage/activities/act-08-uav');
+  fireEvent.click(await screen.findByRole('button', { name: '撤回申请' }));
+  fireEvent.click(confirm());
+  expect(await screen.findByRole('button', { name: '编辑活动' })).toBeDisabled();
+  expect(await screen.findByText('已收到撤回回执')).toBeVisible();
+  expect(document.body).not.toHaveTextContent('已撤回');
+  fireEvent.click(screen.getByRole('button', { name: '重新核对' }));
+  expect(await screen.findByText('已撤回')).toBeVisible();
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it('旧详情的原单读回矛盾或连续中断，不可编辑或送审，重新核对后可主动编辑', async () => {
+  const read = api.app.AppMyActivityPublishReviewsControllerPending;
+  const prior = await read({ page: 1, pageSize: 20 });
+  const get = received()
+    .mockResolvedValueOnce(prior)
+    .mockResolvedValueOnce(prior)
+    .mockRejectedValueOnce(new ApiError({ status: 503, code: 50300, message: '读取失败' }))
+    .mockRejectedValueOnce(new ApiError({ status: 503, code: 50300, message: '读取失败' }));
+  const post = withdrawal();
+  const edit = vi.spyOn(api.app, 'AppManagedActivitiesControllerUpdate');
+  const submit = vi.spyOn(api.app, 'AppManagedActivitiesControllerCreatePublishReview');
+  mount('/manage/activities/act-08-uav');
+  fireEvent.click(await screen.findByRole('button', { name: '撤回申请' }));
+  fireEvent.click(confirm());
+  await screen.findByText(/清单仍显示/);
+  for (let i = 0; i < 3; i++) {
+    const button = await screen.findByRole('button', { name: '编辑活动' });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: '提交发布审核' })).toBeNull();
+    const recheck = screen.getByRole('button', { name: '重新核对' });
+    await waitFor(() => expect(recheck).toBeEnabled());
+    fireEvent.click(recheck);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(i + 3));
+    if (i < 2) await screen.findByText(/暂时读不到最新清单/);
+  }
+  expect(await screen.findByText('已撤回')).toBeVisible();
+  const active = screen.getByRole('button', { name: '编辑活动' });
+  await waitFor(() => expect(active).toBeEnabled());
+  fireEvent.click(active);
+  await screen.findByRole('dialog', { name: '编辑基本信息' });
+  expect(post).toHaveBeenCalledOnce();
+  expect(edit).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('已收到完整回执，随后读回被拒即清除本人回执和申请，恢复读取不会复活提示', async () => {
+  received()
+    .mockResolvedValueOnce(page([initial]))
+    .mockRejectedValueOnce(lostAccess)
+    .mockResolvedValue(page([]));
+  const post = withdrawal().mockResolvedValue({ code: 0, message: 'ok', data: receipt(initial) });
+  const client = mount();
+  await open();
+  fireEvent.click(confirm());
+  await screen.findByText(/当前身份无权/);
+  expect(document.body).not.toHaveTextContent(/已撤回|撤回回执|周末绳索训练/);
+  expect(JSON.stringify(client.getQueriesData({}))).not.toContain(initial.id);
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  await screen.findByText('没有审核中的申请');
+  expect(document.body).not.toHaveTextContent(/已撤回|撤回回执|周末绳索训练/);
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it('完整回执读回一致后又收到旧页，不让相同编号重新变成可撤，另办一笔也不清除第一笔', async () => {
+  const other = { ...initial, id: 'application-new', requestVersion: 3 };
+  received()
+    .mockResolvedValueOnce(page([initial]))
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce(page([initial, other]))
+    .mockResolvedValueOnce(page([initial]))
+    .mockResolvedValue(page([]));
+  const post = withdrawal()
+    .mockResolvedValueOnce({ code: 0, message: 'ok', data: receipt(initial) })
+    .mockResolvedValueOnce({ code: 0, message: 'ok', data: receipt(other) });
+  mount();
+  await open();
+  fireEvent.click(confirm());
+  await screen.findByText('已撤回');
+  fireEvent.click(screen.getByRole('button', { name: '刷新申请' }));
+  await screen.findByText('未能确认撤回结果');
+  const [prior, newer] = screen.getAllByRole('article');
+  expect(within(prior).queryByRole('button')).toBeNull();
+  expect(prior).toHaveTextContent('回执待核');
+  fireEvent.click(within(newer).getByRole('button', { name: /查看/ }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('第 3 版');
+  fireEvent.click(confirm());
+  await screen.findByText('已撤回');
+  expect(screen.getByText('已撤回').parentElement).toHaveTextContent('第 3 版');
+  expect(screen.getByRole('article')).toHaveTextContent('回执待核');
+  expect(within(screen.getByRole('article')).queryByRole('button')).toBeNull();
+  expect(document.body).toHaveTextContent(/清单仍显示/);
+  fireEvent.click(screen.getByRole('button', { name: '刷新申请' }));
+  await screen.findByText('没有审核中的申请');
+  expect(document.body).not.toHaveTextContent('回执待核');
+  expect(post.mock.calls).toEqual([
+    [initial.id, { activityId: initial.activityId }],
+    [other.id, { activityId: other.activityId }],
+  ]);
+});
+
+it('同一登录从草稿重进已送审，持有回执的旧号仍不可撤，换绑立即隐藏', async () => {
+  received().mockResolvedValue(page([initial]));
+  const post = withdrawal().mockResolvedValue({ code: 0, message: 'ok', data: receipt(initial) });
+  const client = mount();
+  await open();
+  fireEvent.click(confirm());
+  await screen.findByText('未能确认撤回结果');
+  fireEvent.click(screen.getByRole('button', { name: '我的草稿' }));
+  fireEvent.click(screen.getByRole('button', { name: '已送审' }));
+  const row = await screen.findByRole('article', { name: initial.title! });
+  expect(within(row).queryByRole('button')).toBeNull();
+  expect(row).toHaveTextContent('回执待核');
+  received().mockResolvedValue(page([]));
+  act(() => useSession.setState(({ me }) => ({ me: { ...me!, memberId: 'm-02' } })));
+  await screen.findByText('没有审核中的申请');
+  expect(document.body).not.toHaveTextContent(/回执待核|撤回回执|周末绳索训练/);
+  expect(JSON.stringify(client.getQueriesData({}))).not.toContain(initial.id);
+  expect(post).toHaveBeenCalledOnce();
+});
+
+function remainingRows(count: number): Review[] {
+  return Array.from({ length: count }, (_, i) => ({
+    ...initial,
+    title: '演练组' + i,
+    id: 'page-review-' + i,
+    activityId: 'page-activity-' + i,
+    submittedAt: new Date(Date.parse(initial.submittedAt) - i * 1000).toISOString(),
+  }));
+}
+
+it.each([entry, '/me?tab=activity-reviews'])(
+  '从 %s 首读不超过 20 条，确认前识别下一页同秒不相邻的同名活动',
+  async (path) => {
+    const rows = remainingRows(42);
+    rows[17] = initial;
+    rows[41] = {
+      ...initial,
+      id: 'same-name-other',
+      activityId: 'training-other',
+      submittedAt: '2026-12-30T01:21:30.999Z',
+    };
+    const get = received()
+      .mockResolvedValueOnce(page(rows.slice(0, 20), 1, rows.length))
+      .mockResolvedValue(page(rows, 1, rows.length, 100));
+    const post = withdrawal();
+    mount(path);
+    await screen.findByRole('article', { name: initial.title! });
+    expect(get).toHaveBeenCalledExactlyOnceWith({ page: 1, pageSize: 20 });
+    await open();
+    expect(await within(screen.getByRole('dialog')).findByText(/无法区分/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: '确认撤回' })).toBeNull();
+    expect(get.mock.calls.map(([q]) => q)).toEqual([
+      { page: 1, pageSize: 20 },
+      { page: 1, pageSize: 100 },
+    ]);
+    expect(document.body).not.toHaveTextContent(/same-name-other|training-other/);
+    expect(post).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])('核对超过 100 条时仅按需继续，可退出。同一时间和版本 %s', async (same) => {
+  const rows = remainingRows(101);
+  rows[19] = initial;
+  rows[100] = {
+    ...initial,
+    id: 'other-last',
+    activityId: 'activity-last',
+    submittedAt: same ? initial.submittedAt : '2026-12-30T01:21:29.000Z',
+  };
+  const get = received()
+    .mockResolvedValueOnce(page(rows.slice(0, 20), 1, rows.length))
+    .mockResolvedValueOnce(page(rows.slice(0, 100), 1, rows.length, 100))
+    .mockResolvedValueOnce(page(rows.slice(100), 2, rows.length, 100))
+    .mockResolvedValue(page(rows.slice(0, 19)));
+  const post = withdrawal().mockResolvedValue({ code: 0, message: 'ok', data: receipt(initial) });
+  mount();
+  await open();
+  const next = await screen.findByRole('button', { name: /继续核对/ });
+  expect(screen.getByRole('dialog')).toHaveTextContent(/100.*101/);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(post).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: '确认撤回' })).toBeNull();
+  fireEvent.click(next);
+  if (same) {
+    expect(await within(screen.getByRole('dialog')).findByText(/无法区分/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: '确认撤回' })).toBeNull();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+    expect(post).not.toHaveBeenCalled();
+  } else {
+    fireEvent.click(await screen.findByRole('button', { name: '确认撤回' }));
+    expect(await screen.findByText('已撤回')).toBeVisible();
+    expect(post).toHaveBeenCalledExactlyOnceWith(initial.id, { activityId: initial.activityId });
+  }
+  expect(get.mock.calls[2][0]).toEqual({ page: 2, pageSize: 100 });
+});
+
+it('另读时原页顺序改变，不把确认转给另一行', async () => {
+  const rows = [initial, ...remainingRows(20)];
+  const changed = [rows[1], initial, ...rows.slice(2)];
+  received()
+    .mockResolvedValueOnce(page(rows.slice(0, 20), 1, 21))
+    .mockResolvedValue(page(changed, 1, 21, 100));
+  const post = withdrawal();
+  mount();
+  await open();
+  await within(screen.getByRole('dialog')).findByText(/清单有变化/);
+  expect(screen.queryByRole('button', { name: '确认撤回' })).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('核对未读页时取消，原申请的迟到结果不能确认另一场', async () => {
+  const rows = [initial, change, ...remainingRows(20)];
+  const pending = deferred<ReturnType<typeof page>>();
+  const get = received()
+    .mockResolvedValueOnce(page(rows.slice(0, 20), 1, 22))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(page(rows, 1, 22, 100));
+  const post = withdrawal();
+  mount();
+  const button = await open();
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: '确认撤回' })).toBeNull();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+  expect(button).toHaveFocus();
+  await open(change);
+  await screen.findByRole('button', { name: '确认撤回' });
+  await act(async () => pending.resolve(page([], 1, 0, 100)));
+  expect(screen.getByRole('dialog')).toHaveTextContent(change.title!);
+  expect(confirm()).toBeEnabled();
+  expect(post).not.toHaveBeenCalled();
 });
 
 it('旧服务、读取失败和空名单各有退路，不能退回无号撤回', async () => {
@@ -698,4 +1070,103 @@ it.each([
     expect(applied).toBe(shouldApply);
   }
   expect(renewed).toBe(unchanged ? 0 : 1);
+});
+
+it.each([
+  ['救援行动', '救援\u200B行动'],
+  ['Caf\u00e9', 'Cafe\u0301'],
+  ['Caf\u00e9', 'Cafe\u200B\u0301'],
+])('第 20、21 份申请显示等价时不撤回，仍按原文展示 %s 和 %s', async (title, other) => {
+  const rows = remainingRows(21);
+  const selected = { ...initial, title };
+  rows[19] = selected;
+  rows[20] = {
+    ...change,
+    requestType: initial.requestType,
+    requestVersion: 2,
+    submittedAt: initial.submittedAt,
+    title: other,
+  };
+  received()
+    .mockResolvedValueOnce(page(rows.slice(0, 20), 1, 21))
+    .mockResolvedValue(page(rows, 1, 21, 100));
+  const post = withdrawal();
+  mount();
+  await open(selected);
+  const modal = within(screen.getByRole('dialog'));
+  expect(await modal.findByText(/无法区分/)).toBeVisible();
+  expect(modal.getByRole('heading', { name: title }).textContent).toBe(title);
+  expect(modal.queryByRole('button', { name: '确认撤回' })).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each(['id', 'activityId'])('撤回双号 %s 有短号、超长或非法字符时不允许提交', async (key) => {
+  const get = received();
+  const post = withdrawal();
+  for (const value of ['a'.repeat(7), 'b'.repeat(65), 'invalid!']) {
+    get.mockResolvedValue(page([{ ...initial, [key]: value }]));
+    mount();
+    await screen.findByText('暂时读不到送审申请');
+    expect(screen.queryByRole('button', { name: /查看/ })).toBeNull();
+    cleanup();
+  }
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each([
+  [401, 99999, '这次撤回请求被拒绝'],
+  [200, 40100, '这次撤回请求被拒绝'],
+  [409, 20033, '申请状态已变化，请重新核对'],
+] as const)('原单待核又收到 %s / %s，只读核实两次结果，其他申请独立办理', async (status, code, message) => {
+  const get = received().mockResolvedValue(page([initial, change]));
+  const me = vi.spyOn(api.app, 'AppMeControllerGetMe');
+  const post = withdrawal()
+    .mockRejectedValueOnce(new ApiError({ status: 0, code: 0, message: '回执中断' }))
+    .mockRejectedValueOnce(new ApiError({ status, code, message: '拒绝' }));
+  mount();
+  await open();
+  fireEvent.click(confirm());
+  await screen.findByText('未能确认撤回结果');
+  await open();
+  expect(within(screen.getByRole('dialog')).getByText(/上次撤回结果仍未确认/)).toBeVisible();
+  fireEvent.click(confirm());
+  await screen.findByText(message);
+  expect(screen.getByText(/上次撤回结果仍未确认/)).toBeVisible();
+  expect(screen.getByText(/这份申请目前仍在审核中/)).toBeVisible();
+  expect(me).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(3);
+  await open();
+  const modal = within(screen.getByRole('dialog'));
+  expect(modal.getByText(/上次撤回结果仍未确认/)).toBeVisible();
+  expect(modal.getByText(new RegExp(message))).toBeVisible();
+  fireEvent.click(modal.getByRole('button', { name: '取消' }));
+  await open(change);
+  expect(within(screen.getByRole('dialog')).queryByText(/上次撤回/)).toBeNull();
+  expect(confirm()).toBeEnabled();
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls).toEqual(Array(2).fill([initial.id, { activityId: initial.activityId }]));
+});
+
+it('撤回返回 401 后重读身份未完成不展示旧单，真实读取拒绝后不复活', async () => {
+  const denied = new ApiError({ status: 403, code: 40300, message: '失权' });
+  const get = received()
+    .mockResolvedValueOnce(page([initial]))
+    .mockResolvedValueOnce(page([initial]))
+    .mockRejectedValue(denied);
+  const waitMe = deferred<Awaited<ReturnType<typeof api.app.AppMeControllerGetMe>>>();
+  const me = vi.spyOn(api.app, 'AppMeControllerGetMe').mockReturnValueOnce(waitMe.promise);
+  const post = withdrawal().mockRejectedValue(new ApiError({ status: 401, code: 99999, message: '拒绝' }));
+  mount();
+  await open();
+  fireEvent.click(confirm());
+  await waitFor(() => expect(me).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(initial.title!)).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  waitMe.resolve({ code: 0, message: 'ok', data: useSession.getState().me! });
+  await screen.findByText('这次撤回请求被拒绝');
+  fireEvent.click(screen.getByRole('button', { name: '重新核对' }));
+  await screen.findByText('当前身份无权查看这些申请');
+  expect(screen.queryByText(initial.title!)).toBeNull();
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(post).toHaveBeenCalledTimes(1);
 });

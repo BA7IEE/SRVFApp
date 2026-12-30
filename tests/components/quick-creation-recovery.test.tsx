@@ -344,7 +344,7 @@ it.each(['转给别人', '已经送审', '上传中转走'] as const)(
       const row = db.activities.find((a) => a.title === title)!;
       if (phase === '转给别人') row.initiatorMemberId = 'm-02';
       if (phase === '已经送审') {
-        row.publishReview = structuredClone(db.activities.find((a) => a.id === 'act-08')!.publishReview);
+        row.publishReview = structuredClone(db.activities.find((a) => a.id === 'act-08-uav')!.publishReview);
         row.closureStatus = 'publish-review-pending';
       }
       fireEvent.click(save);

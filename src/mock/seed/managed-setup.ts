@@ -436,8 +436,8 @@ function seedPolicySelections(db: MockDb): void {
   ]);
 
   // 草稿·审核中：只选了活动级。
-  seed('act-08', 'time', [tpDefault && { scope: activity, selection: explicit(tpDefault) }]);
-  seed('act-08', 'contribution', [cpDefault && { scope: activity, selection: explicit(cpDefault) }]);
+  seed('act-08-uav', 'time', [tpDefault && { scope: activity, selection: explicit(tpDefault) }]);
+  seed('act-08-uav', 'contribution', [cpDefault && { scope: activity, selection: explicit(cpDefault) }]);
 
   // 已发布·体能训练。
   seed('act-13', 'time', [tpTraining && { scope: activity, selection: explicit(tpTraining) }]);

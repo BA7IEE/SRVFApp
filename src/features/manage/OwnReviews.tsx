@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent } from 'react';
+import { useEffect, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import { ChevronRight, FileCheck2, RefreshCw } from 'lucide-react';
 import type { AppMyPendingActivityPublishReviewDto as Review } from '@/api/generated/app/types';
 import { Button, ButtonLink, EmptyState, IconButton, List, Modal, SkeletonList, TopBar } from '@/ui';
@@ -51,10 +51,52 @@ function ReviewIdentity({ item }: { item: Review }) {
   );
 }
 
-function inspect(event: MouseEvent<HTMLButtonElement>, model: OwnReviews, item: Review) {
+function inspect(event: ReactMouseEvent<HTMLButtonElement>, model: OwnReviews, item: Review) {
   event.currentTarget.focus({ preventScroll: true });
   rememberGesture(event);
   model.show(item);
+}
+
+type Contact = { clientX: number; clientY: number };
+
+// 撤回弹窗消失时，原确认键下面可能刚变成草稿编辑或重查。只认原触点的连续按压。
+// 换位置、滚动、改用键盘、离开本页都立即结束。时间上限仅用于回收没有后续动作的监听。
+function protectResult(point: Contact) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const end = () => controller.abort();
+  const cleanup = window.setTimeout(end, 1000);
+  signal.addEventListener('abort', () => window.clearTimeout(cleanup), { once: true });
+  const options = { capture: true, signal };
+  const near = (p: Contact) =>
+    Math.abs(p.clientX - point.clientX) <= 6 && Math.abs(p.clientY - point.clientY) <= 6;
+  const mouse = (event: MouseEvent) => {
+    if (!event.detail || !near(event)) return end();
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  document.addEventListener(
+    'touchend',
+    (event) => {
+      if (event.touches.length || event.changedTouches.length !== 1 || !near(event.changedTouches[0]))
+        return end();
+      if (event.cancelable) event.preventDefault();
+    },
+    { ...options, passive: false },
+  );
+  document.addEventListener('mousedown', mouse, options);
+  document.addEventListener('click', mouse, options);
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      if (!near(event)) end();
+    },
+    options,
+  );
+  for (const name of ['touchmove', 'wheel', 'keydown', 'visibilitychange'])
+    document.addEventListener(name, end, options);
+  window.addEventListener('blur', end, { signal });
+  return end;
 }
 
 /** 查看入口靠右。确认放左侧，避开列表与详情的入口，取消靠右。 */
@@ -65,8 +107,15 @@ export function ReviewConfirmation({
   model: OwnReviews;
   fallback: () => HTMLElement | null | undefined;
 }) {
-  const { selected, busy, ready, eligible, issue, online } = model;
+  const { selected, busy, ready, eligible, issue, online, comparison } = model;
   const opened = useRef<{ item: Review; result: OwnReviews['result'] } | null>(null);
+  const contact = useRef<Contact | null>(null);
+  useEffect(() => {
+    if (selected || busy || !model.result || !contact.current) return;
+    const point = contact.current;
+    contact.current = null;
+    return protectResult(point);
+  }, [selected, busy, model.result]);
   useEffect(() => {
     if (selected) {
       if (opened.current?.item !== selected) opened.current = { item: selected, result: model.result };
@@ -81,7 +130,12 @@ export function ReviewConfirmation({
     if (!unchanged || document.activeElement === document.body) focus(fallback());
     else document.activeElement?.closest('article')?.scrollIntoView?.({ block: 'nearest' });
   });
-  if (!selected || issue === 'denied') return null;
+  if (!selected || blocksFeedback(issue)) return null;
+  const last = model.result;
+  const previous =
+    last && 'item' in last && last.kind !== 'received' && sameSnapshot(last.item, selected)
+      ? last
+      : undefined;
   return (
     <div
       onMouseDownCapture={(event) => {
@@ -89,6 +143,7 @@ export function ReviewConfirmation({
         if (event.target instanceof HTMLButtonElement && event.target.tabIndex === -1) event.preventDefault();
       }}
       onClickCapture={(event) => {
+        contact.current = event.detail ? { clientX: event.clientX, clientY: event.clientY } : null;
         // 关闭遮罩的连续点击也不能激活身后的行。
         if (event.target instanceof HTMLButtonElement && event.target.tabIndex === -1)
           rememberGesture(event, { action: event.target });
@@ -100,9 +155,11 @@ export function ReviewConfirmation({
         onClose={busy ? undefined : model.close}
         footer={
           <>
-            <EffectiveConfirmation disabled={!ready || !eligible} onConfirm={() => void model.withdraw()}>
-              {busy ? '正在核对…' : '确认撤回'}
-            </EffectiveConfirmation>
+            {!comparison && (
+              <EffectiveConfirmation disabled={!ready || !eligible} onConfirm={() => void model.withdraw()}>
+                {busy ? '正在核对…' : '确认撤回'}
+              </EffectiveConfirmation>
+            )}
             <EffectiveConfirmation variant="secondary" disabled={busy} onConfirm={model.close}>
               取消
             </EffectiveConfirmation>
@@ -113,12 +170,49 @@ export function ReviewConfirmation({
           {reviewTitle(selected)}
         </h3>
         <ReviewIdentity item={selected} />
+        {previous &&
+          (previous.kind === 'unknown' || previous.priorUnknown || previous.kind === 'rejected') && (
+            <p className="mt-3 text-sm text-pretty text-warn-ink">
+              {previous.kind === 'unknown' || previous.priorUnknown ? '上次撤回结果仍未确认。' : ''}
+              {previous.kind !== 'unknown' && withdrawalMessage(previous.kind) + '。'}
+            </p>
+          )}
         <p className="mt-4 text-base text-pretty text-ink">
           {selected.requestType === 'initial'
             ? '撤回后，活动不会发布。如果你仍是发起人，可回到「我的草稿」修改后重新送审。'
             : '只撤回本次变更申请，已发布的活动保持原样。'}
         </p>
-        {(!ready || !eligible) && (
+        {comparison && (
+          <div className="mt-3 text-sm text-pretty text-ink-2">
+            <p role="status">
+              {comparison.kind === 'ambiguous'
+                ? '有申请的标题、类型、版本和提交时间完全相同，无法区分。请先向审核人核实。'
+                : comparison.kind === 'failed'
+                  ? '暂时无法核对其他申请，请取消后重新查看。'
+                  : comparison.kind === 'changed'
+                    ? '申请清单有变化，请取消后刷新。'
+                    : comparison.kind === 'more'
+                      ? `已核对 ${comparison.count} / ${comparison.total} 份。继续核对，避免撤错同名申请。`
+                      : '正在核对是否有相同的申请…'}
+            </p>
+            {comparison.kind === 'more' && (
+              <Button
+                variant="secondary"
+                className="mt-2 ml-auto flex! w-fit"
+                onKeyDown={suppressRepeat}
+                disabled={!ready}
+                onClick={(event) => {
+                  rememberGesture(event, { reading: true });
+                  event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+                  model.continueCheck();
+                }}
+              >
+                继续核对
+              </Button>
+            )}
+          </div>
+        )}
+        {!comparison && (!ready || !eligible) && (
           <p role="status" className="mt-3 text-sm text-warn-ink">
             {busy
               ? '正在核对撤回结果，请稍候。'
@@ -132,6 +226,19 @@ export function ReviewConfirmation({
       </Modal>
     </div>
   );
+}
+
+function withdrawalMessage(kind: 'unknown' | 'changed' | 'not-sent' | 'rejected') {
+  switch (kind) {
+    case 'changed':
+      return '申请状态已变化，请重新核对';
+    case 'not-sent':
+      return '本次撤回未发送';
+    case 'rejected':
+      return '这次撤回请求被拒绝';
+    case 'unknown':
+      return '未能确认撤回结果';
+  }
 }
 
 function blocksFeedback(issue: OwnReviews['issue']) {
@@ -148,6 +255,7 @@ export function ReviewEntry({ model, disabled }: { model: OwnReviews; disabled: 
     if (!issue && !more && !items.length && model.online) return null;
     return (
       <div className="text-right">
+        {model.otherReceipt && <p className="text-sm text-warn-ink">已收到撤回回执，清单仍显示审核中。</p>}
         {issue && <p className="text-sm text-ink-2">{problems[issue]}</p>}
         <ButtonLink to={ownReviewsPath} variant="ghost" className="px-1! text-navy!">
           我送审的活动
@@ -194,19 +302,20 @@ export function ReviewFeedback({
   }
   if (!('item' in result)) return null;
   const { item } = result;
-  const confirmed = result.kind === 'confirmed' && !pending && !conflict;
-  const find = checked && !conflict && (pending ? !!locate && items.length > 3 : more);
+  const { confirmed, contradicted } = model;
+  const received = result.kind === 'received';
+  const find = checked && !conflict && !contradicted && (pending ? !!locate && items.length > 3 : more);
   return (
-    <div className="scroll-my-20 rounded-control bg-surface px-3.5 py-3 text-sm">
+    <div className="flex scroll-my-20 flex-col rounded-control bg-surface px-3.5 py-3 text-sm">
       <div tabIndex={-1} ref={message} role="status" className="scroll-my-20 text-pretty">
         <p className={confirmed ? 'font-semibold text-ok-ink' : 'font-semibold text-warn-ink'}>
           {confirmed
             ? '已撤回'
-            : result.kind === 'not-sent'
-              ? '本次撤回未发送'
-              : result.kind === 'changed'
-                ? '申请状态已变化，请重新核对'
-                : '未能确认撤回结果'}
+            : received && !contradicted
+              ? '已收到撤回回执'
+              : received
+                ? '未能确认撤回结果'
+                : withdrawalMessage(result.kind)}
         </p>
         <p className="mt-1 font-medium wrap-anywhere text-ink">{reviewTitle(item)}</p>
         <p className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-ink-2">
@@ -215,30 +324,37 @@ export function ReviewFeedback({
             {submittedTime(item)}
           </time>
         </p>
+        {!received && result.priorUnknown && result.kind !== 'unknown' && (
+          <p className="mt-1 text-ink-2">上次撤回结果仍未确认。</p>
+        )}
         {confirmed && item.requestType === 'change' && (
           <p className="mt-1 text-ink-2">已发布的活动保持不变。</p>
         )}
-        {!confirmed && (
+        {!confirmed && !(locate && issue) && (
           <p className="mt-1 text-ink-2">
             {!online
               ? '网络已断开。联网后请核对最新申请。'
               : query.isFetching
                 ? '正在读取最新申请…'
-                : !checked || conflict
-                  ? '暂时无法核对最新状态。'
-                  : pending
-                    ? '这份申请目前仍在审核中。需要撤回时，请重新查看这一版。'
-                    : more
-                      ? '已加载的申请中没找到这一版，请继续加载。'
-                      : '这版已不在审核中，需要时请向审核人核实。'}
+                : contradicted
+                  ? '已收到撤回回执，清单仍显示审核中。请重新核对。'
+                  : !checked || conflict
+                    ? received
+                      ? '暂时读不到最新清单，请稍后核对。'
+                      : '暂时无法核对最新状态。'
+                    : pending
+                      ? '这份申请目前仍在审核中。需要撤回时，请重新查看这一版。'
+                      : more
+                        ? '已加载的申请中没找到这一版，请继续加载。'
+                        : '这版已不在审核中，需要时请向审核人核实。'}
           </p>
         )}
       </div>
-      {!confirmed && !issue && (
+      {!confirmed && (!issue || !locate) && (
         <Button
           variant="secondary"
           size="sm"
-          className="mt-2"
+          className="mt-2 ml-auto"
           disabled={!online || query.isFetching}
           onKeyDown={suppressRepeat}
           onClick={(event) => {
@@ -287,7 +403,7 @@ export function OwnReviewList({ back }: { back?: true | string }) {
     if (index >= 0) showRow(section.current, index);
     else if (more) moreRows(from, item);
   };
-  const reload = (event: MouseEvent<HTMLButtonElement>, append = false) => {
+  const reload = (event: ReactMouseEvent<HTMLButtonElement>, append = false) => {
     if (query.isFetching) return;
     rememberGesture(event, { reading: true });
     const last = append && rowTitle(section.current, items.length - 1);
@@ -335,7 +451,7 @@ export function OwnReviewList({ back }: { back?: true | string }) {
           {!back && refresh}
         </div>
         <ReviewFeedback model={model} locate={locate} />
-        {!online && (!model.result || model.result.kind === 'confirmed') && (
+        {!online && (!model.result || model.confirmed) && (
           <p role="status" className="text-sm text-warn-ink">
             网络已断开。联网后请核对最新申请。
           </p>
@@ -343,7 +459,7 @@ export function OwnReviewList({ back }: { back?: true | string }) {
         {issue ? (
           <div ref={problem} tabIndex={-1} role="alert" className="scroll-my-20">
             <EmptyState
-              title={problems[issue]}
+              title={issue === 'identity' && model.busy ? '正在核对本人身份和申请…' : problems[issue]}
               description={
                 issue === 'identity' && model.result
                   ? model.result.kind === 'not-sent'
@@ -359,7 +475,7 @@ export function OwnReviewList({ back }: { back?: true | string }) {
                 <Button
                   variant="secondary"
                   onKeyDown={suppressRepeat}
-                  disabled={!online || query.isFetching}
+                  disabled={!online || query.isFetching || model.busy}
                   onClick={(event) => reload(event)}
                 >
                   重新读取
@@ -377,6 +493,11 @@ export function OwnReviewList({ back }: { back?: true | string }) {
           />
         ) : (
           <>
+            {model.otherReceipt && (
+              <p className="text-sm text-warn-ink" role="status">
+                已收到撤回回执，清单仍显示审核中。请刷新核对标有「回执待核」的申请。
+              </p>
+            )}
             {ambiguous.size > 0 && (
               <p className="text-sm text-warn-ink" role="alert">
                 有些申请显示的信息相同，无法区分。请先向审核人核实，暂不能在这里撤回这些申请。
@@ -413,7 +534,7 @@ export function OwnReviewList({ back }: { back?: true | string }) {
                     </Button>
                   ) : (
                     <span className="max-w-16 text-sm text-ink-2">
-                      {ambiguous.has(item.id) ? '无法区分' : '请加载全部'}
+                      {model.hasReceipt(item) ? '回执待核' : '无法区分'}
                     </span>
                   )}
                 </article>

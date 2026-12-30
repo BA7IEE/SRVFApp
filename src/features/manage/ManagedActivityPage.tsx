@@ -2057,7 +2057,7 @@ function ManagedActivity() {
     !(scope.activity.statusCode === 'draft' && awaitingReview(scope));
   const responsibilities = useResponsibilities(showResponsibilities ? activityId : undefined);
   const ownerTools = currentOwner && showResponsibilities;
-  const readyToEdit = !!scope && ownDraft(scope, meId) && !awaitingReview(scope);
+  const readyToEdit = !!scope && ownDraft(scope, meId) && !awaitingReview(scope) && !reviews.checkingDraft;
   useEffect(() => {
     if (resumeDraft) navigate(location, { replace: true, state: { ...state, resumeDraft: false } });
   }, [location, navigate, resumeDraft, state]);
@@ -2422,7 +2422,7 @@ function ManagedActivity() {
   const changeReviewOpen =
     dialog.kind === 'change-review' && isOwner && activity.statusCode === 'published' && !reviewPending;
   const editable = activity.statusCode === 'draft' || activity.statusCode === 'published';
-  const canEdit = isInitiator && editable && !(activity.statusCode === 'draft' && reviewPending);
+  const canEdit = isInitiator && editable && !reviews.checkingDraft && !(activity.statusCode === 'draft' && reviewPending);
   const editHint = isInitiator && activity.statusCode === 'published' ? '此处只修改活动说明' : undefined;
   const assignment = isOwner
     ? '负责人'
@@ -2545,7 +2545,16 @@ function ManagedActivity() {
         />
 
         <ReviewFeedback model={reviews} />
-        {activity.statusCode === 'draft' && <Card>{actions}</Card>}
+        {activity.statusCode === 'draft' && (
+          <Card>
+            {reviews.checkingDraft ? (
+              <div className="flex items-center gap-3">
+                <p className="flex-1 text-sm text-pretty text-ink-2">核对原申请后再编辑或送审。</p>
+                <Button variant="secondary" disabled>编辑活动</Button>
+              </div>
+            ) : actions}
+          </Card>
+        )}
         <div>
         {activity.statusCode !== 'draft' && links}
         {ended && (isOwner || attendanceAssistant) && <p className="text-sm text-ink-2">锁定考勤后核对逐人结果。送审、审核和入账是不同步骤，结算写入受开放范围限制，请以实际回执为准。</p>}

@@ -914,10 +914,10 @@ export function seedBase(db: MockDb): void {
   addPosition(db, { id: 'pos-07a-info', activityId: 'act-07', sessionId: 's-07a', code: 'info', name: '信息员', attendanceRoleCode: 'info', capacity: 2, sortOrder: 2 });
 
   // ═══════════════════════════════════════════════════════════════
-  // act-08 无人机小组轮值 —— 发布审核中
+  // act-08-uav 无人机小组轮值 —— 发布审核中
   // ═══════════════════════════════════════════════════════════════
   addActivity(db, {
-    id: 'act-08',
+    id: 'act-08-uav',
     locationLongitude: 114.063,
     locationLatitude: 22.546,
     code: 'A-2026-1208',
@@ -936,9 +936,9 @@ export function seedBase(db: MockDb): void {
     nextAction: '等待发布审核',
     publishReview: { requestId: 'pr-08-01', submittedTitle: '无人机小组轮值', submittedByUserId: 'u-01', submittedByMemberId: 'm-01', requestType: 'initial', requestVersion: 1, status: 'pending', reviewNote: null, submittedAt: at(-1, 11, 30), reviewedAt: null, directPublish: false },
   });
-  addSession(db, { id: 's-08a', longitude: 114.063, latitude: 22.546, activityId: 'act-08', code: 'S1', name: '轮值', startAt: at(8, 9, 0), endAt: at(8, 18, 0), locationText: '队部无人机库房', sortOrder: 0 });
-  addPosition(db, { id: 'pos-08a-member', activityId: 'act-08', sessionId: 's-08a', code: 'member', name: '轮值队员', attendanceRoleCode: 'member', capacity: 6, sortOrder: 0 });
-  addPosition(db, { id: 'pos-08a-info', activityId: 'act-08', sessionId: 's-08a', code: 'info', name: '信息员', attendanceRoleCode: 'info', capacity: 2, sortOrder: 1 });
+  addSession(db, { id: 's-08a', longitude: 114.063, latitude: 22.546, activityId: 'act-08-uav', code: 'S1', name: '轮值', startAt: at(8, 9, 0), endAt: at(8, 18, 0), locationText: '队部无人机库房', sortOrder: 0 });
+  addPosition(db, { id: 'pos-08a-member', activityId: 'act-08-uav', sessionId: 's-08a', code: 'member', name: '轮值队员', attendanceRoleCode: 'member', capacity: 6, sortOrder: 0 });
+  addPosition(db, { id: 'pos-08a-info', activityId: 'act-08-uav', sessionId: 's-08a', code: 'info', name: '信息员', attendanceRoleCode: 'info', capacity: 2, sortOrder: 1 });
 
   // ═══════════════════════════════════════════════════════════════
   // act-09 对外急救培训（社区） —— 审核退回，待修改重提

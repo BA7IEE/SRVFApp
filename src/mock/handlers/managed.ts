@@ -1335,7 +1335,7 @@ function createReview(
 ): MockPublishReview {
   const review: MockPublishReview = {
     submittedTitle,
-    requestId: ctx.id('pr'),
+    requestId: ctx.id('review'),
     submittedByUserId: requireUser(ctx).id,
     submittedByMemberId: requireMember(ctx).id,
     requestType,
@@ -1457,8 +1457,8 @@ function withdrawOwnReview(ctx: RouteContext): AppMyActivityPublishReviewWithdra
   requireMember(ctx);
   const { reviewId } = ctx.params;
   const { activityId } = ctx.body;
-  if (!text(activityId) || typeof activityId !== 'string' || activityId.length > 64 ||
-    !reviewId || reviewId.length > 64 || Object.keys(ctx.body).length !== 1)
+  const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(id);
+  if (!validId(activityId) || !validId(reviewId) || Object.keys(ctx.body).length !== 1)
     throw fail.badRequest('请核对要撤回的申请');
   const activity = ctx.db.activities.find((row) => row.id === activityId);
   const review = activity?.publishReview?.requestId === reviewId
