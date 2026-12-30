@@ -20,6 +20,13 @@ export function useManagementScope() {
 
 type Scope = ReturnType<typeof useManagementScope>;
 
+// 错单也要清除旧缓存，但和服务明确拒读不同，可以由本人重读原地址。
+export class DraftMismatch extends ApiError {
+  constructor() {
+    super({ status: 404, code: 20001, message: '活动信息不一致，请重新核对。' });
+  }
+}
+
 export function accessDenied(error: unknown) {
   return isApiError(error) && (error.isForbidden || error.isNotFound || error.isUnauthorized);
 }
@@ -42,9 +49,8 @@ export async function readManagedDetail(id: string, scope: Scope, signal?: Abort
   assertCurrent(scope, signal);
   const { data } = await withSignal(signal, () => api.app.AppManagedActivitiesControllerDetail(id));
   assertCurrent(scope, signal);
+  if (!id || data?.activity?.id !== id) throw new DraftMismatch();
   if (
-    !id ||
-    data?.activity?.id !== id ||
     !Object.hasOwn(ACTIVITY_STATUS, data.activity.statusCode) ||
     (data.activity.statusCode === 'draft' && !ownDraft(data, scope.memberId))
   ) {

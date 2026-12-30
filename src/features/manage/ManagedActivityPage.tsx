@@ -10,7 +10,7 @@ import {
 } from './activity-recruitment';
 import { DraftPublishCheck, useDraftPublishCheck } from './DraftPublishCheck';
 import { EffectiveAction, PublicationCheck, usePublicationReceipt } from './EffectiveAction';
-import { accessDenied, awaitingReview, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
+import { accessDenied, awaitingReview, DraftMismatch, ownDraft, readManagedDetail, useManagementScope } from './managed-access';
 import { useManagementReturn } from './useManagementReturn';
 import { managementRange } from './management-task';
 
@@ -97,7 +97,7 @@ import { ChangeReviewForm, type ChangeProposal } from './ChangeReviewForm';
 import { ReviewNotice, ReviewSummary, TimePolicyPublishDialog } from './TimePolicyPublishWarning';
 import { useOwnReviews, type OwnReviews } from './own-reviews';
 import { ownReviewsPath, ReviewConfirmation, ReviewEntry, ReviewFeedback } from './OwnReviews';
-import { useInitialReview } from './initial-review';
+import { sameReviewDraft, useInitialReview } from './initial-review';
 import { assertReviewWritable, reviewKey } from './initial-review-record';
 import { managedActivityFilterSearch, readManagedActivityFilter, managedReturnSearch } from './managed-activity-filter';
 
@@ -192,7 +192,7 @@ const REVIEW_STATUS: Record<string, string> = {
 
 type DialogState =
   | { kind: 'none' }
-  | { kind: 'submit-review' }
+  | { kind: 'submit-review'; draft: Detail }
   | { kind: 'change-review' }
   | { kind: 'cancel' }
   | { kind: 'terminate' }
@@ -533,7 +533,7 @@ function LifecycleCard({
                   wholeSession={publishCheck.result?.wholeSession}
                   recheckFocus={publishCheck.recheckFocus}
                   busy={busy}
-                  onSubmitReview={() => onOpen({ kind: 'submit-review' })}
+                  onSubmitReview={() => onOpen({ kind: 'submit-review', draft: detail })}
                 />
               )}
             </div>
@@ -2051,17 +2051,18 @@ function ManagedActivity() {
   }, [activityId, detail.data, detail.isError]);
   // 只信本次进入后取回的当前活动详情，不从发起人身份或别的活动推断权限。
   const scope =
-    !firstReview.locked && !firstReview.denied && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
+    !firstReview.locked && !firstReview.stopReason && detail.isSuccess && detail.isFetchedAfterMount && !detail.isFetching && detail.data.activity.id === activityId
       ? detail.data
       : undefined;
   const reviews = useOwnReviews(!!scope && awaitingReview(scope), scope);
   const pageRoot = useRef<HTMLDivElement>(null);
+  const stopped = (firstReview.stopReason && !accessDenied(detail.error)) || detail.error instanceof DraftMismatch;
   const reviewDenial = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!firstReview.denied) return;
+    if (!stopped) return;
     reviewDenial.current?.scrollIntoView?.({ block: 'start' });
     reviewDenial.current?.focus({ preventScroll: true });
-  }, [firstReview.denied]);
+  }, [stopped]);
   useEffect(() => {
     if (!focusOverview.current || dialog.kind !== 'none' || !scope) return;
     const title = pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title, #managed-activity-title');
@@ -2118,7 +2119,10 @@ function ManagedActivity() {
     const heading = pageRoot.current?.querySelector<HTMLElement>('#managed-draft-title');
     (heading ?? unavailable.current)?.focus();
   }, [receipt.pending]);
-  const reviewOpen = dialog.kind === 'submit-review' && readyToEdit && publishCheck.ready &&
+  const changedWhileOpen = dialog.kind === 'submit-review' && scope && !sameReviewDraft(dialog.draft, scope);
+  // 后台刷新不能把已打开的确认窗换成另一版草稿。
+  if (changedWhileOpen && !firstReview.busy) setDialog({ kind: 'none' });
+  const reviewOpen = dialog.kind === 'submit-review' && !changedWhileOpen && readyToEdit && publishCheck.ready &&
     !registrationProblem(scope.activity);
   const reviewActivityId = reviewOpen ? activityId : undefined;
   const timePolicy = useTimePolicyReadiness(reviewActivityId);
@@ -2377,23 +2381,32 @@ function ManagedActivity() {
     );
   }
 
-  if (firstReview.denied && !accessDenied(detail.error)) {
+  if (stopped) {
+    const denied = firstReview.stopReason === 'denied';
     return (
       <div ref={reviewDenial} tabIndex={-1} className="min-h-dvh" role="region" aria-labelledby="review-denied-title">
         <TopBar title="送审进度" back={listBack} />
         <Card className="mx-4 mt-4 space-y-3">
-          <h2 id="review-denied-title" className="text-lg font-semibold text-ink">本次送审被拒绝</h2>
+          <h2 id="review-denied-title" className="text-lg font-semibold text-ink">{denied ? '本次送审被拒绝' : '请重新核对活动'}</h2>
           <p role="status" className="text-sm text-ink-2">
-            {firstReview.locked
+            {!denied
+              ? '未能核实当前活动与草稿信息。请重新读取后再决定。'
+              : firstReview.locked
               ? '本次没有送审权限。上一次送审结果仍待核对。'
               : '请联系管理员核实送审权限。重新核对只会读取草稿，不会自动送审。'}
           </p>
-          {detail.isError && <p role="alert" className="text-sm text-danger-ink">暂时读不到最新进度，请稍后再试。</p>}
+          {detail.isError && !(detail.error instanceof DraftMismatch) && <p role="alert" className="text-sm text-danger-ink">暂时读不到最新进度，请稍后再试。</p>}
           <Button
             block
             variant="secondary"
             loading={firstReview.busy || detail.isFetching}
-            onClick={() => void firstReview.run()}
+            onClick={() => {
+              if (firstReview.stopReason || firstReview.locked) void firstReview.run();
+              else {
+                focusOverview.current = true;
+                void detail.refetch();
+              }
+            }}
           >
             {firstReview.locked ? '核对审核状态' : '重新核对草稿'}
           </Button>
@@ -2721,7 +2734,7 @@ function ManagedActivity() {
         metricLabel={publishCheck.result?.metrics.label}
         activity={activity}
         visibilityCode={activity.visibilityCode}
-        open={reviewOpen}
+        open={reviewOpen || (dialog.kind === 'submit-review' && firstReview.busy && detail.isFetching)}
         checking={timePolicy.isFetching}
         error={timePolicy.isError}
         revision={timePolicy.data?.revision}

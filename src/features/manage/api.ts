@@ -20,6 +20,7 @@ import { useOperationKey } from '@/lib/operation-key';
 import { useInfiniteList } from '@/lib/query';
 import {
   accessDenied,
+  DraftMismatch,
   readManagedDetail,
   readManagedPage,
   useManagementScope,
@@ -176,7 +177,16 @@ export function useManagedActivities(status?: ManagedListStatus, enabled = true)
 export function managedDetailReader(activityId: string, scope: ReturnType<typeof useManagementScope>) {
   return async ({ signal, client, queryKey }: QueryFunctionContext) => {
     try {
-      return await readManagedDetail(activityId, scope, signal);
+      const before = client.getQueryData<Awaited<ReturnType<typeof readManagedDetail>>>(queryKey);
+      const next = await readManagedDetail(activityId, scope, signal);
+      // 列表补读和详情可能读到同版本的不同承办部门。正常保存产生的新版本可重新核对。
+      if (
+        before?.activity.statusCode === 'draft' && next.activity.statusCode === 'draft' &&
+        before.activity.workflowRevision === next.activity.workflowRevision &&
+        before.activity.updatedAt === next.activity.updatedAt &&
+        before.activity.organizationId !== next.activity.organizationId
+      ) throw new DraftMismatch();
+      return next;
     } catch (error) {
       if (!signal.aborted && accessDenied(error)) {
         // 重新判权失败时，查询库默认仍保留上一次成功的数据。清空数据，保留本次拒绝与错误处理。
