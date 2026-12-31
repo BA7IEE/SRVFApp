@@ -550,6 +550,12 @@ function ActivityDetail() {
     .map((field) => field.label);
   const remaining = capacity === null ? null : Math.max(0, capacity - activity.passCount);
 
+  // 仅回包顺序变化时保留核对结果和焦点。只对副本排序，邀请增减、内容或办理条件变化仍重新核对。
+  const invitationActionsKey = JSON.stringify([
+    location.key, member?.userId, member?.memberId, authBridge.getIdentityVersion(), activity.id, activity.formVersion,
+    activity.visibilityCode, activity.statusCode, activity.phase, activity.qualification, registrationMode, deadline,
+    [...pendingInvitations].sort((a, b) => a.invitationId.localeCompare(b.invitationId)),
+  ]);
   const onlyInvitation = pendingInvitations.length === 1 ? pendingInvitations[0] : undefined;
   const hasDirectInvitation = pendingInvitations.some((invitation) => acceptsDirectly(activity, invitation));
   const singleDirect = onlyInvitation && acceptsDirectly(activity, onlyInvitation) ? onlyInvitation : undefined;
@@ -736,7 +742,7 @@ function ActivityDetail() {
         <Section>
           {pendingInvitations.length > 0 ? (
             <InvitationActions
-              key={JSON.stringify([location.key, member?.userId, member?.memberId, activity.id, activity.formVersion, authBridge.getIdentityVersion(), pendingInvitations])}
+              key={invitationActionsKey}
               activity={activity}
               invitations={pendingInvitations}
               summary={invitationSummary}

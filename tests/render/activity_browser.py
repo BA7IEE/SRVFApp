@@ -61,7 +61,12 @@ def check(browser, width, height, member, query, activity, title, scenario):
         page.goto(BASE)
         page.get_by_text(member, exact=True).first.tap()
         page.locator('a[href="/activities"]').first.tap()
-        page.get_by_text("全部", exact=True).first.tap()
+        # The previous home screen also has “全部” links for mine and available.
+        page.wait_for_url(lambda url: urlsplit(url).path == "/activities")
+        views = page.get_by_role("radiogroup", name="活动列表视图", exact=True)
+        all_view = views.get_by_role("radio", name="全部", exact=True)
+        all_view.tap()
+        expect(all_view).to_have_attribute("aria-checked", "true")
         search = page.get_by_role("searchbox", name="搜索活动名称")
         search.fill(query)
         search.blur()
@@ -105,6 +110,11 @@ def check(browser, width, height, member, query, activity, title, scenario):
             capture(page, "return", width)
         assert not page.page_errors()
         print(f"PASS {width}x{height}: search, {scenario}, return with query")
+    except Exception:
+        # Log only the synthetic scenario and tab, never the whole query string.
+        tab = parse_qs(urlsplit(page.url).query).get("tab", ["default"])[0]
+        print(f"FAIL {width}x{height}: {scenario}, tab={tab}", flush=True)
+        raise
     finally:
         context.close()
 

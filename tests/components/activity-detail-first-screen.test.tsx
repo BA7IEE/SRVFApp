@@ -733,3 +733,94 @@ it('两份同名邀请核对前点明待核对象，不在长说明后才告知'
   for (const button of [...buttons('接受邀请'), ...buttons('谢绝')]) expect(button).toBeDisabled();
   expect(client.getMutationCache().getAll()).toHaveLength(1);
 });
+
+async function unknownFirstInvitation(reverse: boolean) {
+  const { buttons, db, invitation } = await directFixture(true);
+  const other = db.invitations.find((item) => item.invitationId === 'second')!;
+  const declineFor = (id: string) => {
+    const label = id === invitation.invitationId ? '第 1 份邀请' : '第 2 份邀请';
+    return buttons('谢绝').find((button) => button.parentElement?.parentElement?.textContent?.includes(label))!;
+  };
+  const read = api.app.AppActivitiesControllerFindOne;
+  const orders: string[][] = [];
+  vi.spyOn(api.app, 'AppActivitiesControllerFindOne').mockImplementation(async (id) => {
+    const reply = await read(id);
+    const myInvitations = [...reply.data.myInvitations];
+    if (reverse && orders.length % 2 === 0) myInvitations.reverse();
+    orders.push(myInvitations.map((item) => item.invitationId));
+    return { ...reply, data: { ...reply.data, myInvitations } };
+  });
+  const accept = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerAccept');
+  const decline = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerDecline').mockResolvedValueOnce({
+    code: 0, message: 'ok',
+    data: {
+      invitationId: 'wrong', activityId: invitation.activityId, memberId: invitation.memberId, status: 'declined',
+      scope: invitation.scope, expiresAt: invitation.expiresAt, createdAt: invitation.createdAt,
+    },
+  });
+  fireEvent.click(declineFor(invitation.invitationId));
+  fireEvent.click(screen.getByRole('button', { name: '谢绝邀请' }));
+  await screen.findByText(/邀请处理结果尚未确认/);
+  await waitFor(() => {
+    expect(orders).toHaveLength(1);
+    expect(client.isFetching()).toBe(0);
+  });
+  const verify = () => screen.getByRole('button', { name: '核对最新状态' });
+  expect(verify().parentElement).toHaveTextContent('第 1 份邀请');
+  expect(declineFor(other.invitationId)).toBeDisabled();
+  return { invitation, other, db, buttons, accept, decline, declineFor, verify, orders };
+}
+
+it.each([false, true])('同名同期限邀请连续反序 %s，核对只允许谢绝另一份', async (reverse) => {
+  const { invitation, other, buttons, accept, decline, declineFor, verify, orders } = await unknownFirstInvitation(reverse);
+  const first = invitation.invitationId;
+  const second = other.invitationId;
+  const initialFocus = document.activeElement === verify().parentElement;
+  const verifyButton = verify();
+  for (const count of [2, 3]) {
+    fireEvent.click(verify());
+    await waitFor(() => {
+      expect(orders).toHaveLength(count);
+      expect(client.isFetching()).toBe(0);
+      expect(declineFor(second)).toBeEnabled();
+    });
+    expect(verify()).toBe(verifyButton);
+    expect(verify().parentElement).toHaveTextContent('第 1 份邀请');
+    expect(declineFor(first)).toBeDisabled();
+    for (const button of buttons('接受邀请')) expect(button).toBeDisabled();
+    expect(decline.mock.calls.map(([id]) => id)).toEqual([first]);
+  }
+  expect(initialFocus).toBe(true);
+  const flipped = reverse ? [second, first] : [first, second];
+  expect(orders).toEqual([flipped, [first, second], flipped]);
+  fireEvent.click(declineFor(second));
+  expect(screen.getByRole('dialog')).toHaveTextContent('第 2 份邀请');
+  fireEvent.click(screen.getByRole('button', { name: '谢绝邀请' }));
+  await waitFor(() => expect(screen.getByText('已谢绝邀请').closest('[role="status"]')).toHaveTextContent('第 2 份邀请'));
+  expect(decline.mock.calls.map(([id]) => id)).toEqual([first, second]);
+  expect(accept).not.toHaveBeenCalled();
+  expect(invitation.status).toBe('pending');
+  expect(other.status).toBe('declined');
+  expect(screen.getByRole('button', { name: '谢绝' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '接受邀请' })).toBeDisabled();
+});
+
+it('待办增减、有效期或报名截止变化后，另一份邀请须重新核对', async () => {
+  const { invitation, other, buttons, db, decline, declineFor, verify } = await unknownFirstInvitation(false);
+  const activity = db.activities.find((item) => item.id === 'act-03')!;
+  const extra = { ...other, invitationId: 'third' };
+  const changeAfterCheck = async (change: () => void) => {
+    fireEvent.click(verify());
+    await waitFor(() => expect(declineFor(other.invitationId)).toBeEnabled());
+    change();
+    await act(() => client.invalidateQueries({ queryKey: ['activities', 'detail', activity.id] }));
+    await screen.findByText('核对后可以谢绝其他邀请。');
+    for (const button of [...buttons('接受邀请'), ...buttons('谢绝')]) expect(button).toBeDisabled();
+  };
+  await changeAfterCheck(() => { db.invitations.push(extra); });
+  await changeAfterCheck(() => { extra.status = 'revoked'; });
+  await changeAfterCheck(() => { other.positionId = 'pos-03a-instructor'; });
+  await changeAfterCheck(() => { other.expiresAt = new Date(Date.parse(other.expiresAt) - 60_000).toISOString(); });
+  await changeAfterCheck(() => { activity.registrationDeadline = new Date(Date.now() + 60_000).toISOString(); });
+  expect(decline.mock.calls.map(([id]) => id)).toEqual([invitation.invitationId]);
+});
