@@ -182,6 +182,15 @@ export function useSettlementItems(
   );
 }
 
+// 送审只认本次读取的整稿，不能与列表或历史版本共用缓存。
+export async function readOrdinaryPaper(activityId: string, draftId: string, signal: AbortSignal) {
+  return (await withSignal(signal, () =>
+    api.app.AppManagedActivitiesControllerSettlementVersionDetail(activityId, draftId, {
+      includeDraftConfirmation: true,
+    }),
+  )).data;
+}
+
 export function useSettlementVersion(
   activityId: string | undefined,
   versionId: string | undefined,
@@ -682,6 +691,8 @@ export interface TimeSubmission {
 }
 
 interface SubmitVars {
+  identity: number;
+  expectedDraftHash?: string;
   time?: TimeSubmission;
   expectedDraftVersion: number;
   evidenceSealId: string;
@@ -694,7 +705,8 @@ export function useSubmitSettlement(activityId: string | undefined) {
   const client = useQueryClient();
   const invalidateFacts = useInvalidateFacts(activityId);
   const intentOf = (vars: SubmitVars) =>
-    JSON.stringify(['submit',activityId,vars.returnedVersionId,vars.expectedDraftVersion,vars.evidenceSealId,vars.time]);
+    JSON.stringify(['submit', activityId, vars.returnedVersionId, vars.expectedDraftVersion,
+      vars.evidenceSealId, vars.time, vars.identity, vars.expectedDraftHash]);
   const confirmSubmission = (vars: SubmitVars) => {
     reset(intentOf(vars));
     // 送审后草稿来源立即失效，不重读已无权访问的接口。
@@ -710,6 +722,7 @@ export function useSubmitSettlement(activityId: string | undefined) {
     ...immediateWrite,
     mutationFn: async (vars) => {
       requireConnection();
+      if (authBridge.getIdentityVersion() !== vars.identity) throw new IdentityChangedError();
       if (vars.time) {
         return (await api.app.AppManagedActivityTimeSettlementControllerSubmit(activityId ?? '', {
           operationKey: next(intentOf(vars)),
@@ -718,7 +731,10 @@ export function useSubmitSettlement(activityId: string | undefined) {
           ...vars.time,
         })).data;
       }
+      if (!vars.expectedDraftHash || !/^[a-f0-9]{64}$/.test(vars.expectedDraftHash))
+        throw new Error('请重新核对整份名单');
       const command = {
+        expectedDraftHash: vars.expectedDraftHash,
         operationKey: next(intentOf(vars)),
         expectedDraftVersion: vars.expectedDraftVersion,
         evidenceSealId: vars.evidenceSealId,
@@ -730,7 +746,7 @@ export function useSubmitSettlement(activityId: string | undefined) {
       return response.data;
     },
     onSuccess: (_data, vars) => {
-      confirmSubmission(vars);
+      if (vars.identity === authBridge.getIdentityVersion()) confirmSubmission(vars);
     },
   });
   return { ...mutation, confirmSubmission };

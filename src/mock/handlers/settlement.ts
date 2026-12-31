@@ -1216,6 +1216,7 @@ function updateDraftItem(
   if (existing) items[items.indexOf(existing)] = row;
   else items.push(row);
   state.items[draft.id] = items;
+  mockEdits.set(draft, (mockEdits.get(draft) ?? 0) + 1);
   if (!batch || batch.last) {
     draft.resultRowCount = items.filter((item) => item.decisionCode === 'determined').length;
     draft.contentHash = settlementContentHash(
@@ -1385,6 +1386,37 @@ export function submitSettlementInPlace(
   };
 }
 
+// 仅演示层使用。即使改回原值，旧确认也失效。正式摘要始终由服务端给出。
+const mockEdits = new WeakMap<MockSettlementVersion, number>();
+
+function mockPaper(ctx: RouteContext, activity: MockActivity) {
+  const state = settlementOf(ctx.db, activity.id);
+  if (!state || state.run.statusCode !== 'drafting' || ctx.db.policySelections[activity.id]?.contribution) return;
+  const draft = versionAt(state, state.run.currentDraftVersion);
+  const prior = versionAt(state, state.run.currentSubmittedVersion);
+  if (!draft || draft.statusCode !== 'draft' ||
+    (state.run.currentSubmittedVersion != null && prior?.statusCode !== 'returned')) return;
+  const items = (state.items[draft.id] ?? []).map(row => toSettlementItem(ctx.db, row));
+  if (!items.length || items.length !== draft.sessionParticipationCount ||
+      items.some(row => row.decisionCode !== 'determined')) return;
+  const returnedVersionId = prior?.id ?? null;
+  const returnReason = prior?.returnReason ?? null;
+  return {
+    hash: hash(activity.id, draft.id, draft.contentHash, mockEdits.get(draft) ?? 0,
+      returnedVersionId, returnReason, JSON.stringify(items)),
+    items, returnedVersionId, returnReason,
+  };
+}
+
+function checkMockPaper(ctx: RouteContext, activity: MockActivity, body: Record<string, unknown>, prior: string | null) {
+  if (body.expectedDraftHash === undefined) return;
+  const paper = mockPaper(ctx, activity);
+  if (paper && paper.returnedVersionId !== prior)
+    throw fail.conflict('退回记录已变化', prior ? CODE.resubmitVersionNotReturned : CODE.submitRunStatusInvalid);
+  if (!paper || paper.hash !== body.expectedDraftHash)
+    throw fail.conflict('草稿已变化，请重新核对', CODE.submitExpectedDraftVersionMismatch);
+}
+
 function submitSettlement(
   ctx: RouteContext,
   activity: MockActivity,
@@ -1398,14 +1430,16 @@ function submitSettlement(
     ctx,
     `settlement-submit:${activity.id}`,
     body.operationKey,
-    { activityId: activity.id, expectedDraftVersion, evidenceSealId },
+    { activityId: activity.id, expectedDraftVersion, evidenceSealId, expectedDraftHash: body.expectedDraftHash },
     CODE.submitOperationKeyConflict,
-    () =>
-      submitSettlementInPlace(ctx, activity, {
+    () => {
+      checkMockPaper(ctx, activity, body, null);
+      return submitSettlementInPlace(ctx, activity, {
         operationKey: body.operationKey,
         expectedDraftVersion,
         evidenceSealId,
-      }),
+      });
+    },
   );
 }
 
@@ -1427,16 +1461,18 @@ function resubmitSettlement(
   const evidenceSealId = requireString(body, 'evidenceSealId', 'evidenceSealId 必填');
   return withCommandKey(
     ctx,
-    `settlement-resubmit:${activity.id}:${versionId}`,
+    `settlement-submit:${activity.id}`,
     body.operationKey,
-    { activityId: activity.id, versionId, expectedDraftVersion, evidenceSealId },
+    { activityId: activity.id, versionId, expectedDraftVersion, evidenceSealId, expectedDraftHash: body.expectedDraftHash },
     CODE.submitOperationKeyConflict,
-    () =>
-      submitSettlementInPlace(ctx, activity, {
+    () => {
+      checkMockPaper(ctx, activity, body, versionId);
+      return submitSettlementInPlace(ctx, activity, {
         operationKey: body.operationKey,
         expectedDraftVersion,
         evidenceSealId,
-      }),
+      });
+    },
   );
 }
 
@@ -2180,7 +2216,14 @@ export const settlementRoutes: RouteDef[] = [
     `${base}/settlement/versions/:versionId`,
     withActivity((ctx, activity) => {
       assertSettlementRead(ctx, activity);
-      return versionDetail(ctx, activity, ctx.params.versionId);
+      if (String(ctx.query.includeDraftConfirmation) !== 'true')
+        return versionDetail(ctx, activity, ctx.params.versionId);
+      assertSettlementOwner(ctx, activity);
+      const detail = versionDetail(ctx, activity, ctx.params.versionId);
+      const state = settlementOf(ctx.db, activity.id);
+      return detail.version.statusCode === 'draft' && detail.version.version === state?.run.currentDraftVersion
+        ? { ...detail, draftConfirmation: mockPaper(ctx, activity) }
+        : detail;
     }),
   ),
   route(
