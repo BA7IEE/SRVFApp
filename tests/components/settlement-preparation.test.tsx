@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   paper: false,
   manual: vi.fn(),
   limits: false,
+  known:false,
   save: vi.fn(),
   roster: vi.fn(),
   more: vi.fn(),
@@ -92,10 +93,10 @@ vi.mock('@/features/settlement/api', () => ({
                 identityId: 'id' + i,
                 adjustmentReason: i === 2 ? '核对了纸质表第三行' : null,
                 decisionCode: state.pageDone || i === 2 ? 'determined' : 'pending',
-                session,
-                member: { label },
+                session: { ...session, id: session.sessionId },
+                member: { id: 'member-' + i, label },
                 calculatedContributionPoints: null,
-                ...(state.limits ? { evidenceHoursLimit: i === 0 ? 0.25 : null } : {}),
+                evidenceHoursLimit: state.known ? [5,6][i] : state.limits && i===0 ? 0.25 : null, recognizedContributionPoints:state.known?[0,3][i]:null,
               }))
             : [],
           total: 10,
@@ -199,6 +200,7 @@ afterEach(() => {
   state.readFailed = false;
   Object.assign(state, {
     limits: false,
+  known:false,
     paperDeadline: undefined,
     paper: false,
     stale: '',
@@ -276,48 +278,25 @@ it('封场后隐藏整理入口，保留生成草稿', () => {
   expect(screen.queryByText('考勤整理')).toBeNull();
   expect(screen.getByRole('button', { name: '重试生成结算草稿' })).toBeEnabled();
 });
-it('仅把已加载的待认定行列为选项，按计划预填时长，可逐行调整，空分值不自动记零', () => {
+it('只读本次名单的到离与原分，不填计划时间或统一分值', () => {
   state.drafting = true;
+  state.known = true;
   open();
   fireEvent.click(screen.getByRole('button', { name: '批量认定到场' }));
   const form = within(screen.getByRole('dialog'));
   expect(form.queryByText('小吴')).toBeNull();
   fireEvent.click(form.getByLabelText('全选下列待认定人员'));
-  const hours = form.getAllByLabelText(/认定时长/);
-  expect(hours[0]).toHaveValue('1.5');
-  change(hours[0], '0.9');
+  expect(form.queryByLabelText(/认定时长|认定贡献分|统一填写/)).toBeNull();
   const save = form.getByRole('button', { name: '保存 2 人次' });
+  expect(save).toBeDisabled();
   change(form.getByLabelText(/认定依据/), '签字确认');
-  expect(save).toBeDisabled();
-  change(form.getByLabelText(/统一填写贡献分/), '1');
-  fireEvent.click(form.getByRole('button', { name: '填给选中人' }));
-  change(hours[0], '0x1');
-  expect(save).toBeDisabled();
-  change(hours[0], '0.9');
-  change(form.getAllByLabelText(/认定贡献分/)[1], '0.001');
-  expect(save).toBeDisabled();
-  change(form.getAllByLabelText(/认定贡献分/)[1], '0.5');
   fireEvent.click(save);
-  expect(state.save.mock.calls[0][0]).toEqual({
-    expectedDraftVersion: 3,
-    reason: '签字确认',
-    items: [
-      {
-        identityId: 'id0',
-        resultCode: 'present',
-        recognizedServiceHours: 0.9,
-        recognizedContributionPoints: 1,
-      },
-      {
-        identityId: 'id1',
-        resultCode: 'present',
-        recognizedServiceHours: 1.5,
-        recognizedContributionPoints: 0.5,
-      },
-    ],
-  });
+  expect(state.save.mock.calls[0][0]).toStrictEqual({expectedDraftVersion:3,reason:'签字确认',items:[
+    {identityId:'id0',resultCode:'present',recognizedServiceHours:5},
+    {identityId:'id1',resultCode:'present',recognizedServiceHours:6}
+  ]});
 });
-it('缺席强制零时长零分，不勾选不改动，空白依据不能保存', () => {
+it('明确缺席只传零时长，由服务核分，不勾选不改动，空白依据不能保存', () => {
   state.drafting = true;
   open();
   fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
@@ -327,11 +306,11 @@ it('缺席强制零时长零分，不勾选不改动，空白依据不能保存'
   expect(save).toBeDisabled();
   change(form.getByLabelText(/认定依据/), '  现场未到  ');
   fireEvent.click(save);
-  expect(state.save.mock.calls[0][0]).toEqual({
+  expect(state.save.mock.calls[0][0]).toStrictEqual({
     expectedDraftVersion: 3,
     reason: '现场未到',
     items: [
-      { identityId: 'id1', resultCode: 'absent', recognizedServiceHours: 0, recognizedContributionPoints: 0 },
+      { identityId: 'id1', resultCode: 'absent', recognizedServiceHours: 0 },
     ],
   });
 });
@@ -518,14 +497,15 @@ it('待认定时长不超过已确认的到离时间，缺时间的可以标记�
   fireEvent.click(screen.getByRole('button', { name: '批量认定到场' }));
   const dialog = within(screen.getByRole('dialog'));
   fireEvent.click(dialog.getByLabelText(/全选下列待认定人员/));
-  expect(dialog.getByLabelText(/认定时长/)).toHaveValue('0.25');
-  change(dialog.getByLabelText(/认定时长/), '0.26');
-  expect(screen.getByText('最多可认定 0.25 小时')).toBeVisible();
+  expect(dialog.queryByLabelText(/认定时长/)).toBeNull();
+  expect(dialog.getByText(/贡献分待核算/)).toBeVisible();
+  expect(dialog.getByRole('checkbox', { name: /小叶/ })).toBeDisabled();
+  expect(dialog.getByRole('checkbox', { name: /小林/ })).toBeChecked();
   expect(dialog.getByRole('button', { name: '保存 1 人次' })).toBeDisabled();
   fireEvent.click(dialog.getByRole('button', { name: '取消' }));
   fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
   fireEvent.click(screen.getByLabelText(/全选下列待认定人员/));
-  expect(screen.getByRole('button', { name: '保存 2 人次' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '保存 1 人次' })).toBeVisible();
 });
 
 it('本页认定完后停在待认定筛选也能继续处理下一页', () => {
@@ -648,3 +628,15 @@ it('补录的队员未打卡且签退尚未截止，显示截止时间，刷新�
   expect(screen.queryByText(/签退截止.*刷新名单/)).toBeNull();
   expect(screen.getByRole('button', { name: '补录到场和离开（需纸质表）' })).toBeEnabled();
 });
+
+it.each(['open_segment', 'manual_review_pending', 'onsite_times_missing'])(
+  '%s 尚未处理时不能将没有有效闭合段的人员批量清零', (stale) => {
+    Object.assign(state, { drafting: true, stale });
+    open();
+    fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
+    const form = within(screen.getByRole('dialog'));
+    expect(form.getByRole('checkbox', { name: /小叶/ })).toBeDisabled();
+    expect(form.getByRole('link', { name: '查看打卡记录' })).toBeVisible();
+    expect(state.save).not.toHaveBeenCalled();
+  },
+);

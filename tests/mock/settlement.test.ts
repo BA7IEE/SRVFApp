@@ -1515,3 +1515,70 @@ it.each([false, true])('追加更正任务分页保留已加载行，暂时失�
     list.mockRestore();
   }
 });
+
+it.each([false, true])('普通纸表真实演示处理器省略分值，按到离和岗位规则保存，批量 %s', async (batch) => {
+  await login('chenlan');
+  closeOpenSegments();
+  const activity = base + '/act-04';
+  await call('POST', activity + '/evidence-seals');
+  const { settlementVersion } = (await call('POST', activity + '/settlement/generate', {
+    operationKey: 'paper-optional',
+  })).data as { settlementVersion: number };
+  const path = activity + '/settlement/items';
+  const read = async () => (await call('GET', path, undefined, { pageSize: 200 })).data as {
+    items: Array<DraftItem & { evidenceHoursLimit: number | null }>;
+  };
+  const original = await read();
+  const row = original.items.find(r => r.decisionCode === 'pending' && r.evidenceHoursLimit === 3.17)!;
+  const absent = original.items.find(r => r.decisionCode === 'pending' && r.evidenceHoursLimit === null)!;
+  const common = { expectedDraftVersion: settlementVersion, reason: '核过原签到簿' };
+  const present = { resultCode: 'present', recognizedServiceHours: 3.17 };
+  const single = path + '/' + row.identityId;
+  const events = structuredClone(getDb().punchEvents);
+  if (batch) {
+    const items = [
+      { identityId: absent.identityId, resultCode: 'leave', recognizedServiceHours: 0 },
+      { identityId: row.identityId, ...present },
+    ];
+    const person = getDb().participations.find(r => r.id === row.identityId)!;
+    const role = person.attendanceRoleCode;
+    person.attendanceRoleCode = 'unconfigured';
+    try {
+      await expectCode(call('PATCH', path, { ...common, items }), 20060);
+    } finally {
+      person.attendanceRoleCode = role;
+    }
+    expect(await read()).toEqual(original);
+    await call('PATCH', path, { ...common, items });
+    expect((await read()).items.find(r => r.identityId === absent.identityId)).toMatchObject({
+      resultCode: 'leave', recognizedServiceHours: 0, recognizedContributionPoints: 0,
+    });
+  } else {
+    await call('PATCH', single, { ...common, ...present });
+  }
+  const expected = { ...present, recognizedContributionPoints: 0.5, adjustmentReason: common.reason };
+  expect((await read()).items.find(r => r.identityId === row.identityId)).toMatchObject(expected);
+  await call('PATCH', single, { ...common, ...present, recognizedContributionPoints: 9 });
+  expect((await read()).items.find(r => r.identityId === row.identityId)).toMatchObject(expected);
+  expect(getDb().punchEvents).toEqual(events);
+});
+
+it.each([0, 3])('演示终审退回的同人一审冻结分 %s，重存纸表不覆盖', async (points) => {
+  closeOpenSegments();
+  const { draftVersion } = await sealAndDraft();
+  const state = getDb().settlement['act-04']!;
+  const draft = state.versions.find(v => v.version === draftVersion)!;
+  const row = state.items[draft.id].find(r => r.resultCode === 'present' && r.recognizedServiceHours === 3.17)!;
+  // 演示没有调分动作。用独立冻结副本模拟已过一审、终审退回，工作行仍保留原分。
+  const prior = { ...draft, id: 'returned-paper', version: draftVersion + 1, statusCode: 'returned' as const,
+    returnFromStage: 'final', firstReviewedByUserId: 'synthetic-reviewer' };
+  state.versions.push(prior);
+  state.run.currentSubmittedVersion = prior.version;
+  state.items[prior.id] = [{ ...row, recognizedContributionPoints: points }];
+  const path = base + '/act-04/settlement/items';
+  await call('PATCH', path + '/' + row.identityId, {
+    expectedDraftVersion: draftVersion, resultCode: 'present', recognizedServiceHours: 3.17, reason: '补核纸表',
+  });
+  const list = (await call('GET', path, undefined, { pageSize: 200 })).data as { items: DraftItem[] };
+  expect(list.items.find(r => r.identityId === row.identityId)).toMatchObject({ recognizedContributionPoints: points });
+});

@@ -1149,25 +1149,42 @@ function updateDraftItem(
   const participation = evidence.people.get(identityId);
   if (!participation) throw fail.notFound('活动不存在', CODE.activityNotFound);
 
-  const recognizedServiceHours = requireNumber(body, 'recognizedServiceHours', 'recognizedServiceHours 必填');
-  const recognizedContributionPoints = requireNumber(
-    body,
-    'recognizedContributionPoints',
-    'recognizedContributionPoints 必填',
-  );
-  if (
-    recognizedServiceHours < 0 ||
-    recognizedServiceHours > 999.99 ||
-    recognizedServiceHours !== round2(recognizedServiceHours) ||
-    recognizedContributionPoints < 0 ||
-    recognizedContributionPoints > 999.99 ||
-    recognizedContributionPoints !== round2(recognizedContributionPoints) ||
-    (resultCode !== 'present' && (recognizedServiceHours !== 0 || recognizedContributionPoints !== 0))
-  ) {
+  const policy = !!db.policySelections[activity.id]?.contribution;
+  const requestedHours = requireNumber(body, 'recognizedServiceHours', 'recognizedServiceHours 必填');
+  const requestedPoints = policy || 'recognizedContributionPoints' in body
+    ? requireNumber(body, 'recognizedContributionPoints', 'recognizedContributionPoints 必填')
+    : undefined;
+  if (requestedHours < 0 || requestedHours > 999.99 || requestedHours !== round2(requestedHours) ||
+      (requestedPoints !== undefined && (requestedPoints < 0 || requestedPoints > 999.99 ||
+        requestedPoints !== round2(requestedPoints))) ||
+      (resultCode !== 'present' && (requestedHours !== 0 || (policy && requestedPoints !== 0)))) {
     throw fail.badRequest('请求参数错误');
   }
-  if((recognizedServiceHours>0||recognizedContributionPoints>0)&&!evidence.segments.some(s=>s.participationIdentityId===identityId&&s.status==='closed_valid'))throw fail.badRequest('没有可核对的到离时间，请核对原始记录');
-  assertManualHoursWithinEvidence(evidence.segments, identityId, recognizedServiceHours);
+  assertManualHoursWithinEvidence(evidence.segments, identityId, requestedHours);
+  const closed = evidence.segments.filter(s => s.participationIdentityId === identityId && s.status === 'closed_valid');
+  const actual = round2(closed.reduce((sum, s) => sum + roundServiceHours(s.durationSeconds), 0));
+  if (policy && (requestedHours > 0 || (requestedPoints ?? 0) > 0) && !closed.length) {
+    throw fail.badRequest('没有可核对的到离时间，请核对原始记录');
+  }
+  if (!policy && ((resultCode === 'present') !== !!closed.length || requestedHours !== actual)) {
+    throw fail.badRequest('请核对原始打卡记录并重新读取名单', CODE.serviceHoursExceedsSpan);
+  }
+  const recognizedServiceHours = policy ? requestedHours : actual;
+  const score = () => {
+    if (policy && requestedPoints !== undefined) return requestedPoints;
+    if (resultCode !== 'present') return 0;
+    const returned = versionAt(state, state.run.currentSubmittedVersion);
+    if (returned?.statusCode === 'returned' && returned.firstReviewedByUserId && returned.returnFromStage === 'final') {
+      const reviewed = state.items[returned.id]?.find(r => r.identityId === identityId &&
+        r.memberId === participation.memberId && r.sessionId === participation.sessionId && r.resultCode === 'present');
+      if (reviewed?.recognizedContributionPoints != null) return reviewed.recognizedContributionPoints;
+    }
+    if (!hasContributionRule(activity.activityTypeCode, participation.attendanceRoleCode)) {
+      throw fail.conflict('请先补齐贡献分规则', CODE.submitMissingRule);
+    }
+    return contributionPointsOf(activity.activityTypeCode, participation.attendanceRoleCode, actual);
+  };
+  const recognizedContributionPoints = score();
 
   const items = state.items[draft.id] ?? [];
   const projected = evidence.projected.get(identityId);

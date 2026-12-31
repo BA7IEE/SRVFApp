@@ -565,3 +565,106 @@ it('有人待认定时只定位到对应名单，不发起时段认定或准备'
   expect(ops.prepare).not.toHaveBeenCalled();
   expect(ops.submit).not.toHaveBeenCalled();
 });
+
+function paperList(
+  mode: 'none' | 'zero' | 'partial' | 'changed' | 'roster' | 'duplicate' | 'error' | 'ready' | 'stale',
+) {
+  const ops = workflow('drafting');
+  let version = 1;
+  let populationRevision = 1;
+  const short = mode === 'none' || mode === 'zero';
+  const rows = Array.from({ length: short ? 3 : 51 }, (_, i) => {
+    const pending = mode === 'none' || (mode === 'partial' && i === 50);
+    const present = mode !== 'zero' && [0, 1, 50].includes(i);
+    return {
+      identityId: 'entry-' + (mode === 'duplicate' && i === 50 ? 0 : i),
+      member: { id: 'm-' + i, label: i === 0 ? '甲' : i === 1 ? '乙' : i === 50 ? '丙' : '队员' + i },
+      session: { name: '跨夜值守' },
+      decisionCode: pending ? 'pending' : 'determined',
+      resultCode: pending ? null : present ? 'present' : 'leave',
+      calculatedServiceHours: pending ? null : 0,
+      evidenceHoursLimit: pending && i === 2 ? 4 : present ? (i === 0 ? 6 : i === 1 ? 5 : 4) : null,
+      recognizedServiceHours: pending
+        ? null
+        : present
+          ? i === 0 && mode !== 'stale'
+            ? 6
+            : i === 50
+              ? 4
+              : 5
+          : 0,
+      recognizedContributionPoints: pending ? null : i === 1 && present ? 2 : i === 50 ? 3 : 0,
+    };
+  });
+  ops.main.mockImplementation(async () =>
+    envelope({
+      activityId: id,
+      activityStatusCode: 'published',
+      run: { id: 'run', statusCode: 'drafting' },
+      seal: { id: 'seal', populationRevision },
+      draft: { id: 'draft-' + version, version, statusCode: 'draft', evidenceSealId: 'seal' },
+      gaps:
+        mode === 'partial' || mode === 'none' ? [{ gapCode: 'pending_result', count: short ? 3 : 1 }] : [],
+    }),
+  );
+  ops.items.mockImplementation(async (_, query) => {
+    const n = query?.page ?? 1;
+    const filtered = query?.q ? rows.filter((r) => r.member.label === query.q) : rows;
+    if (n === 2 && mode === 'changed') version = 2;
+    if (n === 2 && mode === 'roster') populationRevision = 2;
+    if (n === 2 && mode === 'error') throw new Error('第二页断网');
+    return page(filtered.slice((n - 1) * 50, n * 50), n, filtered.length);
+  });
+  mount(base + '/settlement');
+  return ops;
+}
+
+it('全待确认不显示已确认零小时', async () => {
+  const ops = paperList('none');
+  expect(await screen.findByText('暂无已确认记录')).toBeVisible();
+  expect(screen.queryByText('已认定人次时长小计')).toBeNull();
+  expect(ops.legacy).not.toHaveBeenCalled();
+});
+it('明确请假的真零仍显示已确认人次和零小时', async () => {
+  paperList('zero');
+  const label = await screen.findByText('草稿认定服务时长');
+  expect(label.parentElement).toHaveTextContent(/0\s*小时/);
+  expect(label.parentElement).toHaveTextContent('已认定 3 人次');
+});
+it('只搜到乙仍提示末页缺项，不用搜索小计送审', async () => {
+  const ops = paperList('partial');
+  expect(await screen.findByText('全稿仍有 1 人次待确认')).toBeVisible();
+  expect(screen.getByText('已加载人次时长小计').parentElement).toHaveTextContent(/11\s*小时/);
+  fireEvent.change(screen.getByPlaceholderText('姓名或队员编号'), { target: { value: '乙' } });
+  const label = await screen.findByText('已加载搜索人次时长小计');
+  await waitFor(() => expect(label.parentElement).toHaveTextContent(/5\s*小时/));
+  expect(screen.getByText('全稿仍有 1 人次待确认')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '提交审核' })).toBeNull();
+  expect(ops.legacy).not.toHaveBeenCalled();
+});
+it.each(['changed', 'roster', 'duplicate', 'error', 'stale', 'ready'] as const)(
+  '普通稿跨页读取 %s',
+  async (mode) => {
+    const ops = paperList(mode);
+    if (mode === 'ready') {
+      fireEvent.change(await screen.findByPlaceholderText('姓名或队员编号'), { target: { value: '乙' } });
+      await screen.findByText('已加载搜索人次时长小计');
+    }
+    await click('提交审核');
+    await waitFor(() => expect(ops.items.mock.calls.some(([, q]) => q?.page === 2 && !q.q)).toBe(true));
+    if (mode === 'ready') {
+      await waitFor(() => expect(screen.getByRole('button', { name: '确认提交审核' })).toBeEnabled());
+      expect(screen.getByRole('dialog')).toHaveTextContent('15 小时');
+      expect(screen.getByRole('dialog')).toHaveTextContent('5 分');
+    } else if (mode === 'changed' || mode === 'roster') {
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(ops.main.mock.calls.length).toBeGreaterThan(1);
+    } else {
+      await waitFor(() => expect(screen.queryByText('正在核对全部人员和时长…')).toBeNull());
+      expect(screen.queryByRole('button', { name: '确认提交审核' })).toBeNull();
+      expect(screen.getByRole('button', { name: '重新读取' })).toBeEnabled();
+    }
+    expect(ops.legacy).not.toHaveBeenCalled();
+    expect(ops.submit).not.toHaveBeenCalled();
+  },
+);
