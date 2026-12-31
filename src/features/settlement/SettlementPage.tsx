@@ -9,6 +9,7 @@ import { requireConnection } from '@/features/manage-people/preparation-receipts
 import { useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { CloseoutGuideCard, type CloseoutGuide } from './CloseoutGuideCard';
+import { OrdinaryReviewDialog } from './OrdinaryReviewDialog';
 import { SubmitReviewDialog } from './SubmitReviewDialog';
 import { TimeSegments, allocationMessage } from './TimeSegments';
 import { useRevisionHours, validPages } from './useRevisionHours';
@@ -17,6 +18,7 @@ import { useReadRemainingPages } from './correction-snapshot';
 import { AttendancePreparation } from './AttendancePreparation';
 import { sameAttendance } from './attendance-decision';
 import { BatchDecision } from './BatchDecision';
+import { useSession } from '@/auth/session';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isMissingOnsiteTimes, isResultUnknown } from '@/api/errors';
 import type { AppSettlementCloseResponseDto, AppSettlementItemDto } from '@/api/generated/app/types';
@@ -71,6 +73,8 @@ type DraftIntent = {
   previousJobId?: string;
 };
 type SubmitIntent = {
+  identity: number;
+  expectedDraftHash?: string;
   kind: 'submit';
   time?: TimeSubmission;
   draftId: string;
@@ -83,7 +87,7 @@ type SettlementIntent = DraftIntent | SubmitIntent;
 type SettlementReadback = {
   activityId: string;
   intent: SettlementIntent;
-  state: 'checking' | 'unknown' | 'retry';
+  state: 'checking' | 'unknown' | 'retry' | 'unresolved';
 };
 
 const BLOCKING_GAPS = [
@@ -128,6 +132,21 @@ function useSealCheck() {
     return () => active.current === token;
   };
   return { start, cancel };
+}
+
+// 在异步写入状态传回页面前，同一轮点击也只受理一次。
+function useWriteGuard() {
+  const busy = useRef(false);
+  return {
+    begin() {
+      if (busy.current) return false;
+      busy.current = true;
+      return true;
+    },
+    finish() {
+      busy.current = false;
+    },
+  };
 }
 
 export default function SettlementPage() {
@@ -192,6 +211,8 @@ export function CloseoutFlow({
   const [editing, setEditing] = useState<{ context: string; item: AppSettlementItemDto } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [gate, setGate] = useState<AppSettlementCloseResponseDto | null>(null);
+  const sending = useWriteGuard();
+  const [notice, setNotice] = useState('');
   const [readback, setReadback] = useState<SettlementReadback | null>(null);
 
   const data = workbench.data;
@@ -220,7 +241,9 @@ export function CloseoutFlow({
   const generationFailed = ['failed', 'partial_failed', 'cancelled', 'dead'].includes(
     generationJob?.statusCode ?? '',
   );
-  const pendingWrite = readback?.activityId === activityId ? readback : null;
+  const pendingWrite = readback?.activityId === activityId &&
+    (readback.intent.kind !== 'submit' || readback.intent.identity === authBridge.getIdentityVersion())
+    ? readback : null;
   const submitted = data?.submitted;
   const posted = data?.posted;
   const closure = data?.closure;
@@ -385,6 +408,17 @@ export function CloseoutFlow({
       !confirm,
   );
   const canSubmit = !!(
+    !assisting &&
+    !pendingWrite &&
+    (!data?.activityId || data.activityId === activityId) &&
+    (usesPolicy || (
+      !!draft?.id &&
+      (!draft.statusCode || draft.statusCode === 'draft') &&
+      (!draft.evidenceSealId || draft.evidenceSealId === seal?.id) &&
+      (!submitted || (returned && !!submitted.id)) &&
+      (run?.currentSubmittedVersion == null || run.currentSubmittedVersion === submitted?.version) &&
+      (run?.currentDraftVersion == null || run.currentDraftVersion === draft.version)
+    )) &&
     !unlocking &&
     workbench.isSuccess &&
     editable &&
@@ -396,8 +430,13 @@ export function CloseoutFlow({
     blocking.length === 0 &&
     (!usesPolicy || (policy.revision && !policy.writing && !policy.error))
   );
+  const binding = useSession((session) => session.me?.memberId);
   const snapshot = JSON.stringify([
+    binding,
     activityId,
+    data?.activityId,
+    draft?.statusCode,
+    draft?.evidenceSealId,
     draft?.id,
     draft?.version,
     seal?.id,
@@ -405,6 +444,10 @@ export function CloseoutFlow({
     seal?.evidenceRevision,
     seal?.workflowRevision,
     submitted?.id,
+    submitted?.statusCode,
+    submitted?.version,
+    run?.id,
+    returned,
     policy.revision?.timeRevisionId,
     policy.revision?.bucketContentHash,
     data?.contributionProof?.revisionId,
@@ -475,7 +518,7 @@ export function CloseoutFlow({
       navigate(`${main}#${id}`, id === 'review' ? { state: { reviewedReturn: submitted?.id } } : undefined);
       return;
     }
-    if (id === 'pending' || id === 'results' || id === 'review') {
+    if (id === 'pending' || id === 'results' || (id === 'review' && usesPolicy)) {
       setKeyword('');
       setFilter(id === 'pending' ? 'pending' : 'all');
     }
@@ -520,6 +563,8 @@ export function CloseoutFlow({
     confirm &&
     (confirm.snapshot !== snapshot || !(confirm.kind === 'submit' ? canSubmit : canRegenerate))
   ) {
+    if (confirm.kind === 'submit' && !usesPolicy && !submit.isPending && !pendingWrite && editable)
+      setNotice('草稿或退回记录已变化，请重新核对整份名单后再提交。');
     setConfirm(null);
   }
   const regenerationReason = generationFailed
@@ -532,11 +577,13 @@ export function CloseoutFlow({
   const canClose = !assisting && status === 'posted' && !!posted && !!postingBatchId;
 
   const checkSettlement = async (intent: SettlementIntent) => {
+    if (intent.kind === 'submit' && intent.identity !== authBridge.getIdentityVersion()) return;
     const checking: SettlementReadback = { activityId, intent, state: 'checking' };
     setReadback(checking);
     try {
       const result = await workbench.refetch({ throwOnError: true });
       const current = result.data;
+      if (intent.kind === 'submit' && intent.identity !== authBridge.getIdentityVersion()) return;
       if (!current) {
         setReadback((pending) => (pending === checking ? { ...checking, state: 'unknown' } : pending));
         return;
@@ -567,6 +614,11 @@ export function CloseoutFlow({
         current.run?.statusCode !== 'drafting' ||
         (intent.returnedVersionId && current.submitted?.statusCode !== 'returned')
       ) {
+        if (!intent.time) {
+          // 其他设备也可能送审。工作台变化不能证明原操作成功或失败。
+          setReadback((pending) => pending === checking ? { ...checking, state: 'unresolved' } : pending);
+          return;
+        }
         submit.confirmSubmission(intent);
         setReadback((pending) => (pending === checking ? null : pending));
         return;
@@ -578,9 +630,13 @@ export function CloseoutFlow({
   };
 
   const sendSettlement = (intent: SettlementIntent) => {
-    if (generate.isPending || submit.isPending) return;
+    const stale = () => intent.kind === 'submit' && intent.identity !== authBridge.getIdentityVersion();
+    if (stale() || generate.isPending || submit.isPending || !sending.begin()) return;
+    const recovering = pendingWrite?.intent === intent;
     const callbacks = {
+      onSettled: sending.finish,
       onSuccess: () => {
+        if (stale()) return;
         setConfirm(null);
         setReadback(null);
         if (intent.kind === 'draft' && returned && submitted) setReviewedReturn(submitted.id);
@@ -590,7 +646,24 @@ export function CloseoutFlow({
         } else if (!overview) jump('closeout-guide');
       },
       onError: (error: unknown) => {
-        if (error instanceof IdentityChangedError) return;
+        if (stale() || error instanceof IdentityChangedError) return;
+        if (intent.kind === 'submit' && !intent.time) {
+          setConfirm(null);
+          if (recovering) {
+            setReadback({ activityId, intent, state: 'unresolved' });
+            return;
+          }
+          if (!isResultUnknown(error)) {
+            const message = isApiError(error) && error.code === 20061
+              ? '与上次送审内容冲突，请先核对原操作。'
+              : isApiError(error) && [20052, 20054, 20055, 20057, 20114, 20115, 20129].includes(error.code)
+                ? '草稿或退回记录已变化，请重新核对整份名单后再提交。'
+                : errorMessage(error);
+            setNotice(message);
+            void workbench.refetch();
+            return;
+          }
+        }
         if (
           isResultUnknown(error) ||
           (intent.kind === 'draft' && isApiError(error) && error.code === 20259)
@@ -647,7 +720,8 @@ export function CloseoutFlow({
     });
   };
 
-  const confirmSubmit = () => {
+  const confirmSubmit = (expectedDraftHash?: string) => {
+    if (!usesPolicy && (!expectedDraftHash || !/^[a-f0-9]{64}$/.test(expectedDraftHash))) return;
     if (
       !draft ||
       !seal ||
@@ -660,6 +734,8 @@ export function CloseoutFlow({
       return;
     sendSettlement({
       kind: 'submit',
+      identity: authBridge.getIdentityVersion(),
+      ...(usesPolicy ? {} : { expectedDraftHash }),
       draftId: draft.id,
       expectedDraftVersion: draft.version,
       evidenceSealId: seal.id,
@@ -747,7 +823,7 @@ export function CloseoutFlow({
         ? {
             operation: '送审',
             unknown: '暂时无法确认是否已送审，请先查询当前状态。',
-            retry: '当前草稿还未送审，可以再试一次。',
+            retry: '尚未查到送审结果。可以用原操作号和原内容再次核查。',
           }
         : {
             operation: '草稿',
@@ -760,7 +836,7 @@ export function CloseoutFlow({
         <Section title={`${copy.operation}状态待核对`}>
           <Card className="space-y-3">
             <p className="text-sm text-ink-2" role="status">
-              {pendingWrite.state === 'retry' ? copy.retry : copy.unknown}
+              {pendingWrite.state === 'unresolved' ? '上次送审结果仍不确定。请查询最新进度，或返回活动详情核对，勿另行送审。' : pendingWrite.state === 'retry' ? copy.retry : copy.unknown}
             </p>
             <Button
               variant="secondary"
@@ -1071,7 +1147,16 @@ export function CloseoutFlow({
       message: '请核对每人结果，无误后提交审核。',
       action: {
         label: '提交审核',
-        run: () => setConfirm({ kind: 'submit', snapshot }),
+        run: () => {
+          if (!usesPolicy && (data.activityId !== activityId || draft?.statusCode !== 'draft' ||
+            !seal?.id || draft.evidenceSealId !== seal.id)) {
+            setNotice('工作稿信息未读全，请刷新后重新核对。');
+            void workbench.refetch();
+            return;
+          }
+          setNotice('');
+          setConfirm({ kind: 'submit', snapshot });
+        },
         disabled: workbench.isFetching || policy.reading,
         loading: submit.isPending,
       },
@@ -1121,6 +1206,7 @@ export function CloseoutFlow({
       returnedVersionId={returnedId}
       outcomeDue={outcomeDue}
     >
+      {notice && editable && <p role="alert">{notice}</p>}
       {!assisting && returnPending && canUnlock && sealed && !draftStale && (
         <Button variant="secondary" block onClick={reviewReturn}>
           只改结果，去逐人核对
@@ -1200,23 +1286,28 @@ export function CloseoutFlow({
         onCancel={() => setConfirm(null)}
       />
 
-      {confirm?.kind === 'submit' && confirm.snapshot === snapshot && canSubmit && draft && (
+      {confirm?.kind === 'submit' && confirm.snapshot === snapshot && canSubmit && draft && seal && !usesPolicy && (
+        <OrdinaryReviewDialog
+          key={snapshot}
+          activityId={activityId}
+          draftId={draft.id}
+          version={draft.version}
+          seal={seal}
+          returnedId={returned ? submitted?.id ?? null : null}
+          busy={submit.isPending || workbench.isFetching}
+          onRefresh={() => {
+            setConfirm(null);
+            setNotice('请重新打开整份名单，核对后再提交。');
+            void workbench.refetch();
+          }}
+          onConfirm={confirmSubmit}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
+      {confirm?.kind === 'submit' && confirm.snapshot === snapshot && canSubmit && draft && usesPolicy && (
         <SubmitReviewDialog
           activityId={activityId}
           draftId={draft.id}
-          verifyDraft={usesPolicy ? undefined : async () => {
-            const current = await workbench.refetch();
-            const next = current.data;
-            return current.isSuccess && next?.activityId === activityId &&
-              next.run?.statusCode === 'drafting' &&
-              next.draft?.id === draft.id && next.draft.version === draft.version &&
-              next.draft.evidenceSealId === draft.evidenceSealId &&
-              next.seal?.id === seal?.id && next.submitted?.id === submitted?.id &&
-              next.seal?.populationRevision === seal?.populationRevision &&
-              next.seal?.evidenceRevision === seal?.evidenceRevision &&
-              next.seal?.workflowRevision === seal?.workflowRevision &&
-              !next.gaps.some((gap) => BLOCKING_GAPS.includes(gap.gapCode));
-          }}
           revision={usesPolicy ? policy.revision : undefined}
           pointsTotal={policy.pointsTotal}
           busy={submit.isPending || workbench.isFetching || (usesPolicy && policy.reading)}
@@ -1421,37 +1512,41 @@ export function CloseoutFlow({
                       {usesPolicy ? '查看逐段更正' : '时长与贡献分更正'}
                     </ButtonLink>
                   )}
-                  <Segmented<ItemFilter>
-                    ariaLabel="结果筛选"
-                    className="grid-cols-[1.25fr_1.45fr_1fr_1fr_1fr] gap-0.5 [&>button]:px-0.5"
-                    value={filter}
-                    onChange={setFilter}
-                    options={[
-                      { value: 'all', label: '全部', count: items.length },
-                      { value: 'pending', label: '待认定', count: counts.pending },
-                      { value: 'present', label: '到场' },
-                      { value: 'absent', label: '缺席' },
-                      { value: 'other', label: '其他' },
-                    ]}
-                  />
-                  <div className="relative">
-                    <Field label="搜索队员" htmlFor="settlement-q">
-                      <Input
-                        id="settlement-q"
-                        value={keyword}
-                        placeholder="姓名或队员编号"
-                        onChange={(event) => setKeyword(event.target.value)}
-                        className="pl-9"
+                  {!workbench.isError && (
+                    <>
+                      <Segmented<ItemFilter>
+                        ariaLabel="结果筛选"
+                        className="grid-cols-[1.25fr_1.45fr_1fr_1fr_1fr] gap-0.5 [&>button]:px-0.5"
+                        value={filter}
+                        onChange={setFilter}
+                        options={[
+                          { value: 'all', label: '全部', count: items.length },
+                          { value: 'pending', label: '待认定', count: counts.pending },
+                          { value: 'present', label: '到场' },
+                          { value: 'absent', label: '缺席' },
+                          { value: 'other', label: '其他' },
+                        ]}
                       />
-                    </Field>
-                    <Search
-                      aria-hidden
-                      size={16}
-                      className="pointer-events-none absolute bottom-[14px] left-3 text-ink-3"
-                    />
-                  </div>
+                      <div className="relative">
+                        <Field label="搜索队员" htmlFor="settlement-q">
+                          <Input
+                            id="settlement-q"
+                            value={keyword}
+                            placeholder="姓名或队员编号"
+                            onChange={(event) => setKeyword(event.target.value)}
+                            className="pl-9"
+                          />
+                        </Field>
+                        <Search
+                          aria-hidden
+                          size={16}
+                          className="pointer-events-none absolute bottom-[14px] left-3 text-ink-3"
+                        />
+                      </div>
+                    </>
+                  )}
 
-                  {canDecide && !policy.writing && draft && data?.canEditDraftItems && (
+                  {!workbench.isError && canDecide && !policy.writing && draft && data?.canEditDraftItems && (
                     <BatchDecision
                       key={decisionContext}
                       scope={decisionScope}
@@ -1459,18 +1554,14 @@ export function CloseoutFlow({
                       version={draft.version}
                       rows={visible.filter((item) => item.decisionCode === 'pending')}
                       hasMore={!!itemsQuery.hasNextPage}
-                      readFailed={itemsQuery.isError || workbench.isError}
+                      readFailed={itemsQuery.isError}
                       retry={async () => {
-                        if (workbench.isError) {
-                          const current = await workbench.refetch();
-                          if (!current.isSuccess || current.data.draft?.id !== draft.id) return;
-                        }
                         await itemsQuery.refetch();
                       }}
                       refreshing={itemsQuery.isFetching || workbench.isFetching || keyword !== debounced}
                     />
                   )}
-                  {itemsQuery.isPending || (readItems && !itemsQuery.isFetchedAfterMount) ? (
+                  {workbench.isError ? null : itemsQuery.isPending || (readItems && !itemsQuery.isFetchedAfterMount) ? (
                     <SkeletonList rows={5} />
                   ) : itemsQuery.isError && !itemsQuery.isFetchNextPageError ? (
                     <Card>
@@ -1531,7 +1622,7 @@ export function CloseoutFlow({
                       endLabel={`已加载 ${items.length} / 共 ${total} 人次`}
                     />
                   )}
-                  {itemsQuery.isFetchNextPageError && (
+                  {!workbench.isError && itemsQuery.isFetchNextPageError && (
                     <ErrorState
                       title="更多逐人结果加载失败"
                       error={itemsQuery.error}
