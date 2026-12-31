@@ -1,3 +1,5 @@
+import { PendingWithdrawal, WithdrawnNotice } from './WithdrawalEntry';
+import { withdrawnDraft, offeredVersion } from './withdrawal-guard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { useManagedActivity } from '@/features/manage/api';
@@ -393,6 +395,12 @@ export function CloseoutFlow({
     !pendingWrite &&
     !preparationFailed
   );
+  const withdrawn = !usesPolicy && !preparationFailed && withdrawnDraft(data, activityId);
+  const offered = !overview && !assisting && !usesPolicy && !pendingWrite &&
+    workbench.isSuccess && workbench.isFetchedAfterMount && data?.activityId === activityId &&
+    status === 'pending_first_review' && submitted?.statusCode === 'submitted' &&
+    run?.currentSubmittedVersion === submitted.version &&
+    offeredVersion(submitted.id, data.withdrawableVersionId, data.withdrawnVersionId);
   const readSubmitted = !overview && !assisting && usesPolicy && reviewing && !!submitted;
   const policy = usePolicyCloseout(
     activityId,
@@ -415,7 +423,8 @@ export function CloseoutFlow({
       !!draft?.id &&
       (!draft.statusCode || draft.statusCode === 'draft') &&
       (!draft.evidenceSealId || draft.evidenceSealId === seal?.id) &&
-      (!submitted || (returned && !!submitted.id)) &&
+      (withdrawn || (data?.withdrawableVersionId == null && data?.withdrawnVersionId == null &&
+        (!submitted || (returned && !!submitted.id)))) &&
       (run?.currentSubmittedVersion == null || run.currentSubmittedVersion === submitted?.version) &&
       (run?.currentDraftVersion == null || run.currentDraftVersion === draft.version)
     )) &&
@@ -444,6 +453,7 @@ export function CloseoutFlow({
     seal?.evidenceRevision,
     seal?.workflowRevision,
     submitted?.id,
+    withdrawn,
     submitted?.statusCode,
     submitted?.version,
     run?.id,
@@ -1206,6 +1216,13 @@ export function CloseoutFlow({
       returnedVersionId={returnedId}
       outcomeDue={outcomeDue}
     >
+      {offered && run && submitted && (
+        <PendingWithdrawal activityId={activityId} runId={run.id}
+          versionId={submitted.id} versionNumber={submitted.version} />
+      )}
+      {withdrawn && !overview && !assisting && run && submitted && (
+        <WithdrawnNotice activityId={activityId} runId={run.id} versionId={submitted.id} />
+      )}
       {notice && editable && <p role="alert">{notice}</p>}
       {!assisting && returnPending && canUnlock && sealed && !draftStale && (
         <Button variant="secondary" block onClick={reviewReturn}>
