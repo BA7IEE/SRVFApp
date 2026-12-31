@@ -1,0 +1,70 @@
+name: Activity browser
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/activity-browser.yml"
+      - "tests/render/**"
+      - "src/features/activities/**"
+      - "src/mock/**"
+      - "src/ui/**"
+      - "src/styles/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: activity-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  activity:
+    name: Mobile activity detail (Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium and Chinese fonts
+        run: |
+          python -m pip install 'playwright==1.65.3'
+          python -m playwright install --with-deps --no-shell chromium
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - name: Exercise activities using synthetic data
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          RP_BASE: http://127.0.0.1:8848
+          SCREEN_DIR: ${{ runner.temp }}/activity-screens
+          VITE_DATA_SOURCE: mock
+        run: |
+          set -euo pipefail
+          mkdir -p "$SCREEN_DIR"
+          setsid pnpm dev --port 8848 --strictPort >"$RUNNER_TEMP/vite.log" 2>&1 &
+          pid=$!
+          trap 'kill -- "-$pid" 2>/dev/null || true' EXIT
+          for i in {1..45}; do
+            kill -0 "$pid" || exit 1
+            if curl -fs --max-time 2 "$RP_BASE/" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS --max-time 3 "$RP_BASE/" >/dev/null
+          python tests/render/activity_browser.py
+      - name: Keep only synthetic activity screenshots for one day
+        uses: actions/upload-artifact@v4
+        with:
+          name: activity-${{ github.sha }}
+          path: ${{ runner.temp }}/activity-screens/*.png
+          if-no-files-found: error
+          retention-days: 1
