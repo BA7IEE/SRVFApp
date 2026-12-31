@@ -25,6 +25,24 @@ def capture(page, name, width):
     page.screenshot(path=path, animations="disabled")
 
 
+def filtered_result(page):
+    def matches(url):
+        parts = urlsplit(url)
+        params = parse_qs(parts.query)
+        return (parts.path == "/activities" and params.get("tab") == ["all"]
+                and params.get("q") == ["马拉松"])
+
+    page.wait_for_url(matches)
+    expect(page.get_by_role("searchbox", name="搜索活动名称")).to_have_value("马拉松")
+    cards = page.locator('a[href^="/activities/act-"]')
+    expect(cards).to_have_count(1)
+    expect(cards).to_have_attribute("href", "/activities/act-02")
+    expect(cards).to_contain_text("2026 深圳马拉松赛事保障")
+    expect(page.get_by_text("已显示全部活动", exact=True)).to_be_visible()
+    expect(cards).to_be_in_viewport()
+    return cards
+
+
 def check(browser, width, height):
     context = browser.new_context(
         viewport={"width": width, "height": height},
@@ -47,9 +65,7 @@ def check(browser, width, height):
         search = page.get_by_role("searchbox", name="搜索活动名称")
         search.fill("马拉松")
         search.blur()
-        page.wait_for_url(lambda url: parse_qs(urlsplit(url).query).get("q") == ["马拉松"])
-        row = page.locator('a[href="/activities/act-02"]').first
-        expect(row).to_be_visible()
+        row = filtered_result(page)
         capture(page, "search", width)
         row.tap()
         expect(page.get_by_text("活动详情", exact=True).first).to_be_visible()
@@ -58,8 +74,8 @@ def check(browser, width, height):
         expect(page.locator('a[href*="/register"]')).to_have_count(0)
         capture(page, "detail", width)
         page.get_by_role("button", name="返回", exact=True).first.tap()
-        expect(search).to_have_value("马拉松")
-        expect(row).to_be_visible()
+        filtered_result(page)
+        capture(page, "return", width)
         assert not page.page_errors()
         print(f"PASS {width}x{height}: search, eligibility, return with query")
     finally:
