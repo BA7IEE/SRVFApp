@@ -1,4 +1,4 @@
-import { PendingWithdrawal } from './WithdrawalEntry';
+import { PendingWithdrawal, WithdrawnNotice } from './WithdrawalEntry';
 import { withdrawnDraft, offeredVersion } from './withdrawal-guard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onlineManager } from '@tanstack/react-query';
@@ -1220,7 +1220,9 @@ export function CloseoutFlow({
         <PendingWithdrawal activityId={activityId} runId={run.id}
           versionId={submitted.id} versionNumber={submitted.version} />
       )}
-      {withdrawn && !overview && !assisting && <p role="status">该版已撤回，可继续核对。</p>}
+      {withdrawn && !overview && !assisting && run && submitted && (
+        <WithdrawnNotice activityId={activityId} runId={run.id} versionId={submitted.id} />
+      )}
       {notice && editable && <p role="alert">{notice}</p>}
       {!assisting && returnPending && canUnlock && sealed && !draftStale && (
         <Button variant="secondary" block onClick={reviewReturn}>

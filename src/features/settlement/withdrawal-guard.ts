@@ -16,10 +16,12 @@ export type Port = {
       activity: Pick<AppManagedActivityDetailDto['activity'], 'id' | 'title'>;
     };
   }>;
-  board: (activityId: string) => Promise<Board>;
+  board: (activityId: string, live: () => boolean) => Promise<Board>;
   detail: (activityId: string, versionId: string) => Promise<AppSettlementVersionDetailResponseDto['version']>;
   reserve?: (target: Target) => boolean;
-  post: (body: Command, target: Target) => Promise<Receipt | null>;
+  pendingReceipt?: boolean;
+  reconcile?: (unconfirmed: boolean) => void;
+  post: (body: Command, target: Target, signal: AbortSignal) => Promise<Receipt | null>;
 };
 export function projection(board: Board) {
   return { work: board, offered: board.withdrawableVersionId, withdrawn: board.withdrawnVersionId };

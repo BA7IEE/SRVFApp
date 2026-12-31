@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WithdrawalEntry } from '@/features/settlement/WithdrawalEntry';
 import { createFlow } from '@/features/settlement/withdrawal-flow';
@@ -84,4 +84,84 @@ it('双击一次写，明确继续沿同号同体，冲突后只读且保留未�
   reentry.open();
   await reentry.confirm();
   expect(post).toHaveBeenCalledTimes(2);
+});
+
+it.each(['复核中', '已交写入'] as const)('停止等待只核对，迟回不再写：%s', async stage => {
+  const { port } = scene();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const detail = port.detail;
+  const check = vi.spyOn(port, 'detail');
+  const post = vi.spyOn(port, 'post').mockImplementation(async () => {
+    await gate;
+    return { activityId: 'a', settlementRunId: 'r', settlementVersionId: 'v',
+      withdrawnAt: '2026-12-31T03:00:00Z', replayed: false };
+  });
+  const key = vi.spyOn(port, 'key');
+  const flow = createFlow(port, 'a');
+  const view = render(<WithdrawalEntry flow={flow} />);
+  fireEvent.click(await screen.findByRole('button', { name: '撤回送审' }));
+  if (stage === '复核中') check.mockImplementationOnce(async (...args) => {
+    await gate;
+    return detail(...args);
+  });
+  const dialog = within(screen.getByRole('dialog'));
+  const confirm = dialog.getByRole('button', { name: '撤回送审' });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  const sent = stage === '已交写入';
+  await waitFor(() => expect(sent ? post : check).toHaveBeenCalledTimes(sent ? 1 : 2));
+  try {
+    fireEvent.click(dialog.getByRole('button', { name: '停止等待并核对状态' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    if (sent) {
+      expect(await screen.findByText(/待核/)).toBeVisible();
+      const reread = await screen.findByRole('button', { name: '重新读取' });
+      vi.spyOn(port, 'board').mockRejectedValueOnce(new Error('断网'));
+      fireEvent.click(reread);
+      expect(await screen.findByText(/待核.*无法核对/)).toBeVisible();
+      fireEvent.click(await screen.findByRole('button', { name: '重新读取' }));
+      await screen.findByRole('button', { name: '重新读取' });
+      expect(screen.queryByRole('button', { name: /撤回/ })).toBeNull();
+      view.unmount();
+      render(<WithdrawalEntry flow={createFlow(port, 'a', true)} />);
+      await screen.findByRole('button', { name: '重新读取' });
+      port.identity = () => 2;
+    }
+  } finally {
+    await act(async () => { release(); await gate; });
+  }
+  expect(post).toHaveBeenCalledTimes(sent ? 1 : 0);
+  expect(key).toHaveBeenCalledTimes(sent ? 1 : 0);
+  expect(screen.queryByText(/已撤回|取消成功|撤回失败/)).toBeNull();
+  if (sent) expect(screen.queryByRole('button', { name: /撤回/ })).toBeNull();
+});
+
+it('待核重读也可停止，晚到详情不恢复写入口，换绑后不可继续', async () => {
+  const x = scene();
+  const post = vi.spyOn(x.port, 'post').mockRejectedValue(new Error('丢包'));
+  const flow = createFlow(x.port, 'a');
+  render(<WithdrawalEntry flow={flow} />);
+  fireEvent.click(await screen.findByRole('button', { name: '撤回送审' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '撤回送审' }));
+  await screen.findByRole('button', { name: '继续办理撤回' });
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const detail = vi.spyOn(x.port, 'detail').mockImplementationOnce(async () => {
+    await gate;
+    return x.detail;
+  });
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  await waitFor(() => expect(detail).toHaveBeenCalledTimes(1));
+  try {
+    fireEvent.click(screen.getByRole('button', { name: '停止等待' }));
+  } finally {
+    await act(async () => { resume(); await gate; });
+  }
+  expect(screen.getByText(/待核/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: /撤回/ })).toBeNull();
+  x.port.identity = () => 2;
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  await screen.findByText(/身份或权限已变化/);
+  expect(post).toHaveBeenCalledTimes(1);
 });

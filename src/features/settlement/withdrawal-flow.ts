@@ -15,12 +15,16 @@ export function createFlow(port: Port, activityId: string, readOnly = false, pag
   const listeners = new Set<() => void>();
   const show = (next: State) => { state = next; listeners.forEach(fn => fn()); };
   let intent: { target: Target; body: Command } | undefined;
-  let unknown = false;
+  let writing: AbortController | undefined;
+  let stoppedWrite = false;
+  let unknown = port.pendingReceipt ?? false;
   let accepted = false;
   let refusal = '';
   let visible: Target | undefined;
   const isolate = () => {
     epoch++;
+    writing?.abort();
+    writing = undefined;
     intent = undefined;
     visible = undefined;
     show({ phase: 'isolated', message: (unknown ? '原操作结果待核。' : '') + '身份或权限已变化，请从活动列表重新进入核对。' });
@@ -39,7 +43,7 @@ export function createFlow(port: Port, activityId: string, readOnly = false, pag
         activity.myResponsibility.canManageAttendance !== true || capability.canSubmitManagedAttendance !== true) {
       isolate(); return;
     }
-    const { work, offered, withdrawn } = projection(await port.board(activityId));
+    const { work, offered, withdrawn } = projection(await port.board(activityId, () => seq === epoch));
     if (!active(seq)) return;
     const s = work.submitted;
     if ((page && (page.activityId !== activityId || page.runId !== work.run?.id ||
@@ -75,13 +79,17 @@ export function createFlow(port: Port, activityId: string, readOnly = false, pag
   async function refresh() {
     if (state.phase === 'sending' || state.phase === 'isolated') return;
     const seq = ++epoch;
-    show({ phase: 'read', message: unknown ? '撤回结果待核' : '' });
+    show({ phase: 'read', target: visible, message: unknown ? '撤回结果待核' : '正在核对送审状态。' });
     try {
       const t = await read(seq, intent?.target);
       if (!active(seq) || !t) return;
       visible = t;
       if (refusal) return stop(refusal);
-      if (readOnly) return stop('此前的撤回结果待核，请只核对最新状态。');
+      if (readOnly && unknown) {
+        show({ phase: 'closed', target: t, message: '此前的撤回结果待核，请只核对最新状态。' });
+        return;
+      }
+      if (stoppedWrite || readOnly) return stop('请只核对最新状态，不要重复撤回。');
       if (accepted) return stop('请核对最新送审状态。');
       if (intent) {
         if (unknown) show({ phase: 'retry', target: t, message: '撤回结果待核。继续办理可能使本次撤回生效。' });
@@ -100,14 +108,18 @@ export function createFlow(port: Port, activityId: string, readOnly = false, pag
       if (!intent && port.reserve && !port.reserve(t)) return stop('这份送审已有办理记录，请只核对最新状态。');
       if (!intent) intent = { target: t, body: Object.freeze({ ...t.evidence, operationKey: port.key() }) };
       if (!mayContinueWithdrawal(intent.target, fresh, true)) return stop('送审资料已变化。');
+      writing = new AbortController();
       try {
-        const receipt = await port.post(intent.body, t);
+        const receipt = await port.post(intent.body, t, writing.signal);
         if (!active(seq)) return;
         accepted = matchReceipt(t, receipt) === 'matched';
         if (!accepted) unknown = true;
       } catch (e) {
         if (!active(seq)) return;
-        if (isolateWithdrawal(code(e)) || code(e) === 20001) { isolate(); return; }
+        if (isolateWithdrawal(code(e)) || code(e) === 20001) {
+          port.reconcile?.(unknown);
+          isolate(); return;
+        }
         if (port.uncertain(e)) unknown = true;
         else {
           switch (code(e)) {
@@ -120,14 +132,37 @@ export function createFlow(port: Port, activityId: string, readOnly = false, pag
         }
       }
       if (!active(seq)) return;
+      writing = undefined;
       if (accepted) unknown = false;
+      port.reconcile?.(unknown);
       show({ phase: 'read', message: unknown ? '撤回结果待核' : '正在核对撤回结果' });
       await refresh();
     } catch (e) { failure(e, seq); }
   }
   return { refresh, confirm, isolate, snapshot: () => state,
     subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
-    leave() { epoch++; state = { phase: 'closed', message: '' }; },
+    leave() {
+      epoch++;
+      writing?.abort();
+      writing = undefined;
+      state = { phase: 'closed', message: '' };
+    },
+    stopWaiting() {
+      if ((state.phase !== 'sending' && state.phase !== 'read') || !active(epoch)) return;
+      epoch++;
+      if (writing) {
+        // 已交给传输层。中止等待也不能证明服务端没有收到请求。
+        stoppedWrite = true;
+        unknown = true;
+        writing.abort();
+        writing = undefined;
+        stop('已停止等待，请重新读取核对状态。');
+      } else if (state.phase === 'sending') {
+        stop('已停止核对，本次未发送撤回请求。');
+      } else {
+        stop('已停止读取，请稍后重新核对。');
+      }
+    },
     open() {
       if (active(epoch) && (state.phase === 'ready' || state.phase === 'retry'))
         show({ ...state, phase: 'confirm' });
