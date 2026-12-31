@@ -233,16 +233,23 @@ export function CloseoutFlow({
   const reviewing = ['pending_first_review', 'pending_final_review', 'posting'].includes(status);
   const selected = isPosted ? posted : reviewing ? submitted : draft;
   const usesPolicy = data?.contributionProof?.regimeCode === 'policy_v1';
+  // 概览只读工作台。重新进入名单先等本次工作台授权，再核名单权限。
+  const readItems = !overview && workbench.isSuccess && workbench.isFetchedAfterMount &&
+    !!selected && !generationInProgress;
   const itemsQuery = useSettlementItems(
     activityId,
     { q: debounced || undefined },
-    !overview && workbench.isSuccess && !!selected && !generationInProgress,
+    readItems,
     selected?.id,
+    undefined,
+    true,
   );
-  const items = useMemo(() => flattenPages(itemsQuery.data?.pages), [itemsQuery.data]);
-  const total = itemsQuery.data?.pages[0]?.total ?? 0;
+  const pages = readItems && itemsQuery.isFetchedAfterMount &&
+    (itemsQuery.isSuccess || itemsQuery.isFetchNextPageError) ? itemsQuery.data?.pages : undefined;
+  const items = useMemo(() => flattenPages(pages), [pages]);
+  const total = pages?.[0]?.total ?? 0;
   const canShowTotal =
-    !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
+    !debounced && !!pages && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
 
   const postingBatchId = posted?.postingBatchId;
 
@@ -298,7 +305,7 @@ export function CloseoutFlow({
   };
   const decisionContext = JSON.stringify([activityId, draft?.version, decisionScope.draftId,
     decisionScope.sealId, decisionScope.identity, decisionScope.ordinary]);
-  const editingItem = canDecide && editing && editing.context === decisionContext ? editing.item : null;
+  const editingItem = pages && canDecide && editing && editing.context === decisionContext ? editing.item : null;
   const staleEdit = !editingItem || !workbench.isSuccess || !itemsQuery.isSuccess || !!itemsQuery.isFetching || !!workbench.isFetching ||
     !sameAttendance(editingItem, items.find(r=>r.identityId===editingItem.identityId));
   const canSeal = status === 'not_started' || status === 'drafting';
@@ -454,7 +461,7 @@ export function CloseoutFlow({
     (!!policy.target && !items.some((row) => row.identityId === policy.target?.participationIdentityId));
   useReadRemainingPages({
     ...itemsQuery,
-    hasNextPage: !overview && needMore && itemsQuery.hasNextPage && validPages(itemsQuery.data?.pages),
+    hasNextPage: !!pages && needMore && itemsQuery.hasNextPage && validPages(pages),
   });
   const identityInfo = useMemo(
     () =>
@@ -491,6 +498,7 @@ export function CloseoutFlow({
     focus,
     overview,
     workbench.isSuccess,
+    workbench.isFetchedAfterMount,
     generationInProgress,
     selected?.id,
     segmentsOpen,
@@ -681,7 +689,7 @@ export function CloseoutFlow({
   };
 
   // 权限拒绝时不得继续展示查询缓存中的名单和编辑中的依据。
-  const denied = [workbench.error, itemsQuery.error].some((error) =>
+  const denied = [workbench.error, readItems && itemsQuery.isFetchedAfterMount ? itemsQuery.error : null].some((error) =>
     isApiError(error) && (error.isForbidden || error.isUnauthorized || error.isNotFound || error.code === 20219),
   );
   if (denied) {
@@ -696,7 +704,7 @@ export function CloseoutFlow({
       </div>
     );
   }
-  if (workbench.isPending) {
+  if (workbench.isPending || (!workbench.isFetchedAfterMount && !workbench.isError)) {
     return (
       <div className="space-y-6">
         {header}
@@ -1403,7 +1411,7 @@ export function CloseoutFlow({
                 title="逐人结果"
                 hint={
                   selected
-                    ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} 第 ${selected.version} 版${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
+                    ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} 第 ${selected.version} 版${pages && itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
                     : '生成草稿后在这里逐人认定'
                 }
               >
@@ -1462,7 +1470,7 @@ export function CloseoutFlow({
                       refreshing={itemsQuery.isFetching || workbench.isFetching || keyword !== debounced}
                     />
                   )}
-                  {itemsQuery.isPending ? (
+                  {itemsQuery.isPending || (readItems && !itemsQuery.isFetchedAfterMount) ? (
                     <SkeletonList rows={5} />
                   ) : itemsQuery.isError && !itemsQuery.isFetchNextPageError ? (
                     <Card>

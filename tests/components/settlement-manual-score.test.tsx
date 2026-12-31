@@ -20,6 +20,7 @@ vi.mock('@/features/settlement/api', () => ({
   useAllocateAllTime: () => ({}),
   usePrepareTimeSettlement: () => ({}),
   useSettlementWorkbench: () => ({
+    isFetchedAfterMount: true,
     isSuccess: true,
     data: {
       run: { statusCode: 'drafting' },
@@ -29,6 +30,7 @@ vi.mock('@/features/settlement/api', () => ({
     },
   }),
   useSettlementItems: () => ({
+    isFetchedAfterMount: true,
     isSuccess: true,
     data: {
       pages: [

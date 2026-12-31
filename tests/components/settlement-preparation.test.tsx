@@ -42,6 +42,7 @@ const session = {
 };
 const members = ['小林', '小叶', '小吴'];
 const workbench = () => ({
+  isFetchedAfterMount: true,
   refetch: state.recheck,
   isSuccess: !state.workbenchFailed,
   isError: state.workbenchFailed,
@@ -77,6 +78,7 @@ vi.mock('@/features/settlement/api', () => ({
   usePrepareTimeSettlement: () => ({}),
   useSettlementWorkbench: () => workbench(),
   useSettlementItems: () => ({
+    isFetchedAfterMount: true,
     isError: state.readFailed,
     refetch: state.recheck,
     error: state.readFailed

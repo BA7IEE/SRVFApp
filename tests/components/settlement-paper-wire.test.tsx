@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { authBridge } from '@/api/auth-bridge';
 import { useSettings } from '@/api/settings';
 import type { AppSettlementItemDto } from '@/api/generated/app/types';
-import SettlementPage from '@/features/settlement/SettlementPage';
+import SettlementPage, { CloseoutFlow } from '@/features/settlement/SettlementPage';
 import { toast } from '@/ui/Toast';
 
 const previous = useSettings.getState().source;
@@ -23,8 +23,8 @@ afterEach(() => {
   useSettings.setState({ source: previous });
 });
 
-function setup() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function setup(staleTime = 0) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } });
   useSettings.setState({ source: 'real' });
   const success = vi.spyOn(toast, 'success').mockImplementation(() => undefined);
   const warning = vi.spyOn(toast, 'error').mockImplementation(() => undefined);
@@ -43,6 +43,9 @@ function setup() {
   const state = {
     loseReceipt: false,
     denied: false,
+    denyList: false,
+    waitForList: undefined as Promise<void> | undefined,
+    requests: [] as string[],
     effects: 0,
     deniedReads: 0,
     missingLast: false,
@@ -53,7 +56,11 @@ function setup() {
   const unexpected: string[] = [];
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = new URL(url, 'https://example.invalid').pathname;
-    if (init.method === 'GET' && state.denied) {
+    if (init.method === 'GET') {
+      state.requests.push(path);
+      if (path === root + '/items') await state.waitForList;
+    }
+    if (init.method === 'GET' && (state.denied || (state.denyList && path === root + '/items'))) {
       state.deniedReads++;
       return Response.json({ code: 40300, message: '无权' }, { status: 403 });
     }
@@ -81,14 +88,14 @@ function setup() {
       if (writes.length && state.drift === 'member') items[0].member.id = 'other';
       return ok({ items, total: 3, page: 1, pageSize: 50 });
     }
-    const single = path === root + '/items/id0';
+    const single = path === root + '/items/id0' || path === root + '/items/id1';
     if (init.method !== 'PATCH' || (!single && path !== root + '/items')) {
       unexpected.push(path);
       return Response.json({ code: 40000, message: '非预期操作' }, { status: 400 });
     }
     const body = JSON.parse(String(init.body));
     writes.push({ path, body });
-    const ids: string[] = single ? ['id0'] : body.items.map((x: { identityId: string }) => x.identityId);
+    const ids: string[] = single ? [path.split('/').pop()!] : body.items.map((x: { identityId: string }) => x.identityId);
     const staged = structuredClone(rows);
     const receipts = [];
     for (const id of ids) {
@@ -118,11 +125,15 @@ function setup() {
     }
     return ok(single ? receipts[0] : { items: receipts });
   });
-  function mount() {
+  function mount(fromList = false) {
     return render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/manage/activities/paper/settlement']}>
+        <MemoryRouter initialEntries={[fromList ? '/' : '/manage/activities/paper/settlement']}>
+          {fromList && <Link to="/manage/activities">管理活动</Link>}
           <Routes>
+            <Route path="/" element={<span>首页</span>} />
+            <Route path="/manage/activities" element={<Link to="/manage/activities/paper">夜间搜救活动</Link>} />
+            <Route path="/manage/activities/paper" element={<CloseoutFlow activityId="paper" overview />} />
             <Route path="/manage/activities/:activityId/settlement" element={<SettlementPage />} />
           </Routes>
         </MemoryRouter>
@@ -283,4 +294,111 @@ it('批量已生效后断包，回读失权及换绑均不泄露，原人恢复�
     );
   }
   record('原人复权重开');
+});
+
+
+// 列表只负责导航。实际概览和逐人页共用同一客户端，保留最近成功数据和 403。
+it.each(['直接复权', '再拒一次', '仅名单拒绝', '换绑后拒绝'] as const)(
+  '乙已写入后断包，经列表重进 %s',
+  async (scenario) => {
+    const f = setup(30_000);
+    const identity = vi.spyOn(authBridge, 'getIdentityVersion').mockReturnValue(41);
+    const list = root + '/items';
+    const enter = async () => {
+      fireEvent.click(screen.getByRole('link', { name: '管理活动' }));
+      fireEvent.click(await screen.findByRole('link', { name: '夜间搜救活动' }));
+    };
+    const details = async () => {
+      fireEvent.click(await screen.findByRole('link', { name: '查看逐人结果' }));
+    };
+    const hidden = () => {
+      expect(document.body).not.toHaveTextContent(/合成甲|合成乙|合成丙|已核纸表到离|本次未保存/);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByDisplayValue(reason)).toBeNull();
+      expect(f.writes).toStrictEqual([{
+        path: list + '/id1',
+        body: { ...singleWire.body, recognizedServiceHours: 5 },
+      }]);
+      expect(f.state.effects).toBe(1);
+    };
+    f.mount(true);
+    await enter();
+    await details();
+    const trigger = await screen.findByRole('button', { name: /合成乙/ });
+    await waitFor(() => expect(trigger).toBeEnabled());
+    fireEvent.click(trigger);
+    const form = within(screen.getByRole('dialog'));
+    fireEvent.change(form.getByLabelText(/认定依据/), { target: { value: reason } });
+    const save = form.getByRole('button', { name: '保存认定' });
+    await waitFor(() => expect(save).toBeEnabled());
+    f.state.loseReceipt = true;
+    fireEvent.click(save);
+    await waitFor(() => expect(f.state.deniedReads).toBe(2));
+    expect(await screen.findByText(/结果可能已生效/)).toBeVisible();
+    hidden();
+    expect(f.state.requests).toEqual([root, root, list, root, list]);
+    if (scenario === '再拒一次' || scenario === '换绑后拒绝') {
+      if (scenario === '换绑后拒绝') identity.mockReturnValue(42);
+      const start = f.state.requests.length;
+      await enter();
+      await waitFor(() => expect(f.state.deniedReads).toBe(3));
+      expect(await screen.findByText(/当前无法查看/)).toBeVisible();
+      expect(screen.queryByRole('link', { name: '查看逐人结果' })).toBeNull();
+      expect(f.state.requests.slice(start)).toEqual([root]);
+      hidden();
+      if (scenario === '换绑后拒绝') identity.mockReturnValue(43);
+    }
+    f.state.denied = false;
+    if (scenario === '仅名单拒绝') {
+      f.state.denyList = true;
+      const start = f.state.requests.length;
+      await enter();
+      await details();
+      await waitFor(() => expect(f.state.deniedReads).toBe(3));
+      expect(await screen.findByText(/当前无法查看/)).toBeVisible();
+      expect(f.state.requests.slice(start)).toEqual([root, root, list]);
+      hidden();
+      f.state.denyList = false;
+    }
+    const start = f.state.requests.length;
+    let release!: () => void;
+    f.state.waitForList = new Promise<void>((resolve) => { release = resolve; });
+    await enter();
+    await details();
+    await waitFor(() => expect(f.state.requests.slice(start)).toEqual([root, root, list]));
+    hidden();
+    release();
+    expect(await screen.findByRole('button', { name: /合成乙/ })).toHaveTextContent('认定 5 小时 · 贡献分 2');
+    expect(f.state.requests.slice(start)).toEqual([root, root, list]);
+    expect(f.writes).toHaveLength(1);
+    expect(f.state.effects).toBe(1);
+    expect(f.success).not.toHaveBeenCalled();
+    expect(f.unexpected).toEqual([]);
+  },
+);
+
+it('刚读过的名单仍在缓存时换绑，工作台通过也要等名单复权', async () => {
+  const f = setup(30_000);
+  const identity = vi.spyOn(authBridge, 'getIdentityVersion').mockReturnValue(51);
+  f.mount(true);
+  const enter = async () => {
+    fireEvent.click(screen.getByRole('link', { name: '管理活动' }));
+    fireEvent.click(await screen.findByRole('link', { name: '夜间搜救活动' }));
+    fireEvent.click(await screen.findByRole('link', { name: '查看逐人结果' }));
+  };
+  await enter();
+  await screen.findByRole('button', { name: /合成乙/ });
+  const start = f.state.requests.length;
+  let release!: () => void;
+  f.state.waitForList = new Promise<void>((resolve) => { release = resolve; });
+  f.state.denyList = true;
+  identity.mockReturnValue(52);
+  await enter();
+  await waitFor(() => expect(f.state.requests.slice(start)).toEqual([root, root, root + '/items']));
+  expect(document.body).not.toHaveTextContent(/合成甲|合成乙|合成丙/);
+  release();
+  expect(await screen.findByText(/当前无法查看/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent(/合成甲|合成乙|合成丙/);
+  expect(f.writes).toEqual([]);
+  expect(f.state.effects).toBe(0);
 });

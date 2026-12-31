@@ -156,6 +156,7 @@ export function useSettlementItems(
   enabled = true,
   selectedVersionId?: string,
   verifyDraft?: () => Promise<boolean>,
+  freshOnEntry = false,
 ) {
   const key = settlementKeys.items(activityId ?? '', filters, selectedVersionId);
   return useInfiniteList<AppSettlementItemDto>(
@@ -177,7 +178,7 @@ export function useSettlementItems(
           return data;
         }),
     !!activityId && enabled,
-    verifyDraft ? { gcTime: 0 } : {},
+    verifyDraft ? { gcTime: 0 } : freshOnEntry ? { staleTime: 0 } : {},
   );
 }
 
