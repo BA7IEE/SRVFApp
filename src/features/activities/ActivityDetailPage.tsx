@@ -133,15 +133,26 @@ function FeedbackEntry({ activityId, now }: { activityId: string; now: Date }) {
 
 type Decision = { invitation: AppActivityDetailInvitationDto; action: 'accept' | 'decline'; operationKey: string };
 
+type DecisionRecord = { id: string; unknown: boolean };
 type InvitationResult = { id: string; kind: 'expired'; at: number } | { id: string; kind: 'declined' };
 
-function InvitationActions({ activity, invitations, summary, blocked, activityListReturnTo, onResult }: {
+function invitationTarget(activity: AppActivityDetailDto, invitation: AppActivityDetailInvitationDto) {
+  if (invitation.scope === 'activity') return '整个活动';
+  const session = activity.sessions.find((item) => item.id === invitation.sessionId);
+  if (invitation.scope === 'session') return session?.name;
+  const position = session?.positions.find((item) => item.id === invitation.positionId);
+  return session && position ? `${session.name} · ${position.name}` : undefined;
+}
+
+function InvitationActions({ activity, invitations, summary, renderCard, blocked, activityListReturnTo, onResult, onStop }: {
   activity: AppActivityDetailDto;
   invitations: AppActivityDetailInvitationDto[];
-  summary: (invitation: AppActivityDetailInvitationDto) => React.ReactNode;
+  summary: (invitation: AppActivityDetailInvitationDto, unresolved: DecisionRecord[], titleOnly?: boolean) => React.ReactNode;
+  renderCard: (unresolved: DecisionRecord[], verification: React.ReactNode) => React.ReactNode;
   blocked: boolean;
   activityListReturnTo: string;
   onResult: (result?: InvitationResult) => void;
+  onStop: (at: number) => void;
 }) {
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -156,10 +167,23 @@ function InvitationActions({ activity, invitations, summary, blocked, activityLi
   // 同一身份、活动一次只能办一份。离页再进仍看得到未决请求，操作键只属于这次决定。
   const key = ['detail-invitation', version, me?.userId, me?.memberId, activity.id] as const;
   const pending = useIsMutating({ mutationKey: key }) > 0;
-  const { data: last } = useQuery<{ id: string; unknown: boolean }>({
+  const { data: records } = useQuery<DecisionRecord[]>({
     queryKey: key, queryFn: skipToken, gcTime: Infinity,
   });
-  const unresolved = invitations.some((item) => item.invitationId === last?.id);
+  const [checked, setChecked] = useState<DecisionRecord[]>();
+  const unresolved = records?.filter((record) => invitations.some((item) => item.invitationId === record.id)) ?? [];
+  // 每一笔独立保留。新结果、换页或身份变化后，不沿用上一次核对。
+  const remember = (id: string, unknown: boolean) => {
+    client.setQueryData<DecisionRecord[]>(key, (old = []) => [...old.filter((item) => item.id !== id), { id, unknown }]);
+  };
+  const verify = async () => {
+    const detailKey = activityKeys.detail(activity.id);
+    await refresh();
+    const state = client.getQueryState(detailKey);
+    if (current() && records === client.getQueryData(key) && state?.status === 'success' && state.fetchStatus === 'idle') {
+      setChecked(records);
+    }
+  };
   const refresh = () => client.invalidateQueries({ queryKey: activityKeys.all });
   const operation = useOperationKey();
   const decision = useAppMutation<string | null, Decision>({
@@ -189,19 +213,28 @@ function InvitationActions({ activity, invitations, summary, blocked, activityLi
     },
     onSuccess: (_, { invitation }) => {
       if (!current()) return;
-      client.setQueryData(key, { id: invitation.invitationId, unknown: false });
+      remember(invitation.invitationId, false);
       void refresh();
     },
     onError: (error, { invitation }) => {
       if (!current() || !isResultUnknown(error)) return;
-      client.setQueryData(key, { id: invitation.invitationId, unknown: true });
+      remember(invitation.invitationId, true);
       void refresh();
     },
   });
 
-  const busy = pending || decision.isPending || unresolved;
+  const verification = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (isResultUnknown(decision.error) && unresolved.length) verification.current?.focus();
+  }, [decision.error, unresolved.length]);
+
+  const busy = pending || decision.isPending;
+  // 接受会修改同一份报名。只有谢绝其他邀请只写该邀请本身。
+  const locked = (id: string, action: Decision['action']) => busy || (unresolved.length > 0 &&
+    (action === 'accept' || checked !== records || unresolved.some((item) => item.id === id)));
   const submit = (invitation: AppActivityDetailInvitationDto, action: Decision['action'], at: number) => {
-    if (!current() || busy || client.isMutating({ mutationKey: key }) ||
+    if (!current() || locked(invitation.invitationId, action) || client.isMutating({ mutationKey: key }) ||
+      records !== client.getQueryData(key) ||
       !invitations.some((item) => item.invitationId === invitation.invitationId)) return;
     if (Date.parse(invitation.expiresAt) <= at) {
       setDeclining(null);
@@ -210,7 +243,11 @@ function InvitationActions({ activity, invitations, summary, blocked, activityLi
     }
     onResult();
     if (action === 'accept') {
-      if (declining || blocked || registrationStop(activity, at)) return;
+      if (declining || blocked) return;
+      if (registrationStop(activity, at)) {
+        onStop(at);
+        return;
+      }
       if (!acceptsDirectly(activity, invitation)) {
         navigate(`/activities/${activity.id}/register?invitation=${encodeURIComponent(invitation.invitationId)}`,
           { state: { activityListReturnTo } });
@@ -242,15 +279,25 @@ function InvitationActions({ activity, invitations, summary, blocked, activityLi
 
   return (
     <>
-      {unresolved && (
-        <Card className="mt-3">
-          <p role="status">{last?.unknown ? '邀请处理结果尚未确认，请核对最新状态，暂勿重复操作。' : '邀请已处理，请核对最新状态。'}</p>
-          <Button variant="secondary" className="mt-2" onClick={() => void refresh()}>核对最新状态</Button>
-        </Card>
-      )}
+      {renderCard(unresolved, unresolved.length > 0 && (
+        <div ref={verification} tabIndex={-1} className="scroll-mt-20 space-y-1">
+          {invitations.length > 1 && invitations.map((item) => (
+            unresolved.some((record) => record.id === item.invitationId) && (
+              <div key={item.invitationId}>{summary(item, unresolved, true)}</div>
+            )
+          ))}
+          <p role="status">{unresolved.some((item) => item.unknown)
+            ? '邀请处理结果尚未确认。接受邀请会更改同一份报名，暂不能再次接受。'
+            : '邀请已处理，请核对最新状态。'}</p>
+          {invitations.length > unresolved.length && (
+            <p>{checked === records ? '仍待确认的邀请不能重复办理，可谢绝其他邀请。' : '核对后可以谢绝其他邀请。'}</p>
+          )}
+          <Button variant="secondary" className="mt-2" disabled={busy} onClick={() => void verify()}>核对最新状态</Button>
+        </div>
+      ))}
       {invitations.map((invitation) => (
         <div key={invitation.invitationId} className="mt-3 space-y-2 wrap-anywhere">
-          {invitations.length > 1 && <Card>{summary(invitation)}</Card>}
+          {invitations.length > 1 && <Card>{summary(invitation, unresolved)}</Card>}
           {acceptsDirectly(activity, invitation) && (
             <SessionList sessions={invitationSessions(activity.sessions, invitation)} shown={activity.qualification} />
           )}
@@ -260,12 +307,12 @@ function InvitationActions({ activity, invitations, summary, blocked, activityLi
               block
               loading={decision.isPending && decision.variables.action === 'accept' &&
                 decision.variables.invitation.invitationId === invitation.invitationId}
-              disabled={blocked || busy || !!declining}
+              disabled={blocked || locked(invitation.invitationId, 'accept') || !!declining}
               onClick={() => submit(invitation, 'accept', Date.now())}
             >
               接受邀请
             </Button>
-            <Button variant="ghost" block disabled={busy || !!declining} onClick={() => { onResult(); setDeclining(invitation); }}>
+            <Button variant="ghost" block disabled={locked(invitation.invitationId, 'decline') || !!declining} onClick={() => { onResult(); setDeclining(invitation); }}>
               谢绝
             </Button>
           </div>
@@ -274,7 +321,12 @@ function InvitationActions({ activity, invitations, summary, blocked, activityLi
       <ConfirmDialog
         open={!!declining}
         title="谢绝这次邀请？"
-        description="谢绝后邀请立即失效，如果之后想参加，需要请活动负责人重新邀请。"
+        description={(
+          <>
+            {declining && invitations.length > 1 && summary(declining, unresolved, true)}
+            谢绝后邀请立即失效，如果之后想参加，需要请活动负责人重新邀请。
+          </>
+        )}
         confirmLabel="谢绝邀请"
         cancelLabel="保留邀请"
         danger
@@ -314,12 +366,28 @@ function ActivityDetail() {
     : null;
   const [result, setResult] = useState<InvitationResult>();
   const expiredAt = result?.kind === 'expired' ? result.at : 0;
+  const [stoppedAt, setStoppedAt] = useState(0);
+  const stopNotice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (stoppedAt) stopNotice.current?.focus();
+  }, [stoppedAt]);
   const notice = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     notice.current?.focus();
   }, [result]);
 
+  const pendingInvitations = (activity?.myInvitations ?? []).filter(
+    (invitation) => invitation.status === 'pending' && invitation.invitationId !== result?.id &&
+      Date.parse(invitation.expiresAt) > Math.max(now.getTime(), expiredAt),
+  );
+
+  // 同名邀请沿用本页首次办理时的序号。只保留 ID，不保存待核或已谢绝的岗位名称。
+  const [originalOrder, setOriginalOrder] = useState<string[]>([]);
+  const invitationOrder = [...new Set([...originalOrder, ...pendingInvitations.map((item) => item.invitationId)])];
   const onResult = (next?: InvitationResult) => {
+    if (!next && invitationOrder.length > 1 && invitationOrder.length > originalOrder.length) {
+      setOriginalOrder(invitationOrder);
+    }
     setResult(next);
     if (!next) return;
     const at = next.kind === 'expired' ? next.at : now.getTime();
@@ -342,21 +410,6 @@ function ActivityDetail() {
       void mine.refetch();
     }
   };
-  const header = (
-    <>
-      <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
-      {result && (
-        <p ref={notice} tabIndex={-1} role="status" className="mx-4 mt-4 scroll-mt-20 rounded-card bg-surface p-4 font-medium text-ink">
-          {result.kind === 'expired' ? '邀请已过期，本次操作未提交。' : '已谢绝邀请'}
-        </p>
-      )}
-    </>
-  );
-  const pendingInvitations = (activity?.myInvitations ?? []).filter(
-    (invitation) => invitation.status === 'pending' && invitation.invitationId !== result?.id &&
-      Date.parse(invitation.expiresAt) > Math.max(now.getTime(), expiredAt),
-  );
-
   // 没有点击时，分钟时钟跨过最后一份邀请的期限，也不能继续展示旧的受邀详情。
   const needsAccessCheck = activity?.visibilityCode === 'invitation' && !detail.isError &&
     !pendingInvitations.length && activity.myInvitations.some((item) =>
@@ -366,6 +419,29 @@ function ActivityDetail() {
   useEffect(() => {
     if (needsAccessCheck) void reloadDetail({ cancelRefetch: false });
   }, [needsAccessCheck, reloadDetail]);
+
+  // 回读仍可见同一份谢绝记录时才标明岗位，失权、读取中或读取失败时不复述旧详情。
+  const receiptNumber = result?.kind === 'declined' && pendingInvitations.length > 0 &&
+    activity?.id === activityId && detail.isSuccess && !detail.isFetching && !detail.isPaused
+    ? originalOrder.indexOf(result.id) + 1 : 0;
+  const declined = receiptNumber > 0 && activity?.myInvitations.find((item) =>
+    item.invitationId === result?.id && item.status === 'declined');
+  const receiptTarget = declined && activity ? invitationTarget(activity, declined) : undefined;
+  const header = (
+    <>
+      <TopBar title="活动详情" back={() => navigate(activityListReturnTo, { replace: true })} />
+      {result && (
+        <p ref={notice} tabIndex={-1} role="status" className="mx-4 mt-4 scroll-mt-20 rounded-card bg-surface p-4 font-medium text-ink">
+          {result.kind === 'expired' ? '邀请已过期，本次操作未提交。' : receiptNumber ? (
+            <>
+              <span>已谢绝邀请</span>
+              <span className="block wrap-anywhere">第 {receiptNumber} 份邀请{receiptTarget && ` · ${receiptTarget}`}</span>
+            </>
+          ) : '已谢绝邀请'}
+        </p>
+      )}
+    </>
+  );
 
   // 负责人可从另一台设备终止活动。重新进入时，等本次读取后再显示现场操作。
   if (
@@ -463,7 +539,7 @@ function ActivityDetail() {
   const registrationMode = asText(activity.registrationMode);
   const canScan = myStatus === 'pass';
   const blockedByRule = activity.qualification.resultCode === 'fail';
-  const stop = registrationStop(activity, now.getTime());
+  const stop = registrationStop(activity, Math.max(now.getTime(), stoppedAt));
   const canRegister =
     !blockedByRule && !stop && allowsSelfRegistration(activity) && (!myStatus || REAPPLY_STATUSES.includes(myStatus));
   const registerLabel =
@@ -486,21 +562,24 @@ function ActivityDetail() {
         return positions.length ? [{ ...session, positions }] : [];
       })
     : activity.sessions;
-  const invitationSummary = (invitation: AppActivityDetailInvitationDto) => {
-    const session = activity.sessions.find((item) => item.id === invitation.sessionId);
-    const position = session?.positions.find((item) => item.id === invitation.positionId);
-    const target = invitation.scope === 'position' && session && position
-      ? `${session.name} · ${position.name}`
-      : invitation.scope === 'session' && session
-        ? session.name
-        : invitation.scope === 'activity'
-          ? '你被邀请参加这个活动。'
-          : '邀请范围待核对';
+  const invitationSummary = (invitation: AppActivityDetailInvitationDto, unresolved: DecisionRecord[], titleOnly = false) => {
+    const target = invitation.scope === 'activity' ? '你被邀请参加这个活动。' :
+      invitationTarget(activity, invitation) ?? '邀请范围待核对';
+    const number = invitationOrder.indexOf(invitation.invitationId) + 1;
+    const title = (
+      <p className="font-semibold text-ink">
+        {invitationOrder.length > 1 ? <>第 {number} 份邀请 · <span>{target}</span></> : target}
+      </p>
+    );
+    if (titleOnly) return title;
     return (
       <div className="space-y-1">
-        <p className="font-semibold text-ink">{target}</p>
+        {title}
+        {pendingInvitations.length > 1 && unresolved.some((item) => item.id === invitation.invitationId) && (
+          <p className="font-medium text-warn-ink">结果待核</p>
+        )}
         <p className="text-sm tabular text-ink-2">邀请有效期到 {fmtDateTime(invitation.expiresAt)}。</p>
-        {!blockedByRule && !stop && (
+        {!unresolved.length && !blockedByRule && !stop && (
           <p className="text-sm text-navy">
             {acceptsDirectly(activity, invitation)
               ? '接受后立即提交，请查看报名结果。'
@@ -520,6 +599,109 @@ function ActivityDetail() {
     <div className="mt-3"><h3 className="mb-2 font-medium text-ink">{singleDirect ? '其他场次与岗位' : '场次与岗位'}</h3>
       <SessionList sessions={otherSessions} shown={blockedByRule && canScan && !pendingInvitations.length ? undefined : activity.qualification} />
     </div>
+  );
+
+  const renderCard = (unresolved: DecisionRecord[] = [], verification?: React.ReactNode) => (
+    <Card className="space-y-2 wrap-anywhere">
+      {myStatus && mine.data && (
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-medium text-ink">我的报名</h3>
+            <StatusBadge tone={toneOf(REGISTRATION_STATUS, myStatus)} size="md">
+              {labelOf(REGISTRATION_STATUS, myStatus)}
+            </StatusBadge>
+          </div>
+          <ButtonLink to={`/my/registrations/${mine.data.myRegistrationId}`} variant="ghost" size="sm">
+            查看报名
+          </ButtonLink>
+        </div>
+      )}
+      {canScan && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-medium text-ink">签到与考勤</h3>
+          <ButtonLink to={`/activities/${activityId}/scan`} state={{ activityListReturnTo }}
+            variant={activity.phase === 'ongoing' ? 'primary' : 'secondary'} icon={<QrCode size={18} />}>
+            扫码考勤
+          </ButtonLink>
+        </div>
+      )}
+      {stop && (!canScan || pendingInvitations.length > 0) && (
+        <p ref={stopNotice} role="status" tabIndex={-1} className="scroll-mt-20 font-medium text-ink">{stop}</p>
+      )}
+      {onlyInvitation ? invitationSummary(onlyInvitation, unresolved) : pendingInvitations.length > 1 ? (
+        <p className="font-medium text-ink">你有 {pendingInvitations.length} 份待处理的邀请</p>
+      ) : !stop && !canRegister && !canScan && !blockedByRule && (
+        <p className="text-sm text-ink-2">你暂时不能自助报名，请核对报名条件或查看邀请。</p>
+      )}
+      {verification}
+      {canRegister && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 text-sm text-ink-2">
+            {mine.isError ? '暂时无法核对本人报名' : mine.isPending ? '正在核对本人报名…' :
+              myStatus ? '提交后请查看最新报名结果' : '尚未报名，提交后可查看结果'}
+          </p>
+          <ButtonLink to={`/activities/${activityId}/register`} state={{ activityListReturnTo }}>
+            {registerLabel}
+          </ButtonLink>
+        </div>
+      )}
+      {(activity.qualification.resultCode === 'warn' ||
+        (blockedByRule && (!canScan || pendingInvitations.length > 0))) && (
+        <QualificationNotice qualification={activity.qualification} compact />
+      )}
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-ink-2">
+        {remaining !== null && <span className="font-medium text-ink">剩余名额 {remaining} 人</span>}
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span>报名截止</span>
+          <span className="font-medium tabular text-ink">{deadline ? fmtDateTimeShort(deadline) : '活动结束前'}</span>
+          {deadline && <span>{fmtRelative(deadline)}</span>}
+        </div>
+        {gender && gender !== 'any' && <span>性别限制 {labelOf(GENDER_REQUIREMENT, gender)}</span>}
+      </div>
+      {(canRegister || pendingInvitations.length > 0) && uploads && uploads.length > 0 && (
+        <p className="text-sm text-ink-2">报名需上传{uploads.join('、')}</p>
+      )}
+      {activity.requiresInsurance && !insurance.data && (
+        <p className="text-sm text-ink-2">
+          需要覆盖活动日期的有效保险。{insurance.isError ? '暂时无法核对保险状态。' : '正在核对保险状态…'}
+        </p>
+      )}
+      {activity.requiresInsurance && insurance.data && (
+        <div
+          className={`flex gap-2 rounded-control px-3 py-2.5 text-sm ${
+            insurance.data.eligible ? 'bg-ok-tint text-ok-ink' : 'bg-warn-tint text-warn-ink'
+          }`}
+        >
+          {insurance.data.eligible ? (
+            <ShieldCheck aria-hidden size={16} className="mt-0.5 shrink-0" />
+          ) : (
+            <ShieldAlert aria-hidden size={16} className="mt-0.5 shrink-0" />
+          )}
+          <div className="min-w-0">
+            <p className="font-medium">
+              {insurance.data.eligible ? '保险已覆盖活动日期' : '需要覆盖活动日期的有效保险'}
+            </p>
+            {!insurance.data.eligible && (
+              <>
+                <p className="mt-1">当前保险不符合本次活动要求，请核对保障日期和审核状态。</p>
+                <ButtonLink to="/my/insurances" state={{ returnTo: location.pathname + location.search }} variant="ghost" size="sm" className="mt-1 -ml-3">
+                  去我的保险
+                </ButtonLink>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {hasDirectInvitation && notes}
+    </Card>
+  );
+
+  // 管理权限晚于详情返回时，占位增减不能移动正在点击的邀请操作。
+  const management = (
+    <>
+      <ActivityEntry activityId={activityId} />
+      <EffectiveAction key={`effective-${activityId}`} id={activityId} />
+    </>
   );
 
   return (
@@ -550,112 +732,23 @@ function ActivityDetail() {
             )}
           </div>
         </Section>
-        <ActivityEntry activityId={activityId} />
-        <EffectiveAction key={`effective-${activityId}`} id={activityId} />
+        {!pendingInvitations.length && management}
         <Section>
-          <Card className="space-y-2 wrap-anywhere">
-            {myStatus && mine.data && (
-              <div className="flex flex-wrap items-center justify-between gap-x-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-medium text-ink">我的报名</h3>
-                  <StatusBadge tone={toneOf(REGISTRATION_STATUS, myStatus)} size="md">
-                    {labelOf(REGISTRATION_STATUS, myStatus)}
-                  </StatusBadge>
-                </div>
-                <ButtonLink to={`/my/registrations/${mine.data.myRegistrationId}`} variant="ghost" size="sm">
-                  查看报名
-                </ButtonLink>
-              </div>
-            )}
-            {canScan && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-medium text-ink">签到与考勤</h3>
-                <ButtonLink to={`/activities/${activityId}/scan`} state={{ activityListReturnTo }}
-                  variant={activity.phase === 'ongoing' ? 'primary' : 'secondary'} icon={<QrCode size={18} />}>
-                  扫码考勤
-                </ButtonLink>
-              </div>
-            )}
-            {stop && (!canScan || pendingInvitations.length > 0) && (
-              <p className="font-medium text-ink">{stop}</p>
-            )}
-            {onlyInvitation ? invitationSummary(onlyInvitation) : pendingInvitations.length > 1 ? (
-              <p className="font-medium text-ink">你有 {pendingInvitations.length} 份待处理的邀请</p>
-            ) : !stop && !canRegister && !canScan && !blockedByRule && (
-              <p className="text-sm text-ink-2">你暂时不能自助报名，请核对报名条件或查看邀请。</p>
-            )}
-            {canRegister && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="min-w-0 flex-1 text-sm text-ink-2">
-                  {mine.isError ? '暂时无法核对本人报名' : mine.isPending ? '正在核对本人报名…' :
-                    myStatus ? '提交后请查看最新报名结果' : '尚未报名，提交后可查看结果'}
-                </p>
-                <ButtonLink to={`/activities/${activityId}/register`} state={{ activityListReturnTo }}>
-                  {registerLabel}
-                </ButtonLink>
-              </div>
-            )}
-            {(activity.qualification.resultCode === 'warn' ||
-              (blockedByRule && (!canScan || pendingInvitations.length > 0))) && (
-              <QualificationNotice qualification={activity.qualification} compact />
-            )}
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-ink-2">
-              {remaining !== null && <span className="font-medium text-ink">剩余名额 {remaining} 人</span>}
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <span>报名截止</span>
-                <span className="font-medium tabular text-ink">{deadline ? fmtDateTimeShort(deadline) : '活动结束前'}</span>
-                {deadline && <span>{fmtRelative(deadline)}</span>}
-              </div>
-              {gender && gender !== 'any' && <span>性别限制 {labelOf(GENDER_REQUIREMENT, gender)}</span>}
-            </div>
-            {(canRegister || pendingInvitations.length > 0) && uploads && uploads.length > 0 && (
-              <p className="text-sm text-ink-2">报名需上传{uploads.join('、')}</p>
-            )}
-            {activity.requiresInsurance && !insurance.data && (
-              <p className="text-sm text-ink-2">
-                需要覆盖活动日期的有效保险。{insurance.isError ? '暂时无法核对保险状态。' : '正在核对保险状态…'}
-              </p>
-            )}
-            {activity.requiresInsurance && insurance.data && (
-              <div
-                className={`flex gap-2 rounded-control px-3 py-2.5 text-sm ${
-                  insurance.data.eligible ? 'bg-ok-tint text-ok-ink' : 'bg-warn-tint text-warn-ink'
-                }`}
-              >
-                {insurance.data.eligible ? (
-                  <ShieldCheck aria-hidden size={16} className="mt-0.5 shrink-0" />
-                ) : (
-                  <ShieldAlert aria-hidden size={16} className="mt-0.5 shrink-0" />
-                )}
-                <div className="min-w-0">
-                  <p className="font-medium">
-                    {insurance.data.eligible ? '保险已覆盖活动日期' : '需要覆盖活动日期的有效保险'}
-                  </p>
-                  {!insurance.data.eligible && (
-                    <>
-                      <p className="mt-1">当前保险不符合本次活动要求，请核对保障日期和审核状态。</p>
-                      <ButtonLink to="/my/insurances" state={{ returnTo: location.pathname + location.search }} variant="ghost" size="sm" className="mt-1 -ml-3">
-                        去我的保险
-                      </ButtonLink>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-            {hasDirectInvitation && notes}
-          </Card>
-          {pendingInvitations.length > 0 && (
+          {pendingInvitations.length > 0 ? (
             <InvitationActions
               key={JSON.stringify([location.key, member?.userId, member?.memberId, activity.id, activity.formVersion, authBridge.getIdentityVersion(), pendingInvitations])}
               activity={activity}
               invitations={pendingInvitations}
               summary={invitationSummary}
+              renderCard={renderCard}
               onResult={onResult}
+              onStop={setStoppedAt}
               blocked={blockedByRule || !!stop}
               activityListReturnTo={activityListReturnTo}
             />
-          )}
+          ) : renderCard()}
         </Section>
+        {pendingInvitations.length > 0 && management}
         {feedbackEntry}
         <Section>
           <Card className="wrap-anywhere">

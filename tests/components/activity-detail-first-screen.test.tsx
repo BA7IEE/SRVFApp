@@ -221,12 +221,13 @@ it('多份邀请分别说明对象，未指定岗位不预选，谢绝确认可�
   expect(client.getMutationCache().getAll()).toHaveLength(0);
 });
 
-async function directFixture(multiple = false, expiresAt?: string) {
+async function directFixture(multiple = false, expiresAt?: string, deadline?: string) {
   const db = resetDb();
   delete db.registrationForms['act-03'];
   const invitation = db.invitations.find((row) => row.invitationId === 'inv-03-01')!;
   Object.assign(invitation, { scope: 'position', sessionId: 's-03a', positionId: 'pos-03a-member' });
   if (expiresAt) invitation.expiresAt = expiresAt;
+  if (deadline) db.activities.find((row) => row.id === 'act-03')!.registrationDeadline = deadline;
   if (multiple) db.invitations.push({ ...invitation, invitationId: 'second' });
   useSettings.setState({ source: 'mock', mockLatency: 0 });
   await useSession.getState().loginWithPassword('linhai', DEMO_PASSWORD);
@@ -244,7 +245,7 @@ async function directFixture(multiple = false, expiresAt?: string) {
   );
   const buttons = (name: string) => screen.queryAllByRole('button', { name });
   await waitFor(() => expect(buttons('接受邀请')).toHaveLength(multiple ? 2 : 1));
-  return { invitation, buttons };
+  return { invitation, buttons, db };
 }
 
 function holdResponse() {
@@ -532,4 +533,203 @@ it.each(['invitationId', 'memberId', 'activityId', 'status'] as const)('谢绝�
   expect(screen.queryByText(/已谢绝邀请|邀请已过期/)).toBeNull();
   expect(buttons('接受邀请')[0]).toBeDisabled();
   expect(buttons('谢绝')[0]).toBeDisabled();
+});
+
+it('邀请仍有效，点接受刚过报名截止，立即说明原因并保留谢绝', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(expiryClock);
+    const { buttons } = await directFixture(false, new Date(expiryTime + 60_000).toISOString(), new Date(expiryTime).toISOString());
+    vi.setSystemTime(expiryTime + 1);
+    fireEvent.click(buttons('接受邀请')[0]);
+    expect(screen.getByText('报名已截止。')).toHaveFocus();
+    expect(screen.queryByText(/邀请已过期/)).toBeNull();
+    expect(buttons('接受邀请')[0]).toBeDisabled();
+    expect(buttons('谢绝')[0]).toBeEnabled();
+    fireEvent.click(buttons('谢绝')[0]);
+    fireEvent.click(buttons('保留邀请')[0]);
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('接受未知后核对才可谢绝另一份，后一次拒绝或断网均保留首笔', async () => {
+  const { buttons } = await directFixture(true);
+  const lost = new ApiError({ status: 0, code: -1, method: 'POST', message: '网络中断' });
+  const accept = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerAccept').mockRejectedValueOnce(lost);
+  const decline = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerDecline')
+    .mockRejectedValueOnce(new ApiError({ status: 409, code: 21003, method: 'POST', message: '未能办理' }))
+    .mockRejectedValueOnce(lost);
+  fireEvent.click(buttons('接受邀请')[0]);
+  await screen.findByText(/邀请处理结果尚未确认/);
+  fireEvent.click(buttons('核对最新状态')[0]);
+  await waitFor(() => expect(buttons('谢绝')[1]).toBeEnabled());
+  for (const count of [1, 2]) {
+    expect(buttons('谢绝')[0]).toBeDisabled();
+    expect(buttons('接受邀请')[1]).toBeDisabled();
+    fireEvent.click(buttons('谢绝')[1]);
+    fireEvent.click(buttons('谢绝邀请')[0]);
+    await waitFor(() => expect(decline).toHaveBeenCalledTimes(count));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(screen.getByText(/邀请处理结果尚未确认/)).toBeVisible();
+    expect(decline.mock.calls[count - 1][0]).toBe('second');
+  }
+  fireEvent.click(screen.getByText('换到另一活动'));
+  await waitFor(() => expect(screen.queryByText(/邀请处理结果尚未确认/)).toBeNull());
+  fireEvent.click(screen.getByText('重新打开原链接'));
+  await screen.findByText(/邀请处理结果尚未确认/);
+  fireEvent.click(buttons('核对最新状态')[0]);
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(buttons('谢绝')).toHaveLength(2);
+  for (const button of [...buttons('接受邀请'), ...buttons('谢绝')]) expect(button).toBeDisabled();
+  expect(accept).toHaveBeenCalledOnce();
+  expect(decline).toHaveBeenCalledTimes(2);
+});
+
+async function openFormInvitation() {
+  const db = resetDb();
+  const activity = db.activities.find((item) => item.id === 'act-03')!;
+  activity.registrationDeadline = new Date(expiryTime).toISOString();
+  const invitation = db.invitations.find((row) => row.invitationId === 'inv-03-01')!;
+  invitation.expiresAt = new Date(expiryTime + 60_000).toISOString();
+  useSettings.setState({ source: 'mock', mockLatency: 0 });
+  await useSession.getState().loginWithPassword('linhai', DEMO_PASSWORD);
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/activities/act-03']}>
+        <Routes>
+          <Route path="/activities/:activityId" element={<ActivityDetailPage />} />
+          <Route path="/activities/:activityId/register" element={<p>填写受邀报名表</p>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await screen.findByText('接受后还需填写报名信息并提交。');
+  return screen.getByRole('button', { name: '接受邀请' });
+}
+
+it.each([0, 1])('有表单的邀请在报名截止后 %i 毫秒点击，区分进表与截止并可谢绝', async (delta) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(expiryClock);
+    const accept = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerAccept');
+    const decline = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerDecline');
+    const button = await openFormInvitation();
+    expect(button).toBeEnabled();
+    vi.setSystemTime(expiryTime + delta);
+    fireEvent.click(button);
+    if (!delta) {
+      expect(await screen.findByText('填写受邀报名表')).toBeVisible();
+      expect(decline).not.toHaveBeenCalled();
+    } else {
+      expect(screen.getByText('报名已截止。')).toHaveFocus();
+      expect(button).toBeDisabled();
+      expect(screen.queryByText(/填写受邀报名表|邀请已过期/)).toBeNull();
+      expect(decline).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '谢绝' }));
+      fireEvent.click(screen.getByRole('button', { name: '谢绝邀请' }));
+      expect(await screen.findByText('已谢绝邀请')).toBeVisible();
+      expect(decline).toHaveBeenCalledOnce();
+      expect(decline.mock.calls[0][0]).toBe('inv-03-01');
+    }
+    expect(accept).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('管理权限慢回时占位在邀请操作之后，保留邀请后仍能进表', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const gate = holdResponse();
+  try {
+    vi.setSystemTime(expiryClock);
+    const read = api.app.AppManagedActivitiesControllerDetail;
+    const management = vi.spyOn(api.app, 'AppManagedActivitiesControllerDetail')
+      .mockImplementationOnce(async (...args) => { await gate.waiting; return read(...args); });
+    const accept = await openFormInvitation();
+    await waitFor(() => expect(management).toHaveBeenCalled());
+    const placeholder = document.querySelector('[aria-hidden="true"].h-10.animate-pulse');
+    expect(placeholder).not.toBeNull();
+    expect(accept.compareDocumentPosition(placeholder!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /管理本活动/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '谢绝' }));
+    fireEvent.click(screen.getByRole('button', { name: '保留邀请' }));
+    gate.release();
+    await waitFor(() => expect(placeholder).not.toBeInTheDocument());
+    expect(screen.queryByRole('link', { name: /管理本活动/ })).toBeNull();
+    expect(screen.getByRole('button', { name: '接受邀请' })).toBe(accept);
+    fireEvent.click(accept);
+    expect(await screen.findByText('填写受邀报名表')).toBeVisible();
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+  } finally {
+    gate.release();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['主讲', '参会队员'])('两邀中谢绝第二份%s，首份结果待核，回执不串对象', async (secondRole) => {
+  const { invitation, buttons, db } = await directFixture(true);
+  const second = db.invitations.find((item) => item.invitationId === 'second')!;
+  if (secondRole === '主讲') second.positionId = 'pos-03a-instructor';
+  const activity = db.activities.find((item) => item.id === 'act-03')!;
+  activity.registrationNotes = '请逐项核对个人防护要求。'.repeat(20);
+  const refresh = () => client.invalidateQueries({ queryKey: ['activities', 'detail', activity.id] });
+  await act(refresh);
+  await screen.findByText(activity.registrationNotes);
+  const decline = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerDecline')
+    .mockRejectedValueOnce(new ApiError({ status: 0, code: -1, method: 'POST', message: '网络中断' }));
+  const accept = vi.spyOn(api.app, 'AppMyActivityInvitationsControllerAccept');
+  fireEvent.click(buttons('谢绝')[0]);
+  fireEvent.click(buttons('谢绝邀请')[0]);
+  await screen.findByText(/邀请处理结果尚未确认/);
+  fireEvent.click(buttons('核对最新状态')[0]);
+  await waitFor(() => expect(buttons('谢绝')[1]).toBeEnabled());
+  fireEvent.click(buttons('谢绝')[1]);
+  fireEvent.click(buttons('谢绝邀请')[0]);
+  await screen.findByText('已谢绝邀请');
+  await waitFor(() => expect(buttons('谢绝')).toHaveLength(1));
+  expect(invitation.status).toBe('pending');
+  expect(second.status).toBe('declined');
+  const receipt = screen.getByText('已谢绝邀请').closest('[role="status"]');
+  expect(receipt).toHaveTextContent(`第 2 份邀请 · 技术研讨 · ${secondRole}`);
+  expect(receipt).not.toHaveTextContent('第 1 份邀请');
+  expect(screen.getByText(/邀请处理结果尚未确认/)).toBeVisible();
+  expect(screen.getByText('技术研讨 · 参会队员').closest('p')).toHaveTextContent('第 1 份邀请 · 技术研讨 · 参会队员');
+  expect(screen.queryByText(/接受后立即提交|接受后还需填写/)).toBeNull();
+  const verify = screen.getByRole('button', { name: '核对最新状态' });
+  expect(verify.compareDocumentPosition(screen.getByText(activity.registrationNotes)) &
+    Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(buttons('接受邀请')[0]).toBeDisabled();
+  expect(buttons('谢绝')[0]).toBeDisabled();
+  expect(document.body).not.toHaveTextContent(/inv-03-01|second|pos-03a-/);
+  // 同一身份重读只剩第一份，不能从谢绝时的快照复述已不可见的目标。
+  db.invitations = db.invitations.filter((item) => item !== second);
+  fireEvent.click(verify);
+  await waitFor(() => expect(screen.getByText('已谢绝邀请').closest('[role="status"]'))
+    .toHaveTextContent(/^已谢绝邀请第 2 份邀请$/));
+  expect(await screen.findByRole('button', { name: '谢绝' })).toBeDisabled();
+  expect(accept).not.toHaveBeenCalled();
+  expect(decline.mock.calls.map(([id]) => id)).toEqual([invitation.invitationId, second.invitationId]);
+  await act(async () => { await useSession.getState().loginWithPassword('zhoumo', DEMO_PASSWORD); });
+  expect(screen.queryByText(/已谢绝邀请|第 [12] 份邀请|邀请处理结果尚未确认/)).toBeNull();
+});
+
+it('两份同名邀请核对前点明待核对象，不在长说明后才告知', async () => {
+  const { buttons, db } = await directFixture(true);
+  const activity = db.activities.find((item) => item.id === 'act-03')!;
+  activity.registrationNotes = '请先核对集合地点。'.repeat(30);
+  vi.spyOn(api.app, 'AppMyActivityInvitationsControllerAccept')
+    .mockRejectedValueOnce(new ApiError({ status: 0, code: -1, method: 'POST', message: '网络中断' }));
+  fireEvent.click(buttons('接受邀请')[1]);
+  await screen.findByText(/邀请处理结果尚未确认/);
+  const notes = await screen.findByText(activity.registrationNotes);
+  const verify = screen.getByRole('button', { name: '核对最新状态' });
+  expect(verify.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(verify.parentElement).toHaveFocus();
+  expect(verify.parentElement).toHaveTextContent('第 2 份邀请 · 技术研讨 · 参会队员');
+  expect(verify.parentElement).not.toHaveTextContent('第 1 份邀请');
+  expect(screen.queryByText(/接受后立即提交|接受后还需填写/)).toBeNull();
+  for (const button of [...buttons('接受邀请'), ...buttons('谢绝')]) expect(button).toBeDisabled();
+  expect(client.getMutationCache().getAll()).toHaveLength(1);
 });

@@ -652,7 +652,7 @@ it('只搜到乙仍提示末页缺项，不用搜索小计送审', async () => {
   expect(ops.legacy).not.toHaveBeenCalled();
 });
 // 逐人结果仍用旧分页。送审仅使用版本详情中的完整快照。
-function wholePaper(again: boolean, size = 51, viaList = false) {
+function wholePaper(again: boolean, size = 51, viaList = false, withdrawn = false) {
   const ops = paperList('ready', false);
   while (ops.rows.length < size) {
     const i = ops.rows.length;
@@ -713,6 +713,10 @@ function wholePaper(again: boolean, size = 51, viaList = false) {
       ...(published ? {
         run: { id: 'run', statusCode: 'pending_first_review' },
         submitted: { id: 'sent', version: again ? 4 : 2, statusCode: 'submitted' },
+      } : withdrawn ? {
+        run: { id: 'run', statusCode: 'drafting', currentDraftVersion: 1, currentSubmittedVersion: 3 },
+        submitted: { id: 'old', version: 3, statusCode: 'voided', evidenceSealId: seal.id },
+        withdrawnVersionId: 'old',
       } : { submitted: returned }),
     });
   });
@@ -1258,4 +1262,122 @@ it('换人后人数和总时长不变，必须读到新队员后手动重提', a
   await screen.findByText(/正在等初审/);
   expect(f.posts[1]).toEqual(command(f,'b'));
   expect(f.accepted.size).toBe(1);
+});
+
+it('撤回稿重新核对整稿，保留核零和原说明，主动提交走普通送审', async () => {
+  const f = wholePaper(false, 51, false, true);
+  f.zeroScore(true);
+  await screen.findByText(/已撤回，可继续核对/);
+  await f.open();
+  const row = (await screen.findByText('第1人说明')).closest('li');
+  expect(row).toHaveTextContent('6 小时');
+  expect(row).toHaveTextContent('0 分');
+  expect(row).not.toHaveTextContent('9 分');
+  expect(f.posts).toHaveLength(0);
+  await click(approvePaper);
+  await screen.findByText(/正在等初审/);
+  expect(f.posts).toEqual([command(f, 'b')]);
+  expect(f.posts[0].path).toMatch(/settlement\/submit$/);
+});
+
+it.each(['成功', '先撤再断包', '先断包再撤', '身份检查挂起', '续期挂起'] as const)(
+  '从活动管理进入待一审单，先取消再确认，按本版撤回并读回草稿：%s', async mode => {
+  const generation = vi.spyOn(authBridge, 'getIdentityVersion').mockReturnValue(
+    500 + ['成功', '先撤再断包', '先断包再撤', '身份检查挂起', '续期挂起'].indexOf(mode),
+  );
+  const ops = paperList('ready', false);
+  const revisions = { evidenceRevision: 1, populationRevision: 2, workflowRevision: 3 };
+  const seal = { id: 'active-seal', statusCode: 'active', sealRevision: 1, manualReviewPendingCount: 0, ...revisions };
+  const submitted = { id: 'v3', version: 3, evidenceSealId: seal.id, submittedAt: '2026-12-30T20:05:00Z' };
+  let withdrawn = false;
+  ops.main.mockImplementation(async () => envelope({
+    activityId: id, activityStatusCode: 'published', seal, gaps: [], canUnlockAttendance: false,
+    run: { id: 'run', currentDraftVersion: 1, currentSubmittedVersion: 3,
+      statusCode: withdrawn ? 'drafting' : 'pending_first_review' },
+    submitted: { ...submitted, statusCode: withdrawn ? 'voided' : 'submitted' },
+    draft: { id: 'draft', version: 1, statusCode: 'draft', evidenceSealId: seal.id },
+    ...(withdrawn ? { withdrawnVersionId: 'v3' } : { withdrawableVersionId: 'v3' }),
+  }));
+  const evidence = { ...revisions, evidenceSealId: seal.id, contentHash: 'e'.repeat(64) };
+  const read = vi.spyOn(api.app, 'AppManagedActivitiesControllerSettlementVersionDetail')
+    .mockResolvedValue(envelope({ version: { ...submitted, ...evidence, statusCode: 'submitted' } }));
+  const nativePost = api.app.AppManagedActivitiesControllerWithdrawSettlement;
+  const write = vi.spyOn(api.app, 'AppManagedActivitiesControllerWithdrawSettlement')
+    .mockImplementation(async () => {
+      withdrawn = mode !== '先断包再撤';
+      if (mode !== '成功') throw new ApiError({ status: 0, code: -1, method: 'POST', message: '断包' });
+      return envelope({ activityId: id, settlementRunId: 'run', settlementVersionId: 'v3',
+        withdrawnAt: '2026-12-31T01:00:00Z', replayed: false });
+    });
+  mount('/manage', true);
+  await waitFor(() => expect(document.getElementById('managed-detail-' + id)).toBeVisible());
+  fireEvent.click(document.getElementById('managed-detail-' + id)!);
+  fireEvent.click(await screen.findByRole('link', { name: '查看逐人结果' }));
+  const button = await screen.findByRole('button', { name: '撤回送审' });
+  button.focus();
+  fireEvent.click(button);
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+  expect(button).toHaveFocus();
+  expect(write).not.toHaveBeenCalled();
+  if (mode === '身份检查挂起' || mode === '续期挂起') {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pending = vi.fn(() => gate);
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ code: 40100 }), { status: 401 }));
+    const renewal = vi.spyOn(authBridge, 'refresh').mockImplementation(async () => {
+      await pending();
+      return true;
+    });
+    write.mockImplementation((...args) => {
+      if (mode === '身份检查挂起') vi.spyOn(authBridge, 'validateIdentity').mockImplementationOnce(pending);
+      // 只为本次生成客户端选择 fetch。切换全局数据源会清空当前登录态。
+      const settings = useSettings.getState();
+      vi.spyOn(useSettings, 'getState').mockReturnValueOnce({ ...settings, source: 'real' });
+      return nativePost(...args);
+    });
+    fireEvent.click(button);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '撤回送审' }));
+    try {
+      await waitFor(() => expect(pending).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('button', { name: '停止等待并核对状态' }));
+    } finally {
+      await act(async () => { release(); await gate; });
+    }
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(fetcher).toHaveBeenCalledTimes(mode === '续期挂起' ? 1 : 0);
+    expect(renewal).toHaveBeenCalledTimes(mode === '续期挂起' ? 1 : 0);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+    return;
+  }
+  fireEvent.click(button);
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '撤回送审' }));
+  if (mode === '先断包再撤') {
+    await screen.findByRole('button', { name: '继续办理撤回' });
+    cleanup();
+    mount(base + '/settlement', true);
+    const readOnly = await screen.findByRole('button', { name: '重新读取' });
+    expect(screen.queryByRole('button', { name: /撤回/ })).toBeNull();
+    withdrawn = true;
+    fireEvent.click(readOnly);
+  }
+  await screen.findByText('该版已撤回，可继续核对。');
+  expect(read.mock.calls.filter(([activity, version]) => activity === id && version === 'v3').length).toBeGreaterThanOrEqual(2);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledWith(id, 'v3', { ...evidence, operationKey: expect.any(String) });
+  expect(ops.legacy).not.toHaveBeenCalled();
+  if (mode === '成功') expect(screen.queryByText(/回执未确认/)).toBeNull();
+  else {
+    await screen.findByText(/原操作结果待核.*回执未确认/);
+    cleanup();
+    mount(base + '/settlement', true);
+    await screen.findByText(/原操作结果待核.*回执未确认/);
+    generation.mockReturnValue(999);
+    cleanup();
+    mount(base + '/settlement', true);
+    await screen.findByText('该版已撤回，可继续核对。');
+    expect(screen.queryByText(/回执未确认/)).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+  }
 });
