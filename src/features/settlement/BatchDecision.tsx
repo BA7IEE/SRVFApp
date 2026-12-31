@@ -1,28 +1,23 @@
-import { useState } from 'react';
+import { authBridge } from '@/api/auth-bridge';
+import {
+  attendanceDecision,
+  missingRule,
+  ruleAdvice,
+  sameAttendance,
+  type DecisionScope,
+} from './attendance-decision';
+import { useRef, useState } from 'react';
 import { errorMessage } from '@/api/errors';
 import { isUncertainSave } from '@/features/manage-people/preparation-receipts';
 import type { AppSettlementItemDto } from '@/api/generated/app/types';
-import { Button, Card, Checkbox, Field, Input, Sheet, Textarea } from '@/ui';
+import { Button, Card, Checkbox, Field, ButtonLink, Sheet, Textarea } from '@/ui';
 import { useUpdateDraftItems } from './api';
 
 type Result = 'present' | 'absent';
-type Numbers = { hours: string; points: string };
-
 const limit = 200;
 
-function proposedHours({ session: { startAt, endAt }, evidenceHoursLimit }: AppSettlementItemDto) {
-  if (evidenceHoursLimit === null) return '';
-  if (!startAt || !endAt) return '';
-  const interval = Date.parse(endAt) - Date.parse(startAt);
-  const planned = Math.round(interval / 36_000) / 100;
-  return interval > 0 ? String(Math.min(planned, evidenceHoursLimit ?? planned)) : '';
-}
-
-function isValid(value: string) {
-  return /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(value.trim()) && Number(value) <= 999.99;
-}
-
 interface BatchProps {
+  scope: DecisionScope;
   activityId: string;
   version: number;
   rows: AppSettlementItemDto[];
@@ -34,6 +29,7 @@ interface BatchProps {
 
 function DecisionForm({
   activityId,
+  scope,
   version,
   rows,
   refreshing,
@@ -45,60 +41,52 @@ function DecisionForm({
   result: Result;
   close: () => void;
 }) {
-  const save = useUpdateDraftItems(activityId);
+  const save = useUpdateDraftItems(activityId, scope, rows);
   // Only the roster shown on opening may be submitted. A refetch cannot add people to a decision.
   const [initial] = useState(rows);
   const [initialVersion] = useState(version);
   const [chosen, setChosen] = useState<string[]>([]);
-  const [edits, setEdits] = useState<Record<string, Numbers>>({});
+  const sending = useRef(false);
   const [reason, setReason] = useState('');
-  const [samePoints, setSamePoints] = useState('');
   const present = result === 'present';
-  const available = initial.filter((r) => !present || r.evidenceHoursLimit !== null);
-
+  const available = initial.filter((r) => attendanceDecision(r, result, scope).values);
+  const current = new Map(rows.map((r) => [r.identityId, r]));
   const selected = initial.filter((r) => chosen.includes(r.identityId));
-  const pending = new Set(rows.map((r) => r.identityId));
-  const changed = initialVersion !== version || selected.some((r) => !pending.has(r.identityId));
+  const changed =
+    initialVersion !== version || selected.some((r) => !sameAttendance(r, current.get(r.identityId)));
   const uncertain = save.isError && isUncertainSave(save.error);
-  const values = (r: AppSettlementItemDto) =>
-    edits[r.identityId] ?? {
-      hours: proposedHours(r),
-      points: String(r.calculatedContributionPoints ?? ''),
-    };
+  const items = selected.flatMap((r) => {
+    const decision = attendanceDecision(r, result, scope);
+    return decision.values ? [{ identityId: r.identityId, resultCode: result, ...decision.values }] : [];
+  });
+  const blocked = save.isError && missingRule(save.error);
   const invalid =
-    !selected.length ||
-    selected.length > limit ||
+    blocked ||
+    !items.length ||
+    items.length !== selected.length ||
+    items.length > limit ||
     !reason.trim() ||
     changed ||
     uncertain ||
     readFailed ||
-    refreshing ||
-    (present &&
-      selected.some(
-        (r) =>
-          !isValid(values(r).hours) ||
-          !isValid(values(r).points) ||
-          Number(values(r).hours) > (r.evidenceHoursLimit ?? 999.99),
-      ));
+    refreshing;
   const submit = () => {
+    if (scope.identity !== authBridge.getIdentityVersion()) {
+      close();
+      return;
+    }
     if (save.isPending || invalid) return;
+    if (sending.current) return;
+    sending.current = true;
     save.mutate(
+      { expectedDraftVersion: version, reason: reason.trim(), items },
       {
-        expectedDraftVersion: version,
-        reason: reason.trim(),
-        items: selected.map((r) => ({
-          identityId: r.identityId,
-          resultCode: result,
-          recognizedServiceHours: present ? Number(values(r).hours) : 0,
-          recognizedContributionPoints: present ? Number(values(r).points) : 0,
-        })),
+        onSuccess: close,
+        onSettled: () => {
+          sending.current = false;
+        },
       },
-      { onSuccess: close },
     );
-  };
-  const setNumbers = (r: AppSettlementItemDto, field: keyof Numbers, input: string) => {
-    save.reset();
-    setEdits({ ...edits, [r.identityId]: { ...values(r), [field]: input } });
   };
   return (
     <Sheet
@@ -109,11 +97,20 @@ function DecisionForm({
       title={present ? '批量认定到场' : '批量标记缺席'}
       description={
         present
-          ? '先填场次计划时长，最多填到已核对的时长。请逐人核对时长和贡献分。'
-          : '选中的人次将按缺席认定，时长和贡献分都记为 0。'
+          ? '请逐人核对实际到离。时长由系统计算，贡献分由行政外联部审核核定。'
+          : '只选已核实未到场且未请假的人。缺打卡请先补正，请假请逐人办理。'
       }
       footer={
         <div className="grid w-full grid-cols-2 gap-3">
+          {save.isError && (
+            <p role="alert" className="col-span-2 text-sm text-danger">
+              {uncertain
+                ? '保存结果暂时无法确认，请关闭后重新核对待认定名单。'
+                : blocked
+                  ? ruleAdvice
+                  : errorMessage(save.error)}
+            </p>
+          )}
           <Button variant="secondary" onClick={close} disabled={save.isPending} block>
             取消
           </Button>
@@ -133,11 +130,11 @@ function DecisionForm({
           </Button>
         </div>
       )}
-      <fieldset className="min-w-0 space-y-4" disabled={save.isPending || readFailed || uncertain}>
-        {present && available.length !== initial.length && (
-          <p className="text-sm text-warn">
-            没有到离时间的人员不能批量认定到场。请联系考勤负责人核对记录，确实未到场的请标记缺席。
-          </p>
+      <fieldset className="min-w-0 space-y-4" disabled={save.isPending || readFailed || uncertain || blocked}>
+        {available.length !== initial.length && (
+          <ButtonLink variant="ghost" to={`/manage/activities/${activityId}/onsite?tab=records`}>
+            查看打卡记录
+          </ButtonLink>
         )}
         {available.length <= limit ? (
           <Checkbox
@@ -152,90 +149,37 @@ function DecisionForm({
         ) : (
           <p>每次最多认定 {limit} 人次，请分批勾选。</p>
         )}
-        {present && (
-          <div className="flex items-end gap-2">
-            <Field label="统一填写贡献分" htmlFor="batch-points">
-              <Input
-                inputMode="decimal"
-                id="batch-points"
-                value={samePoints}
-                placeholder="可选"
-                onChange={(event) => setSamePoints(event.target.value)}
-              />
-            </Field>
-            <Button
-              variant="secondary"
-              className="shrink-0"
-              disabled={!selected.length || !isValid(samePoints)}
-              onClick={() => {
-                save.reset();
-                setEdits({
-                  ...edits,
-                  ...Object.fromEntries(
-                    selected.map((r) => [r.identityId, { ...values(r), points: samePoints }]),
-                  ),
-                });
-              }}
-            >
-              填给选中人
-            </Button>
-          </div>
-        )}
         {initial.map((r) => {
           const id = r.identityId;
           const checked = chosen.includes(id);
-          const { hours, points } = values(r);
+          const { values, problem } = attendanceDecision(r, result, scope);
           return (
             <div key={id} className="space-y-2 border-t border-hairline pt-3">
               <Checkbox
                 label={r.member.label}
-                description={r.session.name}
+                description={
+                  problem || !values
+                    ? r.session.name
+                    : r.session.name +
+                      ' · ' +
+                      values.recognizedServiceHours +
+                      ' 小时' +
+                      (!scope.ordinary && 'recognizedContributionPoints' in values
+                        ? ' · ' + values.recognizedContributionPoints + ' 分'
+                        : present
+                          ? ' · 贡献分待核算'
+                          : '')
+                }
                 checked={checked}
                 disabled={
-                  (present && r.evidenceHoursLimit === null) ||
-                  (!checked && (selected.length >= limit || !pending.has(id)))
+                  !values || (!checked && (selected.length >= limit || !sameAttendance(r, current.get(id))))
                 }
                 onChange={(on) => {
                   save.reset();
                   setChosen(on ? [...chosen, id] : chosen.filter((v) => v !== id));
                 }}
               />
-              {checked && present && (
-                <div className="grid grid-cols-2 gap-3">
-                  <Field
-                    label="认定时长（小时）"
-                    htmlFor={`hours-${id}`}
-                    required
-                    error={
-                      !isValid(hours)
-                        ? '请填 0 到 999.99，最多两位小数'
-                        : r.evidenceHoursLimit != null && Number(hours) > r.evidenceHoursLimit
-                          ? `最多可认定 ${r.evidenceHoursLimit} 小时`
-                          : undefined
-                    }
-                  >
-                    <Input
-                      inputMode="decimal"
-                      id={`hours-${id}`}
-                      value={hours}
-                      onChange={(event) => setNumbers(r, 'hours', event.target.value)}
-                    />
-                  </Field>
-                  <Field
-                    label="认定贡献分"
-                    htmlFor={`points-${id}`}
-                    required
-                    error={isValid(points) ? undefined : '请填 0 到 999.99，零分请填 0'}
-                  >
-                    <Input
-                      inputMode="decimal"
-                      id={`points-${id}`}
-                      value={points}
-                      onChange={(event) => setNumbers(r, 'points', event.target.value)}
-                    />
-                  </Field>
-                </div>
-              )}
+              {problem && <p className="text-sm text-warn">{problem}</p>}
             </div>
           );
         })}
@@ -255,11 +199,6 @@ function DecisionForm({
         {changed && (
           <p role="alert" className="text-danger">
             名单已变化，请取消后重新核对待认定人员。
-          </p>
-        )}
-        {save.isError && (
-          <p role="alert" className="text-danger">
-            {uncertain ? '保存结果暂时无法确认，请关闭后重新核对待认定名单。' : errorMessage(save.error)}
           </p>
         )}
       </fieldset>

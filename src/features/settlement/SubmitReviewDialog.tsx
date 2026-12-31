@@ -1,6 +1,7 @@
 import type { AppTimeSettlementRevisionDto } from '@/api/generated/app/types';
 import { fmtDecimal, fmtHoursFromSeconds } from '@/lib/format';
 import { Button, KeyValue, Modal } from '@/ui';
+import { validAmount } from './attendance-decision';
 import { useSettlementItems } from './api';
 import { completeRows, validPages, useRevisionHours } from './useRevisionHours';
 import { useReadRemainingPages } from './correction-snapshot';
@@ -9,6 +10,7 @@ import { useReadRemainingPages } from './correction-snapshot';
 export function SubmitReviewDialog({
   activityId,
   draftId,
+  verifyDraft,
   revision,
   pointsTotal,
   busy,
@@ -17,13 +19,14 @@ export function SubmitReviewDialog({
 }: {
   activityId: string;
   draftId: string;
+  verifyDraft?: () => Promise<boolean>;
   revision?: AppTimeSettlementRevisionDto;
   pointsTotal?: string | null;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const people = useSettlementItems(activityId, {}, true, draftId);
+  const people = useSettlementItems(activityId, {}, true, draftId, verifyDraft);
   const hours = useRevisionHours(activityId, revision);
   const sequential = validPages(people.data?.pages);
   useReadRemainingPages({ ...people, hasNextPage: sequential && people.hasNextPage });
@@ -46,8 +49,12 @@ export function SubmitReviewDialog({
       (row) =>
         row.member.id &&
         row.decisionCode === 'determined' &&
-        Number.isFinite(row.recognizedContributionPoints) &&
-        Number.isFinite(row.recognizedServiceHours),
+        validAmount(row.recognizedContributionPoints) &&
+        validAmount(row.recognizedServiceHours) &&
+        (revision || row.evidenceHoursLimit === undefined ||
+          (row.resultCode === 'present'
+            ? row.recognizedServiceHours === row.evidenceHoursLimit
+            : row.evidenceHoursLimit === null && row.recognizedServiceHours === 0)),
     ) &&
     cents != null &&
     Number.isSafeInteger(cents) &&
@@ -91,7 +98,7 @@ export function SubmitReviewDialog({
       ) : reading ? (
         <p role="status">正在核对全部人员和时长…</p>
       ) : !valid ? (
-        <p role="alert">人员结果或时长还没对齐，请返回核对后再提交。</p>
+        <p role="alert">人员结果或时长还没对齐，请返回核对打卡记录和草稿后再提交。</p>
       ) : (
         <div className="space-y-3">
           <KeyValue

@@ -15,6 +15,7 @@ import { useRevisionHours, validPages } from './useRevisionHours';
 import { usePolicyCloseout } from './usePolicyCloseout';
 import { useReadRemainingPages } from './correction-snapshot';
 import { AttendancePreparation } from './AttendancePreparation';
+import { sameAttendance } from './attendance-decision';
 import { BatchDecision } from './BatchDecision';
 import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError, isMissingOnsiteTimes, isResultUnknown } from '@/api/errors';
@@ -188,7 +189,7 @@ export function CloseoutFlow({
   const [filter, setFilter] = useState<ItemFilter>(hash === '#pending' ? 'pending' : 'all');
   const [keyword, setKeyword] = useState('');
   const debounced = useDebouncedValue(keyword, 300);
-  const [editing, setEditing] = useState<{ draftId: string; item: AppSettlementItemDto } | null>(null);
+  const [editing, setEditing] = useState<{ context: string; item: AppSettlementItemDto } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [gate, setGate] = useState<AppSettlementCloseResponseDto | null>(null);
   const [readback, setReadback] = useState<SettlementReadback | null>(null);
@@ -232,16 +233,23 @@ export function CloseoutFlow({
   const reviewing = ['pending_first_review', 'pending_final_review', 'posting'].includes(status);
   const selected = isPosted ? posted : reviewing ? submitted : draft;
   const usesPolicy = data?.contributionProof?.regimeCode === 'policy_v1';
+  // 概览只读工作台。重新进入名单先等本次工作台授权，再核名单权限。
+  const readItems = !overview && workbench.isSuccess && workbench.isFetchedAfterMount &&
+    !!selected && !generationInProgress;
   const itemsQuery = useSettlementItems(
     activityId,
     { q: debounced || undefined },
-    !overview && workbench.isSuccess && !!selected && !generationInProgress,
+    readItems,
     selected?.id,
+    undefined,
+    true,
   );
-  const items = useMemo(() => flattenPages(itemsQuery.data?.pages), [itemsQuery.data]);
-  const total = itemsQuery.data?.pages[0]?.total ?? 0;
+  const pages = readItems && itemsQuery.isFetchedAfterMount &&
+    (itemsQuery.isSuccess || itemsQuery.isFetchNextPageError) ? itemsQuery.data?.pages : undefined;
+  const items = useMemo(() => flattenPages(pages), [pages]);
+  const total = pages?.[0]?.total ?? 0;
   const canShowTotal =
-    !debounced && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
+    !debounced && !!pages && itemsQuery.isSuccess && !itemsQuery.hasNextPage && items.length === total;
 
   const postingBatchId = posted?.postingBatchId;
 
@@ -256,14 +264,18 @@ export function CloseoutFlow({
   const complete = useCompleteActivity(activityId);
 
   const gaps = data?.gaps ?? [];
+  const pendingInDraft = gaps.find((gap) => gap.gapCode === 'pending_result')?.count ?? 0;
   const missingTimes = gaps.find((gap) => gap.gapCode === 'onsite_times_missing')?.count ?? 0;
   const blocking = gaps.filter((gap) => BLOCKING_GAPS.includes(gap.gapCode));
   const counts = useMemo(() => {
     const pending = items.filter((item) => item.decisionCode === 'pending').length;
     const determined = items.length - pending;
-    const hours = items.reduce((sum, item) => sum + (item.recognizedServiceHours ?? 0), 0);
+    const hours = items.reduce(
+      (sum, item) => item.decisionCode === 'determined' ? sum + (item.recognizedServiceHours ?? 0) : sum,
+      0,
+    );
     const points = items.some(
-      (item) => item.resultCode === 'present' && item.recognizedContributionPoints == null,
+      (item) => item.decisionCode === 'pending' || (item.resultCode === 'present' && item.recognizedContributionPoints == null),
     )
       ? null
       : items.reduce((sum, item) => sum + (item.recognizedContributionPoints ?? 0), 0);
@@ -282,7 +294,20 @@ export function CloseoutFlow({
     !sealStale &&
     !draftStale &&
     !generationInProgress;
-  const editingItem = canDecide && editing && editing.draftId === draft?.id ? editing.item : null;
+  // 当前工作台只为分类稿提供 contributionProof，包括待算状态。
+  const decisionScope = {
+    identity: authBridge.getIdentityVersion(),
+    draftId: draft?.id ?? '',
+    sealId: seal?.id ?? '',
+    ordinary: data?.contributionProof === undefined,
+    unresolved: gaps.some((g) => ['open_segment', 'manual_review_pending', 'onsite_times_missing'].includes(g.gapCode) && g.count > 0),
+    search: debounced,
+  };
+  const decisionContext = JSON.stringify([activityId, draft?.version, decisionScope.draftId,
+    decisionScope.sealId, decisionScope.identity, decisionScope.ordinary]);
+  const editingItem = pages && canDecide && editing && editing.context === decisionContext ? editing.item : null;
+  const staleEdit = !editingItem || !workbench.isSuccess || !itemsQuery.isSuccess || !!itemsQuery.isFetching || !!workbench.isFetching ||
+    !sameAttendance(editingItem, items.find(r=>r.identityId===editingItem.identityId));
   const canSeal = status === 'not_started' || status === 'drafting';
   const sealed = !!seal && !sealStale;
   const canUnlock = !!seal && canSeal && data?.canUnlockAttendance === true && !generationInProgress;
@@ -376,6 +401,9 @@ export function CloseoutFlow({
     draft?.id,
     draft?.version,
     seal?.id,
+    seal?.populationRevision,
+    seal?.evidenceRevision,
+    seal?.workflowRevision,
     submitted?.id,
     policy.revision?.timeRevisionId,
     policy.revision?.bucketContentHash,
@@ -408,6 +436,7 @@ export function CloseoutFlow({
       ? revisionHours.summary &&
         items.reduce((sum, item) => sum + (revisionHours.summary?.byPerson.get(item.identityId) ?? 0), 0)
       : Math.round(counts.hours * 3600));
+  const noDecisions = editable && !usesPolicy && counts.determined === 0;
   const summaryLabel = totals
     ? '送审总时长'
     : !canShowTotal
@@ -420,16 +449,19 @@ export function CloseoutFlow({
           ? '送审总时长'
           : reviewing
             ? '送审版认定服务时长'
-            : '草稿认定服务时长';
+            : counts.pending ? '已认定人次时长小计' : '草稿认定服务时长';
+  const listScope = canShowTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `;
+  const decisionCounts = `已认定 ${counts.determined} 人次` +
+    (canShowTotal || counts.pending ? `，待认定 ${counts.pending} 人次` : '');
   const summaryCaption = totals
     ? `共 ${total} 人次 · 贡献分合计 ${fmtDecimal(totals.points)}`
-    : `${canShowTotal ? '' : `已加载 ${items.length} / ${total} 人次 · `}已认定 ${counts.determined} 人次，待认定 ${counts.pending} 人次 · ${isPosted ? '认定' : ''}贡献分${canShowTotal ? '合计' : '小计'} ${counts.points == null ? '待核算' : fmtDecimal(counts.points)}`;
+    : `${listScope}${decisionCounts} · ${isPosted ? '认定' : ''}贡献分${canShowTotal ? '合计' : '小计'} ${counts.points == null ? '待核算' : fmtDecimal(counts.points)}`;
   const needMore =
     (filter === 'pending' && (focus?.id === 'pending' || hash === '#pending') && counts.pending === 0) ||
     (!!policy.target && !items.some((row) => row.identityId === policy.target?.participationIdentityId));
   useReadRemainingPages({
     ...itemsQuery,
-    hasNextPage: !overview && needMore && itemsQuery.hasNextPage && validPages(itemsQuery.data?.pages),
+    hasNextPage: !!pages && needMore && itemsQuery.hasNextPage && validPages(pages),
   });
   const identityInfo = useMemo(
     () =>
@@ -466,6 +498,7 @@ export function CloseoutFlow({
     focus,
     overview,
     workbench.isSuccess,
+    workbench.isFetchedAfterMount,
     generationInProgress,
     selected?.id,
     segmentsOpen,
@@ -655,7 +688,23 @@ export function CloseoutFlow({
     );
   };
 
-  if (workbench.isPending) {
+  // 权限拒绝时不得继续展示查询缓存中的名单和编辑中的依据。
+  const denied = [workbench.error, readItems && itemsQuery.isFetchedAfterMount ? itemsQuery.error : null].some((error) =>
+    isApiError(error) && (error.isForbidden || error.isUnauthorized || error.isNotFound || error.code === 20219),
+  );
+  if (denied) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <Section>
+          <Card>
+            <p role="alert">当前无法查看这份名单。如果刚才保存时没有收到回执，结果可能已生效。请恢复权限后从活动列表重新进入核对，不要重复提交。</p>
+          </Card>
+        </Section>
+      </div>
+    );
+  }
+  if (workbench.isPending || (!workbench.isFetchedAfterMount && !workbench.isError)) {
     return (
       <div className="space-y-6">
         {header}
@@ -1155,6 +1204,19 @@ export function CloseoutFlow({
         <SubmitReviewDialog
           activityId={activityId}
           draftId={draft.id}
+          verifyDraft={usesPolicy ? undefined : async () => {
+            const current = await workbench.refetch();
+            const next = current.data;
+            return current.isSuccess && next?.activityId === activityId &&
+              next.run?.statusCode === 'drafting' &&
+              next.draft?.id === draft.id && next.draft.version === draft.version &&
+              next.draft.evidenceSealId === draft.evidenceSealId &&
+              next.seal?.id === seal?.id && next.submitted?.id === submitted?.id &&
+              next.seal?.populationRevision === seal?.populationRevision &&
+              next.seal?.evidenceRevision === seal?.evidenceRevision &&
+              next.seal?.workflowRevision === seal?.workflowRevision &&
+              !next.gaps.some((gap) => BLOCKING_GAPS.includes(gap.gapCode));
+          }}
           revision={usesPolicy ? policy.revision : undefined}
           pointsTotal={policy.pointsTotal}
           busy={submit.isPending || workbench.isFetching || (usesPolicy && policy.reading)}
@@ -1326,11 +1388,22 @@ export function CloseoutFlow({
                   ))}
                 {items.length > 0 && shownSeconds != null && (
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <span className="text-sm font-medium text-ink-2">{summaryLabel}</span>
-                    <span className="text-sm text-ink-2">
-                      <strong className="mr-1 text-xl font-semibold text-ink">{fmtHoursFromSeconds(shownSeconds)}</strong>小时
-                    </span>
+                    {noDecisions ? (
+                      <span className="text-sm font-medium text-ink-2">
+                        {canShowTotal ? '暂无已确认记录' : '当前列表暂无已确认记录'}
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-sm font-medium text-ink-2">{summaryLabel}</span>
+                        <span className="text-sm text-ink-2">
+                          <strong className="mr-1 text-xl font-semibold text-ink">{fmtHoursFromSeconds(shownSeconds)}</strong>小时
+                        </span>
+                      </>
+                    )}
                     <p className="w-full text-sm text-ink-2">{summaryCaption}</p>
+                    {editable && !usesPolicy && !canShowTotal && pendingInDraft > 0 && (
+                      <p className="w-full text-sm font-medium">全稿仍有 {pendingInDraft} 人次待确认</p>
+                    )}
                   </div>
                 )}
               </Section>
@@ -1338,7 +1411,7 @@ export function CloseoutFlow({
                 title="逐人结果"
                 hint={
                   selected
-                    ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} 第 ${selected.version} 版${itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
+                    ? `${isPosted ? '已入账' : reviewing ? '送审版' : '草稿'} 第 ${selected.version} 版${pages && itemsQuery.isSuccess ? `，共 ${total} 人次` : ''}`
                     : '生成草稿后在这里逐人认定'
                 }
               >
@@ -1380,7 +1453,8 @@ export function CloseoutFlow({
 
                   {canDecide && !policy.writing && draft && data?.canEditDraftItems && (
                     <BatchDecision
-                      key={`${activityId}:${draft.id}`}
+                      key={decisionContext}
+                      scope={decisionScope}
                       activityId={activityId}
                       version={draft.version}
                       rows={visible.filter((item) => item.decisionCode === 'pending')}
@@ -1396,7 +1470,7 @@ export function CloseoutFlow({
                       refreshing={itemsQuery.isFetching || workbench.isFetching || keyword !== debounced}
                     />
                   )}
-                  {itemsQuery.isPending ? (
+                  {itemsQuery.isPending || (readItems && !itemsQuery.isFetchedAfterMount) ? (
                     <SkeletonList rows={5} />
                   ) : itemsQuery.isError && !itemsQuery.isFetchNextPageError ? (
                     <Card>
@@ -1444,7 +1518,7 @@ export function CloseoutFlow({
                               : undefined
                           }
                           editable={canDecide && !policy.writing && workbench.isSuccess}
-                          onEdit={() => draft && setEditing({ draftId: draft.id, item })}
+                          onEdit={() => draft && setEditing({ context: decisionContext, item })}
                         />
                       ))}
                     </List>
@@ -1507,6 +1581,9 @@ export function CloseoutFlow({
             />
           )}
           <EditItemSheet
+            key={JSON.stringify([activityId,draft?.id,editingItem?.identityId,authBridge.getIdentityVersion()])}
+            scope={decisionScope}
+            stale={staleEdit || policy.writing}
             item={editingItem}
             draftVersion={draft?.version ?? 0}
             open={!!editingItem}

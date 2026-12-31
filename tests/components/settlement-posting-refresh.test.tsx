@@ -307,7 +307,7 @@ it('断网时的批量认定、补签退、现场补录或封场都不会在重�
   );
   const view = renderHook(
     () => ({
-      batch: useUpdateDraftItems('offline'),
+      batch: useUpdateDraftItems('offline', { identity: 0, draftId: 'draft', sealId: 'seal', ordinary: true, unresolved: false, search: '' }, []),
       checkout: usePostEndCheckouts('offline', 's'),
       add: useCreateOnsiteParticipation('offline'),
       seal: useSealEvidence('offline'),

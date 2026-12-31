@@ -53,6 +53,7 @@ import { withSignal } from '@/api/transport';
 import { useOperationKey } from '@/lib/operation-key';
 import { useAppMutation, useInfiniteList } from '@/lib/query';
 import { toast } from '@/ui/Toast';
+import { matchesSavedRows, type DecisionScope } from './attendance-decision';
 
 /**
  * 结算域（活动收尾 / 分类时长明细 / 时长更正）的查询键、读 hook 与写命令。
@@ -62,9 +63,9 @@ import { toast } from '@/ui/Toast';
 
 export const settlementKeys = {
   all: ['settlement'] as const,
-  workbench: (activityId: string) => ['settlement', activityId, 'workbench'] as const,
+  workbench: (activityId: string) => ['settlement', activityId, 'workbench', authBridge.getIdentityVersion()] as const,
   items: (activityId: string, filters: SettlementItemFilters, selectedVersionId?: string) =>
-    ['settlement', activityId, 'items', filters, selectedVersionId] as const,
+    ['settlement', activityId, 'items', filters, selectedVersionId, authBridge.getIdentityVersion()] as const,
   version: (activityId: string, versionId: string) =>
     ['settlement', activityId, 'version', versionId] as const,
   timeWorkbench: (activityId: string) => ['settlement', activityId, 'time', 'workbench'] as const,
@@ -154,9 +155,12 @@ export function useSettlementItems(
   filters: SettlementItemFilters = {},
   enabled = true,
   selectedVersionId?: string,
+  verifyDraft?: () => Promise<boolean>,
+  freshOnEntry = false,
 ) {
+  const key = settlementKeys.items(activityId ?? '', filters, selectedVersionId);
   return useInfiniteList<AppSettlementItemDto>(
-    settlementKeys.items(activityId ?? '', filters, selectedVersionId),
+    verifyDraft ? [...key, 'review'] : key,
     (page: number) =>
       api.app
         .AppManagedActivitiesControllerSettlementItems(activityId ?? '', {
@@ -166,8 +170,15 @@ export function useSettlementItems(
           result: filters.result || undefined,
           q: filters.q || undefined,
         })
-        .then((response) => response.data),
+        .then(async ({ data }) => {
+          // 名单接口不带版本。独立读取未筛选的全稿，末页读完再复核工作台。
+          if (verifyDraft && data.page * data.pageSize >= data.total && !(await verifyDraft())) {
+            throw new Error('草稿已变化，请刷新后重新核对。');
+          }
+          return data;
+        }),
     !!activityId && enabled,
+    verifyDraft ? { gcTime: 0 } : freshOnEntry ? { staleTime: 0 } : {},
   );
 }
 
@@ -584,38 +595,84 @@ export function useGenerateSettlement(activityId: string | undefined) {
 }
 
 /** 认定 / 调整某一个人的结算结果。 */
-export function useUpdateDraftItems(activityId: string) {
+// 普通稿保存回执和名单是两次读取。只在同一活动、草稿、封场和身份下核对。
+function useDecisionReadback(activityId: string, scope: DecisionScope, before: AppSettlementItemDto[]) {
   const client = useQueryClient();
   const refresh = () => client.invalidateQueries({ queryKey: ['settlement', activityId] });
+  const current = () => scope.identity === authBridge.getIdentityVersion();
+  const verify = async (
+    version: number,
+    ids: string[],
+    saved: AppSettlementUpdatedDraftItemResponseDto[],
+    message: string,
+    invalidate = refresh,
+  ) => {
+    if (!current()) return;
+    if (!scope.ordinary) {
+      toast.success(message);
+      void invalidate();
+      return;
+    }
+    const workKey = settlementKeys.workbench(activityId);
+    const rowsKey = settlementKeys.items(activityId, { q: scope.search || undefined }, scope.draftId);
+    const workCount = client.getQueryState(workKey)?.dataUpdateCount ?? 0;
+    const listCount = client.getQueryState(rowsKey)?.dataUpdateCount ?? 0;
+    // 不将回读失败当作写失败，不重发 PATCH。
+    await invalidate().catch(() => undefined);
+    if (!current()) return;
+    const work = client.getQueryState<AppSettlementWorkbenchResponseDto>(workKey);
+    const list = client.getQueryState<InfiniteData<PageResult<AppSettlementItemDto>>>(rowsKey);
+    const value = work?.data;
+    if (work?.status === 'success' && work.dataUpdateCount > workCount &&
+        list?.status === 'success' && list.dataUpdateCount > listCount &&
+        value?.activityId === activityId && value.run?.statusCode === 'drafting' &&
+        value.canEditDraftItems !== false && value.contributionProof === undefined &&
+        value.seal?.id === scope.sealId && value.draft?.id === scope.draftId &&
+        value.draft.version === version && value.draft.evidenceSealId === scope.sealId &&
+        matchesSavedRows(scope.draftId, version, before,
+          list.data?.pages.flatMap((page) => page.items) ?? [], ids, saved)) {
+      toast.success(message);
+    } else {
+      toast.error('已收到保存回执，未能核对最新名单。请刷新核对，不要重复提交。');
+    }
+  };
+  return { refresh, verify };
+}
+
+export function useUpdateDraftItems(activityId: string, scope: DecisionScope, rows: AppSettlementItemDto[]) {
+  const { refresh, verify } = useDecisionReadback(activityId, scope, rows);
   return useAppMutation<AppSettlementBatchResponseDto, AppSettlementBatchUpdateDto>({
     ...immediateWrite,
     mutationFn: async (body) => {
       requireConnection();
-      return (await api.app.AppManagedActivitiesControllerUpdateSettlementDraftItems(activityId, body)).data;
+      if (scope.identity !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      const result = (await api.app.AppManagedActivitiesControllerUpdateSettlementDraftItems(activityId, body)).data;
+      await verify(body.expectedDraftVersion, body.items.map((row) => row.identityId), result.items,
+        '已保存 ' + result.items.length + ' 项认定');
+      return result;
     },
     showErrorToast: false,
-    onSuccess: (result) => {
-      toast.success(`已保存 ${result.items.length} 项认定`);
-      void refresh();
-    },
-    onError: () => {
-      void refresh();
-    },
+    onError: () => { void refresh(); },
   });
 }
 
-export function useUpdateDraftItem(activityId: string | undefined) {
+export function useUpdateDraftItem(activityId: string, scope: DecisionScope, row: AppSettlementItemDto | null) {
+  const { verify } = useDecisionReadback(activityId, scope, row ? [row] : []);
   const invalidate = useInvalidateSettlement();
   return useAppMutation<
     AppSettlementUpdatedDraftItemResponseDto,
     { identityId: string; body: AppSettlementUpdateDraftItemDto }
   >({
-    mutationFn: ({ identityId, body }) =>
-      api.app
-        .AppManagedActivitiesControllerUpdateSettlementDraftItem(activityId ?? '', identityId, body)
-        .then((response) => response.data),
-    successMessage: '已保存认定结果',
-    onSuccess: () => invalidate(),
+    ...immediateWrite,
+    showErrorToast: false,
+    onError: () => { void invalidate(); },
+    mutationFn: async ({ identityId, body }) => {
+      requireConnection();
+      if (scope.identity !== authBridge.getIdentityVersion()) throw new IdentityChangedError();
+      const result = (await api.app.AppManagedActivitiesControllerUpdateSettlementDraftItem(activityId, identityId, body)).data;
+      await verify(body.expectedDraftVersion, [identityId], [result], '已保存认定结果', invalidate);
+      return result;
+    },
   });
 }
 

@@ -3,7 +3,10 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import SettlementPage from '@/features/settlement/SettlementPage';
 
-const { update, policy } = vi.hoisted(() => ({ update: vi.fn(), policy: { pending: false } }));
+const { update, policy } = vi.hoisted(() => ({
+  update: vi.fn(),
+  policy: { pending: false, hours: 5 as number | null, points: 3 as number | null },
+}));
 vi.mock('@/features/manage/api', () => ({
   useManagedActivity: (activityId?: string) => {
     if (activityId) throw new Error('关账前不应额外读取完结身份');
@@ -17,18 +20,40 @@ vi.mock('@/features/settlement/api', () => ({
   useAllocateAllTime: () => ({}),
   usePrepareTimeSettlement: () => ({}),
   useSettlementWorkbench: () => ({
+    isFetchedAfterMount: true,
     isSuccess: true,
-    data: { run: { statusCode: 'drafting' }, seal: { id: 'seal-1', sealRevision: 1 }, ...(policy.pending ? { contributionProof: { regimeCode: 'policy_v1', pending: true } } : {}), draft: { id: 'v3', version: 3, statusCode: 'draft' } },
+    data: {
+      run: { statusCode: 'drafting' },
+      seal: { id: 'seal-1', sealRevision: 1 },
+      ...(policy.pending ? { contributionProof: { regimeCode: 'policy_v1', pending: true } } : {}),
+      draft: { id: 'v3', version: 3, statusCode: 'draft' },
+    },
   }),
   useSettlementItems: () => ({
+    isFetchedAfterMount: true,
     isSuccess: true,
-    data: { pages: [{ items: [{
-      identityId: 'row-one', resultCode: 'present', decisionCode: 'determined',
-      session: { name: '合成场次' }, member: { label: '合成队员' },
-      calculatedServiceHours: 0.82, recognizedServiceHours: 0.82,
-      calculatedContributionPoints: policy.pending ? null : 2, recognizedContributionPoints: policy.pending ? null : 1.5,
-      adjustmentReason: '原认定依据',
-    }], total: 1 }] },
+    data: {
+      pages: [
+        {
+          items: [
+            {
+              identityId: 'row-one',
+              resultCode: 'present',
+              decisionCode: 'determined',
+              session: { id: 'session-one', name: '合成场次' },
+              member: { id: 'member-one', label: '合成队员' },
+              calculatedServiceHours: 0.82,
+              recognizedServiceHours: 0.82,
+              evidenceHoursLimit: policy.hours,
+              calculatedContributionPoints: policy.pending ? null : 2,
+              recognizedContributionPoints: policy.pending ? null : policy.points,
+              adjustmentReason: '原认定依据',
+            },
+          ],
+          total: 1,
+        },
+      ],
+    },
   }),
   useSettlementVersion: () => ({}),
   useUnlockAttendance: () => ({}),
@@ -39,7 +64,13 @@ vi.mock('@/features/settlement/api', () => ({
   useUpdateDraftItem: () => ({ mutate: update }),
 }));
 
-afterEach(() => { cleanup(); update.mockReset(); policy.pending = false; });
+afterEach(() => {
+  cleanup();
+  update.mockReset();
+  policy.pending = false;
+  policy.hours = 5;
+  policy.points = 3;
+});
 
 function openRow() {
   render(
@@ -53,100 +84,97 @@ function openRow() {
   const sheet = within(screen.getByRole('dialog'));
   return {
     sheet,
-    hours: sheet.getByRole('spinbutton', { name: /认定服务时长/ }),
-    points: sheet.getByRole('spinbutton', { name: /认定贡献分/ }),
     save: sheet.getByRole('button', { name: '保存认定' }),
+    reason: sheet.getByRole('textbox', { name: /认定依据/ }),
   };
 }
 
-it.each(['points', 'hours'] as const)('到场认定清空 %s 不能当成零保存，明确填零才生效', (key) => {
-  const form = openRow();
-  expect(form.save).toBeEnabled();
-  fireEvent.change(form[key], { target: { value: '' } });
-  expect(form.save).toBeDisabled();
-  fireEvent.click(form.save);
-  expect(update).not.toHaveBeenCalled();
-  fireEvent.change(form[key], { target: { value: '0' } });
-  expect(form.save).toBeEnabled();
-  fireEvent.click(form.save);
-  expect(update).toHaveBeenCalledOnce();
-  expect(update.mock.calls[0]?.[0]).toEqual({
+it.each([
+  [5, 0],
+  [6, 3],
+  [4, 1.25],
+  [24.01, 999.99],
+])('到离记录 %s 小时、贡献分 %s 只读，不拿旧稿或建议覆盖', (hours, points) => {
+  Object.assign(policy, { hours, points });
+  const { sheet, save, reason } = openRow();
+  expect(sheet.queryByRole('spinbutton')).toBeNull();
+  expect(sheet.getByText('当前认定时长').parentElement).toHaveTextContent('0.82 小时');
+  expect(sheet.getByText(/认定时长与当前到离不一致/)).toBeVisible();
+  expect(sheet.queryByText('按现场计算值填入')).toBeNull();
+  expect(sheet.getByText(/上次依据/)).toHaveTextContent('原认定依据');
+  expect(sheet.getByText(/审核人会看到/)).toBeVisible();
+  expect(save).toBeDisabled();
+  fireEvent.change(reason, { target: { value: ' 核对纸质表 ' } });
+  fireEvent.click(save);
+  expect(sheet.getByText('贡献分').parentElement).toHaveTextContent(points + ' 分');
+  expect(update.mock.calls[0][0].body).not.toHaveProperty('recognizedContributionPoints');
+  expect(update.mock.calls[0][0]).toEqual({
     identityId: 'row-one',
     body: {
-      expectedDraftVersion: 3, resultCode: 'present', reason: '原认定依据',
-      recognizedContributionPoints: key === 'points' ? 0 : 1.5,
-      recognizedServiceHours: key === 'hours' ? 0 : 0.82,
+      expectedDraftVersion: 3,
+      resultCode: 'present',
+      recognizedServiceHours: hours,
+      reason: '核对纸质表',
     },
   });
 });
 
-it('展示建议分但沿用人工认定值，修改须填写依据，说明认定依据会给审核人查看', () => {
-  const { points, sheet, save } = openRow();
-  expect(points).toHaveValue(1.5);
-  expect(sheet.getByText('系统建议贡献分')).toBeVisible();
-  expect(sheet.getByText(/审核人会看到这段认定依据/)).toBeVisible();
-  const reason = sheet.getByRole('textbox', { name: /认定依据/ });
-  fireEvent.change(points, { target: { value: '1.25' } });
-  fireEvent.change(reason, { target: { value: '  ' } });
+it.each([
+  [-1, 0],
+  [1000, 1],
+  [24.001, 2],
+  [5, 1000],
+  [5, 1.234],
+  [5, -1],
+])('不发送非法回显 %s 小时 %s 分，也不自行舍入', (hours, points) => {
+  Object.assign(policy, { hours, points });
+  const { save, reason } = openRow();
+  fireEvent.change(reason, { target: { value: '核对' } });
   expect(save).toBeDisabled();
-  fireEvent.change(reason, { target: { value: '  复核实际分工  ' } });
-  fireEvent.click(save);
-  expect(update.mock.calls[0]?.[0].body).toMatchObject({
-    recognizedContributionPoints: 1.25, recognizedServiceHours: 0.82, reason: '复核实际分工',
-  });
 });
 
-it('核定分与接口同为两位小数，最大 999.99，禁止静默舍入', () => {
-  const { points, save } = openRow();
-  for (const value of ['-1', '1000', '1.234']) {
-    fireEvent.change(points, { target: { value } });
-    expect(save).toBeDisabled();
-  }
-  fireEvent.change(points, { target: { value: '999.99' } });
-  expect(save).toBeEnabled();
-  fireEvent.click(save);
-  expect(update.mock.calls[0]?.[0].body.recognizedContributionPoints).toBe(999.99);
-});
-
-it('非到场结果按原规则明确归零，恢复到场后仍须填写刚才清空的值', () => {
-  const { points, hours, save, sheet } = openRow();
-  const result = sheet.getByRole('combobox');
-  fireEvent.change(points, { target: { value: '' } });
-  fireEvent.change(result, { target: { value: 'absent' } });
-  expect(points).toBeDisabled();
-  expect(hours).toBeDisabled();
-  expect(points).toHaveValue(0);
-  expect(hours).toHaveValue(0);
-  expect(save).toBeEnabled();
-  fireEvent.change(result, { target: { value: 'present' } });
+it.each(['leave', 'absent'])('有完整到离不能改成 %s 清零', (result) => {
+  const { sheet, save, reason } = openRow();
+  fireEvent.change(reason, { target: { value: '核对' } });
+  fireEvent.change(sheet.getByRole('combobox'), { target: { value: result } });
   expect(save).toBeDisabled();
-  fireEvent.change(result, { target: { value: 'absent' } });
+  expect(sheet.getByRole('link', { name: '查看打卡记录' })).toHaveAttribute(
+    'href',
+    '/manage/activities/test/onsite?tab=records',
+  );
+});
+it.each(['leave', 'absent'])('无打卡不会默认缺席，明确选择 %s 后按未到场办理', (result) => {
+  policy.hours = null;
+  const { sheet, save, reason } = openRow();
+  fireEvent.change(reason, { target: { value: '核对' } });
+  expect(save).toBeDisabled();
+  fireEvent.change(sheet.getByRole('combobox'), { target: { value: result } });
   fireEvent.click(save);
-  expect(update.mock.calls[0]?.[0].body).toMatchObject({
-    resultCode: 'absent', recognizedServiceHours: 0, recognizedContributionPoints: 0,
+  expect(update.mock.calls[0][0].body).toMatchObject({
+    resultCode: result,
+    recognizedServiceHours: 0,
   });
+  expect(update.mock.calls[0][0].body).not.toHaveProperty('recognizedContributionPoints');
 });
 
 it('待计算不预填人工零分，也不允许从普通送审入口绕过政策准备', () => {
   policy.pending = true;
-  const { sheet, points, save } = openRow();
-  expect((points as HTMLInputElement).value).toBe('');
-  expect((save as HTMLButtonElement).disabled).toBe(true);
-  expect((sheet.getByRole('button', {name:'按现场计算值填入'}) as HTMLButtonElement).disabled).toBe(true);
+  const { sheet, reason, save } = openRow();
+  fireEvent.change(reason, { target: { value: '核对' } });
+  expect(save).toBeDisabled();
+  expect(sheet.queryByRole('spinbutton')).toBeNull();
   expect(document.querySelector('a[href="/manage/activities/test/time-settlement"]')).toBeNull();
   expect(screen.getByText(/时长和人员结果还没对齐/)).toBeInTheDocument();
-  expect(screen.queryByRole('button', {name: '提交审核'})).toBeNull();
+  expect(screen.queryByRole('button', { name: '提交审核' })).toBeNull();
 });
 
-it('跨日长场次逐人认定与批量认定使用同一时长范围，不自动舍入多余的小数', () => {
-  const form = openRow();
-  for (const value of ['1000', '24.001']) {
-    fireEvent.change(form.hours, { target: { value } });
-    expect(form.save).toBeDisabled();
-  }
-  fireEvent.change(form.hours, { target: { value: '25.25' } });
-  expect(form.save).toBeEnabled();
-  fireEvent.click(form.save);
-  expect(update).toHaveBeenCalledOnce();
-  expect(update.mock.calls[0]?.[0].body.recognizedServiceHours).toBe(25.25);
+it('普通纸表只回传本人的有效到离，不以机算分代填待核分', () => {
+  policy.points = null;
+  const { sheet, save, reason } = openRow();
+  expect(sheet.getByText('待核算')).toBeVisible();
+  fireEvent.change(reason, { target: { value: '现场签到簿' } });
+  fireEvent.click(save);
+  expect(update.mock.calls[0][0].body).toStrictEqual({
+    expectedDraftVersion: 3, reason: '现场签到簿', resultCode: 'present', recognizedServiceHours: 5,
+  });
 });

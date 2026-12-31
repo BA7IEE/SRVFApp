@@ -10,7 +10,7 @@ export function useInfiniteList<T>(
   queryKey: QueryKey,
   fetchPage: (page: number, signal?: AbortSignal) => Promise<PageResult<T>>,
   enabled = true,
-  options: { gcTime?: number } = {},
+  options: { gcTime?: number; staleTime?: number } = {},
 ) {
   return useInfiniteQuery({
     ...options,

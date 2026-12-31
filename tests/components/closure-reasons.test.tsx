@@ -18,10 +18,11 @@ vi.mock('@/features/settlement/api', () => ({
   useAllocateAllTime: () => ({}),
   usePrepareTimeSettlement: () => ({}),
   useSettlementWorkbench: () => ({
+    isFetchedAfterMount: true,
     isSuccess: true,
     data: { run: { statusCode: 'posted' }, posted: { id: 'v3', version: 3, statusCode: 'posted', postingBatchId: 'b3' } },
   }),
-  useSettlementItems: () => ({ isSuccess: true, data: { pages: [{ items: [], total: 0 }] } }),
+  useSettlementItems: () => ({ isFetchedAfterMount: true, isSuccess: true, data: { pages: [{ items: [], total: 0 }] } }),
   useSettlementVersion: () => ({}),
   useUnlockAttendance: () => ({}),
   useSealEvidence: () => ({}),
