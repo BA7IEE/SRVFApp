@@ -339,6 +339,208 @@ describe('报名审核状态机', () => {
   });
 });
 
+describe('按场次审核', () => {
+  function addMultiPending(db: MockDb) {
+    ensureInsurance('m-02', new Date(Date.now() - 30 * 86_400_000).toISOString(), new Date(Date.now() + 30 * 86_400_000).toISOString());
+    const created = addPending(db, 'r-02-multi', 'act-02', 'm-02', 's-02a', 'pos-02a-member');
+    created.preferences.push({ sessionId: 's-02b', positionIds: ['pos-02b-member'] });
+    return created;
+  }
+
+  it('列表返回逐场待审目标；旧整单审核在多场时提示改用逐场；待审筛选只保留可办理报名', async () => {
+    await login('chenlan');
+    addMultiPending(getDb());
+    const all = (
+      await call('GET', `${PREFIX}/act-02/registrations`, undefined, { pageSize: 100 })
+    ).data as {
+      items: {
+        registrationId: string;
+        reviewTargets?: {
+          sessionId: string;
+          sessionName: string;
+          participationIdentityId: string;
+          identityRevision: number;
+          canApprove: boolean;
+          canReject: boolean;
+        }[];
+      }[];
+    };
+    const item = all.items.find((row) => row.registrationId === 'r-02-multi')!;
+    expect(item.reviewTargets).toEqual([
+      {
+        sessionId: 's-02a',
+        sessionName: '起点保障',
+        participationIdentityId: 'pi-r-02-multi-s-02a-1',
+        identityRevision: 1,
+        canApprove: true,
+        canReject: true,
+      },
+      {
+        sessionId: 's-02b',
+        sessionName: '终点保障',
+        participationIdentityId: 'pi-r-02-multi-s-02b-1',
+        identityRevision: 1,
+        canApprove: true,
+        canReject: true,
+      },
+    ]);
+    const pendingOnly = (
+      await call('GET', `${PREFIX}/act-02/registrations`, undefined, {
+        reviewPendingOnly: 'true',
+        pageSize: 100,
+      })
+    ).data as { items: { registrationId: string; reviewTargets?: unknown[] }[]; total: number };
+    expect(pendingOnly.items.map((row) => row.registrationId)).toContain('r-02-multi');
+    expect(pendingOnly.items.every((row) => (row.reviewTargets?.length ?? 0) > 0)).toBe(true);
+    expect(pendingOnly.items.map((row) => row.registrationId)).not.toContain('r-02-201');
+    await expectCode(
+      call('PATCH', `${PREFIX}/act-02/registrations/r-02-multi/approve`, { reviewNote: '整单通过' }),
+      21038,
+    );
+    await expectCode(
+      call('PATCH', `${PREFIX}/act-02/registrations/r-02-multi/reject`, { reviewNote: '整单拒绝' }),
+      21038,
+    );
+  });
+
+  it('逐场通过只落位该场次并保留其他待审场次；逐场拒绝不清除已通过的场次', async () => {
+    await login('chenlan');
+    addMultiPending(getDb());
+    const item = (
+      await call('GET', `${PREFIX}/act-02/registrations`, undefined, { pageSize: 100 })
+    ).data as {
+      items: { registrationId: string; reviewTargets?: { sessionId: string; participationIdentityId: string; identityRevision: number }[] }[];
+    };
+    const targets = item.items.find((row) => row.registrationId === 'r-02-multi')!.reviewTargets!;
+    const targetA = targets.find((target) => target.sessionId === 's-02a')!;
+    const targetB = targets.find((target) => target.sessionId === 's-02b')!;
+    const approveA = {
+      participationIdentityId: targetA.participationIdentityId,
+      expectedIdentityRevision: targetA.identityRevision,
+      operationKey: 'op-session-a-1',
+      reviewNote: '第一场通过',
+    };
+    const pathA = `${PREFIX}/act-02/registrations/r-02-multi/sessions/s-02a`;
+    await expectCode(call('PATCH', `${pathA}/approve`, { ...approveA, expectedIdentityRevision: 99 }), 21030);
+    const receiptA = (await call('PATCH', `${pathA}/approve`, approveA)).data as {
+      registrationId: string;
+      sessionId: string;
+      participationIdentityId: string;
+      identityRevision: number;
+      statusCode: string;
+      reviewedAt: string;
+    };
+    expect(receiptA).toMatchObject({
+      registrationId: 'r-02-multi',
+      sessionId: 's-02a',
+      participationIdentityId: targetA.participationIdentityId,
+      identityRevision: 2,
+      statusCode: 'pass',
+    });
+    expect(receiptA.reviewedAt).toBeTruthy();
+    expect(registration('r-02-multi').statusCode).toBe('pass');
+    expect(
+      getDb().participations.filter((participation) => participation.registrationId === 'r-02-multi'),
+    ).toEqual([
+      expect.objectContaining({
+        sessionId: 's-02a',
+        positionId: 'pos-02a-member',
+        statusCode: 'active',
+      }),
+    ]);
+
+    // 同键同内容重放返回原回执，不重复落位；同键换请求拒绝 21003。
+    const replay = (await call('PATCH', `${pathA}/approve`, approveA)).data;
+    expect(replay).toEqual(receiptA);
+    expect(
+      getDb().participations.filter((participation) => participation.registrationId === 'r-02-multi'),
+    ).toHaveLength(1);
+    await expectCode(
+      call('PATCH', `${pathA}/approve`, { ...approveA, reviewNote: '换了备注' }),
+      21003,
+    );
+
+    const afterApprove = (
+      await call('GET', `${PREFIX}/act-02/registrations`, undefined, { pageSize: 100 })
+    ).data as {
+      items: { registrationId: string; reviewTargets?: { sessionId: string; participationIdentityId: string; identityRevision: number }[] }[];
+    };
+    const remaining = afterApprove.items.find((row) => row.registrationId === 'r-02-multi')!.reviewTargets!;
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].sessionId).toBe('s-02b');
+    expect(remaining[0].participationIdentityId).toBe(targetB.participationIdentityId);
+
+    const pathB = `${PREFIX}/act-02/registrations/r-02-multi/sessions/s-02b`;
+    await expectCode(
+      call('PATCH', `${pathB}/reject`, {
+        participationIdentityId: remaining[0].participationIdentityId,
+        expectedIdentityRevision: remaining[0].identityRevision,
+        operationKey: 'op-session-b-1',
+      }),
+      40000,
+    );
+    const receiptB = (
+      await call('PATCH', `${pathB}/reject`, {
+        participationIdentityId: remaining[0].participationIdentityId,
+        expectedIdentityRevision: remaining[0].identityRevision,
+        operationKey: 'op-session-b-1',
+        reviewNote: '第二场不通过',
+      })
+    ).data as { statusCode: string; identityRevision: number; sessionId: string };
+    expect(receiptB).toMatchObject({ statusCode: 'rejected', identityRevision: 2, sessionId: 's-02b' });
+    expect(registration('r-02-multi')).toMatchObject({ statusCode: 'pass', reviewNote: '第二场不通过' });
+    expect(
+      getDb().participations.filter((participation) => participation.registrationId === 'r-02-multi'),
+    ).toEqual([
+      expect.objectContaining({
+        sessionId: 's-02a',
+        positionId: 'pos-02a-member',
+        statusCode: 'active',
+      }),
+    ]);
+    const settled = (
+      await call('GET', `${PREFIX}/act-02/registrations`, undefined, { pageSize: 100 })
+    ).data as {
+      items: {
+        registrationId: string;
+        reviewTargets?: unknown[];
+        sessionResults?: { sessionId: string; statusCode: string }[];
+      }[];
+    };
+    const finalItem = settled.items.find((row) => row.registrationId === 'r-02-multi')!;
+    expect(finalItem.reviewTargets).toBeUndefined();
+    expect(finalItem.sessionResults).toEqual([
+      expect.objectContaining({ sessionId: 's-02a', statusCode: 'allocated' }),
+    ]);
+
+    // 全部场次都拒绝后报名头转为未通过。
+    await login('chenlan');
+    const db = getDb();
+    ensureInsurance('m-04', new Date(Date.now() - 30 * 86_400_000).toISOString(), new Date(Date.now() + 30 * 86_400_000).toISOString());
+    const bothRejected = addPending(db, 'r-02-multi-reject', 'act-02', 'm-04', 's-02a', 'pos-02a-member');
+    bothRejected.preferences.push({ sessionId: 's-02b', positionIds: ['pos-02b-member'] });
+    const list = (
+      await call('GET', `${PREFIX}/act-02/registrations`, undefined, { pageSize: 100 })
+    ).data as {
+      items: { registrationId: string; reviewTargets?: { sessionId: string; participationIdentityId: string; identityRevision: number }[] }[];
+    };
+    const rejectTargets = list.items.find((row) => row.registrationId === 'r-02-multi-reject')!.reviewTargets!;
+    for (const [index, target] of rejectTargets.entries()) {
+      await call(
+        'PATCH',
+        `${PREFIX}/act-02/registrations/r-02-multi-reject/sessions/${target.sessionId}/reject`,
+        {
+          participationIdentityId: target.participationIdentityId,
+          expectedIdentityRevision: target.identityRevision,
+          operationKey: `op-session-reject-${index}`,
+          reviewNote: '逐场拒绝',
+        },
+      );
+    }
+    expect(registration('r-02-multi-reject').statusCode).toBe('reject');
+  });
+});
+
 describe('批量审批', () => {
   it('逐条独立：成功与失败分开返回，失败的不影响其他条', async () => {
     await login('linhai');

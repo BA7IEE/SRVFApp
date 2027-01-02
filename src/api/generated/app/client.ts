@@ -2,7 +2,7 @@
 // surface: App 小程序
 // contractVersion: 0.72.0
 // generatorVersion: 1.0.0
-// inputDigest: sha256:cbdc7f924b184efe38d23f8730cdc820cd222045463bd5e1c900879f6ba5f557
+// inputDigest: sha256:d2f5014944ceda738114fddb2a68300a145ecfdf035240ee61b3992be7b68b01
 //
 // ⚠️ 本文件**只有类型与调用签名**:不含 baseURL、不含令牌、不含任何鉴权逻辑。
 //    登录态怎么带、令牌怎么刷新,由消费方在注入的 Fetcher 里自理
@@ -223,6 +223,10 @@ import type {
   AppManagedRegistrationListItemDto,
   AppManagedRegistrationMemberDto,
   AppManagedRegistrationPositionDto,
+  AppManagedRegistrationSessionApproveDto,
+  AppManagedRegistrationSessionRejectDto,
+  AppManagedRegistrationSessionReviewReceiptDto,
+  AppManagedRegistrationSessionReviewTargetDto,
   AppManagedResponsibilitiesDto,
   AppManagedResponsibilityAssignmentDto,
   AppManagedSessionRosterItemDto,
@@ -1100,7 +1104,7 @@ export function createAppClient(fetcher: Fetcher) {
       return fetcher<PageResultDto & { "items": AppRegistrationMemberOptionDto[] }>({ method: "GET", path: `/api/app/v1/my/managed-activities/${activityId}/registration-member-options`, query });
     },
     /** App 活动负责人或报名协办查看报名列表 [auth] */
-    AppManagedActivityRegistrationsControllerList(activityId: string, query?: { "page"?: number; "pageSize"?: number; "statusCode"?: string }): Promise<ApiEnvelope<PageResultDto & { "items": AppManagedRegistrationListItemDto[] }>> {
+    AppManagedActivityRegistrationsControllerList(activityId: string, query?: { "page"?: number; "pageSize"?: number; "reviewPendingOnly"?: boolean; "statusCode"?: string }): Promise<ApiEnvelope<PageResultDto & { "items": AppManagedRegistrationListItemDto[] }>> {
       return fetcher<PageResultDto & { "items": AppManagedRegistrationListItemDto[] }>({ method: "GET", path: `/api/app/v1/my/managed-activities/${activityId}/registrations`, query });
     },
     /** App 批量通过活动报名；逐条独立事务并返回部分成功结果 [auth] */
@@ -1130,6 +1134,14 @@ export function createAppClient(fetcher: Fetcher) {
     /** App 活动负责人或报名协办将已拒报名重开为待审 [auth] */
     AppManagedActivityRegistrationsControllerReopen(activityId: string, registrationId: string): Promise<ApiEnvelope<AppManagedRegistrationDto>> {
       return fetcher<AppManagedRegistrationDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/registrations/${registrationId}/reopen` });
+    },
+    /** 通过指定场次的待审报名 [auth] */
+    AppManagedActivityRegistrationsControllerApproveSession(activityId: string, registrationId: string, sessionId: string, body: AppManagedRegistrationSessionApproveDto): Promise<ApiEnvelope<AppManagedRegistrationSessionReviewReceiptDto>> {
+      return fetcher<AppManagedRegistrationSessionReviewReceiptDto>({ method: "PATCH", path: `/api/app/v1/my/managed-activities/${activityId}/registrations/${registrationId}/sessions/${sessionId}/approve`, body });
+    },
+    /** 拒绝指定场次的待审报名 [auth] */
+    AppManagedActivityRegistrationsControllerRejectSession(activityId: string, registrationId: string, sessionId: string, body: AppManagedRegistrationSessionRejectDto): Promise<ApiEnvelope<AppManagedRegistrationSessionReviewReceiptDto>> {
+      return fetcher<AppManagedRegistrationSessionReviewReceiptDto>({ method: "PATCH", path: `/api/app/v1/my/managed-activities/${activityId}/registrations/${registrationId}/sessions/${sessionId}/reject`, body });
     },
     /** App 查看我管理活动的负责人和协办人 [auth] */
     AppManagedActivityResponsibilitiesControllerList(activityId: string): Promise<ApiEnvelope<AppManagedResponsibilitiesDto>> {
@@ -1255,7 +1267,7 @@ export function createAppClient(fetcher: Fetcher) {
     AppManagedActivityTimeCorrectionControllerList(activityId: string, query?: { "page"?: number; "pageSize"?: number; "baseSettlementVersionId"?: string }): Promise<ApiEnvelope<PageResultDto & { "items": AppActivityTimeCorrectionListItemDto[] }>> {
       return fetcher<PageResultDto & { "items": AppActivityTimeCorrectionListItemDto[] }>({ method: "GET", path: `/api/app/v1/my/managed-activities/${activityId}/time-corrections`, query });
     },
-    /** 提交冻结事实更正；v3 另在服务层要求 activity.time-allocation.recognize [rbac: activity.time-settlement.prepare] */
+    /** 提交事实更正。负责人须同时具备准备和提交权限，完结后也可由有效指定审核员发起。V3 另需 activity.time-allocation.recognize [rbac: activity.time-settlement.prepare] */
     AppManagedActivityTimeCorrectionControllerSubmit(activityId: string, body: AppSubmitActivityTimeCorrectionDto): Promise<ApiEnvelope<AppActivityTimeCorrectionSubmitResultDto>> {
       return fetcher<AppActivityTimeCorrectionSubmitResultDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/time-corrections`, body });
     },
@@ -1287,11 +1299,11 @@ export function createAppClient(fetcher: Fetcher) {
     AppManagedActivityTimeCorrectionControllerPrepare(activityId: string, requestId: string, body: AppPrepareActivityTimeCorrectionDto): Promise<ApiEnvelope<AppActivityTimeCorrectionPrepareResultDto>> {
       return fetcher<AppActivityTimeCorrectionPrepareResultDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/time-corrections/${requestId}/prepare`, body });
     },
-    /** 将 returned 申请前向作废并创建新申请；另需 activity.settlement-submit.record；v3 另在服务层要求 activity.time-allocation.recognize [rbac: activity.time-settlement.prepare] */
+    /** 原发起人重提退回的更正，保留旧单并重新审核。负责人仍需准备和提交双权，完结后指定审核员核原资格。V3 另需 activity.time-allocation.recognize [rbac: activity.time-settlement.prepare] */
     AppManagedActivityTimeCorrectionControllerResubmit(activityId: string, requestId: string, body: AppSubmitActivityTimeCorrectionDto): Promise<ApiEnvelope<AppActivityTimeCorrectionResubmitResultDto>> {
       return fetcher<AppActivityTimeCorrectionResubmitResultDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/time-corrections/${requestId}/resubmit`, body });
     },
-    /** 审核事实更正；提交人不得自审 [rbac: activity.settlement-final-review.record] */
+    /** 审核事实更正。完结后依次核实指定一审、终审，申请人与两审须为三名队员。其余仍需终审资格 [rbac: activity.settlement-first-review.record] */
     AppManagedActivityTimeCorrectionControllerReview(activityId: string, requestId: string, body: AppReviewActivityTimeCorrectionDto): Promise<ApiEnvelope<AppActivityTimeCorrectionReviewResultDto>> {
       return fetcher<AppActivityTimeCorrectionReviewResultDto>({ method: "POST", path: `/api/app/v1/my/managed-activities/${activityId}/time-corrections/${requestId}/review`, body });
     },

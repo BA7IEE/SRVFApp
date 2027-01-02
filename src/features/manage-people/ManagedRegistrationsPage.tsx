@@ -3,6 +3,7 @@ import {FilterBar} from '../manage/FilterBar';
 import { useDetailBack } from '../manage/useDetailBack';
 import {useManagementReturn} from '../manage/useManagementReturn';
 import { RegistrationAnswers } from './RegistrationAnswers';
+import { SessionReviewSection } from './SessionReviewSection';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useParams, useSearchParams } from 'react-router-dom';
@@ -735,6 +736,8 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
                 const id = item.registrationId;
                 const expanded = expandedId === id;
                 const actions = ACTIONS[item.statusCode] ?? {};
+                const sessionTargets = item.reviewTargets ?? [];
+                const sessionReview = sessionTargets.length > 0;
                 const selectable = !unknownHere && SELECTABLE.has(item.statusCode);
                 const checked = selected.includes(id);
                 const note = notes[id];
@@ -828,9 +831,18 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
                             ...(note?.cancelReason ? [{ label: '取消原因', value: note.cancelReason }] : []),
                           ]}
                         />
-                        {!unknownHere && (actions.approve || actions.reject || actions.cancel || actions.reopen) && (
+                        {sessionReview && (
+                          <SessionReviewSection
+                            activityId={activityId}
+                            registrationId={id}
+                            memberName={memberName(item)}
+                            targets={sessionTargets}
+                            disabled={unknownHere || requestPendingHere}
+                          />
+                        )}
+                        {!unknownHere && ((actions.approve && !sessionReview) || (actions.reject && !sessionReview) || actions.cancel || actions.reopen) && (
                           <div className="flex flex-wrap gap-2 border-t border-hairline py-3">
-                            {actions.approve && (
+                            {actions.approve && !sessionReview && (
                               <Button
                                 variant="secondary"
                                 size="sm"
@@ -839,7 +851,7 @@ function ManagedRegistrationsActivity({ activityId }: { activityId: string }) {
                                 通过
                               </Button>
                             )}
-                            {actions.reject && (
+                            {actions.reject && !sessionReview && (
                               <Button
                                 variant="danger"
                                 size="sm"

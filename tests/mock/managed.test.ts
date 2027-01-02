@@ -350,6 +350,29 @@ describe('创建', () => {
     await expectCode(call('POST', BASE, { ...base, title: '  ' }), 40000);
   });
 
+  it('部门发起模式 B 需要目标部门发布权', async () => {
+    await login('chenlan');
+    const base = {
+      title: '部门模式 B 训练',
+      activityTypeCode: 'team_training',
+      allocationModeCode: 'first_come',
+      organizationId: 'org-city',
+      startAt,
+      endAt,
+      location: '训练场',
+      locationLongitude: 114.02,
+      locationLatitude: 22.54,
+    };
+    const organization = getDb().organizations.find((item) => item.id === 'org-city')!;
+    organization.activityInitiationMode = 'B';
+    await expectCode(call('POST', BASE, base), 20020);
+    const member = getDb().members.find((item) => item.id === 'm-01')!;
+    member.publishOrganizationIds = ['org-city'];
+    expect((await call('POST', BASE, base)).data).toMatchObject({
+      activity: { statusCode: 'draft', organizationId: 'org-city' },
+    });
+  });
+
   it('专业创建原子写入场次、岗位与指标选择；同键重放、换内容冲突', async () => {
     await login('chenlan');
     const body = professionalBody('op-professional-0001');
@@ -799,6 +822,61 @@ describe('更新、删除与克隆', () => {
     // 克隆件的发起人是操作者本人：必须对目标组织有发起资格。
     await expectCode(call('POST', `${BASE}/act-01/clone`, {}), 20020);
     await expectCode(call('POST', `${BASE}/act-02/clone`, {}), 20020);
+  });
+
+  it('克隆可改北京时间开始日期，保留原时刻并平移场次、岗位及打卡窗口', async () => {
+    await login('chenlan');
+    const source = getDb().activities.find((activity) => activity.id === 'act-02')!;
+    const sourceSession = getDb().sessions.find((session) => session.id === 's-02a')!;
+    sourceSession.preparationStartAt = shift(sourceSession.startAt, -120);
+    const sourcePosition = getDb().positions.find((position) => position.id === 'pos-02a-member')!;
+    sourcePosition.startAt = shift(sourceSession.startAt, 15);
+    sourcePosition.endAt = shift(sourceSession.startAt, 185);
+    const sourceStart = Date.parse(source.startAt);
+    const sourceDay = Math.floor((sourceStart + 8 * 3600_000) / 86_400_000) * 86_400_000;
+    const targetDay = sourceDay + 5 * 86_400_000;
+    const newDate = new Date(targetDay).toISOString().slice(0, 10);
+    const delta = 5 * 86_400_000;
+
+    const result = (
+      await call('POST', `${BASE}/act-02/clone`, {
+        title: '改期赛事保障',
+        organizationId: 'org-city',
+        newDate,
+        operationKey: 'op-clone-new-date',
+      })
+    ).data as { activityId: string };
+    const clone = getDb().activities.find((activity) => activity.id === result.activityId)!;
+    expect(Date.parse(clone.startAt)).toBe(sourceStart + delta);
+    expect(Date.parse(clone.endAt)).toBe(Date.parse(source.endAt) + delta);
+    expect(clone.registrationDeadline).toBeNull();
+    expect(Date.parse(clone.startAt)).toBeGreaterThan(Date.now());
+    const clonedSession = getDb().sessions.find(
+      (session) => session.activityId === clone.id && session.code === 'S1',
+    )!;
+    expect(Date.parse(clonedSession.startAt)).toBe(Date.parse(sourceSession.startAt) + delta);
+    expect(Date.parse(clonedSession.endAt)).toBe(Date.parse(sourceSession.endAt) + delta);
+    expect(Date.parse(clonedSession.checkInOpenAt)).toBe(Date.parse(sourceSession.checkInOpenAt) + delta);
+    expect(Date.parse(clonedSession.checkInCloseAt)).toBe(Date.parse(sourceSession.checkInCloseAt) + delta);
+    expect(Date.parse(clonedSession.checkOutOpenAt)).toBe(Date.parse(sourceSession.checkOutOpenAt) + delta);
+    expect(Date.parse(clonedSession.checkOutCloseAt)).toBe(Date.parse(sourceSession.checkOutCloseAt) + delta);
+    expect(Date.parse(clonedSession.preparationStartAt!)).toBe(
+      Date.parse(sourceSession.preparationStartAt) + delta,
+    );
+    const clonedPosition = getDb().positions.find(
+      (position) => position.sessionId === clonedSession.id && position.code === 'member',
+    )!;
+    expect(Date.parse(clonedPosition.startAt!)).toBe(Date.parse(sourcePosition.startAt!) + delta);
+    expect(Date.parse(clonedPosition.endAt!)).toBe(Date.parse(sourcePosition.endAt!) + delta);
+    expect(Date.parse(source.startAt)).toBe(sourceStart);
+    expect(source.registrationDeadline).not.toBeNull();
+
+    for (const invalid of ['2096-02-30', '2024-02-29', '2020-01-01', '2096-1-3']) {
+      await expectCode(
+        call('POST', `${BASE}/act-02/clone`, { organizationId: 'org-city', newDate: invalid }),
+        40000,
+      );
+    }
   });
 });
 

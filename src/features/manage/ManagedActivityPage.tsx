@@ -29,7 +29,7 @@ import type {
   PatchAppManagedActivityDto,
 } from '@/api/generated/app/types';
 import { useMe } from '@/auth/session';
-import { bj, fmtRange, fmtRelative } from '@/lib/format';
+import { beijingDay, bj, fmtDateTime, fmtRange, fmtRelative, fromDateTimeLocal } from '@/lib/format';
 import { useDebouncedValue, useNow } from '@/lib/hooks';
 import {
   ACTIVITY_STATUS,
@@ -204,6 +204,7 @@ type DialogState =
   | { kind: 'add-collaborator' }
   | { kind: 'transfer-owner' }
   | { kind: 'transfer-initiator' }
+  | { kind: 'clone' }
   | { kind: 'clear-cover' }
   | { kind: 'clear-gallery' }
   | { kind: 'remove-collaborator'; assignmentId: string; name: string };
@@ -382,7 +383,6 @@ function LifecycleCard({
   now,
   busy,
   onOpen,
-  onClone,
   draftTools,
   publishCheck,
   receipt,
@@ -399,7 +399,6 @@ function LifecycleCard({
   now: Date;
   busy: boolean;
   onOpen: (dialog: DialogState) => void;
-  onClone: () => void;
   draftTools: ReactNode;
   publishCheck: ReturnType<typeof useDraftPublishCheck>;
   receipt: ReturnType<typeof usePublicationReceipt>;
@@ -571,7 +570,7 @@ function LifecycleCard({
               </Button>
             )}
             {canClone && (
-              <Button variant="secondary" onClick={onClone} disabled={busy}>
+              <Button variant="secondary" onClick={() => onOpen({ kind: 'clone' })} disabled={busy}>
                 克隆为新草稿
               </Button>
             )}
@@ -2025,6 +2024,8 @@ function ManagedActivity() {
   const [dialog, setDialog] = useState<DialogState>(() =>
     resumeDraft ? { kind: 'edit', draftOnly: true } : { kind: 'none' },
   );
+  const [cloneDate, setCloneDate] = useState('');
+  const [cloneError, setCloneError] = useState<string | undefined>(undefined);
   const commandKey = useCommandKey();
   const invalidate = useInvalidateManaged();
   const detail = useManagedActivity(activityId, true);
@@ -2365,14 +2366,42 @@ function ManagedActivity() {
     }
   };
 
-  const clone = async () => {
+  const submitClone = async () => {
     if (!activityId) return;
-    const operationKey = commandKey.next(`clone:${activityId}`);
+    const source = detail.data?.activity;
+    if (!source) return;
+    const raw = cloneDate.trim();
+    const midnight = Date.parse(`${raw}T00:00:00.000Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(raw) ||
+      !Number.isFinite(midnight) ||
+      new Date(midnight).toISOString().slice(0, 10) !== raw
+    ) {
+      setCloneError('请选择有效的新开始日期');
+      return;
+    }
+    const changed = raw !== beijingDay(source.startAt);
+    if (changed) {
+      const shiftedStart = fromDateTimeLocal(`${raw}T${bj(source.startAt).format('HH:mm')}`);
+      if (!shiftedStart || Date.parse(shiftedStart) <= Date.now()) {
+        setCloneError('新开始时间必须晚于当前时间，请选择更晚的日期');
+        return;
+      }
+    }
+    setCloneError(undefined);
+    const newDate = changed ? raw : undefined;
+    const operationKey = commandKey.next(`clone:${activityId}:${newDate ?? ''}`);
     const ok = await run(async () => {
-      const result = await api.app.AppManagedActivitiesControllerClone(activityId, { operationKey });
+      const result = await api.app.AppManagedActivitiesControllerClone(activityId, {
+        operationKey,
+        ...(newDate ? { newDate } : {}),
+      });
       navigate(`/manage/activities/${result.data.activityId}`);
     }, '已克隆为新草稿');
-    if (ok) commandKey.reset();
+    if (ok) {
+      commandKey.reset();
+      close();
+    }
   };
 
   if (!activityId) {
@@ -2565,9 +2594,13 @@ function ManagedActivity() {
       busy={busy}
       onOpen={(next) => {
         if (next.kind === 'edit') command.reset();
+        if (next.kind === 'clone') {
+          command.reset();
+          setCloneDate(beijingDay(activity.startAt));
+          setCloneError(undefined);
+        }
         setDialog(next);
       }}
-      onClone={() => void clone()}
       draftTools={activity.statusCode === 'draft' ? links : null}
       publishCheck={publishCheck}
       receipt={receipt}
@@ -2952,6 +2985,55 @@ function ManagedActivity() {
             onCancel={close}
             onConfirm={(reason) => perform({ kind: 'archive', reason })}
           />
+        )}
+      </Modal>
+      <Modal
+        open={dialog.kind === 'clone'}
+        onClose={busy ? undefined : close}
+        title="克隆为新草稿"
+        description="复制活动配置、场次岗位和正文图片为新草稿；不复制封面、相册及报名、考勤记录。"
+        footer={
+          <>
+            <Button variant="secondary" block onClick={close} disabled={busy}>
+              返回
+            </Button>
+            <Button
+              variant="primary"
+              block
+              loading={busy}
+              disabled={!cloneDate || busy}
+              onClick={() => void submitClone()}
+            >
+              确认克隆
+            </Button>
+          </>
+        }
+      >
+        {dialog.kind === 'clone' && (
+          <div className="space-y-3">
+            <Field
+              label="新活动开始日期"
+              htmlFor="clone-new-date"
+              error={cloneError}
+              hint={`原开始时间：${fmtDateTime(activity.startAt)}（北京时间）。修改日期会保留原时刻，并同步平移场次和岗位时间；不修改则沿用原时间。`}
+            >
+              <Input
+                id="clone-new-date"
+                type="date"
+                value={cloneDate}
+                onChange={(event) => {
+                  setCloneDate(event.target.value);
+                  setCloneError(undefined);
+                  if (command.error) command.reset();
+                }}
+              />
+            </Field>
+            {command.error ? (
+              <p role="alert" className="text-sm text-danger-ink">
+                {errorMessage(command.error)}
+              </p>
+            ) : null}
+          </div>
         )}
       </Modal>
       <Modal

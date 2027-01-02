@@ -79,6 +79,27 @@ import type {
 
 const BASE = '/api/app/v1/my/managed-activities';
 const DAY_MS = 24 * 60 * 60 * 1000;
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/** 复制草稿改期：按北京时间换日，保留原时刻；省略日期则沿用原时间。 */
+function cloneShift(startAt: string, rawNewDate: unknown, now: Date): (iso: string) => string {
+  let delta = 0;
+  if (rawNewDate !== undefined) {
+    if (typeof rawNewDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(rawNewDate)) {
+      throw fail.badRequest('新开始日期格式不正确');
+    }
+    const midnight = Date.parse(`${rawNewDate}T00:00:00.000Z`);
+    if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== rawNewDate) {
+      throw fail.badRequest('新开始日期无效');
+    }
+    const sourceDay = Math.floor((Date.parse(startAt) + BEIJING_OFFSET_MS) / DAY_MS) * DAY_MS;
+    delta = midnight - sourceDay;
+    if (Date.parse(startAt) + delta <= now.getTime()) {
+      throw fail.badRequest('新开始时间必须晚于当前时间');
+    }
+  }
+  return (iso: string) => new Date(Date.parse(iso) + delta).toISOString();
+}
 /** 草稿被判为「长期无人处理」的归档阈值（后端 ActivityArchivePolicy）。 */
 const STALE_DRAFT_DAYS = 30;
 const ALLOCATION_MODES: readonly AllocationMode[] = ['first_come', 'qualification_rank', 'lottery'];
@@ -322,6 +343,12 @@ function assertInitiationEligible(db: MockDb, member: MockMember, organizationId
   if (organization.parentId === null) throw fail.badRequest('活动不允许挂在组织根节点', 20011);
   assertFormal(member);
   if (!member.organizationIds.includes(organizationId)) throw fail.forbidden('无权为该组织发起活动', 20020);
+  if (
+    organization.activityInitiationMode === 'B' &&
+    !(member.publishOrganizationIds ?? []).includes(organizationId)
+  ) {
+    throw fail.forbidden('无权为该组织发起活动', 20020);
+  }
 }
 
 function resolveInitiator(
@@ -1994,13 +2021,14 @@ export const managedRoutes: RouteDef[] = [
     assertLifecycleAuthority(ctx, source, member, 'clone');
     const organizationId = text(ctx.body.organizationId) ?? source.organizationId;
     const initiator = resolveInitiator(ctx.db, member, organizationId);
+    const shift = cloneShift(source.startAt, ctx.body.newDate, ctx.now);
     const core: CoreInput = {
       title: text(ctx.body.title) ?? source.title,
       activityTypeCode: source.activityTypeCode,
       allocationModeCode: source.allocationModeCode,
       organizationId,
-      startAt: source.startAt,
-      endAt: source.endAt,
+      startAt: shift(source.startAt),
+      endAt: shift(source.endAt),
       location: source.location,
       isOnline: source.isOnline,
       locationSupplement: source.locationSupplement,
@@ -2009,7 +2037,12 @@ export const managedRoutes: RouteDef[] = [
       description: source.description,
       capacity: source.capacity,
       genderRequirementCode: source.genderRequirementCode,
-      registrationDeadline: source.registrationDeadline,
+      registrationDeadline:
+        ctx.body.newDate === undefined &&
+        source.registrationDeadline &&
+        Date.parse(source.registrationDeadline) > ctx.now.getTime()
+          ? source.registrationDeadline
+          : null,
       registrationNotes: source.registrationNotes,
       isPublicRegistration: source.isPublicRegistration,
       requiresInsurance: source.requiresInsurance,
@@ -2031,23 +2064,26 @@ export const managedRoutes: RouteDef[] = [
         {
           code: sourceSession.code,
           name: sourceSession.name,
-          startAt: sourceSession.startAt,
-          endAt: sourceSession.endAt,
+          startAt: shift(sourceSession.startAt),
+          endAt: shift(sourceSession.endAt),
           locationText: sourceSession.locationText,
           locationSupplement: sourceSession.locationSupplement ?? null,
           longitude: sourceSession.longitude,
           latitude: sourceSession.latitude,
           meetingPoint: sourceSession.meetingPoint,
           capacity: sourceSession.capacity,
-          checkInOpenAt: sourceSession.checkInOpenAt,
-          checkInCloseAt: sourceSession.checkInCloseAt,
-          checkOutOpenAt: sourceSession.checkOutOpenAt,
-          checkOutCloseAt: sourceSession.checkOutCloseAt,
+          checkInOpenAt: shift(sourceSession.checkInOpenAt),
+          checkInCloseAt: shift(sourceSession.checkInCloseAt),
+          checkOutOpenAt: shift(sourceSession.checkOutOpenAt),
+          checkOutCloseAt: shift(sourceSession.checkOutCloseAt),
           locationRequired: sourceSession.locationRequired,
           radiusMeters: sourceSession.radiusMeters,
         },
         sourceSession.sortOrder,
       );
+      if (sourceSession.preparationStartAt) {
+        session.preparationStartAt = shift(sourceSession.preparationStartAt);
+      }
       sessionIds.set(sourceSession.id, session.id);
       for (const sourcePosition of ctx.db.positions.filter(
         (position) => position.sessionId === sourceSession.id && !position.deletedAt,
@@ -2066,6 +2102,8 @@ export const managedRoutes: RouteDef[] = [
           },
           sourcePosition.sortOrder,
         );
+        if (sourcePosition.startAt) position.startAt = shift(sourcePosition.startAt);
+        if (sourcePosition.endAt) position.endAt = shift(sourcePosition.endAt);
         positionIds.set(sourcePosition.id, position.id);
       }
     }

@@ -617,6 +617,41 @@ describe('活动评价', () => {
     await expectCode(call('PUT', '/api/app/v1/my/activities/act-06/feedback', { rating: 6 }), 40000);
   });
 
+  it('本人评价接口保留，只回传本人评价，不暴露其他填写人身份', async () => {
+    closeAct06(3, [
+      { memberId: 'm-02', hours: 8 },
+      { memberId: 'm-04', hours: 4 },
+    ]);
+    await login('linhai');
+    const mine = (await call('GET', '/api/app/v1/my/activities/act-06/feedback')).data as {
+      feedback: Record<string, unknown>;
+      canSubmit: boolean;
+      windowClosesAt: string;
+    };
+    expect(mine.canSubmit).toBe(true);
+    expect(Object.keys(mine.feedback).sort()).toEqual([
+      'comment',
+      'createdAt',
+      'eligibilityCorrected',
+      'rating',
+      'updatedAt',
+    ]);
+    expect(JSON.stringify(mine)).not.toContain('m-02');
+    expect(JSON.stringify(mine)).not.toContain('m-04');
+    const updated = (
+      await call('PUT', '/api/app/v1/my/activities/act-06/feedback', { rating: 3, comment: '只改本人' })
+    ).data as { feedback: Record<string, unknown> };
+    expect(updated.feedback).toMatchObject({ rating: 3, comment: '只改本人' });
+    expect(Object.keys(updated.feedback).sort()).toEqual([
+      'comment',
+      'createdAt',
+      'eligibilityCorrected',
+      'rating',
+      'updatedAt',
+    ]);
+    expect(JSON.stringify(updated)).not.toContain('m-04');
+  });
+
   it('评价窗口关闭后只读：35031', async () => {
     closeAct06(40);
     await login('linhai');
