@@ -98,7 +98,7 @@ function DecisionForm({
       description={
         present
           ? '请逐人核对实际到离。时长由系统计算，贡献分由行政外联部审核核定。'
-          : '只选已核实未到场且未请假的人。缺打卡请先补正，请假请逐人办理。'
+          : '逐人勾选已核实缺席的队员。请假请在个人认定中选择「请假」，待核实的先不勾选。'
       }
       footer={
         <div className="grid w-full grid-cols-2 gap-3">
@@ -136,7 +136,7 @@ function DecisionForm({
             查看打卡记录
           </ButtonLink>
         )}
-        {available.length <= limit ? (
+        {present && available.length <= limit && (
           <Checkbox
             label="全选下列待认定人员"
             disabled={!available.length}
@@ -146,7 +146,8 @@ function DecisionForm({
               setChosen(on ? available.map((r) => r.identityId) : []);
             }}
           />
-        ) : (
+        )}
+        {available.length > limit && (
           <p>每次最多认定 {limit} 人次，请分批勾选。</p>
         )}
         {initial.map((r) => {

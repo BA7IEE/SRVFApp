@@ -368,7 +368,8 @@ it('批量认定没有收到回执且读回失败时保留表单，让操作人�
   const view = render(page());
   fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
   const form = within(screen.getByRole('dialog'));
-  fireEvent.click(form.getByLabelText('全选下列待认定人员'));
+  fireEvent.click(form.getByRole('checkbox', { name: /小林/ }));
+  fireEvent.click(form.getByRole('checkbox', { name: /小叶/ }));
   change(form.getByLabelText(/认定依据/), '负责人已在电话中核对');
   fireEvent.click(form.getByRole('button', { name: '保存 2 人次' }));
   expect(state.save).toHaveBeenCalledTimes(1);
@@ -455,6 +456,7 @@ it('提前终止的活动在签退宽限期内不能补记新到场，改到终�
 it('纸质表不假定实际时间，负责人可以统一填写后单人调整，改动后重新确认', () => {
   state.paper = true;
   open();
+  expect(screen.getByText(/请假.*待核实/)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '补录到场和离开（需纸质表）' }));
   const dialog = within(screen.getByRole('dialog'));
   fireEvent.click(dialog.getByLabelText(/全选以下未打卡人员/));
@@ -506,7 +508,8 @@ it('待认定时长不超过已确认的到离时间，缺时间的可以标记�
   expect(dialog.getByRole('button', { name: '保存 1 人次' })).toBeDisabled();
   fireEvent.click(dialog.getByRole('button', { name: '取消' }));
   fireEvent.click(screen.getByRole('button', { name: '批量标记缺席' }));
-  fireEvent.click(screen.getByLabelText(/全选下列待认定人员/));
+  expect(screen.queryByLabelText(/全选下列待认定人员/)).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox', { name: /小叶/ }));
   expect(screen.getByRole('button', { name: '保存 1 人次' })).toBeVisible();
 });
 

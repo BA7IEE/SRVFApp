@@ -400,7 +400,7 @@ function PostEndList({
       )}
       {hasMissingArrivals && (
         <p className="text-sm text-ink-2">
-          未签到不等于未到。已核实未到的请在结算时核对缺席。只有签退或依据不足的，请先核对打卡记录，不要按报名或计划补填。
+          未签到不等于缺席。实到按纸质表补录个人到离，已请假在结算时选「请假」。待核实的先查打卡记录，不按计划补填。
         </p>
       )}
       {!readOnly && hasMissingArrivals && !canPostEndCheckout && checkOutDeadline && (
