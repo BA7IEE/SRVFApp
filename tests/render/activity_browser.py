@@ -121,6 +121,7 @@ def check(browser, width, height, member, query, activity, title, scenario):
 
 if __name__ == "__main__":
     from feedback_browser import check_feedback
+    from ledger_browser import run_ledger
     with sync_playwright() as engine:
         with engine.chromium.launch(channel="chromium") as browser:
             for size in [(360, 640), (390, 844)]:
@@ -128,3 +129,4 @@ if __name__ == "__main__":
                 check(browser, *size, "林海", "山地救援", "act-03", "山地救援技术交流（邀请制）", "invite")
                 check(browser, *size, "林海", "梧桐山夜巡", "act-01", "梧桐山夜巡备勤", "attendance")
                 check_feedback(browser, *size)
+            run_ledger(browser)
