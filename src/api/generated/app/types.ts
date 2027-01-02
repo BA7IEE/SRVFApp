@@ -3,7 +3,7 @@
 // surface: App 小程序
 // contractVersion: 0.72.0
 // generatorVersion: 1.0.0
-// inputDigest: sha256:cbdc7f924b184efe38d23f8730cdc820cd222045463bd5e1c900879f6ba5f557
+// inputDigest: sha256:d2f5014944ceda738114fddb2a68300a145ecfdf035240ee61b3992be7b68b01
 
 // 共用类型不在本文件重复定义 —— 从 shared 引入并再导出,保证仓内每个类型只有一份定义。
 import type { ApiEnvelope, PageResult, FetchRequest, Fetcher, ActivityPublishReviewResponseDto, AdminMetricBooleanConfigurationDto, AdminMetricChoiceConfigurationDto, AdminMetricChoiceOptionDto, AdminMetricDecimalConfigurationDto, AdminMetricDefinitionV1Dto, AdminMetricIntegerConfigurationDto, AdminMetricSetDefinitionV1Dto, AdminMetricSetItemDto, AdminMetricTextConfigurationDto, AppManagedRegistrationFormDto, AppManagedRegistrationFormFieldDto, AppManagedRegistrationFormFieldGovernanceDto, AppRegistrationFormChoiceDto, ConfirmEffectiveDto, ConfirmUploadDto, ContentAttachmentDto, ContentReadDetailDto, ContentReadListItemDto, EffectiveComparisonDto, EffectiveOverviewDto, EffectivePreviewDto, EffectiveReceiptDto, EffectiveSessionDto, EffectiveTargetDto, EffectiveTargetsDto, IdParamDto, ManagedRegistrationFormDefinitionInputDto, ManagedRegistrationFormFieldGovernanceInputDto, ManagedRegistrationFormFieldInputDto, PageResultDto, PutAppManagedRegistrationFormDto, RegistrationAttachmentDto, RegistrationFormChoiceInputDto, ReviewMetricDefinitionDto, ReviewMetricSetDto, ScheduleEditDto, ScheduleRootEditDto, UploadUrlResponseDto, UserLinkedMemberDto, UserResponseDto } from '../shared/types';
@@ -1324,6 +1324,7 @@ export interface AppManagedActivityCheckInDto {
 }
 
 export interface AppManagedActivityCloneCommandDto {
+  "newDate"?: string;
   "operationKey"?: string;
   "title"?: string;
   "organizationId"?: string;
@@ -1809,6 +1810,7 @@ export interface AppManagedRegistrationDto {
 }
 
 export interface AppManagedRegistrationListItemDto {
+  "reviewTargets"?: AppManagedRegistrationSessionReviewTargetDto[];
   "registrationId": string;
   "activityId": string;
   "activityPosition": (AppManagedRegistrationPositionDto | null);
@@ -1833,6 +1835,38 @@ export interface AppManagedRegistrationMemberDto {
 export interface AppManagedRegistrationPositionDto {
   "activityPositionId": string;
   "name": string;
+}
+
+export interface AppManagedRegistrationSessionApproveDto {
+  "participationIdentityId": string;
+  "expectedIdentityRevision": number;
+  "operationKey": string;
+  "reviewNote"?: string;
+}
+
+export interface AppManagedRegistrationSessionRejectDto {
+  "participationIdentityId": string;
+  "expectedIdentityRevision": number;
+  "operationKey": string;
+  "reviewNote": string;
+}
+
+export interface AppManagedRegistrationSessionReviewReceiptDto {
+  "registrationId": string;
+  "sessionId": string;
+  "participationIdentityId": string;
+  "identityRevision": number;
+  "statusCode": "pass" | "rejected";
+  "reviewedAt": string;
+}
+
+export interface AppManagedRegistrationSessionReviewTargetDto {
+  "sessionId": string;
+  "sessionName": string;
+  "participationIdentityId": string;
+  "identityRevision": number;
+  "canApprove": boolean;
+  "canReject": boolean;
 }
 
 export interface AppManagedResponsibilitiesDto {

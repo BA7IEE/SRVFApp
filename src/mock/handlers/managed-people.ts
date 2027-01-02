@@ -220,6 +220,63 @@ function managedMemberLabel(member: MockMember): string {
   return member.nickname ? `${base}(${member.nickname})` : base;
 }
 
+type MockSessionState = {
+  session: MockSession;
+  preference: MockRegistration['preferences'][number];
+  statusCode: 'pass' | 'rejected' | 'pending';
+};
+
+/** 逐场审核状态：已通过看 active participation，拒绝看本地标记，其余待审。 */
+function registrationSessionStates(db: MockDb, registration: MockRegistration): MockSessionState[] {
+  const reviewableHeader = registration.statusCode === 'pending' || registration.statusCode === 'pass';
+  const sessions = db.sessions.filter(
+    (session) => session.activityId === registration.activityId && !session.deletedAt,
+  );
+  return registration.preferences.flatMap((preference) => {
+    const session = sessions.find((candidate) => candidate.id === preference.sessionId);
+    if (!session) return [];
+    const active = db.participations.some(
+      (participation) =>
+        participation.registrationId === registration.id &&
+        participation.sessionId === session.id &&
+        participation.statusCode === 'active',
+    );
+    const rejected = registration.sessionReview?.[session.id] === 'rejected';
+    return [{
+      session,
+      preference,
+      statusCode: active ? 'pass' : rejected || !reviewableHeader ? 'rejected' : 'pending',
+    }];
+  });
+}
+
+function pendingReviewTargets(db: MockDb, registration: MockRegistration) {
+  return registrationSessionStates(db, registration)
+    .filter((state) => state.statusCode === 'pending')
+    .map(({ session }) => ({
+      sessionId: session.id,
+      sessionName: session.name,
+      participationIdentityId: participationIdOf(registration, session.id),
+      identityRevision: registration.revision,
+      canApprove: true,
+      canReject: true,
+    }));
+}
+
+function reconcileSessionHeader(db: MockDb, registration: MockRegistration, now: string): void {
+  const statuses = registrationSessionStates(db, registration).map((state) => state.statusCode);
+  if (statuses.includes('pass')) {
+    registration.statusCode = 'pass';
+    registration.waitlistPosition = null;
+  } else if (statuses.includes('pending')) {
+    registration.statusCode = 'pending';
+  } else if (statuses.includes('rejected')) {
+    registration.statusCode = 'reject';
+    registration.waitlistPosition = null;
+  }
+  registration.updatedAt = now;
+}
+
 function toRegistrationListItem(
   db: MockDb,
   registration: MockRegistration,
@@ -228,6 +285,7 @@ function toRegistrationListItem(
   const position = registration.positionId
     ? db.positions.find((candidate) => candidate.id === registration.positionId)
     : undefined;
+  const reviewTargets = pendingReviewTargets(db, registration);
   const participations = db.participations.filter((candidate) =>
     candidate.registrationId === registration.id && candidate.activityId === registration.activityId &&
     candidate.memberId === registration.memberId,
@@ -245,6 +303,7 @@ function toRegistrationListItem(
   return {
     registrationId: registration.id,
     activityId: registration.activityId,
+    ...(reviewTargets.length ? { reviewTargets } : {}),
     // 契约里该字段不可空：无岗位 / 未落位时给占位，activityPositionId 为空串表示「未落位」。
     activityPosition: { activityPositionId: position?.id ?? '', name: position?.name ?? '未分配岗位' },
     ...(sessionResults === undefined ? {} : { sessionResults }),
@@ -313,6 +372,9 @@ function approveRegistration(
   ]);
   assertQualification(db, member, activity, targets);
   assertInsurance(db, member.id, activity);
+  if (pendingReviewTargets(db, registration).length > 1) {
+    throw fail.conflict('该活动必须使用报名主链提交', 21038);
+  }
 
   // 落位方案：先全部算出来，任何一处没有名额都整体拒绝。
   const placements: { session: MockSession; position: MockPosition | null }[] = [];
@@ -367,6 +429,9 @@ function approveRegistration(
 function rejectRegistration(ctx: RouteContext, registration: MockRegistration, reviewNote: string): void {
   if (registration.statusCode !== 'pending' && registration.statusCode !== 'waitlisted')
     throw STATUS_INVALID();
+  if (pendingReviewTargets(ctx.db, registration).length > 1) {
+    throw fail.conflict('该活动必须使用报名主链提交', 21038);
+  }
   const now = ctx.now.toISOString();
   registration.statusCode = 'reject';
   registration.waitlistPosition = null;
@@ -374,6 +439,115 @@ function rejectRegistration(ctx: RouteContext, registration: MockRegistration, r
   registration.reviewNote = reviewNote;
   registration.updatedAt = now;
   cancelParticipations(ctx.db, registration.id);
+}
+
+/** 按场次审核：只处理指定场次身份，保留其他场次的录取和打卡记录。 */
+function reviewRegistrationSession(
+  ctx: RouteContext,
+  activity: MockActivity,
+  registration: MockRegistration,
+  sessionId: string,
+  action: 'approve' | 'reject',
+  body: Record<string, unknown>,
+) {
+  const participationIdentityId = optionalString(body, 'participationIdentityId');
+  if (!participationIdentityId) throw fail.badRequest('participationIdentityId 必填');
+  const expectedIdentityRevision = Number(body.expectedIdentityRevision);
+  if (!Number.isInteger(expectedIdentityRevision) || expectedIdentityRevision < 1) {
+    throw fail.badRequest('expectedIdentityRevision 无效');
+  }
+  const operationKey = optionalString(body, 'operationKey');
+  if (!operationKey) throw fail.badRequest('operationKey 必填');
+  const reviewNote =
+    action === 'reject'
+      ? requiredNote(body, 'reviewNote', '拒绝理由')
+      : optionalNote(body, 'reviewNote', '审核备注');
+  return withOperationKey(
+    ctx,
+    `session-review:${activity.id}`,
+    operationKey,
+    { registrationId: registration.id, sessionId, participationIdentityId, expectedIdentityRevision, action, reviewNote },
+    () => {
+      const db = ctx.db;
+      if (!['pending', 'pass', 'waitlisted'].includes(registration.statusCode)) throw STATUS_INVALID();
+      if (activity.statusCode !== 'published') {
+        throw activity.statusCode === 'cancelled' || activity.statusCode === 'completed'
+          ? fail.conflict('活动已取消或已完结，报名不可审批通过', 20124)
+          : fail.conflict('活动未发布，不可报名、审批或提交考勤', 20126);
+      }
+      if (ctx.now.getTime() > Date.parse(activity.endAt)) {
+        throw fail.conflict('活动已取消或已完结，报名不可审批通过', 20124);
+      }
+      const state = registrationSessionStates(db, registration).find(
+        (candidate) => candidate.session.id === sessionId,
+      );
+      if (
+        !state ||
+        participationIdentityId !== participationIdOf(registration, sessionId) ||
+        expectedIdentityRevision !== registration.revision ||
+        state.statusCode !== 'pending'
+      ) {
+        throw STATUS_INVALID();
+      }
+      const now = ctx.now.toISOString();
+      if (action === 'approve') {
+        const member = findMember(db, registration.memberId);
+        if (!member) throw fail.notFound('队员不存在', 15001);
+        if (member.status !== 'ACTIVE') throw fail.conflict('队员状态非活跃，不能挂部门', 17030);
+        const livePositions = activePositions(db, activity.id, sessionId);
+        if (state.preference.positionIds.length === 0 && livePositions.length > 0) {
+          throw fail.conflict('该活动报名必须选择活动岗位', 21035);
+        }
+        const targets = [
+          { sessionId, positionId: null },
+          ...state.preference.positionIds.map((positionId) => ({ sessionId, positionId })),
+        ];
+        assertQualification(db, member, activity, targets);
+        assertInsurance(db, member.id, activity);
+        const alreadyMember = db.participations.some(
+          (participation) =>
+            participation.activityId === activity.id &&
+            participation.memberId === registration.memberId &&
+            participation.statusCode === 'active',
+        );
+        let chosen: MockPosition | null | undefined;
+        for (const positionId of state.preference.positionIds.length ? state.preference.positionIds : [null]) {
+          const position = positionId
+            ? (livePositions.find((candidate) => candidate.id === positionId) ?? null)
+            : null;
+          if (positionId && !position) continue;
+          if (state.session.capacity !== null && sessionOccupancy(db, sessionId) >= state.session.capacity) continue;
+          if (position?.capacity !== null && position?.capacity !== undefined &&
+              positionOccupancy(db, position.id) >= position.capacity) continue;
+          if (!alreadyMember && activity.capacity !== null &&
+              placedMemberCount(db, activity.id) >= activity.capacity) continue;
+          chosen = position;
+          break;
+        }
+        if (chosen === undefined) throw fail.conflict('活动名额已满', 21032);
+        createParticipation(db, registration, state.session, chosen, now);
+        if (!registration.sessionId) {
+          registration.sessionId = sessionId;
+          registration.positionId = chosen?.id ?? null;
+        }
+        if (registration.sessionReview) delete registration.sessionReview[sessionId];
+        registration.reviewedAt = now;
+      } else {
+        registration.sessionReview = { ...(registration.sessionReview ?? {}), [sessionId]: 'rejected' };
+        registration.reviewNote = reviewNote;
+        registration.reviewedAt = now;
+      }
+      reconcileSessionHeader(db, registration, now);
+      return {
+        registrationId: registration.id,
+        sessionId,
+        participationIdentityId,
+        identityRevision: expectedIdentityRevision + 1,
+        statusCode: action === 'approve' ? 'pass' as const : 'rejected' as const,
+        reviewedAt: now,
+      };
+    },
+  );
 }
 
 /** 释放名额后的候补递补：分配批次内同岗位候补转通过；否则先报先得队列的队首回到待审。 */
@@ -842,6 +1016,8 @@ export const managedPeopleRoutes: RouteDef[] = [
   route('GET', `${PREFIX}/registrations`, (ctx) => {
     const { activity } = managedActivity(ctx);
     const statusCode = qStr(ctx.query, 'statusCode');
+    const reviewPendingOnly =
+      ctx.query.reviewPendingOnly === true || qStr(ctx.query, 'reviewPendingOnly') === 'true';
     const items = ctx.db.registrations
       .filter((registration) => registration.activityId === activity.id && !registration.deletedAt)
       .filter((registration) => !statusCode || registration.statusCode === statusCode)
@@ -850,7 +1026,9 @@ export const managedPeopleRoutes: RouteDef[] = [
           Date.parse(right.createdAt) - Date.parse(left.createdAt) || compareText(right.id, left.id),
       );
     return pageOf(
-      items.map((registration) => toRegistrationListItem(ctx.db, registration)),
+      items
+        .map((registration) => toRegistrationListItem(ctx.db, registration))
+        .filter((item) => !reviewPendingOnly || (item.reviewTargets?.length ?? 0) > 0),
       ctx.query,
     );
   }),
@@ -867,6 +1045,18 @@ export const managedPeopleRoutes: RouteDef[] = [
     const ids = readBulkIds(ctx.body);
     const reviewNote = optionalNote(ctx.body, 'reviewNote', '拒绝理由');
     return bulkReview(ctx, activity, ids, reviewNote, 'reject');
+  }),
+
+  route('PATCH', `${PREFIX}/registrations/:registrationId/sessions/:sessionId/approve`, (ctx) => {
+    const { activity } = managedActivity(ctx);
+    const registration = findRegistration(ctx, activity);
+    return reviewRegistrationSession(ctx, activity, registration, ctx.params.sessionId, 'approve', ctx.body);
+  }),
+
+  route('PATCH', `${PREFIX}/registrations/:registrationId/sessions/:sessionId/reject`, (ctx) => {
+    const { activity } = managedActivity(ctx);
+    const registration = findRegistration(ctx, activity);
+    return reviewRegistrationSession(ctx, activity, registration, ctx.params.sessionId, 'reject', ctx.body);
   }),
 
   route('PATCH', `${PREFIX}/registrations/:registrationId/approve`, (ctx) => {

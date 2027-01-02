@@ -60,6 +60,8 @@ export interface MockMember {
   gradeCode: string | null;
   status: 'ACTIVE' | 'INACTIVE';
   organizationIds: string[];
+  /** 部门发起模式 B 下有发布权的组织；演示数据默认空。 */
+  publishOrganizationIds?: string[];
   primaryOrganizationId: string;
   birthDate: string | null;
   joinedAt: string;
@@ -71,6 +73,8 @@ export interface MockOrganization {
   pathLabel: string;
   nodeTypeCode: string;
   parentId: string | null;
+  /** null / 'A' 继承全队默认；'B' 还要求操作人对目标组织有发布权。 */
+  activityInitiationMode?: 'A' | 'B' | null;
 }
 
 export interface MockPublishReview {
@@ -273,6 +277,8 @@ export interface MockRegistration {
   formVersion: number | null;
   answers: { fieldCode: string; value?: unknown; uploadSessionId?: string }[];
   preferences: { sessionId: string; positionIds: string[] }[];
+  /** 逐场审核：已拒绝的场次；已通过以 active participation 为准。 */
+  sessionReview?: Record<string, 'rejected'>;
   /** 实际占用：审批通过后落位（活动级岗位或场次岗位）。 */
   sessionId: string | null;
   positionId: string | null;
