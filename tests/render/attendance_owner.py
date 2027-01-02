@@ -39,9 +39,13 @@ class Night:
 
     def read(self, path):
         if path == "/api/app/v1/me":
-            return dict(userId="synthetic", memberId="owner", realName="合成负责人", statusCode="active")
+            return dict(userId="synthetic", memberId="owner", realName="合成负责人",
+                        username="synthetic", memberNo="P0", memberLabel="合成负责人",
+                        status="ACTIVE", memberStatus="ACTIVE", canUseApp=True, appAccessReason=None)
         if path == "/api/app/v1/me/capabilities":
-            return dict(activities={}, registrations={}, attendance={}, profile={}, notifications={}, team={})
+            return dict(account=dict(canUseApp=True), activities=dict(canViewAvailableActivities=True),
+                        attendance=dict(canViewOwnAttendance=True), certificates={}, tasks={},
+                        managed=dict(canViewManagedActivities=True, canSubmitManagedAttendance=False))
         if path == "/api/app/v1/my/managed-activities/organization-options":
             return [dict(organizationId="org", name="合成中队")]
         if path == API:
@@ -265,7 +269,7 @@ def check(browser, width, height):
         snapshot("denied")
         print(f"PASS owner {width}x{height}: 6h, leave, pending, preserved 2h, denied")
     except Exception:
-        print("Synthetic API failures:", night.errors)
+        print("Synthetic API failures:", night.errors, "Page errors:", page.page_errors())
         capture(page, "owner-failure", width)
         raise
     finally:
