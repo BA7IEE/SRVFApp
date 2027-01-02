@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Building2, KeyRound, MessageCircle, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
+import { Building2, KeyRound, MessageCircle, ShieldCheck, Smartphone } from 'lucide-react';
 import { api } from '@/api/client';
 import { errorMessage, isApiError } from '@/api/errors';
-import type { AccountAvatarDto } from '@/api/generated/app/types';
 import { useSettings } from '@/api/settings';
 import { useAppMutation } from '@/lib/query';
 import { asText } from '@/lib/nullable';
@@ -13,10 +12,8 @@ import { APP_ACCESS_REASON, labelOf } from '@/lib/labels';
 import { DEMO_SMS_CODE } from '@/mock/demo';
 import { openWecom, setWecomAutoLoginAllowed, wecomAuthorizeBody } from '@/features/auth/wecom-flow';
 import {
-  Avatar,
   Button,
   Card,
-  ConfirmDialog,
   ErrorState,
   Field,
   Input,
@@ -31,7 +28,7 @@ import {
   toast,
   TopBar,
 } from '@/ui';
-import { meKeys, useMyAccount, useMyAvatar, useMyWechat, useMyWecom } from './api';
+import { meKeys, useMyAccount, useMyWechat, useMyWecom } from './api';
 
 type StepUpAction = 'PHONE_BIND' | 'WECHAT_BIND' | 'WECOM_BIND';
 type SheetKind = 'password' | 'phone' | 'wechat' | 'wecom';
@@ -42,7 +39,6 @@ interface WecomBindPending {
   state: string;
 }
 
-const AVATAR_MAX_BYTES = 10 * 1024 * 1024;
 const PHONE_SHAPE = /^1\d{10}$/;
 const PASSWORD_SHAPE = /^(?=.*[a-zA-Z])(?=.*\d).+$/;
 
@@ -508,122 +504,6 @@ function PasswordSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
-function AccountHeader() {
-  const fileInput = useRef<HTMLInputElement>(null);
-  const queryClient = useQueryClient();
-  const me = useMyAccount();
-  const avatar = useMyAvatar();
-  const [confirmClear, setConfirmClear] = useState(false);
-  const name = me.data?.username ?? '';
-
-  const upload = useAppMutation({
-    mutationFn: async (file: File) => {
-      const form = new FormData();
-      form.set('file', file);
-      return (await api.form<AccountAvatarDto>('/api/app/v1/me/avatar', form)).data;
-    },
-    successMessage: '头像已更新',
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: meKeys.avatar });
-    },
-  });
-
-  const clear = useAppMutation({
-    mutationFn: async () => {
-      await api.app.AppMeControllerClearMyAvatar();
-    },
-    successMessage: '头像已删除',
-    onSuccess: async () => {
-      setConfirmClear(false);
-      await queryClient.invalidateQueries({ queryKey: meKeys.avatar });
-    },
-  });
-
-  const pick = (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      toast.error('请选择图片文件', '头像只接受图片格式');
-      return;
-    }
-    if (file.size > AVATAR_MAX_BYTES) {
-      toast.error('图片太大', '头像原图不能超过 10 MB');
-      return;
-    }
-    upload.mutate(file);
-  };
-
-  return (
-    <>
-      <List>
-        <ListRow
-          title={
-            <>
-              <span className="sr-only">用户名</span>
-              {name}
-            </>
-          }
-          subtitle={
-            me.data && (
-              <span className="mt-1 flex flex-wrap items-center gap-1">
-                <span className="sr-only">账号状态</span>
-                <StatusBadge tone={me.data.status === 'ACTIVE' ? 'ok' : 'neutral'}>
-                  {me.data.status === 'ACTIVE' ? '正常' : '已停用'}
-                </StatusBadge>
-                {!me.data.canUseApp && (
-                  <StatusBadge tone="warn">{labelOf(APP_ACCESS_REASON, me.data.appAccessReason)}</StatusBadge>
-                )}
-              </span>
-            )
-          }
-          leading={
-            avatar.isPending ? (
-              <Skeleton className="size-14 shrink-0 rounded-full" />
-            ) : (
-              <Avatar src={avatar.data?.accessUrl ?? null} name={name} size="lg" />
-            )
-          }
-          meta={upload.isPending ? '上传中' : '更换头像'}
-          disabled={upload.isPending || clear.isPending}
-          onClick={() => fileInput.current?.click()}
-        />
-        {avatar.data?.accessUrl && (
-          <ListRow
-            title="删除头像"
-            subtitle="删除后名单与签到二维码显示姓名首字"
-            leading={<Trash2 size={18} className="text-danger" />}
-            chevron={false}
-            disabled={upload.isPending || clear.isPending}
-            onClick={() => setConfirmClear(true)}
-          />
-        )}
-      </List>
-      <input
-        ref={fileInput}
-        type="file"
-        accept="image/*"
-        hidden
-        aria-label="头像图片文件"
-        disabled={upload.isPending || clear.isPending}
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (file) pick(file);
-          event.target.value = '';
-        }}
-      />
-      <p className="mt-2 text-xs text-ink-2">点头像直接选图，10 MB 以内；上传后去除拍摄位置等信息。</p>
-      <ConfirmDialog
-        open={confirmClear}
-        title="删除头像"
-        description="删除后签到二维码与名单里会显示姓名首字。"
-        confirmLabel="删除头像"
-        danger
-        loading={clear.isPending}
-        onConfirm={() => clear.mutate()}
-        onCancel={() => setConfirmClear(false)}
-      />
-    </>
-  );
-}
-
 export default function AccountPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -677,16 +557,29 @@ export default function AccountPage() {
 
       {account.isPending ? (
         <div className="space-y-3 px-4 pt-4" aria-hidden>
-          <Skeleton className="h-44 rounded-card" />
-          <Skeleton className="h-24 rounded-card" />
-          <Skeleton className="h-48 rounded-card" />
+          <Skeleton className="h-20 rounded-card" />
+          <Skeleton className="h-64 rounded-card" />
+          <Skeleton className="h-40 rounded-card" />
         </div>
       ) : account.isError ? (
         <ErrorState title="读不到账号信息" error={account.error} onRetry={() => void account.refetch()} />
       ) : (
         <div className="space-y-5 pt-4 pb-8">
           <Section>
-            <AccountHeader />
+            <Card>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="wrap-anywhere text-md font-semibold text-ink">{account.data.username}</h2>
+                <StatusBadge tone={account.data.status === 'ACTIVE' ? 'ok' : 'neutral'}>
+                  {account.data.status === 'ACTIVE' ? '正常' : '已停用'}
+                </StatusBadge>
+                {!account.data.canUseApp && (
+                  <StatusBadge tone="warn">
+                    {labelOf(APP_ACCESS_REASON, account.data.appAccessReason)}
+                  </StatusBadge>
+                )}
+              </div>
+              <p className="mt-1.5 text-sm text-ink-2">头像和昵称在「个人资料」里修改。</p>
+            </Card>
           </Section>
 
           <Section title="登录与绑定">

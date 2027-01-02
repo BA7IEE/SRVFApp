@@ -39,32 +39,48 @@ function show(path: string) {
   );
 }
 
-it('头像首行直接唤起选图，上传后删除仍需确认且不改动绑定状态', async () => {
-  show('/me/account');
-  const phone = await screen.findByRole('button', { name: /^手机号/ });
-  const settings = screen.getByRole('button', { name: /更换头像/ });
-  const before = phone.textContent;
+it('头像在个人资料首行，底部菜单里直接选图，删除仍需确认且不改动绑定状态', async () => {
+  show('/me/profile');
+  const row = await screen.findByRole('button', { name: /^头像/ });
+  const nickname = screen.getByRole('button', { name: /^昵称/ });
+  // 头像就是要办的第一件事：排在昵称之前，且没有 PC 式上传框。
+  expect(row.compareDocumentPosition(nickname) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText('图片，10 MB 以内')).toBeNull();
   const input = screen.getByLabelText('头像图片文件');
   const openPicker = vi.spyOn(HTMLInputElement.prototype, 'click');
   expect(input).toHaveAttribute('type', 'file');
-  expect(screen.queryByText('图片，10 MB 以内')).toBeNull();
+
+  fireEvent.click(row);
+  const menu = within(await screen.findByRole('dialog', { name: '头像' }));
+  expect(menu.queryByRole('button', { name: '删除头像' })).toBeNull();
+  fireEvent.click(menu.getByRole('button', { name: '更换头像' }));
+  expect(openPicker).toHaveBeenCalledTimes(1);
+  fireEvent.change(input, {
+    target: { files: [new File(['avatar'], 'avatar.png', { type: 'image/png' })] },
+  });
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '头像' })).toBeNull());
+
+  fireEvent.click(await screen.findByRole('button', { name: /点击更换或删除/ }));
+  const again = within(await screen.findByRole('dialog', { name: '头像' }));
+  fireEvent.click(again.getByRole('button', { name: '删除头像' }));
+  const confirmation = within(await screen.findByRole('dialog', { name: '删除头像' }));
+  fireEvent.click(confirmation.getByRole('button', { name: '删除头像' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '删除头像' })).toBeNull());
+  expect(await screen.findByRole('button', { name: /点击设置头像/ })).toBeVisible();
+});
+
+it('账号与安全不再重复头像入口，登录与绑定仍排在账号资料之前', async () => {
+  show('/me/account');
+  const phone = await screen.findByRole('button', { name: /^手机号/ });
+  expect(screen.queryByLabelText('头像图片文件')).toBeNull();
+  expect(screen.queryByRole('button', { name: /更换头像/ })).toBeNull();
+  expect(screen.getByText('头像和昵称在「个人资料」里修改。')).toBeVisible();
   const wecom = screen.getByRole('button', { name: /^企业微信/ });
   expect(await within(wecom).findByText('已绑定')).toBeVisible();
   fireEvent.click(wecom);
   const panel = within(await screen.findByRole('dialog'));
   expect(panel.getByText(/当前账号已绑定企业微信（.+\*+.+）/)).toBeVisible();
   fireEvent.click(panel.getByRole('button', { name: '关闭' }));
-
-  fireEvent.click(settings);
-  expect(openPicker).toHaveBeenCalledTimes(1);
-  fireEvent.change(input, {
-    target: { files: [new File(['avatar'], 'avatar.png', { type: 'image/png' })] },
-  });
-  fireEvent.click(await screen.findByRole('button', { name: /删除头像/ }));
-  const confirmation = within(await screen.findByRole('dialog', { name: '删除头像' }));
-  fireEvent.click(confirmation.getByRole('button', { name: '删除头像' }));
-  await waitFor(() => expect(screen.queryByRole('button', { name: /删除头像/ })).toBeNull());
-  expect(phone.textContent).toBe(before);
   expect(
     phone.compareDocumentPosition(screen.getByText('最近登录')) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();

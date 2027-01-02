@@ -70,6 +70,7 @@ tests/mock     Mock 行为测试
 - [AGENTS.md](AGENTS.md)：仓库内 agent 与协作者的硬性约定（先读这个）
 - [docs/DESIGN.md](docs/DESIGN.md)：视觉方向、token、组件与图表规则
 - [docs/previews/mobile-fieldcraft-main/](docs/previews/mobile-fieldcraft-main/README.md)：FieldCraft 核心样板高清截图、交互优化与验证范围
+- [docs/previews/me-fieldcraft-0103/](docs/previews/me-fieldcraft-0103/README.md)：我的域第二批（个人资料、账号、签到二维码、名册、入队、我的活动）高清截图与交互说明
 - [docs/API.md](docs/API.md)：API 层、鉴权、错误、幂等和端点入口
 - [docs/MOCK.md](docs/MOCK.md)：Mock 架构、种子、跨域契约、如何加接口
 

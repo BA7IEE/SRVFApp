@@ -1,6 +1,6 @@
-import { type ReactNode, useLayoutEffect, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { RefreshCw, Users } from 'lucide-react';
+import { RefreshCw, Search, Users, X } from 'lucide-react';
 import { isApiError } from '@/api/errors';
 import { flattenPages } from '@/lib/query';
 import {
@@ -36,6 +36,14 @@ function Members({
   const [keyword, setKeyword] = useState('');
   const roster = useRosterMembers(choice, checkedAt, keyword);
   const { contact, denied, open, close } = useRosterContact(choice);
+
+  // 即输即查：停手 300 毫秒后按当前输入查询，回车立即查询。
+  useEffect(() => {
+    const text = draft.trim();
+    if (text === keyword) return;
+    const timer = setTimeout(() => setKeyword(text), 300);
+    return () => clearTimeout(timer);
+  }, [draft, keyword]);
   // 两页之间名册可能发生变化，重复队员只保留一行查看入口。
   const rows = Array.from(
     new Map(flattenPages(roster.data?.pages).map((row) => [row.memberNo, row])).values(),
@@ -72,32 +80,46 @@ function Members({
     <>
       {children}
       <form
-        className="flex gap-2"
         role="search"
         onSubmit={(event) => {
           event.preventDefault();
-          close();
-          const text = draft.trim();
-          if (keyword === text) void roster.refetch();
-          else setKeyword(text);
+          setKeyword(draft.trim());
         }}
       >
-        <Input
-          type="search"
-          className="min-w-0 flex-1"
-          aria-label="搜索名册队员"
-          placeholder="姓名或完整队员编号"
-          autoComplete="off"
-          maxLength={64}
-          value={draft}
-          onChange={(event) => {
-            close();
-            setDraft(event.target.value);
-          }}
-        />
-        <Button type="submit" size="sm">
-          查询
-        </Button>
+        <div className="relative">
+          <Search
+            aria-hidden
+            size={17}
+            className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-3"
+          />
+          <Input
+            type="search"
+            className="rounded-full bg-surface pr-10 pl-10 shadow-card [&::-webkit-search-cancel-button]:appearance-none"
+            aria-label="搜索名册队员"
+            placeholder="姓名或队员编号"
+            autoComplete="off"
+            maxLength={64}
+            value={draft}
+            onChange={(event) => {
+              close();
+              setDraft(event.target.value);
+            }}
+          />
+          {draft && (
+            <IconButton
+              label="清除搜索"
+              size="sm"
+              onClick={() => {
+                close();
+                setDraft('');
+                setKeyword('');
+              }}
+              className="absolute top-1/2 right-1 -translate-y-1/2"
+            >
+              <X size={16} />
+            </IconButton>
+          )}
+        </div>
       </form>
       {roster.isPending || (roster.isFetching && !roster.isFetchingNextPage) ? (
         <SkeletonList rows={4} />
@@ -125,7 +147,7 @@ function Members({
             <Card>
               <EmptyState
                 title={keyword ? '没有匹配的成员' : supervised ? '分管范围暂无有效成员' : '本组暂无有效成员'}
-                description={keyword ? '请尝试姓名或完整编号。' : undefined}
+                description={keyword ? '姓名可以只输入片段，编号需要输入完整。' : undefined}
               />
             </Card>
           ) : (
@@ -143,10 +165,10 @@ function Members({
                             <span className="wrap-anywhere text-sm text-ink-2 tabular">{row.memberNo}</span>
                           </div>
                           <p className="wrap-anywhere text-sm text-ink-2">
-                            {row.departmentName ?? '暂无主属部门'}
-                            {supervised && row.groupName && ' · ' + row.groupName}
+                            <span>{row.departmentName ?? '暂无主属部门'}</span>
+                            {supervised && row.groupName && <span> · {row.groupName}</span>}
+                            <span> · {row.gradeLabel ?? '暂无等级'}</span>
                           </p>
-                          <p className="wrap-anywhere text-sm text-ink-2">{row.gradeLabel ?? '暂无等级'}</p>
                         </div>
                         {contactEnabled && (
                           <Button

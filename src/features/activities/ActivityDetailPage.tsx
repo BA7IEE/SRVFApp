@@ -659,14 +659,16 @@ function ActivityDetail() {
       );
     }
     if (gone && result) {
-      const list = activityListReturnTo.startsWith('/activities') ? activityListReturnTo : '/activities';
+      // 从通知进入时没有可回的列表；其余情况回到原来源。
+      const fromMine = activityListReturnTo.startsWith('/my/activities');
+      const list = activityListReturnTo.startsWith('/notifications') ? '/activities' : activityListReturnTo;
       return (
         <div>
           {header}
           <ActivityEntry activityId={activityId} />
           <div className="mx-4 mt-4">
             <ButtonLink to={list} replace block variant="secondary">
-              回到活动列表
+              {fromMine ? '回到我的活动' : '回到活动列表'}
             </ButtonLink>
           </div>
         </div>

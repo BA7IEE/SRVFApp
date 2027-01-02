@@ -26,8 +26,9 @@ export function RegistrationStatusFilter({
             onClick={() => onChange(code)}
             className={cn(
               'min-w-0 justify-center rounded-[10px] border-transparent px-1.5 whitespace-normal shadow-none',
+              // Chip 选中时自带白字，这里必须让深蓝文字优先，否则浅蓝底上白字读不清。
               selected
-                ? 'bg-brand-tint font-semibold text-navy'
+                ? 'bg-brand-tint font-semibold text-navy!'
                 : 'bg-transparent text-ink-2 active:bg-surface-2',
             )}
           >
