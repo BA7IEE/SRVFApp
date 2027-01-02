@@ -1,4 +1,5 @@
 """Touch the manager workflow. All API reads and writes stay in this fixture."""
+import argparse
 import re
 from urllib.parse import urlsplit
 
@@ -149,7 +150,7 @@ class Night:
             route.abort()
 
 
-def check(browser, width, height):
+def check(browser, width, height, baseline):
     night = Night()
     context = browser.new_context(viewport=dict(width=width, height=height), is_mobile=True,
                                   has_touch=True, locale="zh-CN", timezone_id="Asia/Shanghai",
@@ -175,7 +176,7 @@ def check(browser, width, height):
     def snapshot(name):
         assert not night.errors, night.errors
         assert not page.page_errors(), page.page_errors()
-        capture(page, "owner-" + name, width)
+        capture(page, ("before-owner-" if baseline else "owner-") + name, width)
 
     try:
         page.goto(BASE + ENTRY)
@@ -186,7 +187,7 @@ def check(browser, width, height):
         missing.tap()
         for name in NAMES[:3]:
             expect(page.get_by_text(name, exact=True).first).to_be_visible()
-        advice = page.get_by_text(re.compile("未签到不等于缺席.*请假.*待核实"))
+        advice = page.get_by_text(re.compile("未签到不等于" if baseline else "未签到不等于缺席.*请假.*待核实"))
         advice.scroll_into_view_if_needed()
         snapshot("missing")
         button("补录到场和离开（需纸质表）").tap()
@@ -211,7 +212,16 @@ def check(browser, width, height):
         night.draft = True
         page.reload()
         button("批量标记缺席").tap()
-        expect(box("全选")).to_have_count(0)
+        if not baseline:
+            expect(box("全选")).to_have_count(0)
+        elif box("全选").count():
+            # Observe the old selection without persisting an absence.
+            mark("全选")
+            expect(box("合成甲")).not_to_be_checked()
+            for name in NAMES[1:3]:
+                expect(box(name)).to_be_checked()
+            snapshot("absence-all")
+            mark("全选")
         expect(box("合成丁")).to_have_count(0)
         expect(box("合成甲")).to_be_disabled()
         expect(box("合成乙")).not_to_be_checked()
@@ -267,7 +277,7 @@ def check(browser, width, height):
         expect(button("批量标记缺席")).to_have_count(0)
         assert night.writes == ["paper", "present", "leave"]
         snapshot("denied")
-        print(f"PASS owner {width}x{height}: 6h, leave, pending, preserved 2h, denied")
+        print(f"PASS owner {width}x{height} baseline={baseline}: 6h, leave, pending, preserved 2h, denied")
     except Exception:
         print("Synthetic API failures:", night.errors, "Page errors:", page.page_errors())
         capture(page, "owner-failure", width)
@@ -277,7 +287,10 @@ def check(browser, width, height):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--baseline", action="store_true")
+    args = parser.parse_args()
     with sync_playwright() as engine:
         with engine.chromium.launch(channel="chromium") as browser:
             for size in [(360, 640), (390, 844)]:
-                check(browser, *size)
+                check(browser, *size, args.baseline)

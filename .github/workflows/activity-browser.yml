@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: pnpm/action-setup@v4
         with:
           version: 10.14.0
@@ -50,20 +51,33 @@ jobs:
           RP_BASE: http://127.0.0.1:8848
           SCREEN_DIR: ${{ runner.temp }}/activity-screens
           VITE_DATA_SOURCE: mock
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           mkdir -p "$SCREEN_DIR"
-          setsid pnpm dev --port 8848 --strictPort >"$RUNNER_TEMP/vite.log" 2>&1 &
-          pid=$!
-          trap 'kill -- "-$pid" 2>/dev/null || true' EXIT
-          for i in {1..45}; do
-            kill -0 "$pid" || exit 1
-            if curl -fs --max-time 2 "$RP_BASE/" >/dev/null; then break; fi
-            sleep 1
-          done
-          curl -fsS --max-time 3 "$RP_BASE/" >/dev/null
-          python tests/render/activity_browser.py
-          python tests/render/attendance_owner.py
+          exercise() (
+            setsid pnpm dev --port 8848 --strictPort >"$RUNNER_TEMP/vite.log" 2>&1 &
+            pid=$!
+            trap 'kill -- "-$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+            for i in {1..45}; do
+              kill -0 "$pid" || exit 1
+              if curl -fs --max-time 2 "$RP_BASE/" >/dev/null; then break; fi
+              sleep 1
+            done
+            curl -fsS --max-time 3 "$RP_BASE/" >/dev/null
+            if [[ $# == 0 ]]; then python tests/render/activity_browser.py; fi
+            python tests/render/attendance_owner.py "$@"
+          )
+          exercise
+          # Only the introducing PR compares its parent. Keep the same harness and locked deps.
+          if [[ "${{ github.event.pull_request.number }}" == 115 ]]; then
+            test "$(git rev-parse HEAD^1)" = "$PR_BASE"
+            git diff --exit-code "$PR_BASE" HEAD -- package.json pnpm-lock.yaml
+            git restore --source="$PR_BASE" --worktree -- src
+            git diff --exit-code "$PR_BASE" -- src
+            echo "Owner comparison baseline $PR_BASE"
+            exercise --baseline
+          fi
       - name: Keep only synthetic activity screenshots for one day
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
