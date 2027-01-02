@@ -79,6 +79,9 @@ pnpm check
 | [活动详情](../src/features/activities/ActivityDetailPage.tsx)                        | 顶部信息卡显示主办部门。报名主操作固定吸底，左侧精简名额/截止或本人状态，右侧盾蓝按钮；中间不再重复剩余名额。权限加载不插入空灰条                                                          | 报名、邀请、保险、资格、查看报名与扫码保留原状态条件。详情返回保留原列表查询和位置；底部预留吸底栏与安全区 |
 | [报名](../src/features/activities/RegisterPage.tsx)                                  | 先说明哪场、何时、何地与截止时间。资格不足说明原因。提交时防连点，结果页保留明确状态。取消报名需确认                                                                                       | 先返回找活动，检查关键词未丢失。再完成报名并选择保留，检查列表。新报名直达和未知来源要有安全的兜底路径     |
 | [时长](../src/features/ledger/LedgerPage.tsx)与[我的](../src/features/me/MePage.tsx) | 姓名与队员编号可辨认，身份码可找到。认定、审核中及不同类别分开，分类中可能含不计入服务的时长                                                                                               | 图表保留有效图例，表格可看零值。避免把所有分类直接相加当作认定服务时长                                     |
+| [通知](../src/features/me/NotificationsPage.tsx)与[通知详情](../src/features/me/NotificationDetailPage.tsx) | 状态分段放顶部，列表行用未读标记、类型与置顶标签；低频提醒设置收进底部抽屉 | 只看未读需等全部分页；不自动标已读，失败可重试；无关联活动时不显示活动入口 |
+| [公告与内容](../src/features/me/ContentsPage.tsx)与[内容详情](../src/features/me/ContentDetailPage.tsx) | 类型分段与搜索固定顶部，条件写入地址栏供详情返回恢复；附件单独成组 | 无匹配可清除筛选；分类不使用状态红；只渲染本篇附件地址的正文图片 |
+| [证书](../src/features/ledger/CertificatesPage.tsx)与[保险](../src/features/ledger/InsurancesPage.tsx) | 状态分段放顶部；证书用紧凑列表行；保单行打开底部抽屉再修改或删除 | 删除二次确认且取消不写入；版本冲突重新读取；修改后重新审核；保留报名页内嵌入口 |
 
 用[队员流程测试](../tests/components/member-journey.test.tsx)验证主流程。涉及负责人和协办时，另外检查同一入口对普通队员不显示，读取职责失败或切换活动时不沿用旧权限。
 

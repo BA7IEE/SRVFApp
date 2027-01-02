@@ -5,7 +5,11 @@ import { ApiError } from '@/api/errors';
 import InsurancesPage from '@/features/ledger/InsurancesPage';
 
 const { load, remove, refresh, create, update } = vi.hoisted(() => ({
-  load: vi.fn(), remove: vi.fn(), refresh: vi.fn(), create: vi.fn(), update: vi.fn(),
+  load: vi.fn(),
+  remove: vi.fn(),
+  refresh: vi.fn(),
+  create: vi.fn(),
+  update: vi.fn(),
 }));
 vi.mock('@/features/ledger/api', () => ({
   useInsurances: load,
@@ -29,16 +33,38 @@ afterEach(() => {
 });
 
 function showPolicy(coverageStart: string | null, coverageEnd: string, reviewStatusCode = 'verified') {
-  load.mockReturnValue({ refetch: refresh, data: { pages: [{ total: 1, items: [{
-    id: 'policy-1', insurerName: '合成保单', policyNumber: 'B08-１',
-    coverageStart, coverageEnd, reviewStatusCode, version: 1,
-  }] }] } });
-  render(<MemoryRouter><InsurancesPage /></MemoryRouter>);
+  load.mockReturnValue({
+    refetch: refresh,
+    data: {
+      pages: [
+        {
+          total: 1,
+          items: [
+            {
+              id: 'policy-1',
+              insurerName: '合成保单',
+              policyNumber: 'B08-１',
+              coverageStart,
+              coverageEnd,
+              reviewStatusCode,
+              version: 1,
+            },
+          ],
+        },
+      ],
+    },
+  });
+  render(
+    <MemoryRouter>
+      <InsurancesPage />
+    </MemoryRouter>,
+  );
 }
 
 describe('自购保单的北京时间有效状态', () => {
   it.each(['2030-06-11', '2030-06-10T16:00:00.000Z'])(
-    '核验通过但未来起保（%s），显示未生效', (coverageStart) => {
+    '核验通过但未来起保（%s），显示未生效',
+    (coverageStart) => {
       showPolicy(coverageStart, '2030-12-31');
       expect(screen.getByText('未生效')).toBeVisible();
       expect(screen.getByText('2030-06-11 起保')).toBeVisible();
@@ -47,7 +73,8 @@ describe('自购保单的北京时间有效状态', () => {
   );
 
   it.each(['2030-06-10', '2030-06-09T16:00:00.000Z', null])(
-    '北京时间当天起保或无起保日期（%s），仍按到期日显示有效', (coverageStart) => {
+    '北京时间当天起保或无起保日期（%s），仍按到期日显示有效',
+    (coverageStart) => {
       showPolicy(coverageStart, '2030-12-31');
       expect(screen.getByText('有效')).toBeVisible();
     },
@@ -74,27 +101,50 @@ describe('自购保单的北京时间有效状态', () => {
     expect(screen.getByText('已过期')).toBeVisible();
   });
 
-  it.each([['pending', '审核中'], ['rejected', '未通过']])('保留审核状态 %s', (state, label) => {
+  it.each([
+    ['pending', '审核中'],
+    ['rejected', '未通过'],
+  ])('保留审核状态 %s', (state, label) => {
     showPolicy('2030-06-11', '2030-12-31', state);
     expect(screen.getByText(label)).toBeVisible();
   });
 });
 
 describe('本人保险删除确认绑定看到的那一版', () => {
+  function openActions() {
+    fireEvent.click(screen.getByRole('button', { name: /合成保单/ }));
+    expect(screen.getByRole('dialog', { name: '合成保单' })).toBeVisible();
+  }
   function attempt(code: number, status: number) {
     remove.mockImplementation((_input, handlers) => {
       handlers.onError?.(new ApiError({ code, status, message: '请核对当前保单' }));
     });
     showPolicy('2030-06-10', '2030-12-31');
+    openActions();
     fireEvent.click(screen.getByRole('button', { name: '删除保单' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = screen.getByRole('dialog', { name: '删除这份保单？' });
     expect(within(dialog).getByText(/合成保单/)).toBeVisible();
     fireEvent.click(within(dialog).getByRole('button', { name: '删除保单' }));
     expect(remove).toHaveBeenCalledTimes(1);
     expect(remove.mock.calls[0][0]).toEqual({ id: 'policy-1', expectedVersion: 1 });
   }
 
-  it.each([[26011, 409], [26001, 404]])('原版本不可用（%i）后退出旧确认并重新读取', (code, status) => {
+  it('列表行先展示状态与保障日期，操作收进底部抽屉', () => {
+    showPolicy('2030-06-10', '2030-12-31');
+    expect(screen.getByRole('button', { name: /合成保单/ })).toHaveAccessibleName(/2030-06-10 至 2030-12-31/);
+    expect(screen.queryByRole('button', { name: '删除保单' })).not.toBeInTheDocument();
+    openActions();
+    expect(
+      screen.getByText('保单需审核通过且覆盖活动日期，才能用于报名资格判定。修改保单信息后需要重新审核。'),
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: '修改保单' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '删除保单' })).toBeVisible();
+  });
+
+  it.each([
+    [26011, 409],
+    [26001, 404],
+  ])('原版本不可用（%i）后退出旧确认并重新读取', (code, status) => {
     attempt(code, status);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('删除这份保单？')).not.toBeInTheDocument();
@@ -113,7 +163,9 @@ describe('起保日期允许留空，不能忽略无效输入', () => {
   function add() {
     showPolicy(null, '2030-12-31');
     fireEvent.click(screen.getAllByRole('button', { name: '新增保险' })[0]!);
-    fireEvent.change(screen.getByPlaceholderText('如：中国人寿保险股份有限公司'), { target: { value: '合成保险' } });
+    fireEvent.change(screen.getByPlaceholderText('如：中国人寿保险股份有限公司'), {
+      target: { value: '合成保险' },
+    });
     fireEvent.change(screen.getByPlaceholderText('保单上的编号'), { target: { value: 'A-01' } });
     fireEvent.change(screen.getByLabelText(/到期日期/), { target: { value: '2030-10-20' } });
     return screen.getByLabelText(/起保日期/);
@@ -139,11 +191,15 @@ describe('起保日期允许留空，不能忽略无效输入', () => {
     fireEvent.change(field, { target: { value: '2030-02-28' } });
     fireEvent.click(submit);
     expect(create).toHaveBeenCalledOnce();
-    expect(create.mock.calls[0]![0]).toMatchObject({ coverageStart: '2030-02-28', coverageEnd: '2030-10-20' });
+    expect(create.mock.calls[0]![0]).toMatchObject({
+      coverageStart: '2030-02-28',
+      coverageEnd: '2030-10-20',
+    });
   });
 
   it('原保单没有起保日期，编辑时输入无效日期也不得提交其他修改', () => {
     showPolicy(null, '2030-12-31');
+    fireEvent.click(screen.getByRole('button', { name: /合成保单/ }));
     fireEvent.click(screen.getByRole('button', { name: '修改保单' }));
     const field = screen.getByLabelText(/起保日期/);
     Object.defineProperty(field, 'validity', { value: { badInput: true } });
