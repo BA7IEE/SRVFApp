@@ -5,13 +5,13 @@ import { bj, fmtDate } from '@/lib/format';
 import { CERT_STATUS, CERT_TYPE, labelOf, toneOf } from '@/lib/labels';
 import { asText } from '@/lib/nullable';
 import {
+  Button,
   Card,
-  Chip,
   EmptyState,
   ErrorState,
-  KeyValue,
   List,
   LoadMore,
+  Segmented,
   SkeletonList,
   StatusBadge,
   Tag,
@@ -19,7 +19,7 @@ import {
 } from '@/ui';
 import { useCertificates, type CertificateStatus } from './api';
 
-const STATUS_FILTERS: { value: CertificateStatus | ''; label: string }[] = [
+const STATUS_OPTIONS: { value: CertificateStatus | ''; label: string }[] = [
   { value: '', label: '全部' },
   { value: 'pending', label: labelOf(CERT_STATUS, 'pending') },
   { value: 'verified', label: labelOf(CERT_STATUS, 'verified') },
@@ -41,38 +41,50 @@ function CertificateRow({ certificate }: { certificate: AppMyCertificateDto }) {
   const number = asText(certificate.certNumber);
   const note = asText(certificate.verifyNote);
   const hint = expiryHint(certificate);
-  const items = [
-    { label: '类别', value: labelOf(CERT_TYPE, certificate.certCategoryCode) },
-    { label: '发证机构', value: certificate.issuingOrg },
-    { label: '证书编号', value: number ?? '未登记' },
-    { label: '发证日期', value: fmtDate(certificate.issuedAt) },
-    {
-      label: '到期日期',
-      value: (
-        <span className="inline-flex flex-wrap items-center justify-end gap-x-2">
-          <span>{asText(certificate.expiredAt) ? fmtDate(asText(certificate.expiredAt)) : '长期有效'}</span>
-          {hint && <span className={`text-sm ${hint.className}`}>{hint.text}</span>}
-        </span>
-      ),
-    },
-  ];
-  if (note) items.push({ label: '核验意见', value: note });
+  const expiredAt = asText(certificate.expiredAt);
   return (
     <div className="px-4 py-3.5">
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-medium text-ink">
-              {certificate.standardName}
-            </h3>
+          <h3 className="text-base font-semibold leading-snug text-ink wrap-anywhere">
+            {certificate.standardName}
+          </h3>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3">
+            <span>{labelOf(CERT_TYPE, certificate.certCategoryCode)}</span>
+            <span aria-hidden>·</span>
+            <span className="wrap-anywhere">{certificate.issuingOrg}</span>
             {certificate.isInternal && <Tag>队内</Tag>}
-          </div>
+          </p>
         </div>
         <StatusBadge tone={toneOf(CERT_STATUS, certificate.certStatusCode)}>
           {labelOf(CERT_STATUS, certificate.certStatusCode)}
         </StatusBadge>
       </div>
-      <KeyValue className="mt-2" items={items} />
+
+      <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
+        <div className="min-w-0">
+          <dt className="text-xs text-ink-3">证书编号</dt>
+          <dd className="mt-0.5 font-medium text-ink tabular wrap-anywhere">{number ?? '未登记'}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-xs text-ink-3">发证日期</dt>
+          <dd className="mt-0.5 font-medium text-ink tabular">{fmtDate(certificate.issuedAt)}</dd>
+        </div>
+        <div className="col-span-2 min-w-0">
+          <dt className="text-xs text-ink-3">到期日期</dt>
+          <dd className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-ink">
+            <span className="tabular">{expiredAt ? fmtDate(expiredAt) : '长期有效'}</span>
+            {hint && <span className={`text-sm font-medium ${hint.className}`}>{hint.text}</span>}
+          </dd>
+        </div>
+      </dl>
+
+      {note && (
+        <div className="mt-2.5 flex gap-1.5 rounded-control bg-surface-2 px-3 py-2 text-sm">
+          <span className="shrink-0 text-ink-3">核验意见</span>
+          <span className="min-w-0 whitespace-pre-line text-ink-2 wrap-anywhere">{note}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -83,30 +95,24 @@ export default function CertificatesPage() {
   const items = certificates.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <div className="space-y-5">
+    <div className="animate-rise space-y-4 pb-6">
       <TopBar title="我的证书" back="/me" />
 
-      <div className="no-scrollbar flex gap-2 overflow-x-auto px-4">
-        {STATUS_FILTERS.map((filter) => (
-          <Chip
-            key={filter.value || 'all'}
-            selected={status === filter.value}
-            onClick={() => setStatus(filter.value)}
-          >
-            {filter.label}
-          </Chip>
-        ))}
+      <div className="px-4">
+        <Segmented options={STATUS_OPTIONS} value={status} onChange={setStatus} ariaLabel="证书状态" />
       </div>
 
       <div className="px-4">
         {certificates.isPending ? (
           <SkeletonList rows={3} />
         ) : certificates.isError && !certificates.isFetchNextPageError ? (
-          <ErrorState
-            title="证书加载失败"
-            error={certificates.error}
-            onRetry={() => void certificates.refetch()}
-          />
+          <Card>
+            <ErrorState
+              title="证书加载失败"
+              error={certificates.error}
+              onRetry={() => void certificates.refetch()}
+            />
+          </Card>
         ) : items.length === 0 ? (
           <Card>
             {status === '' ? (
@@ -120,6 +126,11 @@ export default function CertificatesPage() {
               <EmptyState
                 title={`没有${labelOf(CERT_STATUS, status)}的证书`}
                 description="切换到其他状态查看。"
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => setStatus('')}>
+                    查看全部证书
+                  </Button>
+                }
                 className="py-8"
               />
             )}
@@ -141,7 +152,7 @@ export default function CertificatesPage() {
             ) : (
               <LoadMore
                 loading={certificates.isFetchingNextPage}
-                hasMore={certificates.hasNextPage}
+                hasMore={!!certificates.hasNextPage}
                 onClick={() => void certificates.fetchNextPage()}
                 endLabel={`共 ${certificates.data?.pages[0]?.total ?? items.length} 张证书`}
               />

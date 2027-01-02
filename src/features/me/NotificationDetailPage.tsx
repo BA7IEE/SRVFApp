@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from 'react-router-dom';
-import { BellOff } from 'lucide-react';
+import { BellOff, Pin } from 'lucide-react';
 import type { NotificationReadDetailDto } from '@/api/generated/app/types';
 import { IdentityChangedError } from '@/api/auth-bridge';
 import { errorMessage, isApiError } from '@/api/errors';
@@ -18,7 +18,7 @@ function Paragraphs({ text }: { text: string }) {
   return (
     <div className="space-y-3">
       {paragraphs.map((paragraph, index) => (
-        <p key={index} className="text-base leading-relaxed whitespace-pre-line text-ink">
+        <p key={index} className="text-base leading-7 whitespace-pre-line text-ink wrap-anywhere">
           {paragraph}
         </p>
       ))}
@@ -27,17 +27,24 @@ function Paragraphs({ text }: { text: string }) {
 }
 
 function NotificationBody({ data }: { data: NotificationReadDetailDto }) {
+  const publishedAt = asText(data.publishedAt) ?? data.createdAt;
   return (
     <Card>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Tag>{labelOf(NOTIFICATION_TYPE, data.notificationTypeCode)}</Tag>
-        {data.pinned && <Tag>置顶</Tag>}
+        {data.pinned && (
+          <Tag className="gap-1">
+            <Pin aria-hidden size={11} />
+            置顶
+          </Tag>
+        )}
         {data.read && <Tag>已读</Tag>}
       </div>
-      <h2 className="mt-2 text-lg font-semibold tracking-tight text-ink">{data.title}</h2>
-      <p className="mt-1 text-sm text-ink-2 tabular">
-        {fmtDateTime(asText(data.publishedAt) ?? data.createdAt)} ·{' '}
-        {fmtRelative(asText(data.publishedAt) ?? data.createdAt)}
+      <h2 className="mt-2.5 text-xl font-bold leading-snug tracking-tight text-ink wrap-anywhere">
+        {data.title}
+      </h2>
+      <p className="mt-1.5 text-sm text-ink-2 tabular">
+        {fmtDateTime(publishedAt)} · {fmtRelative(publishedAt)}
       </p>
       <div className="mt-4 border-t border-hairline pt-4">
         <Paragraphs text={data.body} />
@@ -53,21 +60,24 @@ export default function NotificationDetailPage() {
   const markRead = useMarkNotificationRead();
   const data = detail.data;
   const markReadError =
-    markRead.isError && markRead.variables === notificationId && !(markRead.error instanceof IdentityChangedError)
+    markRead.isError &&
+    markRead.variables === notificationId &&
+    !(markRead.error instanceof IdentityChangedError)
       ? errorMessage(markRead.error)
       : null;
 
   const notFound = detail.isError && isApiError(detail.error) && detail.error.isNotFound;
+  const hasActivity = !!data?.activityId && !detail.isFetching;
 
   return (
-    <div className="space-y-5">
+    <div className="animate-rise space-y-4 pb-8">
       <TopBar title="通知详情" back="/notifications" />
 
       <div className="px-4">
         {detail.isPending ? (
           <Card className="space-y-3">
             <Skeleton className="h-4 w-24" />
-            <Skeleton className="h-6 w-3/4" />
+            <Skeleton className="h-7 w-3/4" />
             <Skeleton className="h-3 w-40" />
             <Skeleton className="h-24 w-full" />
           </Card>
@@ -79,7 +89,11 @@ export default function NotificationDetailPage() {
                 title="通知不存在或已不可见"
                 description="它可能已被撤回，或不属于你。"
                 action={
-                  <Button variant="secondary" size="sm" onClick={() => navigate('/notifications', { replace: true })}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => navigate('/notifications', { replace: true })}
+                  >
                     返回通知列表
                   </Button>
                 }
@@ -87,32 +101,43 @@ export default function NotificationDetailPage() {
               />
             </Card>
           ) : (
-            <ErrorState title="通知加载失败" error={detail.error} onRetry={() => void detail.refetch()} />
+            <Card>
+              <ErrorState title="通知加载失败" error={detail.error} onRetry={() => void detail.refetch()} />
+            </Card>
           )
         ) : data ? (
           <>
             <NotificationBody data={data} />
-            {data.activityId && !detail.isFetching && (
-              <ButtonLink
-                className="mt-4 mr-3"
-                variant="secondary"
-                to={`/activities/${encodeURIComponent(data.activityId)}`}
-                state={{ activityListReturnTo: `/notifications/${encodeURIComponent(data.id)}` }}
-              >
-                查看相关活动
-              </ButtonLink>
-            )}
-            {!data.read && (
-              <>
-                <Button className="mt-4" loading={markRead.isPending} onClick={() => markRead.mutate(data.id)}>
-                  标为已读
-                </Button>
+            {(hasActivity || !data.read) && (
+              <div className="mt-4 space-y-2.5">
+                {hasActivity && (
+                  <ButtonLink
+                    variant="primary"
+                    block
+                    to={`/activities/${encodeURIComponent(data.activityId as string)}`}
+                    state={{
+                      activityListReturnTo: `/notifications/${encodeURIComponent(data.id)}`,
+                    }}
+                  >
+                    查看相关活动
+                  </ButtonLink>
+                )}
+                {!data.read && (
+                  <Button
+                    variant={hasActivity ? 'secondary' : 'primary'}
+                    block
+                    loading={markRead.isPending}
+                    onClick={() => markRead.mutate(data.id)}
+                  >
+                    标为已读
+                  </Button>
+                )}
                 {markReadError && (
-                  <p role="alert" className="mt-2 text-sm text-warn-ink">
+                  <p role="alert" className="pt-1 text-sm text-warn-ink">
                     {markReadError}
                   </p>
                 )}
-              </>
+              </div>
             )}
           </>
         ) : null}
