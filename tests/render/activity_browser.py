@@ -120,9 +120,11 @@ def check(browser, width, height, member, query, activity, title, scenario):
 
 
 if __name__ == "__main__":
+    from feedback_browser import check_feedback
     with sync_playwright() as engine:
         with engine.chromium.launch(channel="chromium") as browser:
             for size in [(360, 640), (390, 844)]:
                 check(browser, *size, "周沫", "马拉松", "act-02", "2026 深圳马拉松赛事保障", "eligibility")
                 check(browser, *size, "林海", "山地救援", "act-03", "山地救援技术交流（邀请制）", "invite")
                 check(browser, *size, "林海", "梧桐山夜巡", "act-01", "梧桐山夜巡备勤", "attendance")
+                check_feedback(browser, *size)
