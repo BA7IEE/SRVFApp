@@ -140,7 +140,7 @@ class JobsApi:
                            activityStatusCode="published", locationRequired=False,
                            lateGraceMinutes=0, earlyLeaveThresholdMinutes=0)
             return listing([session], query, default_size=100)
-        if path == API + "/onsite/sessions/night/attendance-roster":
+        if path == API + "/sessions/night/attendance-roster":
             rows = [
                 dict(participationIdentityId=f"p-{i:02d}", memberLabel=f"T-{i:02d} · 合成{i:02d}",
                      positionName="队员", openCheckInAt=None, openCheckInEventId=None,
