@@ -1,9 +1,8 @@
 import { RegistrationStatusFilter } from './components/RegistrationStatusFilter';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CalendarX2, Clock, Search, SlidersHorizontal, Users, X } from 'lucide-react';
-import { fmtDateTimeShort } from '@/lib/format';
-import { useDebouncedValue } from '@/lib/hooks';
+import { CalendarX2, Search, SlidersHorizontal, Users, X } from 'lucide-react';
+import { useDebouncedValue, useNow } from '@/lib/hooks';
 import { asNumber, asText } from '@/lib/nullable';
 import {
   ACTIVITY_TYPE_NAMES,
@@ -35,6 +34,7 @@ import {
 } from '@/ui';
 import { useAvailableActivities, useDirectoryActivities, useMyActivities } from './api';
 import { ActivityCard } from './components/ActivityCard';
+import { RegistrationDeadlineText } from './components/RegistrationDeadline';
 
 type Tab = 'available' | 'mine' | 'all';
 
@@ -96,6 +96,7 @@ export default function ActivitiesPage() {
   const [search, setSearch] = useState(q);
   const debounced = useDebouncedValue(search, 300);
   const [filterOpen, setFilterOpen] = useState(false);
+  const now = useNow(1000);
 
   const update = (patch: Record<string, string | undefined>) => {
     const next = new URLSearchParams(params);
@@ -379,10 +380,7 @@ export default function ActivitiesPage() {
                           </span>
                         ) : null}
                         {item.deadline ? (
-                          <span className="inline-flex items-center gap-1 tabular">
-                            <Clock aria-hidden size={13} className="text-warn" />
-                            报名截止 {fmtDateTimeShort(item.deadline)}
-                          </span>
+                          <RegistrationDeadlineText deadline={item.deadline} now={now} icon />
                         ) : null}
                       </div>
                     ) : undefined

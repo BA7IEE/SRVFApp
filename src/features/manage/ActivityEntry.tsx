@@ -5,7 +5,7 @@ import { ChevronRight, ClipboardList, Shield } from 'lucide-react';
 import { useNow } from '@/lib/hooks';
 import { useCapabilities, useMe } from '@/auth/session';
 import { isApiError } from '@/api/errors';
-import { Button, Skeleton } from '@/ui';
+import { Button } from '@/ui';
 import { useManagedActivity } from './api';
 
 export function ManagementEntry() {
@@ -44,8 +44,7 @@ export function ActivityEntry({ activityId }: { activityId: string }) {
       </div>
     );
   }
-  if (!detail.isFetchedAfterMount || detail.isFetching)
-    return <Skeleton className="mx-4 mt-3 h-10 rounded-card" />;
+  if (!detail.isFetchedAfterMount || detail.isFetching) return null;
   const data = detail.data;
   if (!data || data.activity.id !== activityId) return null;
   const duty = data.myResponsibility;

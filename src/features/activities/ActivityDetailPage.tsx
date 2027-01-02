@@ -3,6 +3,7 @@ import { ActivityEntry } from '@/features/manage/ActivityEntry';
 import { EffectiveAction } from '@/features/manage/EffectiveAction';
 import { activityVisibilityLabel } from '@/lib/activity-visibility';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ChevronDown, Eye, MapPin, QrCode, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { AppActivityDetailDto, AppActivityDetailInvitationDto } from '@/api/generated/app/types';
@@ -13,7 +14,7 @@ import { authBridge, IdentityChangedError } from '@/api/auth-bridge';
 import { withRequestIdentity } from '@/api/transport';
 import { useMe, useSession } from '@/auth/session';
 import { ApiError, errorMessage, isApiError, isResultUnknown } from '@/api/errors';
-import { fmtDateTime, fmtDateTimeShort, fmtRange, fmtRelative } from '@/lib/format';
+import { fmtDateTime, fmtRange } from '@/lib/format';
 import { useNow } from '@/lib/hooks';
 import { asNumber, asText } from '@/lib/nullable';
 import { useOperationKey } from '@/lib/operation-key';
@@ -56,6 +57,7 @@ import { QualificationNotice } from './components/QualificationNotice';
 import { SessionList } from './components/SessionList';
 import { directInvitationPreferences, invitationSessions } from './invitation-scope';
 import { ActivityFacts } from './components/ActivityFacts';
+import { RegistrationDeadlineText } from './components/RegistrationDeadline';
 import { activityListReturnPath } from './navigation';
 
 const REAPPLY_STATUSES = ['pending', 'waitlisted', 'cancelled', 'reject'];
@@ -456,7 +458,7 @@ function ActivityDetail() {
   const activityListReturnTo = activityListReturnPath(location.state);
   const { activityId = '' } = useParams();
   const navigate = useNavigate();
-  const now = useNow(60_000);
+  const now = useNow(1000);
   const detail = useActivityDetail(activityId);
   const terminated = useTerminatedCheckout(activityId, isApiError(detail.error) && detail.error.isNotFound);
   const mine = useMyActivity(activityId);
@@ -850,41 +852,13 @@ function ActivityDetail() {
         !blockedByRule && <p className="text-sm text-ink-2">你暂时不能自助报名，请核对报名条件或查看邀请。</p>
       )}
       {verification}
-      {canRegister && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="min-w-0 flex-1 text-sm text-ink-2">
-            {mine.isError
-              ? '暂时无法核对本人报名'
-              : mine.isPending
-                ? '正在核对本人报名…'
-                : myStatus
-                  ? '提交后请查看最新报名结果'
-                  : '尚未报名，提交后可查看结果'}
-          </p>
-          <ButtonLink
-            to={`/activities/${activityId}/register`}
-            state={{ activityListReturnTo }}
-            className="shrink-0"
-          >
-            {registerLabel}
-          </ButtonLink>
-        </div>
-      )}
       {(activity.qualification.resultCode === 'warn' ||
         (blockedByRule && (!canScan || pendingInvitations.length > 0))) && (
         <QualificationNotice qualification={activity.qualification} compact />
       )}
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-ink-2">
-        {remaining !== null && <span className="font-medium text-ink">剩余名额 {remaining} 人</span>}
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          <span>报名截止</span>
-          <span className="font-medium tabular text-ink">
-            {deadline ? fmtDateTimeShort(deadline) : '活动结束前'}
-          </span>
-          {deadline && <span>{fmtRelative(deadline)}</span>}
-        </div>
-        {gender && gender !== 'any' && <span>性别限制 {labelOf(GENDER_REQUIREMENT, gender)}</span>}
-      </div>
+      {gender && gender !== 'any' && (
+        <p className="text-sm text-ink-2">性别限制 {labelOf(GENDER_REQUIREMENT, gender)}</p>
+      )}
       {(canRegister || pendingInvitations.length > 0) && uploads && uploads.length > 0 && (
         <p className="text-sm text-ink-2">报名需上传{uploads.join('、')}</p>
       )}
@@ -929,16 +903,29 @@ function ActivityDetail() {
     </Card>
   );
 
-  // 管理权限晚于详情返回时，占位增减不能移动正在点击的邀请操作。
+  // 管理权限晚于详情返回时，不插入空灰条，避免挤压正在点击的邀请操作。
   const management = (
     <>
       <ActivityEntry activityId={activityId} />
       <EffectiveAction key={`effective-${activityId}`} id={activityId} />
     </>
   );
+  const showRegistrationCard = !!(
+    (myStatus && mine.data) ||
+    canScan ||
+    (stop && (!canScan || pendingInvitations.length > 0)) ||
+    pendingInvitations.length > 0 ||
+    (!stop && !canRegister && !canScan && !blockedByRule) ||
+    activity.qualification.resultCode === 'warn' ||
+    (blockedByRule && (!canScan || pendingInvitations.length > 0)) ||
+    (gender && gender !== 'any') ||
+    ((canRegister || pendingInvitations.length > 0) && uploads && uploads.length > 0) ||
+    activity.requiresInsurance ||
+    (hasDirectInvitation && notes)
+  );
 
   return (
-    <div className="animate-rise">
+    <div className={canRegister ? 'animate-rise pb-[calc(6rem+var(--safe-bottom))]' : 'animate-rise'}>
       {header}
       {activity.id === activityId && !detail.isFetching && <ActivityDocumentTitle key={activityId} />}
       <div className="space-y-4 pt-3.5">
@@ -979,23 +966,25 @@ function ActivityDetail() {
           </Card>
         </Section>
         {!pendingInvitations.length && management}
-        <Section>
-          {pendingInvitations.length > 0 ? (
-            <InvitationActions
-              key={invitationActionsKey}
-              activity={activity}
-              invitations={pendingInvitations}
-              summary={invitationSummary}
-              renderCard={renderCard}
-              onResult={onResult}
-              onStop={setStoppedAt}
-              blocked={blockedByRule || !!stop}
-              activityListReturnTo={activityListReturnTo}
-            />
-          ) : (
-            renderCard()
-          )}
-        </Section>
+        {showRegistrationCard && (
+          <Section>
+            {pendingInvitations.length > 0 ? (
+              <InvitationActions
+                key={invitationActionsKey}
+                activity={activity}
+                invitations={pendingInvitations}
+                summary={invitationSummary}
+                renderCard={renderCard}
+                onResult={onResult}
+                onStop={setStoppedAt}
+                blocked={blockedByRule || !!stop}
+                activityListReturnTo={activityListReturnTo}
+              />
+            ) : (
+              renderCard()
+            )}
+          </Section>
+        )}
         {pendingInvitations.length > 0 && management}
         {feedbackEntry}
         <Section title="报名安排">
@@ -1086,6 +1075,41 @@ function ActivityDetail() {
           </Card>
         </Section>
       </div>
+      {canRegister &&
+        createPortal(
+          <div
+            role="region"
+          aria-label="报名操作"
+          className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[560px] border-t border-hairline bg-surface/95 px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] shadow-[0_-4px_20px_rgb(13_24_41/0.06)] backdrop-blur-xl"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-ink">
+                {mine.isError
+                  ? '报名状态暂时无法核对'
+                  : mine.isPending
+                    ? '正在核对本人报名'
+                    : myStatus
+                      ? `本人报名 ${labelOf(REGISTRATION_STATUS, myStatus)}`
+                      : remaining !== null
+                        ? `剩余名额 ${remaining} 人`
+                        : '当前可报名'}
+              </p>
+              <p className="mt-0.5 truncate text-xs text-ink-2 tabular">
+                {deadline ? <RegistrationDeadlineText deadline={deadline} now={now} /> : '活动结束前'}
+              </p>
+            </div>
+            <ButtonLink
+              to={`/activities/${activityId}/register`}
+              state={{ activityListReturnTo }}
+              className="shrink-0"
+            >
+              {registerLabel}
+            </ButtonLink>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
