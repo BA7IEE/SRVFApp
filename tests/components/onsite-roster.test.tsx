@@ -1,7 +1,8 @@
 import * as onsiteApi from '@/features/manage-people/onsite-api';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, getConfig, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MessageChannel } from 'node:worker_threads';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
@@ -710,8 +711,55 @@ it('跨刷新核对同一批导入，查不到时继续锁定，只认冻结预�
       statusCode: 'succeeded', attempts: 1, lastErrorCode: null, safeMessage: null }],
     page: 1, pageSize: 1, total: 1,
   }) as never);
+  const stats = () => {
+    const card = screen.queryByText('导入结果', { exact: true })?.closest('.rounded-card');
+    return Array.from(card?.querySelectorAll('dl > div') ?? [], row =>
+      [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent]);
+  };
+  const pending: Array<{ locked: boolean; rows: ReturnType<typeof stats>; writes: number }> = [];
   const detail = vi.spyOn(api.app, 'AppMyActivityBatchJobsControllerDetail')
-    .mockResolvedValue(response({ ...job, retryFailedAllowed: false, cancelAllowed: false }));
+    .mockImplementation(async () => {
+      // 独立消息送达即返回，先记录此时的界面，不等测试断言放行。
+      await new Promise<void>((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.once('message', () => {
+          port1.close();
+          port2.close();
+          resolve();
+        });
+        port2.postMessage(null);
+      });
+      pending.push({
+        locked: !screen.queryByRole('button', { name: '执行导入' }),
+        rows: stats(),
+        writes: execute.mock.calls.length,
+      });
+      return response({ ...job, retryFailedAllowed: false, cancelAllowed: false });
+    });
+
+  const expectReceipt = async (nth: 1 | 2) => {
+    const deadline = performance.now() + getConfig().asyncUtilTimeout;
+    await screen.findByText('导入结果', { exact: true });
+    if (nth === 1) {
+      expect(screen.queryByRole('button', {name: '执行导入'})).not.toBeInTheDocument();
+      expect(execute).toHaveBeenCalledOnce();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(form).toHaveBeenCalledOnce();
+    }
+    const check = () => {
+      expect(detail).toHaveBeenNthCalledWith(nth, job.jobId);
+      expect(stats(), 'receipt statistics').toEqual([['成功', '1'], ['失败', '0'], ['跳过', '0']]);
+    };
+    const timeout = deadline - performance.now();
+    if (timeout <= 0) throw new Error('等待导入结果超时');
+    await waitFor(check, { timeout });
+    expect(pending[nth - 1]).toEqual({ locked: true, rows: [], writes: 1 });
+    expect(detail).toHaveBeenCalledTimes(nth);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(form).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: '执行导入' })).not.toBeInTheDocument();
+  };
 
   await mount('导入');
   fireEvent.change(document.querySelector('input[accept=".csv,text/csv"]')!, {
@@ -738,21 +786,19 @@ it('跨刷新核对同一批导入，查不到时继续锁定，只认冻结预�
   expect(screen.getByRole('button', { name: '执行导入' })).toBeDisabled();
   expect(detail).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', {name: '核对上次导入'}));
-  await screen.findByText('导入结果', { exact: true });
-  expect(screen.queryByRole('button', {name: '执行导入'})).not.toBeInTheDocument();
-  expect(execute).toHaveBeenCalledOnce();
-  expect(list).toHaveBeenCalledTimes(2);
-  expect(form).toHaveBeenCalledOnce();
+  await expectReceipt(1);
   expect(detail).toHaveBeenCalledWith(job.jobId);
   expect(JSON.stringify(localStorage)).not.toMatch(/sensitive example reason|synthetic member|do-not-store/);
 
   cleanup();
   await mount('导入');
-  await screen.findByText('导入结果', { exact: true });
+  await expectReceipt(2);
   expect(screen.queryByText('上次导入待核对')).not.toBeInTheDocument();
   act(() => useSession.setState({ me: { userId: 'operator-two' } as never }));
   await waitFor(() => expect(screen.queryByText('导入结果', { exact: true })).not.toBeInTheDocument());
   expect(screen.queryByText('导入预览', { exact: true })).not.toBeInTheDocument();
+  expect(detail).toHaveBeenCalledTimes(2);
+  expect(execute).toHaveBeenCalledOnce();
 });
 
 it('生成预览回执丢失后，刷新用同一键核对，未知和处理中均不重新提交', async () => {
