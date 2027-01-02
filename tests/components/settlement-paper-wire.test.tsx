@@ -103,11 +103,12 @@ function setup(staleTime = 0) {
       if ((single || i === 2) && state.missingLast) {
         return Response.json({ code: 20060, message: '合成末项缺少规则' }, { status: 409 });
       }
+      const leave = single && body.resultCode === 'leave';
       const result = {
         identityId: id,
-        resultCode: 'present',
-        recognizedServiceHours: hours[i],
-        recognizedContributionPoints: scores[i],
+        resultCode: leave ? 'leave' : 'present',
+        recognizedServiceHours: leave ? 0 : hours[i],
+        recognizedContributionPoints: leave ? 0 : scores[i],
         adjustmentReason: reason,
         calculatedServiceHours: 0,
         calculatedContributionPoints: 0,
@@ -401,4 +402,44 @@ it('刚读过的名单仍在缓存时换绑，工作台通过也要等名单复�
   expect(document.body).not.toHaveTextContent(/合成甲|合成乙|合成丙/);
   expect(f.writes).toEqual([]);
   expect(f.state.effects).toBe(0);
+});
+
+it('无扫码，甲按个人时段认定，乙请假，丙待核实，不能整批判缺席', async () => {
+  const f = setup();
+  f.rows[1].evidenceHoursLimit = null;
+  f.rows[2].evidenceHoursLimit = null;
+  f.mount();
+  const absent = await screen.findByRole('button', { name: '批量标记缺席' });
+  await waitFor(() => expect(absent).toBeEnabled());
+  fireEvent.click(absent);
+  const batch = within(screen.getByRole('dialog'));
+  expect(batch.queryByRole('checkbox', { name: /全选/ })).toBeNull();
+  expect(batch.getByRole('checkbox', { name: /合成甲/ })).toBeDisabled();
+  for (const name of ['合成乙', '合成丙']) {
+    expect(batch.getByRole('checkbox', { name: new RegExp(name) })).not.toBeChecked();
+  }
+  fireEvent.click(batch.getByRole('button', { name: '取消' }));
+  fireEvent.click(await prepare(false));
+  await waitFor(() => expect(f.success).toHaveBeenCalledTimes(1));
+  const second = await screen.findByRole('button', { name: /合成乙/ });
+  await waitFor(() => expect(second).toBeEnabled());
+  fireEvent.click(second);
+  const form = within(screen.getByRole('dialog'));
+  const save = form.getByRole('button', { name: '保存认定' });
+  fireEvent.change(form.getByLabelText(/认定依据/), { target: { value: reason } });
+  expect(save).toBeDisabled();
+  expect(form.getByRole('link', { name: '查看打卡记录' })).toHaveAttribute('href', '/manage/activities/paper/onsite?tab=records');
+  fireEvent.change(form.getByLabelText(/结算结果/), { target: { value: 'leave' } });
+  expect(save).toBeEnabled();
+  const reads = f.state.reads;
+  fireEvent.click(save);
+  await waitFor(() => expect(f.success).toHaveBeenCalledTimes(2));
+  expect(f.state.reads).toBeGreaterThan(reads);
+  expect(f.writes).toStrictEqual([singleWire, {
+    path: root + '/items/id1',
+    body: { expectedDraftVersion: 3, resultCode: 'leave', recognizedServiceHours: 0, reason },
+  }]);
+  expect(f.rows[2]).toMatchObject({ decisionCode: 'pending', resultCode: null, recognizedServiceHours: null });
+  expect(await screen.findByRole('button', { name: /合成丙.*需核对到离记录/ })).toBeEnabled();
+  expect(f.unexpected).toEqual([]);
 });
