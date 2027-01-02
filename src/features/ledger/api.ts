@@ -27,6 +27,16 @@ export const ledgerKeys = {
   activityTitles: () => ['ledger', 'activity-titles'] as const,
 };
 
+type LedgerRequest = NonNullable<Parameters<typeof api.app.AppMyParticipationLedgerControllerList>[0]>;
+
+export async function readLedgerPage(signal: AbortSignal, query: LedgerRequest) {
+  // 列表和详情都从第 1 页开始。订阅可能在本次挂载中同步撤销（如 StrictMode）。
+  // 在微任务中核对本次订阅，已取消的读取不发出，在途请求仍沿用原信号。
+  if (query.page === 1) await Promise.resolve();
+  signal.throwIfAborted();
+  return withSignal(signal, () => api.app.AppMyParticipationLedgerControllerList(query));
+}
+
 /** 精确读取本人一笔已入账分录及其出勤时间。 */
 export function useLedgerEntry(activityId: string, entryKey: string) {
   return useQuery({
@@ -34,9 +44,7 @@ export function useLedgerEntry(activityId: string, entryKey: string) {
     staleTime: 0,
     refetchOnWindowFocus: true,
     queryFn: async ({ signal }) => {
-      const result = await withSignal(signal, () =>
-        api.app.AppMyParticipationLedgerControllerList({ activityId, entryKey, page: 1, pageSize: 20 }),
-      );
+      const result = await readLedgerPage(signal, { activityId, entryKey, page: 1, pageSize: 20 });
       const items = result.data.items;
       if (items.length !== 1 || items[0]?.entryKey !== entryKey || items[0]?.activityId !== activityId) {
         throw new Error('这条参与记录暂时无法读取，请刷新后重试');

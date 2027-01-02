@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppParticipationLedgerEntryDto } from '@/api/generated/app/types';
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { api } from '@/api/client';
-import { withSignal } from '@/api/transport';
-import { ledgerKeys } from './api';
+import { ledgerKeys, readLedgerPage } from './api';
 
 const pageSize = 100;
 
@@ -16,9 +14,7 @@ export function useLedgerHistory(owner: string, filtering: boolean) {
     refetchOnWindowFocus: true,
     retry: false,
     queryFn: async ({ pageParam, signal }) => {
-      const { data } = await withSignal(signal, () =>
-        api.app.AppMyParticipationLedgerControllerList({ page: pageParam, pageSize }),
-      );
+      const { data } = await readLedgerPage(signal, { page: pageParam, pageSize });
       if (data.page !== pageParam || data.pageSize !== pageSize || !Number.isSafeInteger(data.total) || data.total < 0) {
         throw new Error('明细页码或条数不符');
       }

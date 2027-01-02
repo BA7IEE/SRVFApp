@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
+import * as transport from '@/api/transport';
 import { ApiError } from '@/api/errors';
 import LedgerPage from '@/features/ledger/LedgerPage';
 import type * as sessionApi from '@/auth/session';
@@ -33,7 +34,7 @@ interface LedgerMockState {
   before: (page: number) => Promise<void>;
   rewrite?: (page: number, data: LedgerPageData, call: number) => LedgerPageData;
 }
-function setup(count = 201) {
+function setup(count = 201, reactStrictMode = false) {
   const rows: LedgerRow[] = Array.from({ length: count }, (_, index) => row(index + 1));
   const calls: number[] = [];
   const requests: Array<{ page: number; owner: string }> = [];
@@ -49,8 +50,9 @@ function setup(count = 201) {
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = () => <QueryClientProvider client={client}><MemoryRouter><LedgerPage /></MemoryRouter></QueryClientProvider>;
-  const mounted = render(view());
-  return { rows, calls, requests, state, revisit: () => render(view()), change: () => mounted.rerender(view()), ...mounted };
+  const mount = () => render(view(), { reactStrictMode });
+  const mounted = mount();
+  return { rows, calls, requests, state, revisit: mount, change: () => mounted.rerender(view()), ...mounted };
 }
 afterEach(() => {
   cleanup();
@@ -72,6 +74,52 @@ const ordered = (items: LedgerRow[]) => [...items].sort(
     left.entryTypeCode.localeCompare(right.entryTypeCode) ||
     left.entryKey.localeCompare(right.entryKey),
 ).map((item) => item.entryKey);
+
+it('严格模式下首次进入只请求第 1、3 页，返回仍按已读深度刷新', async () => {
+  const { calls, rows, unmount, revisit } = setup(201, true);
+  await screen.findByText('记录-201');
+  expect(calls).toEqual([1, 3]);
+  expect(keys()).toEqual(['记录-201']);
+  more();
+  await screen.findByText(end, {}, { timeout: 5000 });
+  expect(calls).toEqual([1, 3, 2]);
+  unmount();
+  rows.push(row(202));
+  revisit();
+  await screen.findByText('记录-202', {}, { timeout: 5000 });
+  expect(calls).toEqual([1, 3, 2, 1, 3, 2]);
+  expect(keys()).toEqual(ordered(rows));
+});
+
+it('挂载后立即离开不发出首页请求，已发出的请求仍能取消', async () => {
+  const send = vi.spyOn(transport, 'withSignal');
+  const { calls, state, unmount, revisit } = setup(201, true);
+  unmount();
+  await act(async () => Promise.resolve());
+  expect(calls).toEqual([]);
+
+  let release!: () => void;
+  state.before = () => new Promise<void>((resolve) => { release = resolve; });
+  const next = revisit();
+  await waitFor(() => expect(calls).toEqual([1]));
+  const signal = send.mock.calls.at(-1)?.[0];
+  expect(signal?.aborted).toBe(false);
+  next.unmount();
+  expect(signal?.aborted).toBe(true);
+  await act(async () => release());
+  expect(calls).toEqual([1]);
+});
+
+it('严格模式下打开账本详情只查一次本人分录', async () => {
+  vi.spyOn(api.app, 'AppActivitiesControllerFindOne').mockResolvedValue({ data: { sessions: [] } } as never);
+  setup(1, true);
+  fireEvent.click(await screen.findByText('记录-1'));
+  await screen.findByText('本笔时长变动');
+  expect(vi.mocked(api.app.AppMyParticipationLedgerControllerList).mock.calls).toEqual([
+    [{ page: 1, pageSize: 100 }],
+    [{ activityId: 'activity', entryKey: '记录-1', page: 1, pageSize: 20 }],
+  ]);
+});
 
 it('先看 1、3，补记到第 150 位后第 200 笔移到尾页，核全 202 个唯一键才结束', async () => {
   const { rows, calls } = setup();
