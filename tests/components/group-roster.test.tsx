@@ -82,8 +82,9 @@ it('按组织标识切同名组，首屏和搜索只要求五项业务资料，�
   expect(document.body.textContent).not.toMatch(/导出|编辑|00000000001|详情|审批|任命/);
   expect(calls.contact).not.toHaveBeenCalled();
   expect(calls.supervisedContact).not.toHaveBeenCalled();
+  // 没有「查询」按钮：输入停顿后自己查。
+  expect(screen.queryByRole('button', { name: '查询' })).toBeNull();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '  0001 ' } });
-  fireEvent.click(screen.getByRole('button', { name: '查询' }));
   await waitFor(() =>
     expect(calls.list).toHaveBeenLastCalledWith('a', { page: 1, pageSize: 10, keyword: '0001' }),
   );
@@ -93,6 +94,28 @@ it('按组织标识切同名组，首屏和搜索只要求五项业务资料，�
   expect(calls.list).toHaveBeenLastCalledWith('b', { page: 1, pageSize: 10 });
   expect(screen.getByRole('searchbox')).toHaveValue('');
   expect(screen.queryByText('合成甲')).toBeNull();
+});
+
+it('即输即查：连续输入只在停手后查一次，回车立即查，清除后回到全部', async () => {
+  show();
+  expect(await screen.findByText('合成甲')).toBeVisible();
+  const box = screen.getByRole('searchbox');
+  fireEvent.change(box, { target: { value: '合' } });
+  fireEvent.change(box, { target: { value: '合成' } });
+  fireEvent.change(box, { target: { value: '合成甲' } });
+  expect(calls.list).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(calls.list).toHaveBeenCalledTimes(2));
+  expect(calls.list).toHaveBeenLastCalledWith('a', { page: 1, pageSize: 10, keyword: '合成甲' });
+
+  fireEvent.change(box, { target: { value: '0001' } });
+  fireEvent.submit(box.closest('form')!);
+  await waitFor(() =>
+    expect(calls.list).toHaveBeenLastCalledWith('a', { page: 1, pageSize: 10, keyword: '0001' }),
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+  await waitFor(() => expect(calls.list).toHaveBeenLastCalledWith('a', { page: 1, pageSize: 10 }));
+  expect(box).toHaveValue('');
 });
 
 it('翻页失权时不再渲染先前成员、组名和总数，刷新重新核对选项', async () => {

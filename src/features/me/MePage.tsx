@@ -39,7 +39,7 @@ const PARTICIPATION_ENTRIES = [
 ] as const;
 
 const ACCOUNT_ENTRIES = [
-  { to: '/me/profile', label: '个人资料', hint: '昵称与队员信息', icon: UserCog },
+  { to: '/me/profile', label: '个人资料', hint: '头像、昵称与队员信息', icon: UserCog },
   { to: '/me/account', label: '账号与安全', hint: '密码、手机号与绑定', icon: ShieldCheck },
   { to: '/me/team-join', label: '入队申请', hint: '申请进度与门槛', icon: UserPlus },
   { to: '/me/settings', label: '设置', hint: '外观与账号设置', icon: Settings },
@@ -148,7 +148,7 @@ function Account() {
             <ListRow
               to="/my/group-rosters"
               title={roster.title}
-              subtitle="按姓名或完整编号查找队员"
+              subtitle="输入姓名或编号即可查找队员"
               leading={
                 <span className="flex size-9 items-center justify-center rounded-[10px] bg-surface-2 text-ink">
                   <Users size={18} />

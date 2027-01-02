@@ -5,6 +5,7 @@ import { REGISTRATION_STATUS, labelOf } from '@/lib/labels';
 import { flattenPages } from '@/lib/query';
 import { ButtonLink, EmptyState, ErrorState, LoadMore, SkeletonList, TopBar } from '@/ui';
 import { useMyActivities } from './api';
+import { myActivitiesReturnPath } from './navigation';
 import { MyActivityItem } from './components/MyActivityItem';
 
 
@@ -13,6 +14,8 @@ export default function MyActivitiesPage() {
   const status = params.get('status') ?? '';
   const list = useMyActivities(status || undefined);
   const items = flattenPages(list.data?.pages);
+  // 详情返回时回到这一页，并保留当前筛选。
+  const returnTo = myActivitiesReturnPath(status);
 
   const update = (next: string) => {
     const query = new URLSearchParams(params);
@@ -55,7 +58,7 @@ export default function MyActivitiesPage() {
           <>
             <div className="space-y-2.5">
               {items.map((item) => (
-                <MyActivityItem key={item.myRegistrationId} item={item} />
+                <MyActivityItem key={item.myRegistrationId} item={item} returnTo={returnTo} />
               ))}
             </div>
             <LoadMore

@@ -22,6 +22,7 @@ import {
   TopBar,
 } from '@/ui';
 import { useMyProfile } from './api';
+import { AvatarSetting } from './AvatarSetting';
 
 const NICKNAME_MAX = 50;
 
@@ -91,6 +92,9 @@ function NicknameSheet({ initial, onClose }: { initial: string; onClose: () => v
 export default function ProfilePage() {
   const profile = useMyProfile();
   const [editingNickname, setEditingNickname] = useState(false);
+  const displayName = profile.data
+    ? profile.data.realName || asText(profile.data.nickname) || profile.data.username
+    : '';
 
   return (
     <div>
@@ -104,7 +108,19 @@ export default function ProfilePage() {
       ) : profile.isError ? (
         <ErrorState title="读不到个人资料" error={profile.error} onRetry={() => void profile.refetch()} />
       ) : (
-        <div className="space-y-6 pt-4">
+        <div className="space-y-6 pt-4 pb-8">
+          <Section title="我的资料" hint="头像和昵称可以随时改。">
+            <List>
+              <AvatarSetting name={displayName} />
+              <ListRow
+                title="昵称"
+                subtitle="账号昵称，活动名单使用队内称呼"
+                meta={asText(profile.data.nickname) || '未设置'}
+                onClick={() => setEditingNickname(true)}
+              />
+            </List>
+          </Section>
+
           <Section title="队员信息">
             <Card>
               <KeyValue
@@ -130,17 +146,6 @@ export default function ProfilePage() {
                   : '如需建立个人档案，请联系管理员。没有档案也可以报名无相关资料要求的活动。'}
               </p>
             </Card>
-          </Section>
-
-          <Section title="可修改">
-            <List>
-              <ListRow
-                title="昵称"
-                subtitle="账号昵称，活动名单使用队内称呼"
-                meta={asText(profile.data.nickname) || '未设置'}
-                onClick={() => setEditingNickname(true)}
-              />
-            </List>
           </Section>
         </div>
       )}

@@ -161,7 +161,8 @@ function TargetSection({ record }: { record: AppTeamJoinApplicationDto | null })
       hint={`最多选择 ${maxTargetOrgs} 个部门；${canUpdate ? '考核中随时可以调整。' : '提交后进入考核。'}`}
     >
       <Card>
-        <div className="space-y-3">
+        {/* 勾选行连同标签至少 44px 高，单手点得中。 */}
+        <div className="space-y-1 [&>label]:min-h-11 [&>label]:items-center">
           {options.map((option) => {
             const checked = selected.includes(option.id);
             return (
@@ -193,6 +194,38 @@ function TargetSection({ record }: { record: AppTeamJoinApplicationDto | null })
   );
 }
 
+/** 当前这一步要做什么：只复述已有状态与门槛口径，不引入新的业务判断。 */
+function nextStep(
+  record: AppTeamJoinApplicationDto,
+  generalCount: number,
+  satisfiedCount: number,
+  points: number,
+): string {
+  switch (record.statusCode) {
+    case 'joining': {
+      const missing = generalCount - satisfiedCount;
+      const gates =
+        missing > 0
+          ? `还差 ${missing} 项通用门槛，全部满足后进入综合评估。`
+          : '通用门槛已全部满足，等待综合评估。';
+      const contribution = record.contributionSatisfied
+        ? ''
+        : `贡献分还差 ${fmtDecimal(Math.max(0, TEAM_JOIN_CONTRIBUTION_THRESHOLD - points))} 分。`;
+      return gates + contribution;
+    }
+    case 'pending_evaluation':
+      return '当前等待综合评估结果。';
+    case 'approved':
+      return '评估已通过，等待入队。';
+    case 'joined':
+      return '已完成入队。';
+    case 'rejected':
+      return '本次申请未通过。';
+    default:
+      return '';
+  }
+}
+
 export default function TeamJoinPage() {
   const source = useSettings((settings) => settings.source);
   const application = useTeamJoinApplication();
@@ -211,6 +244,7 @@ export default function TeamJoinPage() {
       : organizationName(id);
   const eliminationStage = asText(record?.eliminationStage);
   const evaluationNote = asText(record?.evaluationNote);
+  const step = record ? nextStep(record, generalGates.length, satisfiedCount, points) : '';
 
   return (
     <div>
@@ -218,9 +252,9 @@ export default function TeamJoinPage() {
 
       {application.isPending ? (
         <div className="space-y-3 px-4 pt-4" aria-hidden>
-          <Skeleton className="h-28 rounded-card" />
-          <Skeleton className="h-32 rounded-card" />
-          <Skeleton className="h-56 rounded-card" />
+          <Skeleton className="h-36 rounded-card" />
+          <Skeleton className="h-44 rounded-card" />
+          <Skeleton className="h-40 rounded-card" />
         </div>
       ) : application.isError && !notFound ? (
         <ErrorState
@@ -229,23 +263,11 @@ export default function TeamJoinPage() {
           onRetry={() => void application.refetch()}
         />
       ) : (
-        <div className="space-y-6 pt-4">
-          {notFound && (
-            <Section>
-              <Card>
-                <EmptyState
-                  title="还没有入队申请"
-                  description={source === 'real' ? '入队申请暂未开放。' : '选择想加入的部门并提交申请，之后可以在这里查看门槛与贡献分进度。'}
-                  className="py-6"
-                />
-              </Card>
-            </Section>
-          )}
-
-          {record && (
-            <>
-              <Section title="当前申请">
-                <Card>
+        <div className="space-y-6 pt-4 pb-8">
+          <Section title="当前这一步">
+            <Card>
+              {record ? (
+                <>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-md font-semibold text-ink">
                       {record.cycleName}（{record.cycleYear} 年）
@@ -254,6 +276,7 @@ export default function TeamJoinPage() {
                       {labelOf(TEAM_JOIN_STATUS, record.statusCode)}
                     </StatusBadge>
                   </div>
+                  {step && <p className="mt-2 text-base text-ink">{step}</p>}
                   <KeyValue
                     className="mt-3"
                     items={[
@@ -285,9 +308,30 @@ export default function TeamJoinPage() {
                   {evaluationNote && (
                     <p className="mt-3 border-t border-hairline pt-3 text-sm text-ink-2">{evaluationNote}</p>
                   )}
-                </Card>
-              </Section>
+                </>
+              ) : (
+                <EmptyState
+                  title="还没有入队申请"
+                  description={
+                    source === 'real'
+                      ? '入队申请暂未开放。'
+                      : '选择想加入的部门并提交申请，之后可以在这里查看门槛与贡献分进度。'
+                  }
+                  className="py-6"
+                />
+              )}
+            </Card>
+          </Section>
 
+          <TargetSection
+            key={
+              record ? `${record.id}|${record.statusCode}|${record.targetOrganizationIds.join(',')}` : 'none'
+            }
+            record={record}
+          />
+
+          {record && (
+            <>
               <Section title="贡献分">
                 <Card>
                   <HeroFigure
@@ -334,13 +378,6 @@ export default function TeamJoinPage() {
               </Section>
             </>
           )}
-
-          <TargetSection
-            key={
-              record ? `${record.id}|${record.statusCode}|${record.targetOrganizationIds.join(',')}` : 'none'
-            }
-            record={record}
-          />
         </div>
       )}
     </div>
