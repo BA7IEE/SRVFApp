@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ChevronRight, Filter, ScrollText } from 'lucide-react';
 import type {
   AppParticipationLedgerEntryDto,
   AppParticipationTimeProofResponseDto,
 } from '@/api/generated/app/types';
+import { useMe } from '@/auth/session';
+import { useQueryClient } from '@tanstack/react-query';
+import { isApiError } from '@/api/errors';
+import { useLedgerHistory } from './useLedgerHistory';
 import { cn } from '@/lib/cn';
 import { bj, fmtDecimal, todayBeijing } from '@/lib/format';
 import {
@@ -40,7 +44,6 @@ import {
 } from '@/ui';
 import {
   useActivityTitles,
-  useLedgerEntries,
   useLedgerEntry,
   useParticipationSummary,
   useTimeProof,
@@ -157,16 +160,17 @@ function EntryRow({
     <button
       type="button"
       onClick={onOpen}
-      className="flex min-h-11 w-full items-center gap-3 px-4 py-3.5 text-left active:bg-surface-2"
+      className="flex min-h-11 w-full items-center gap-2 px-3 py-3 text-left active:bg-surface-2"
     >
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="font-medium wrap-anywhere text-ink">{title}</div>
+        {entry.sessionName && <div className="mt-0.5 text-sm text-ink-2 wrap-anywhere">{entry.sessionName}</div>}
+        <div className="mt-1 flex flex-wrap items-center gap-2">
           <StatusBadge tone={toneOf(LEDGER_ENTRY_TYPE, entry.entryTypeCode)}>
             {labelOf(LEDGER_ENTRY_TYPE, entry.entryTypeCode)}
           </StatusBadge>
-          <span className="text-sm text-ink-2 tabular">{entry.ledgerDate}</span>
+          <span className="sr-only">{entry.ledgerDate}</span>
         </div>
-        <div className="mt-1 truncate text-base text-ink">{title}</div>
         {entry.cappedOutPointsDelta !== 0 && (
           <div className="mt-0.5 text-xs text-ink-3">
             {entry.cappedOutPointsDelta < 0
@@ -298,7 +302,7 @@ function FilterSheet({
       open
       onClose={onClose}
       title="筛选明细记录"
-      description="从所有已入账的记录中筛选。"
+      description="按入账类型和记录日期查找，开始和结束当天都算。"
       footer={
         <div className="flex gap-2">
           <Button variant="secondary" block onClick={() => setDraft(NO_FILTERS)}>
@@ -325,7 +329,7 @@ function FilterSheet({
             ))}
           </Select>
         </Field>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3">
           <Field label="开始日期" htmlFor="ledger-filter-from">
             <Input
               id="ledger-filter-from"
@@ -354,26 +358,51 @@ function FilterSheet({
 }
 
 export default function LedgerPage() {
+  const me = useMe();
+  const owner = JSON.stringify([me?.userId, me?.memberId]);
+  const { key } = useLocation();
+  return <LedgerView key={owner + key} owner={owner} visit={key} />;
+}
+
+interface ReadingPosition {
+  filters: Filters;
+  top: number;
+}
+
+function LedgerView({ owner, visit }: { owner: string; visit: string }) {
   const summary = useParticipationSummary();
   const yearStart = `${bj().year()}-01-01`;
   const today = todayBeijing();
   const proof = useTimeProof(yearStart, today);
-  const entries = useLedgerEntries();
   const titles = useActivityTitles();
 
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  // 只在本人本次历史条目内恢复。随会话缓存清空，不把筛选和位置写到链接里。
+  const queryClient = useQueryClient();
+  const [position] = useState(() => queryClient.getQueryData<ReadingPosition>(['ledger', 'visit', owner, visit]));
+  const [filters, setFilters] = useState<Filters>(position?.filters ?? NO_FILTERS);
+  useEffect(() => {
+    if (!position?.top) return;
+    const frame = window.requestAnimationFrame(() => window.scrollTo(0, position.top));
+    return () => window.cancelAnimationFrame(frame);
+  }, [position]);
+  useEffect(() => {
+    let top = window.scrollY;
+    const remember = () => { top = window.scrollY; };
+    window.addEventListener('scroll', remember, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', remember);
+      if (queryClient.getQueryState(['ledger', 'entries', owner])) {
+        queryClient.setQueryData(['ledger', 'visit', owner, visit], { filters, top });
+      }
+    };
+  }, [filters, owner, visit, queryClient]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [selected, setSelected] = useState<AppParticipationLedgerEntryDto>();
   const filtering = filters.type !== '' || filters.from !== '' || filters.to !== '';
   const activeCount = [filters.type, filters.from, filters.to].filter(Boolean).length;
 
-  // 筛选要给出完整结果：有筛选时把还没翻到的分页都取回来。
-  const { hasMore, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = entries;
-  useEffect(() => {
-    if (filtering && hasMore && !entries.isCatchingUp && !isFetchingNextPage && !isFetchNextPageError)
-      void fetchNextPage();
-  }, [filtering, hasMore, entries.isCatchingUp, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
-
+  const entries = useLedgerHistory(owner, filtering);
+  const { hasMore, isFetchNextPageError, fetchNextPage } = entries;
   const titleOf = useMemo(
     () => new Map((titles.data ?? []).map((item) => [item.activityId, item.activityTitle])),
     [titles.data],
@@ -399,20 +428,36 @@ export default function LedgerPage() {
     return [...byDate.entries()];
   }, [entries.items, filters]);
 
+  if (isApiError(entries.error) && (entries.error.isForbidden || entries.error.isUnauthorized)) {
+    return (
+      <div>
+        <PageHeader title="时长与贡献明细" />
+        <ErrorState title="暂时无法查看本人记录" error={entries.error} onRetry={() => void entries.refetch()} />
+      </div>
+    );
+  }
+
   const totals = summary.data?.ledgerTotals;
   const committedHours = asNumber(summary.data?.totalServiceHours);
   const committedPoints = asNumber(totals?.committedContributionPoints) ?? 0;
   const inFlightHours = asNumber(totals?.inFlightServiceHours) ?? 0;
   const inFlightPoints = asNumber(totals?.inFlightContributionPoints) ?? 0;
-  const entriesLoading = entries.isPending ||
-    (!isFetchNextPageError && (entries.isCatchingUp || (filtering && hasMore)));
+  const entriesLoading = entries.isPending || (!entries.isError && !entries.incomplete &&
+    (entries.isCatchingUp || (filtering && hasMore)));
+  const checking = entries.reconciling || (entries.isFetching && !entries.isFetchingNextPage);
+  const recovery = entries.incomplete || entries.isRefetchError ? (
+    checking ? <p role="status" className="py-4 text-sm text-ink-2">正在重新核对明细…</p> : (
+      <ErrorState title="记录还没核全" description="没有读取到完整结果，请重试。"
+        className="py-5" onRetry={() => void entries.refetch()} />
+    )
+  ) : null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <PageHeader title="时长与贡献明细" className="pb-0" />
 
       <div className="px-4">
-        <Card>
+        <Card className="border-navy/20">
           {summary.isPending ? (
             <div className="space-y-3">
               <Skeleton className="h-4 w-28" />
@@ -428,16 +473,16 @@ export default function LedgerPage() {
             />
           ) : (
             <section aria-label="服务时长与贡献分">
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-3">
                 <div>
                   <dt className="text-sm text-ink-2">已入账服务时长</dt>
-                  <dd className="text-xl font-semibold tabular wrap-anywhere">
+                  <dd className="text-2xl font-semibold tabular wrap-anywhere text-navy">
                     {committedHours == null ? '—' : fmtDecimal(committedHours)} <span className="text-sm font-normal">小时</span>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-sm text-ink-2">已入账贡献分</dt>
-                  <dd className="text-xl font-semibold tabular wrap-anywhere">{fmtDecimal(committedPoints)}</dd>
+                  <dd className="text-2xl font-semibold tabular wrap-anywhere text-navy">{fmtDecimal(committedPoints)}</dd>
                 </div>
                 <div>
                   <dt className="text-sm text-ink-2">审核中时长</dt>
@@ -449,50 +494,53 @@ export default function LedgerPage() {
                 </div>
               </dl>
               <p className="mt-2 border-t border-hairline pt-2 text-sm text-ink-2">
-                来自 {summary.data.activityCount} 场活动，共 {summary.data.recordCount} 条按天统计的记录（含更正）
+                {summary.data.activityCount} 场活动 · 按天统计 {summary.data.recordCount} 条（含更正）
               </p>
             </section>
           )}
         </Card>
       </div>
 
-      <Section
-        title="分类时长构成"
-        hint={`本年（${yearStart} 至 ${today}）`}
-        action={
-          <Link to="/ledger/proof" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-0.5 font-medium text-navy">
-            其他范围
-            <ChevronRight size={15} />
-          </Link>
-        }
-      >
-        <Card>
-          {proof.isPending ? (
-            <div className="space-y-3">
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-3 w-2/3" />
-            </div>
-          ) : proof.isError ? (
-            <ErrorState
-              title="分类时长加载失败"
-              error={proof.error}
-              onRetry={() => void proof.refetch()}
-              className="py-6"
-            />
-          ) : (
-            <CategoryComposition proof={proof.data.pages[0]} />
-          )}
+      <div className="px-4">
+        <Card className="py-1">
+          <details>
+            <summary className="cursor-pointer py-3 font-medium text-navy">本年分类时长构成</summary>
+            <p className="mb-2 text-sm text-ink-2">{yearStart} 至 {today}</p>
+            {proof.isPending ? (
+              <div className="space-y-3">
+                <Skeleton className="h-7 w-full" />
+                <Skeleton className="h-3 w-2/3" />
+              </div>
+            ) : proof.isError ? (
+              <ErrorState
+                title="分类时长加载失败"
+                error={proof.error}
+                onRetry={() => void proof.refetch()}
+                className="py-6"
+              />
+            ) : (
+              <CategoryComposition proof={proof.data.pages[0]} />
+            )}
+          </details>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 border-t border-hairline">
+            <ButtonLink to="/ledger/proof" variant="ghost" className="px-0 text-navy" icon={<ScrollText size={17} />}>
+              查看时长明细
+            </ButtonLink>
+            <Link to="/ledger/proof" className="inline-flex min-h-11 min-w-11 items-center text-sm text-navy">
+              其他范围<ChevronRight size={15} />
+            </Link>
+          </div>
         </Card>
-      </Section>
+      </div>
 
       <Section
         title="明细记录"
-        hint="含每次入账和扣回，合计见上方。"
+        hint="按日期从新到旧，点开核对场次和变动。"
         action={
           <Button
             variant="ghost"
             size="sm"
-            className="px-1 text-navy"
+            className="min-h-11 px-2 text-navy"
             icon={<Filter size={15} />}
             onClick={() => setFilterOpen(true)}
           >
@@ -511,11 +559,19 @@ export default function LedgerPage() {
             </button>
           </div>
         )}
-        {isFetchNextPageError && (entries.isCatchingUp || filtering) ? (
+        {recovery}
+        {!recovery && !entries.isError && !entries.isPending && (
+          <p role="status" className="mb-2 text-sm text-ink-2">
+            {checking ? '正在核对最新记录…' : entriesLoading ? '正在读取记录…' :
+              filtering ? '已按所选条件筛选' : `已读取 ${entries.items.length} 条，共 ${entries.total} 条入账和扣回记录`}
+          </p>
+        )}
+        {(recovery || checking) && !groups.length && !entries.isPending ? null :
+          isFetchNextPageError && (entries.isCatchingUp || filtering) ? (
           <ErrorState title="明细记录加载失败" description="没有读取到完整结果，请重试。" error={entries.error} onRetry={() => void fetchNextPage()} />
         ) : entriesLoading ? (
           <SkeletonList rows={4} />
-        ) : entries.isError && !isFetchNextPageError ? (
+        ) : entries.isError && !isFetchNextPageError && !recovery ? (
           <ErrorState title="明细记录加载失败" error={entries.error} onRetry={() => void entries.refetch()} />
         ) : groups.length === 0 ? (
           <Card>
@@ -549,7 +605,7 @@ export default function LedgerPage() {
             <div className="space-y-3">
               {groups.map(([date, items]) => (
                 <div key={date}>
-                  <h3 className="mb-1.5 px-1 text-xs font-medium text-ink-3 tabular">{date}</h3>
+                  <h3 className="mb-1.5 px-1 text-sm font-medium text-ink-2 tabular">{date}</h3>
                   <List>
                     {items.map((entry) => (
                       <EntryRow
@@ -563,13 +619,11 @@ export default function LedgerPage() {
                 </div>
               ))}
             </div>
-            {isFetchNextPageError ? (
+            {recovery || checking ? null : isFetchNextPageError ? (
               <ErrorState title="更多明细记录加载失败" error={entries.error} onRetry={() => void fetchNextPage()} />
-            ) : filtering && hasMore ? (
-              <p className="py-4 text-center text-xs text-ink-3">正在加载其余明细记录以完成筛选</p>
             ) : (
               <LoadMore
-                loading={isFetchingNextPage}
+                loading={entries.isFetching}
                 hasMore={hasMore}
                 onClick={() => void fetchNextPage()}
                 endLabel={
@@ -582,12 +636,6 @@ export default function LedgerPage() {
           </>
         )}
       </Section>
-
-      <div className="px-4">
-        <ButtonLink to="/ledger/proof" variant="ghost" className="text-navy" icon={<ScrollText size={17} />}>
-          查看时长明细
-        </ButtonLink>
-      </div>
 
       {filterOpen && (
         <FilterSheet filters={filters} onApply={setFilters} onClose={() => setFilterOpen(false)} />
