@@ -560,7 +560,7 @@ it.each(['已确认', '另一场', '未知'] as const)(
       fireEvent.click(confirm);
       const notice = await screen.findByText(result === '已确认' ? '发起人已移交' : /未能确认移交结果/);
       expect(notice).toBeVisible();
-      expect(notice.closest('[role="status"]')).toHaveFocus();
+      await waitFor(() => expect(notice.closest('[role="status"]')).toHaveFocus());
       expect(notice.closest('button')).toBeNull();
       expectPrivate(client);
       expect(await screen.findByRole('searchbox')).toHaveValue('');
