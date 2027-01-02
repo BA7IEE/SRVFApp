@@ -48,6 +48,11 @@ function beforeNotes(element: HTMLElement) {
     Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 }
 
+function afterNotes(element: HTMLElement) {
+  expect(screen.getByText(/请核对岗位和保险单/).compareDocumentPosition(element) &
+    Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+}
+
 it('资格不符先说明原因，保留两场同名岗位与通知返回', async () => {
   await show('zhoumo');
   beforeNotes(await screen.findByText('仅限正式队员参加'));
@@ -76,20 +81,28 @@ it('已通过的负责人保留管理和本人考勤两条路径', async () => {
   );
 });
 
-it('开放申请时可直接进入报名，保险条件和截止排在长文前', async () => {
+it('开放申请时报名操作固定吸底，保险条件仍在长文前', async () => {
   await show('linhai');
+  expect(screen.getByText('福田区救援保障队')).toBeVisible();
   const link = await screen.findByRole('link', { name: '报名' });
+  const action = screen.getByRole('region', { name: '报名操作' });
   expect(link).toHaveAttribute('href', '/activities/act-02/register');
-  beforeNotes(link);
+  expect(action).toContainElement(link);
+  expect(action).toHaveTextContent('剩余名额 34 人');
+  expect(action).toHaveTextContent('距截止');
+  afterNotes(link);
   beforeNotes(await screen.findByText(/保险已覆盖活动日期|需要覆盖活动日期的有效保险/));
-  beforeNotes(screen.getByText('报名截止'));
-  beforeNotes(await screen.findByText('尚未报名，提交后可查看结果'));
+  expect(screen.queryByText('尚未报名，提交后可查看结果')).toBeNull();
   expect(screen.queryByText(/先到先得|提交后需审核/)).toBeNull();
 });
 
 it('报名中可改候补意向，提前看到场次、岗位和必传材料', async () => {
   await show('linhai', 'r-02-201');
-  beforeNotes(await screen.findByRole('link', { name: '修改报名' }));
+  const link = await screen.findByRole('link', { name: '修改报名' });
+  const action = screen.getByRole('region', { name: '报名操作' });
+  expect(action).toContainElement(link);
+  expect(action).toHaveTextContent('本人报名 候补中');
+  afterNotes(link);
   beforeNotes(screen.getByText('2 场 · 7 个岗位'));
   beforeNotes(screen.getByText('报名需上传保险单照片'));
 });
@@ -639,7 +652,7 @@ it.each([0, 1])('有表单的邀请在报名截止后 %i 毫秒点击，区分�
   }
 });
 
-it('管理权限慢回时占位在邀请操作之后，保留邀请后仍能进表', async () => {
+it('管理权限慢回时不插入空灰条，保留邀请后仍能进表', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const gate = holdResponse();
   try {
@@ -649,14 +662,13 @@ it('管理权限慢回时占位在邀请操作之后，保留邀请后仍能进�
       .mockImplementationOnce(async (...args) => { await gate.waiting; return read(...args); });
     const accept = await openFormInvitation();
     await waitFor(() => expect(management).toHaveBeenCalled());
-    const placeholder = document.querySelector('[aria-hidden="true"].h-10.animate-pulse');
-    expect(placeholder).not.toBeNull();
-    expect(accept.compareDocumentPosition(placeholder!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.querySelector('[aria-hidden="true"].h-10.animate-pulse')).toBeNull();
     expect(screen.queryByRole('link', { name: /管理本活动/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '谢绝' }));
     fireEvent.click(screen.getByRole('button', { name: '保留邀请' }));
     gate.release();
-    await waitFor(() => expect(placeholder).not.toBeInTheDocument());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(document.querySelector('[aria-hidden="true"].h-10.animate-pulse')).toBeNull();
     expect(screen.queryByRole('link', { name: /管理本活动/ })).toBeNull();
     expect(screen.getByRole('button', { name: '接受邀请' })).toBe(accept);
     fireEvent.click(accept);

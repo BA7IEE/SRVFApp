@@ -1,7 +1,14 @@
 import { OverlayBackGuard } from '@/ui/Overlay';
 import { useContext, useEffect, useRef } from 'react';
 import { normalizeEncodedScanHash } from './scan-hash-compat';
-import { UNSAFE_DataRouterContext, Navigate, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import {
+  UNSAFE_DataRouterContext,
+  Navigate,
+  Outlet,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LogOut, Settings, ShieldAlert } from 'lucide-react';
 import { showDataSourceSettings } from '@/api/settings';
@@ -29,15 +36,20 @@ export function useUnreadCount(): number | undefined {
 
 export function BootScreen() {
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center gap-4">
-      <img
-        src={`${import.meta.env.BASE_URL}logo.svg`}
-        alt=""
-        width={45}
-        height={56}
-        className="h-14 w-auto"
-      />
-      <Spinner size={20} className="text-ink-3" />
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-page">
+      <div className="flex size-20 items-center justify-center rounded-[24px] bg-surface shadow-elevated ring-1 ring-hairline">
+        <img
+          src={`${import.meta.env.BASE_URL}logo.svg`}
+          alt=""
+          width={45}
+          height={56}
+          className="h-12 w-auto"
+        />
+      </div>
+      <div className="flex items-center gap-2 text-sm text-ink-3">
+        <Spinner size={16} className="text-brand" />
+        <span>正在进入队员端</span>
+      </div>
     </div>
   );
 }
@@ -47,20 +59,24 @@ function AccessDenied() {
   const logout = useSession((state) => state.logout);
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
-      <div className="mb-4 flex size-14 items-center justify-center rounded-full bg-warn-tint text-warn">
-        <ShieldAlert size={26} />
-      </div>
-      <h1 className="text-lg font-semibold text-ink">当前账号无法使用队员端</h1>
-      <p className="mt-1.5 max-w-[26em] text-sm text-ink-2">
-        {labelOf(APP_ACCESS_REASON, me?.appAccessReason)}。请联系管理员处理后再试。
-      </p>
-      <div className="mt-6 flex w-full max-w-[320px] flex-col gap-2">
-        {showDataSourceSettings && <ButtonLink to="/me/settings" variant="secondary" block icon={<Settings size={17} />}>
-          调试设置
-        </ButtonLink>}
-        <Button variant="ghost" block icon={<LogOut size={17} />} onClick={() => void logout()}>
-          退出登录
-        </Button>
+      <div className="w-full max-w-[340px] rounded-card border border-hairline bg-surface p-6 shadow-elevated">
+        <div className="mx-auto mb-4 flex size-14 items-center justify-center rounded-2xl bg-warn-tint text-warn">
+          <ShieldAlert size={28} />
+        </div>
+        <h1 className="text-lg font-semibold text-ink">当前账号无法使用队员端</h1>
+        <p className="mt-2 text-sm leading-relaxed text-ink-2">
+          {labelOf(APP_ACCESS_REASON, me?.appAccessReason)}。请联系管理员处理后再试。
+        </p>
+        <div className="mt-6 flex flex-col gap-2.5">
+          {showDataSourceSettings && (
+            <ButtonLink to="/me/settings" variant="secondary" block icon={<Settings size={17} />}>
+              调试设置
+            </ButtonLink>
+          )}
+          <Button variant="ghost" block icon={<LogOut size={17} />} onClick={() => void logout()}>
+            退出登录
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -81,7 +97,7 @@ export function RequireAuth() {
   const me = useMe();
   const location = useLocation();
   const boot = useSession((state) => state.boot);
-  const syncError = useSession((state) => state.bootSyncBlocked ? state.bootError : null);
+  const syncError = useSession((state) => (state.bootSyncBlocked ? state.bootError : null));
   const retryBoot = useSession((state) => state.retryBoot);
 
   useEffect(() => {
@@ -94,13 +110,24 @@ export function RequireAuth() {
     if (syncError) {
       return (
         <main className="flex min-h-dvh flex-col items-center justify-center gap-4 px-6 text-center">
-          <p className="max-w-[26em] text-sm text-ink-2" role="alert">{syncError}</p>
-          <Button variant="primary" onClick={() => void retryBoot()}>恢复登录</Button>
+          <p className="max-w-[26em] text-sm text-ink-2" role="alert">
+            {syncError}
+          </p>
+          <Button variant="primary" onClick={() => void retryBoot()}>
+            恢复登录
+          </Button>
         </main>
       );
     }
-    if (location.pathname === '/attendance/scan' && location.hash) return <ScanLoginRedirect from={`${location.pathname}${location.hash}`} />;
-    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
+    if (location.pathname === '/attendance/scan' && location.hash)
+      return <ScanLoginRedirect from={`${location.pathname}${location.hash}`} />;
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={{ from: `${location.pathname}${location.search}${location.hash}` }}
+      />
+    );
   }
   if (me && !me.canUseApp && location.pathname !== '/me/settings') return <AccessDenied />;
   return <Outlet />;
@@ -146,10 +173,14 @@ export function AppLayout() {
       return;
     }
     // 顶栏返回使用 replace，不会触发浏览器原有的历史滚动恢复。
-    const top = previous !== path && navigation !== 'PUSH' && list.current?.search === location.search
-      ? list.current.top : 0;
+    const top =
+      previous !== path && navigation !== 'PUSH' && list.current?.search === location.search
+        ? list.current.top
+        : 0;
     if (previous !== path) window.scrollTo(0, top);
-    const remember = () => { list.current = { search: location.search, top: window.scrollY }; };
+    const remember = () => {
+      list.current = { search: location.search, top: window.scrollY };
+    };
     remember();
     window.addEventListener('scroll', remember, { passive: true });
     if (!top || window.scrollY >= top || typeof ResizeObserver === 'undefined') {
@@ -178,8 +209,8 @@ export function AppLayout() {
       className={cn(
         'min-h-dvh',
         showTabs
-          ? 'pb-[calc(var(--tabbar-height)+var(--safe-bottom)+20px)]'
-          : 'pb-[calc(1.5rem+var(--safe-bottom))]',
+          ? 'pb-[calc(var(--tabbar-height)+var(--safe-bottom)+36px)]'
+          : 'pb-[calc(2rem+var(--safe-bottom))]',
       )}
     >
       {guardBack && <OverlayBackGuard />}

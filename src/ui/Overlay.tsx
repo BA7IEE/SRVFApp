@@ -44,16 +44,26 @@ function onOverlayKey(event: KeyboardEvent): void {
   }
   if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
   const { panel } = top;
-  const stops = Array.from(panel.querySelectorAll<HTMLElement>(
-    'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]',
-  )).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled, input[type="hidden"]')
-    && !el.closest('[hidden], [inert], [aria-hidden="true"]')
-    && (el.checkVisibility?.({ visibilityProperty: true }) ?? true));
+  const stops = Array.from(
+    panel.querySelectorAll<HTMLElement>(
+      'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]',
+    ),
+  ).filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.matches(':disabled, input[type="hidden"]') &&
+      !el.closest('[hidden], [inert], [aria-hidden="true"]') &&
+      (el.checkVisibility?.({ visibilityProperty: true }) ?? true),
+  );
   const first = stops[0] ?? panel;
   const last = stops.at(-1) ?? panel;
   const current = document.activeElement;
-  if (!stops.length || current === panel || !panel.contains(current)
-    || current === (event.shiftKey ? first : last)) {
+  if (
+    !stops.length ||
+    current === panel ||
+    !panel.contains(current) ||
+    current === (event.shiftKey ? first : last)
+  ) {
     event.preventDefault();
     (event.shiftKey ? last : first).focus();
   }
@@ -130,7 +140,13 @@ export function Sheet({
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
-      <button type="button" aria-label="关闭" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-black/45 animate-[fade-in_160ms_ease-out]" />
+      <button
+        type="button"
+        aria-label="关闭"
+        tabIndex={-1}
+        onClick={onClose}
+        className="absolute inset-0 bg-ink/45 backdrop-blur-[2px] animate-[fade-in_160ms_ease-out]"
+      />
       <div
         ref={ref}
         tabIndex={-1}
@@ -138,22 +154,28 @@ export function Sheet({
         aria-modal="true"
         aria-labelledby={titleId}
         className={cn(
-          'relative mx-auto flex max-h-[88dvh] w-full max-w-[560px] flex-col rounded-t-sheet bg-surface shadow-sheet animate-[sheet-in_240ms_cubic-bezier(0.2,0.8,0.2,1)]',
+          'relative mx-auto flex max-h-[88dvh] w-full max-w-[560px] flex-col rounded-t-sheet border-t border-hairline bg-surface shadow-sheet animate-[sheet-in_240ms_cubic-bezier(0.22,1,0.36,1)]',
           className,
         )}
       >
-        <div aria-hidden className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-hairline-strong" />
-        <div className="flex shrink-0 items-start justify-between gap-3 px-4 pt-2 pb-3">
+        <div aria-hidden className="mx-auto mt-2.5 h-1.5 w-11 shrink-0 rounded-full bg-hairline-strong" />
+        <div className="flex shrink-0 items-start justify-between gap-3 px-4 pt-2.5 pb-3">
           <div className="min-w-0">
-            <h2 id={titleId} className="text-lg font-semibold text-ink">{title}</h2>
+            <h2 id={titleId} className="text-lg font-semibold tracking-tight text-ink">
+              {title}
+            </h2>
             {description && <p className="mt-0.5 text-sm text-ink-2">{description}</p>}
           </div>
-          <IconButton label="关闭" onClick={onClose}>
+          <IconButton label="关闭" size="sm" onClick={onClose} className="-mr-1.5">
             <X size={20} />
           </IconButton>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{children}</div>
-        {footer && <div className="shrink-0 border-t border-hairline px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))]">{footer}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-5">{children}</div>
+        {footer && (
+          <div className="shrink-0 border-t border-hairline bg-surface/95 px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))]">
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body,
@@ -182,19 +204,35 @@ export function Modal({
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <button type="button" aria-label="关闭" tabIndex={-1} disabled={!onClose} onClick={onClose} className="absolute inset-0 bg-black/45 animate-[fade-in_160ms_ease-out]" />
+      <button
+        type="button"
+        aria-label="关闭"
+        tabIndex={-1}
+        disabled={!onClose}
+        onClick={onClose}
+        className="absolute inset-0 bg-ink/45 backdrop-blur-[2px] animate-[fade-in_160ms_ease-out]"
+      />
       <div
         ref={ref}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={cn('relative max-h-[calc(100dvh-2rem)] w-full max-w-[400px] overflow-y-auto overscroll-contain rounded-card bg-surface p-5 shadow-pop animate-[fade-in_180ms_ease-out]', className)}
+        className={cn(
+          'relative max-h-[calc(100dvh-2rem)] w-full max-w-[400px] overflow-y-auto overscroll-contain rounded-[22px] border border-hairline bg-surface p-5 shadow-pop animate-[modal-in_200ms_cubic-bezier(0.22,1,0.36,1)]',
+          className,
+        )}
       >
-        <h2 id={titleId} className="text-lg font-semibold text-ink">{title}</h2>
-        {description && <div className="mt-1.5 text-sm text-ink-2">{description}</div>}
+        <h2 id={titleId} className="text-lg font-semibold tracking-tight text-ink">
+          {title}
+        </h2>
+        {description && <div className="mt-1.5 text-sm leading-relaxed text-ink-2">{description}</div>}
         {children && <div className="mt-4">{children}</div>}
-        {footer && <div className="mt-5 flex gap-2 [&>button]:flex-1 [&>button]:px-2 [&>button]:text-balance">{footer}</div>}
+        {footer && (
+          <div className="mt-5 flex gap-2.5 [&>button]:flex-1 [&>button]:px-2 [&>button]:text-balance">
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body,
@@ -233,7 +271,12 @@ export function ConfirmDialog({
       description={description}
       footer={
         <>
-          <Button variant="secondary" block onClick={loading && onStopWaiting ? onStopWaiting : onCancel} disabled={loading && !onStopWaiting}>
+          <Button
+            variant="secondary"
+            block
+            onClick={loading && onStopWaiting ? onStopWaiting : onCancel}
+            disabled={loading && !onStopWaiting}
+          >
             {loading && onStopWaiting ? '停止等待并核对状态' : cancelLabel}
           </Button>
           <Button variant={danger ? 'danger' : 'primary'} block onClick={onConfirm} loading={loading}>

@@ -12,7 +12,7 @@ import type {
   AppRegistrationFormDto,
 } from '@/api/generated/app/types';
 import { toNullable } from '@/lib/nullable';
-import { activePositions, activeRegistrations, activeSessions, isFormalMember } from '../kit';
+import { activePositions, activeRegistrations, activeSessions, isFormalMember, organizationName } from '../kit';
 import { evaluateQualification } from './qualification';
 import type { MockActivity, MockDb, MockMember, MockRegistration, MockRegistrationForm } from '../types';
 
@@ -82,6 +82,7 @@ export function toDirectoryItem(
   return {
     id: activity.id,
     title: activity.title,
+    organizationName: organizationName(db, activity.organizationId),
     activityTypeCode: activity.activityTypeCode,
     statusCode: 'published',
     startAt: activity.startAt,
@@ -101,6 +102,7 @@ export function toAvailableItem(
   return {
     id: activity.id,
     title: activity.title,
+    organizationName: organizationName(db, activity.organizationId),
     activityTypeCode: activity.activityTypeCode,
     statusCode: activity.statusCode,
     startAt: activity.startAt,
@@ -214,6 +216,7 @@ export function toActivityDetail(db: MockDb, activity: MockActivity, member: Moc
   return {
     id: activity.id,
     title: activity.title,
+    organizationName: organizationName(db, activity.organizationId),
     description: toNullable(activity.description),
     activityTypeCode: activity.activityTypeCode,
     allocationMode: activity.allocationModeCode,
@@ -328,6 +331,7 @@ export function toMyActivityListItem(
   return {
     activityId: registration.activityId,
     title: activity?.title ?? '（活动已删除）',
+    organizationName: organizationName(db, activity?.organizationId),
     activityTypeCode: activity?.activityTypeCode ?? 'other',
     statusCode: activity?.statusCode ?? 'cancelled',
     startAt: activity?.startAt ?? registration.registeredAt,

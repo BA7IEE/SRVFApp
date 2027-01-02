@@ -13,7 +13,7 @@ export interface TopBarProps {
   className?: string;
 }
 
-/** 二级页的吸顶栏：返回 + 标题 + 动作。 */
+/** 二级页的吸顶栏：清透毛玻璃底 + 返回 + 标题 + 右侧操作。 */
 export function TopBar({ title, subtitle, back, actions, className }: TopBarProps) {
   const navigate = useNavigate();
   const onBack = () => {
@@ -23,34 +23,52 @@ export function TopBar({ title, subtitle, back, actions, className }: TopBarProp
   };
   return (
     <header
-      className={cn('sticky top-0 z-30 flex min-h-[52px] items-center gap-1 border-b border-hairline bg-surface/90 px-2 backdrop-blur-md', className)}
+      className={cn(
+        'sticky top-0 z-30 flex min-h-[54px] items-center gap-1 border-b border-hairline bg-surface/88 px-2 backdrop-blur-xl',
+        className,
+      )}
       style={{ paddingTop: 'var(--safe-top)' }}
     >
       {back ? (
-        <IconButton label="返回" onClick={onBack}>
-          <ChevronLeft size={22} />
+        <IconButton label="返回" size="sm" onClick={onBack}>
+          <ChevronLeft size={22} strokeWidth={2.2} />
         </IconButton>
       ) : (
         <span className="w-2" />
       )}
       <div className="min-w-0 flex-1 px-1">
-        <h1 className="truncate text-md font-semibold text-ink">{title}</h1>
+        <h1 className="truncate text-md font-semibold tracking-tight text-ink">{title}</h1>
         {subtitle && <p className="truncate text-xs text-ink-2">{subtitle}</p>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-0.5 pr-1">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-1 pr-1">{actions}</div>}
     </header>
   );
 }
 
-/** 一级页的大标题：不吸顶，跟着内容滚。 */
-export function PageHeader({ title, subtitle, actions, className }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; className?: string }) {
+/** 一级页的大标题：不吸顶，随内容自然滚动。 */
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+  className,
+}: {
+  title: ReactNode;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  className?: string;
+}) {
   return (
-    <header className={cn('flex items-end justify-between gap-3 px-4 pt-[calc(1rem+var(--safe-top))] pb-3', className)}>
+    <header
+      className={cn(
+        'flex items-center justify-between gap-3 px-4 pt-[calc(1.125rem+var(--safe-top))] pb-3',
+        className,
+      )}
+    >
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">{title}</h1>
-        {subtitle && <p className="mt-0.5 text-sm text-ink-2">{subtitle}</p>}
+        <h1 className="text-2xl font-bold tracking-tight text-ink">{title}</h1>
+        {subtitle && <div className="mt-0.5 text-sm text-ink-2">{subtitle}</div>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
     </header>
   );
 }
@@ -64,14 +82,14 @@ const TABS = [
 ] as const;
 
 export function TabBar({ unread = 0, showManagement }: { unread?: number; showManagement: boolean }) {
-  const tabs = TABS.filter(tab => tab.to !== '/manage' || showManagement);
+  const tabs = TABS.filter((tab) => tab.to !== '/manage' || showManagement);
   return (
     <nav
       aria-label="主导航"
-      className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[560px] border-t border-hairline bg-surface/92 backdrop-blur-md"
+      className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[560px] border-t border-hairline bg-surface/92 shadow-[0_-4px_20px_rgb(13_24_41/0.06)] backdrop-blur-xl"
       style={{ paddingBottom: 'var(--safe-bottom)' }}
     >
-      <ul className="grid h-[var(--tabbar-height)] grid-flow-col auto-cols-fr">
+      <ul className="grid h-[var(--tabbar-height)] grid-flow-col auto-cols-fr px-1">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const showDot = tab.to === '/me' && unread > 0;
@@ -82,26 +100,30 @@ export function TabBar({ unread = 0, showManagement }: { unread?: number; showMa
                 end={tab.end}
                 className={({ isActive }) =>
                   cn(
-                    'relative flex h-full flex-col items-center justify-center gap-0.5 text-xs transition-colors',
-                    isActive ? 'font-medium text-brand' : 'text-ink-2',
+                    'group relative flex h-full flex-col items-center justify-center gap-0.5 text-[11px] transition-colors',
+                    isActive ? 'font-semibold text-navy' : 'font-medium text-ink-2 active:text-ink',
                   )
                 }
               >
                 {({ isActive }) => (
                   <>
-                    {isActive && <span aria-hidden className="absolute inset-x-7 top-0 h-[2px] rounded-full bg-brand" />}
-                    <span className="relative">
-                      <Icon size={22} strokeWidth={isActive ? 2.2 : 1.8} />
+                    <span
+                      className={cn(
+                        'relative flex h-8 w-14 items-center justify-center rounded-full transition-colors duration-200',
+                        isActive ? 'bg-brand-tint text-navy' : 'bg-transparent',
+                      )}
+                    >
+                      <Icon size={20} strokeWidth={isActive ? 2.3 : 1.85} />
                       {showDot && (
                         <span
                           aria-label={`${unread} 条未读通知`}
-                          className="absolute -top-1 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 text-[10px] font-semibold text-white tabular"
+                          className="absolute top-0 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white ring-2 ring-surface tabular"
                         >
                           {unread > 99 ? '99+' : unread}
                         </span>
                       )}
                     </span>
-                    <span>{tab.label}</span>
+                    <span className="leading-none">{tab.label}</span>
                   </>
                 )}
               </NavLink>

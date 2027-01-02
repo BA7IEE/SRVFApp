@@ -127,7 +127,7 @@ function mount(start: string) {
     { path: '/activities/:activityId/scan', element: <ScanPunchPage /> },
     { path: '/my/registrations/:registrationId', element: <MyRegistrationDetailPage /> },
     { path: '/my/activities', element: <MyActivityItem item={{
-      activityId: 'test', title: '已排班活动', statusCode: state.listStatus,
+      activityId: 'test', title: '已排班活动', organizationName: '南山区救援队', statusCode: state.listStatus,
       startAt: state.activity.startAt, endAt: state.activity.endAt, location: '测试地点',
       myRegistrationStatusCode: 'pass', myRegistrationId: 'registration-1',
       activityTypeCode: 'training', coverImageUrl: null, myRegisteredAt: state.activity.startAt,

@@ -19,7 +19,6 @@ import {
   ConfirmDialog,
   ErrorState,
   Field,
-  FilePicker,
   Input,
   KeyValue,
   List,
@@ -276,11 +275,7 @@ function DemoWechatBindSheet({ onClose }: { onClose: () => void }) {
     >
       {token ? (
         <div className="space-y-4">
-          <Field
-            label="微信授权码"
-            htmlFor="bind-wechat-code"
-            hint="演示环境任意填写即可。"
-          >
+          <Field label="微信授权码" htmlFor="bind-wechat-code" hint="演示环境任意填写即可。">
             <Input
               id="bind-wechat-code"
               value={code}
@@ -380,10 +375,15 @@ function WecomBindSheet({
             本次绑定结果尚未确认，请重新读取绑定状态。为避免重复操作，本次授权不能再次提交。
           </p>
           <p className="text-sm text-ink-2">
-            最近读取：{binding === 'bound' ? '已绑定企业微信' : '未绑定企业微信'}。如需确认是否为预期账号，请用企业微信登录核对。
+            最近读取：{binding === 'bound' ? '已绑定企业微信' : '未绑定企业微信'}
+            。如需确认是否为预期账号，请用企业微信登录核对。
           </p>
-          <Button variant="secondary" block onClick={onRetry}>重新读取绑定状态</Button>
-          <Button variant="ghost" block onClick={onClose}>关闭</Button>
+          <Button variant="secondary" block onClick={onRetry}>
+            重新读取绑定状态
+          </Button>
+          <Button variant="ghost" block onClick={onClose}>
+            关闭
+          </Button>
         </div>
       ) : pending ? (
         token ? (
@@ -509,7 +509,7 @@ function PasswordSheet({ onClose }: { onClose: () => void }) {
 }
 
 function AccountHeader() {
-  const [editingAvatar, setEditingAvatar] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const me = useMyAccount();
   const avatar = useMyAvatar();
@@ -552,68 +552,64 @@ function AccountHeader() {
   };
 
   return (
-    <Card>
-      <div className="flex items-center gap-3">
-        {avatar.isPending ? (
-          <Skeleton className="size-14 shrink-0 rounded-full" />
-        ) : (
-          <Avatar src={avatar.data?.accessUrl ?? null} name={name} size="lg" />
-        )}
-        <div className="min-w-0 flex-1">
-          <p className="wrap-anywhere text-md font-semibold text-ink">
-            <span className="sr-only">用户名</span>{name}
-          </p>
-          {me.data && (
-            <div className="mt-1 flex flex-wrap items-center gap-1">
-              <span className="sr-only">账号状态</span>
-              <StatusBadge tone={me.data.status === 'ACTIVE' ? 'ok' : 'neutral'}>
-                {me.data.status === 'ACTIVE' ? '正常' : '已停用'}
-              </StatusBadge>
-              {!me.data.canUseApp && (
-                <StatusBadge tone="warn">{labelOf(APP_ACCESS_REASON, me.data.appAccessReason)}</StatusBadge>
-              )}
-            </div>
-          )}
-        </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="shrink-0 px-1 text-navy"
-          aria-expanded={editingAvatar}
-          aria-controls="account-avatar-options"
+    <>
+      <List>
+        <ListRow
+          title={
+            <>
+              <span className="sr-only">用户名</span>
+              {name}
+            </>
+          }
+          subtitle={
+            me.data && (
+              <span className="mt-1 flex flex-wrap items-center gap-1">
+                <span className="sr-only">账号状态</span>
+                <StatusBadge tone={me.data.status === 'ACTIVE' ? 'ok' : 'neutral'}>
+                  {me.data.status === 'ACTIVE' ? '正常' : '已停用'}
+                </StatusBadge>
+                {!me.data.canUseApp && (
+                  <StatusBadge tone="warn">{labelOf(APP_ACCESS_REASON, me.data.appAccessReason)}</StatusBadge>
+                )}
+              </span>
+            )
+          }
+          leading={
+            avatar.isPending ? (
+              <Skeleton className="size-14 shrink-0 rounded-full" />
+            ) : (
+              <Avatar src={avatar.data?.accessUrl ?? null} name={name} size="lg" />
+            )
+          }
+          meta={upload.isPending ? '上传中' : '更换头像'}
           disabled={upload.isPending || clear.isPending}
-          onClick={() => setEditingAvatar(!editingAvatar)}
-        >
-          {editingAvatar ? '收起头像操作' : '管理头像'}
-        </Button>
-      </div>
-      <div id="account-avatar-options" hidden={!editingAvatar}>
-        {editingAvatar && (
-          <div className="mt-3 space-y-2 border-t border-hairline pt-3">
-            <p className="text-sm text-ink-2">头像用于活动名单与签到二维码，上传后会去掉拍摄位置等信息。</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <FilePicker
-                accept="image/*"
-                label="更换头像"
-                hint="图片，10 MB 以内"
-                disabled={upload.isPending || clear.isPending}
-                onPick={pick}
-                className="min-w-0 flex-1"
-              />
-              {avatar.data?.accessUrl && (
-                <Button
-                  variant="ghost"
-                  icon={<Trash2 size={16} />}
-                  disabled={upload.isPending || clear.isPending}
-                  onClick={() => setConfirmClear(true)}
-                >
-                  删除
-                </Button>
-              )}
-            </div>
-          </div>
+          onClick={() => fileInput.current?.click()}
+        />
+        {avatar.data?.accessUrl && (
+          <ListRow
+            title="删除头像"
+            subtitle="删除后名单与签到二维码显示姓名首字"
+            leading={<Trash2 size={18} className="text-danger" />}
+            chevron={false}
+            disabled={upload.isPending || clear.isPending}
+            onClick={() => setConfirmClear(true)}
+          />
         )}
-      </div>
+      </List>
+      <input
+        ref={fileInput}
+        type="file"
+        accept="image/*"
+        hidden
+        aria-label="头像图片文件"
+        disabled={upload.isPending || clear.isPending}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) pick(file);
+          event.target.value = '';
+        }}
+      />
+      <p className="mt-2 text-xs text-ink-2">点头像直接选图，10 MB 以内；上传后去除拍摄位置等信息。</p>
       <ConfirmDialog
         open={confirmClear}
         title="删除头像"
@@ -624,7 +620,7 @@ function AccountHeader() {
         onConfirm={() => clear.mutate()}
         onCancel={() => setConfirmClear(false)}
       />
-    </Card>
+    </>
   );
 }
 
@@ -704,9 +700,7 @@ export default function AccountPage() {
               <ListRow
                 title="手机号"
                 subtitle={
-                  phone === null
-                    ? '绑定后可用于登录和找回密码'
-                    : maskedPhone ?? '暂时无法确认绑定状态'
+                  phone === null ? '绑定后可用于登录和找回密码' : (maskedPhone ?? '暂时无法确认绑定状态')
                 }
                 leading={<Smartphone size={18} className="text-ink-2" />}
                 meta={

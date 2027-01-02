@@ -14,6 +14,7 @@ vi.mock('@/features/activities/api', async () => {
     myRegistrationStatusCode: index === 2 ? 'pending' : 'pass',
     statusCode: state.cancelled ? 'cancelled' : state.terminated ? 'terminated' : 'completed',
     title,
+    organizationName: '南山区救援队',
     activityTypeCode: 'hiking',
     startAt: '2026-12-07T00:00:00Z',
     endAt: '2026-12-07T02:00:00Z',
@@ -54,6 +55,7 @@ describe('活动搜索的分页', () => {
     state.cancelled = true;
     render(<MemoryRouter initialEntries={['/activities?tab=mine']}><ActivitiesPage /></MemoryRouter>);
     const item = screen.getByRole('link', { name: /培训活动/ });
+    expect(screen.getByText('南山区救援队')).toBeInTheDocument();
     expect(item).toHaveTextContent('活动已取消');
     expect(item).toHaveTextContent('原报名已通过');
     expect(screen.queryByText('评价活动')).not.toBeInTheDocument();

@@ -13,7 +13,10 @@ import {
   Field,
   Input,
   KeyValue,
+  List,
+  ListRow,
   Section,
+  Sheet,
   Skeleton,
   StatusBadge,
   TopBar,
@@ -22,8 +25,8 @@ import { useMyProfile } from './api';
 
 const NICKNAME_MAX = 50;
 
-/** 昵称表单：initial 变化时由父组件用 key 重新挂载，避免用 effect 同步 props。 */
-function NicknameForm({ initial }: { initial: string }) {
+/** 短设置只在底部抽屉里编辑；initial 变化时由父组件用 key 重新挂载。 */
+function NicknameSheet({ initial, onClose }: { initial: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const reloadIdentity = useSession((state) => state.reloadIdentity);
   const [nickname, setNickname] = useState(initial);
@@ -47,16 +50,23 @@ function NicknameForm({ initial }: { initial: string }) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (unchanged || tooLong) return;
-    save.mutate(trimmed);
+    save.mutate(trimmed, { onSuccess: onClose });
   };
 
   return (
-    <Card>
+    <Sheet
+      open
+      onClose={() => {
+        if (!save.isPending) onClose();
+      }}
+      title="修改昵称"
+      description="活动名单使用队内称呼。留空可清除账号昵称。"
+    >
       <form className="space-y-4" onSubmit={submit}>
         <Field
           label="昵称"
           htmlFor="profile-nickname"
-          hint={`这是账号昵称。活动名单使用队内称呼。留空可清除，最多 ${NICKNAME_MAX} 个字符。`}
+          hint={`最多 ${NICKNAME_MAX} 个字符`}
           error={tooLong ? `昵称不能超过 ${NICKNAME_MAX} 个字符` : undefined}
         >
           <Input
@@ -67,18 +77,20 @@ function NicknameForm({ initial }: { initial: string }) {
             autoComplete="nickname"
             placeholder="例如：海哥"
             invalid={tooLong}
+            disabled={save.isPending}
           />
         </Field>
         <Button type="submit" block loading={save.isPending} disabled={unchanged || tooLong}>
           保存昵称
         </Button>
       </form>
-    </Card>
+    </Sheet>
   );
 }
 
 export default function ProfilePage() {
   const profile = useMyProfile();
+  const [editingNickname, setEditingNickname] = useState(false);
 
   return (
     <div>
@@ -121,12 +133,23 @@ export default function ProfilePage() {
           </Section>
 
           <Section title="可修改">
-            <NicknameForm
-              key={asText(profile.data.nickname) ?? ''}
-              initial={asText(profile.data.nickname) ?? ''}
-            />
+            <List>
+              <ListRow
+                title="昵称"
+                subtitle="账号昵称，活动名单使用队内称呼"
+                meta={asText(profile.data.nickname) || '未设置'}
+                onClick={() => setEditingNickname(true)}
+              />
+            </List>
           </Section>
         </div>
+      )}
+      {editingNickname && profile.data && (
+        <NicknameSheet
+          key={asText(profile.data.nickname) ?? ''}
+          initial={asText(profile.data.nickname) ?? ''}
+          onClose={() => setEditingNickname(false)}
+        />
       )}
     </div>
   );

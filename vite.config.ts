@@ -37,7 +37,7 @@ export default defineConfig(({ mode }) => {
           scope: base,
           display: 'standalone',
           orientation: 'portrait',
-          theme_color: '#19478A',
+          theme_color: '#154794',
           background_color: '#F3F4F6',
           categories: ['productivity', 'utilities'],
           icons: [
@@ -58,9 +58,7 @@ export default defineConfig(({ mode }) => {
           globIgnores: ['**/static/vditor-*/**'],
           navigateFallback: `${base}index.html`,
           // 根路径的 HashRouter 只接管入口，企微回调、历史链接和地图请求必须到网关。
-          ...(rootHash
-            ? { navigateFallbackAllowlist: [/^\/(?:index\.html)?(?:\?.*)?$/] }
-            : {}),
+          ...(rootHash ? { navigateFallbackAllowlist: [/^\/(?:index\.html)?(?:\?.*)?$/] } : {}),
           navigateFallbackDenylist: [/^\/api\//],
           // Workbox 按缓存名是否包含 scope 清理。根作用域会误中子应用。
           // 同一版本缓存中的过期条目仍由 precache 的 activate 正常更新。
