@@ -1,7 +1,12 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render as mount, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import LedgerPage from '@/features/ledger/LedgerPage';
+
+function render(page: React.ReactElement) {
+  return mount(<QueryClientProvider client={new QueryClient()}>{page}</QueryClientProvider>);
+}
 
 const entry = {
   entryKey: 'ledger-one',
@@ -26,16 +31,19 @@ const { detail } = vi.hoisted(() => ({
 vi.mock('@/features/ledger/api', () => ({
   useParticipationSummary: () => ({ isPending: true }),
   useTimeProof: () => ({ isPending: true }),
-  useLedgerEntries: () => ({
+  useActivityTitles: () => ({ data: [{ activityId: 'activity-one', activityTitle: '救援演练' }] }),
+  useLedgerEntry: () => ({ data: { ...entry, attendanceSegments: detail.segments }, isPending: false }),
+}));
+vi.mock('@/features/ledger/useLedgerHistory', () => ({
+  useLedgerHistory: () => ({
     items: [entry],
+    total: 1,
     isPending: false,
     isCatchingUp: false,
     isError: false,
     hasMore: false,
     isFetchingNextPage: false,
   }),
-  useActivityTitles: () => ({ data: [{ activityId: 'activity-one', activityTitle: '救援演练' }] }),
-  useLedgerEntry: () => ({ data: { ...entry, attendanceSegments: detail.segments }, isPending: false }),
 }));
 vi.mock('@/features/activities/api', () => ({
   useActivityDetail: () => ({
