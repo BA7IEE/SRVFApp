@@ -1,8 +1,7 @@
 import { RegistrationStatusFilter } from './components/RegistrationStatusFilter';
-import { ManagementEntry } from '@/features/manage/ActivityEntry';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CalendarX2, Search, SlidersHorizontal, X } from 'lucide-react';
+import { CalendarX2, Clock, Search, SlidersHorizontal, Users, X } from 'lucide-react';
 import { fmtDateTimeShort } from '@/lib/format';
 import { useDebouncedValue } from '@/lib/hooks';
 import { asNumber, asText } from '@/lib/nullable';
@@ -20,6 +19,7 @@ import { cn } from '@/lib/cn';
 import {
   Button,
   ButtonLink,
+  Card,
   EmptyState,
   ErrorState,
   Field,
@@ -60,7 +60,6 @@ const TABS = [
   { value: 'all', label: '全部' },
 ] as const;
 
-
 const TYPE_GROUPS = Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
   parent,
   label: labelOf(ACTIVITY_TYPE_PARENT, parent),
@@ -71,15 +70,16 @@ const TYPE_GROUPS = Object.keys(ACTIVITY_TYPE_PARENT).map((parent) => ({
 
 function CardSkeleton() {
   return (
-    <div className="space-y-2.5" aria-hidden>
+    <div className="space-y-3" aria-hidden>
       {[0, 1, 2].map((index) => (
-        <div key={index} className="flex gap-3.5 rounded-card border border-hairline bg-surface p-3.5">
-          <Skeleton className="h-14 w-12 shrink-0" />
-          <div className="min-w-0 flex-1 space-y-2">
-            <Skeleton className="h-4 w-3/4" />
-            <Skeleton className="h-3 w-1/3" />
-            <Skeleton className="h-3 w-2/3" />
+        <div key={index} className="rounded-card border border-hairline bg-surface p-4 shadow-card">
+          <div className="flex gap-2">
+            <Skeleton className="h-6 w-16 rounded-full" />
+            <Skeleton className="h-6 w-20 rounded-full" />
           </div>
+          <Skeleton className="mt-2.5 h-5 w-3/4" />
+          <Skeleton className="mt-2.5 h-3.5 w-2/3" />
+          <Skeleton className="mt-1.5 h-3.5 w-1/2" />
         </div>
       ))}
     </div>
@@ -182,32 +182,52 @@ export default function ActivitiesPage() {
   const hasQuery = !!(q.trim() || type || (tab === 'all' && date) || (tab === 'mine' && status));
   const clearQuery = () => {
     setSearch('');
-    update({ q: undefined, type: undefined, ...(tab === 'all' && { date: undefined }), ...(tab === 'mine' && { status: undefined }) });
+    update({
+      q: undefined,
+      type: undefined,
+      ...(tab === 'all' && { date: undefined }),
+      ...(tab === 'mine' && { status: undefined }),
+    });
   };
-  const emptyTitle =
-    hasQuery ? '没有符合条件的活动' : tab === 'available' ? '暂时没有开放报名的活动' : tab === 'mine' ? '还没有报名记录' : '没有符合条件的活动';
-  const emptyDescription =
-    hasQuery
-      ? '换个关键词或类型再试试。'
+  const emptyTitle = hasQuery
+    ? '没有符合条件的活动'
+    : tab === 'available'
+      ? '暂时没有开放报名的活动'
       : tab === 'mine'
-        ? '去「开放报名」看看有什么活动。'
-        : '有新活动发布后会出现在这里。';
+        ? '还没有报名记录'
+        : '没有符合条件的活动';
+  const emptyDescription = hasQuery
+    ? '换个关键词或类型再试试。'
+    : tab === 'mine'
+      ? '去「开放报名」看看有什么活动。'
+      : '有新活动发布后会出现在这里。';
 
   return (
-    <div>
+    <div className="animate-rise">
       <PageHeader
         title="活动"
         actions={
-          <IconButton label="筛选" onClick={() => setFilterOpen(true)} className="relative">
-            <SlidersHorizontal size={20} />
-            {filterCount > 0 && (
-              <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-brand" />
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label="筛选"
+            icon={<SlidersHorizontal size={16} className={filterCount > 0 ? 'text-brand' : 'text-ink-2'} />}
+            onClick={() => setFilterOpen(true)}
+            className={cn(
+              'rounded-full px-3.5',
+              filterCount > 0 && 'border-brand/35 bg-brand-tint/70 text-navy',
             )}
-          </IconButton>
+          >
+            筛选
+            {filterCount > 0 && (
+              <span className="flex size-5 items-center justify-center rounded-full bg-brand text-[11px] font-bold text-white tabular">
+                {filterCount}
+              </span>
+            )}
+          </Button>
         }
       />
 
-      <ManagementEntry />
       <div className="space-y-3 px-4">
         <Segmented
           options={TABS}
@@ -226,16 +246,16 @@ export default function ActivitiesPage() {
             type="search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜活动名称"
+            placeholder="搜索活动名称"
             aria-label="搜索活动名称"
-            className="pr-10 pl-10 [&::-webkit-search-cancel-button]:appearance-none"
+            className="rounded-full bg-surface pr-10 pl-10 shadow-card [&::-webkit-search-cancel-button]:appearance-none"
           />
           {search && (
             <IconButton
               label="清除搜索"
               size="sm"
               onClick={() => setSearch('')}
-              className="absolute top-1/2 right-1.5 -translate-y-1/2"
+              className="absolute top-1/2 right-1 -translate-y-1/2"
             >
               <X size={16} />
             </IconButton>
@@ -243,20 +263,35 @@ export default function ActivitiesPage() {
         </div>
 
         {tab === 'mine' && (
-          <RegistrationStatusFilter value={status} onChange={(next) => update({ status: next || undefined })} />
+          <RegistrationStatusFilter
+            value={status}
+            onChange={(next) => update({ status: next || undefined })}
+          />
         )}
 
         {(type || (tab === 'all' && date)) && (
-          <div className="flex flex-wrap items-center gap-x-2 text-sm text-ink-2">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
             {type && (
-              <Button variant="ghost" size="sm" className="px-1" iconRight={<X size={14} />}
-                aria-label="清除类型筛选" onClick={() => update({ type: undefined })}>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="rounded-full border-brand/25 bg-brand-tint/60 px-3 text-navy"
+                iconRight={<X size={14} />}
+                aria-label="清除类型筛选"
+                onClick={() => update({ type: undefined })}
+              >
                 {labelOf(ACTIVITY_TYPE_NAMES, type)}
               </Button>
             )}
             {tab === 'all' && date && (
-              <Button variant="ghost" size="sm" className="px-1" iconRight={<X size={14} />}
-                aria-label="清除日期筛选" onClick={() => update({ date: undefined })}>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="rounded-full border-brand/25 bg-brand-tint/60 px-3 text-navy"
+                iconRight={<X size={14} />}
+                aria-label="清除日期筛选"
+                onClick={() => update({ date: undefined })}
+              >
                 {date}
               </Button>
             )}
@@ -264,38 +299,56 @@ export default function ActivitiesPage() {
         )}
       </div>
 
-      <div className="mt-3 px-4">
+      <div className="mt-3.5 px-4">
         {active.isPending ? (
           <CardSkeleton />
         ) : active.isError && !active.data ? (
-          <ErrorState error={active.error} onRetry={() => void active.refetch()} />
+          <Card>
+            <ErrorState error={active.error} onRetry={() => void active.refetch()} />
+          </Card>
         ) : (
           <div
             className={cn(
-              'space-y-2.5 transition-opacity',
+              'space-y-3 transition-opacity',
               active.isFetching && !active.isFetchingNextPage && 'opacity-70',
             )}
           >
             {partiallyFiltered && active.hasNextPage && items.length > 0 && (
-              <p className="text-sm text-ink-2">当前仅筛选已加载的活动，可继续加载更多。</p>
+              <p className="rounded-control bg-surface-2 px-3 py-2 text-xs text-ink-2">
+                当前仅筛选已加载的活动，可点击底部继续加载更多。
+              </p>
             )}
             {items.length === 0 && (
-              <EmptyState
-                icon={<CalendarX2 size={22} />}
-                action={hasQuery && <Button variant="ghost" onClick={clearQuery}>清除查询条件</Button>}
-                title={partiallyFiltered && active.hasNextPage ? '已加载的活动中没有匹配项' : emptyTitle}
-                description={partiallyFiltered && active.hasNextPage ? '可以继续加载，查找更多活动。' : emptyDescription}
-              />
+              <Card>
+                <EmptyState
+                  icon={<CalendarX2 size={22} />}
+                  action={
+                    hasQuery && (
+                      <Button variant="secondary" size="sm" onClick={clearQuery}>
+                        清除查询条件
+                      </Button>
+                    )
+                  }
+                  title={partiallyFiltered && active.hasNextPage ? '已加载的活动中没有匹配项' : emptyTitle}
+                  description={
+                    partiallyFiltered && active.hasNextPage
+                      ? '可以继续加载，查找更多活动。'
+                      : emptyDescription
+                  }
+                />
+              </Card>
             )}
             {items.map((item) => (
               <div
                 key={item.key}
-                className={item.feedbackPath
-                  ? 'overflow-hidden rounded-card border border-hairline bg-surface'
-                  : undefined}
+                className={
+                  item.feedbackPath
+                    ? 'overflow-hidden rounded-card border border-hairline bg-surface shadow-card'
+                    : undefined
+                }
               >
                 <ActivityCard
-                  className={item.feedbackPath ? 'rounded-none border-0' : undefined}
+                  className={item.feedbackPath ? 'rounded-none border-0 shadow-none' : undefined}
                   id={item.id}
                   title={item.title}
                   activityTypeCode={item.activityTypeCode}
@@ -314,17 +367,30 @@ export default function ActivitiesPage() {
                   }
                   footer={
                     item.stopLabel && item.registrationStatusCode ? (
-                      <span className="text-xs text-ink-2">原报名{labelOf(REGISTRATION_STATUS, item.registrationStatusCode)}</span>
+                      <span className="text-xs text-ink-2">
+                        原报名{labelOf(REGISTRATION_STATUS, item.registrationStatusCode)}
+                      </span>
                     ) : tab === 'available' && (item.capacity !== null || item.deadline) ? (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-2">
-                        {item.capacity !== null ? <span>名额 {item.capacity} 人</span> : null}
-                        {item.deadline ? <span>报名截止 {fmtDateTimeShort(item.deadline)}</span> : null}
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-ink-2">
+                        {item.capacity !== null ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-ink">
+                            <Users aria-hidden size={13} className="text-navy" />
+                            名额 {item.capacity} 人
+                          </span>
+                        ) : null}
+                        {item.deadline ? (
+                          <span className="inline-flex items-center gap-1 tabular">
+                            <Clock aria-hidden size={13} className="text-warn" />
+                            报名截止 {fmtDateTimeShort(item.deadline)}
+                          </span>
+                        ) : null}
                       </div>
                     ) : undefined
                   }
                 />
                 {item.feedbackPath && (
-                  <div className="flex justify-end border-t border-hairline px-3.5 py-2">
+                  <div className="flex items-center justify-between border-t border-hairline bg-surface-2/60 px-4 py-2">
+                    <span className="text-xs text-ink-2">活动已完结，欢迎反馈体验</span>
                     <ButtonLink
                       to={item.feedbackPath}
                       state={{ activityListReturnTo: `/activities?${params.toString()}` }}
@@ -338,13 +404,16 @@ export default function ActivitiesPage() {
               </div>
             ))}
             {active.isFetchNextPageError ? (
-              <div role="alert" className="py-3 text-center text-sm text-warn-ink">
+              <div
+                role="alert"
+                className="rounded-card bg-warn-tint px-4 py-3 text-center text-sm text-warn-ink"
+              >
                 <p>更多活动加载失败，已加载的活动仍可查看。</p>
                 <button
                   type="button"
                   disabled={active.isFetchingNextPage}
                   onClick={() => void active.fetchNextPage()}
-                  className="mt-2 min-h-11 min-w-11 font-medium underline disabled:opacity-50"
+                  className="mt-1 min-h-11 min-w-11 font-semibold underline disabled:opacity-50"
                 >
                   {active.isFetchingNextPage ? '加载中' : '重试加载'}
                 </button>
@@ -367,11 +436,9 @@ export default function ActivitiesPage() {
         open={filterOpen}
         onClose={() => setFilterOpen(false)}
         title="筛选活动"
-        description={
-          tab === 'all' ? '搜索全部活动。' : '「开放报名」「我的」列表在已加载的数据里筛选。'
-        }
+        description={tab === 'all' ? '搜索全部活动。' : '「开放报名」「我的」列表在已加载的数据里筛选。'}
         footer={
-          <div className="flex gap-2">
+          <div className="flex gap-2.5">
             <Button variant="secondary" block onClick={() => update({ type: undefined, date: undefined })}>
               重置
             </Button>
@@ -384,7 +451,11 @@ export default function ActivitiesPage() {
         <div className="space-y-5">
           <Field
             label="日期"
-            hint={tab === 'all' ? '按北京时间筛选当天早上 8 点到次日早上 8 点期间的活动。' : '仅「全部」列表支持按日期筛选。'}
+            hint={
+              tab === 'all'
+                ? '按北京时间筛选当天早上 8 点到次日早上 8 点期间的活动。'
+                : '仅「全部」列表支持按日期筛选。'
+            }
           >
             <Input
               type="date"
@@ -394,12 +465,12 @@ export default function ActivitiesPage() {
             />
           </Field>
 
-          <div className="space-y-3">
-            <p className="text-sm font-medium text-ink">活动类型</p>
+          <div className="space-y-3.5">
+            <p className="text-sm font-semibold text-ink">活动类型</p>
             <Radio checked={!type} onChange={() => update({ type: undefined })} label="全部类型" />
             {TYPE_GROUPS.map((group) => (
-              <div key={group.parent} className="space-y-2">
-                <p className="text-xs font-medium text-ink-3">{group.label}</p>
+              <div key={group.parent} className="space-y-2 rounded-[14px] bg-surface-2/70 p-3">
+                <p className="text-xs font-semibold text-ink-2">{group.label}</p>
                 <div className="space-y-2.5">
                   {group.children.map((child) => (
                     <Radio

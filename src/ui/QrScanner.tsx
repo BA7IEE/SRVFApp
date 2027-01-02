@@ -101,7 +101,9 @@ function ScannerScreen({
         if (cancelled) return;
         setStatus('error');
         const denied = reason instanceof DOMException && reason.name === 'NotAllowedError';
-        setError(denied ? '摄像头权限被拒绝，请在浏览器设置中允许后重试' : '无法打开摄像头，请从相册选择二维码图片');
+        setError(
+          denied ? '摄像头权限被拒绝，请在浏览器设置中允许后重试' : '无法打开摄像头，请从相册选择二维码图片',
+        );
       });
 
     return () => {
@@ -152,9 +154,28 @@ function ScannerScreen({
           </div>
         ) : (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="relative aspect-square w-[68%] max-w-[280px]">
-              <span aria-hidden className="absolute inset-0 rounded-[20px] border-2 border-white/90" />
-              <span aria-hidden className="absolute inset-x-4 top-1/2 h-[2px] bg-brand-bright" />
+            <div className="relative aspect-square w-[68%] max-w-[268px]">
+              <span aria-hidden className="absolute inset-0 rounded-[22px] border border-white/25" />
+              <span
+                aria-hidden
+                className="absolute top-0 left-0 size-8 rounded-tl-[22px] border-t-[3px] border-l-[3px] border-white"
+              />
+              <span
+                aria-hidden
+                className="absolute top-0 right-0 size-8 rounded-tr-[22px] border-t-[3px] border-r-[3px] border-white"
+              />
+              <span
+                aria-hidden
+                className="absolute bottom-0 left-0 size-8 rounded-bl-[22px] border-b-[3px] border-l-[3px] border-white"
+              />
+              <span
+                aria-hidden
+                className="absolute right-0 bottom-0 size-8 rounded-br-[22px] border-r-[3px] border-b-[3px] border-white"
+              />
+              <span
+                aria-hidden
+                className="absolute inset-x-4 top-1/2 h-[2px] rounded-full bg-gradient-to-r from-transparent via-brand-bright to-transparent animate-[scan-beam_2.4s_ease-in-out_infinite]"
+              />
             </div>
           </div>
         )}
@@ -163,7 +184,7 @@ function ScannerScreen({
       <div className="space-y-3 bg-black px-4 pt-3 pb-[calc(1rem+var(--safe-bottom))]">
         {status === 'scanning' && <p className="text-center text-sm text-white/75">将二维码放入取景框</p>}
         {status === 'starting' && <p className="text-center text-sm text-white/75">正在打开摄像头…</p>}
-        {error && status === 'scanning' && <p className="text-center text-sm text-[#ff8c9b]">{error}</p>}
+        {error && status === 'scanning' && <p className="text-center text-sm text-on-ink-danger">{error}</p>}
         {hint && <div className="text-center text-xs text-white/60">{hint}</div>}
 
         {allowManual && manualOpen ? (

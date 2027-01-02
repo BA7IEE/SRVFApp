@@ -10,18 +10,19 @@
 
 只用语义 token，定义在 `src/styles/tokens.css`，通过 `data-theme` 切换深浅。页面常用 `bg-page bg-surface bg-surface-2 bg-surface-3 text-ink text-ink-2 text-ink-3 border-hairline border-hairline-strong text-brand bg-brand-tint text-navy bg-navy-tint text-ok bg-ok-tint text-warn bg-warn-tint text-info bg-info-tint text-danger bg-danger-tint`（都带 `-ink` 文字变体）。**不写裸 hex**（二维码白底除外），不引入新颜色。
 
-| token | 浅色 | 深色 | 用途 |
-| --- | --- | --- | --- |
-| `--page` | `#f3f4f6` | `#0a111f` | 页面底 |
-| `--surface` | `#ffffff` | `#111a2c` | 卡片、列表、弹层 |
-| `--surface-2` / `--surface-3` | `#f7f8fa` / `#eef0f4` | `#16213a` / `#1c2945` | 次级面、占位 |
-| `--ink` / `--ink-2` / `--ink-3` | `#0a1426` / `#5e6a80` / `#8a94a6` | `#e8edf5` / `#9aa7bd` / `#6c7a93` | 正文 / 次要 / 弱化 |
-| `--hairline` / `--hairline-strong` | `#e3e7ed` / `#cfd5df` | `#22304a` / `#30405f` | 发丝线 |
-| `--brand` 盾标蓝 | `#19478a` | `#3568b8` | 常规主按钮、选中状态与操作进度 |
-| `--navy` 盾标蓝（文字角色） | `#19478a` | `#7aa5e6` | 链接、文字按钮、聚焦描边；与行动色同源，不另造第二种蓝 |
-| `--gold` | `#c9a24a` | `#d9b45a` | 仅身份与等级徽标 |
-| `--ok` / `--warn` / `--info` | `#2e8b57` / `#b26a00` / `#4f6279` | `#4cb37a` / `#e0a445` / `#93a3ba` | 状态（各带 `-tint` 底与 `-ink` 文字）；信息态用中性石板灰蓝，不与行动蓝混淆 |
-| `--danger` 队服红 | `#c4001b` | `#ff6b7e` | 警示、紧急状态与破坏性操作 |
+| token                              | 浅色                              | 深色                              | 用途                                                                        |
+| ---------------------------------- | --------------------------------- | --------------------------------- | --------------------------------------------------------------------------- |
+| `--page`                           | `#f2f5f9`                         | `#0a101d`                         | 页面底                                                                      |
+| `--surface`                        | `#ffffff`                         | `#121c2e`                         | 卡片、列表、弹层                                                            |
+| `--surface-2` / `--surface-3`      | `#f6f8fc` / `#e9eff7`             | `#18253d` / `#20314f`             | 次级面、占位                                                                |
+| `--ink` / `--ink-2` / `--ink-3`    | `#0d1829` / `#526078` / `#7d8ca3` | `#edf2fa` / `#9baac2` / `#6e809b` | 正文 / 次要 / 弱化                                                          |
+| `--hairline` / `--hairline-strong` | 8% / 16% 墨色透明发丝线           | 10% / 18% 浅蓝透明发丝线          | 表面分隔与控件描边                                                          |
+| `--brand` 盾标蓝                   | `#154794`                         | `#3b74cc`                         | 常规主按钮、选中状态与操作进度；PWA / 微信状态栏统一用 `#154794`            |
+| `--navy` 盾标蓝（文字角色）        | `#154794`                         | `#7eb0f5`                         | 链接、文字按钮、聚焦描边；与行动色同源，不另造第二种蓝                      |
+| `--hero-from` / `--hero-to`        | `#0f2f66` / `#1b54ad`             | `#12284f` / `#1f488c`             | 登录头部、身份与时长重点区域的盾蓝渐变                                      |
+| `--gold`                           | `#c4952b`                         | `#e2b955`                         | 仅身份与等级徽标                                                            |
+| `--ok` / `--warn` / `--info`       | `#15803d` / `#b45309` / `#475569` | `#34c77b` / `#f0a53a` / `#93a4bd` | 状态（各带 `-tint` 底与 `-ink` 文字）；信息态用中性石板灰蓝，不与行动蓝混淆 |
+| `--danger` 救援红                  | `#cc162c`                         | `#f55d71`                         | 进行中值勤、紧急状态与破坏性操作                                            |
 
 规则：
 
@@ -39,7 +40,7 @@
 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif
 ```
 
-字号阶梯（15px 正文，12px 起步）：`text-xs` 12 · `text-sm` 13 · `text-base` 15 · `text-md` 16 · `text-lg` 18 · `text-xl` 22 · `text-2xl` 28 · `text-3xl` 36 · `text-hero` 52。
+字号阶梯（15px 正文，12px 起步）：`text-xs` 12 · `text-sm` 13 · `text-base` 15 · `text-md` 16 · `text-lg` 18 · `text-xl` 22 · `text-2xl` 26 · `text-3xl` 36 · `text-hero` 44。
 
 - 按读数的用途选字号。活动数、已选人数和待办数就近标注，避免把任务挤出首屏。
 - `.tabular` 只用在需要纵向对齐的数字列（表格、明细记录），大数字用比例数字。
@@ -49,19 +50,20 @@
 
 移动优先（360–430px），左右留 16px。按任务选结构，同一页面可以在不同阶段改变顺序。
 
-| 用户正在做什么 | 首先能看见、能操作 | 需要保留的上下文 |
-| --- | --- | --- |
-| 找活动或找人 | 搜索、常用条件和首批记录紧邻。说明搜索范围，次要筛选收起后仍能看见选中条件 | 详情返回保留筛选和列表位置 |
-| 到场办理 | 活动、场次、时间、可执行动作。名单中姓名、状态、勾选对应同一人 | 换搜索词不丢已选，换场次不沿用旧选择 |
-| 编辑或批量操作 | 就近提供编辑入口。确认前看对象、具体差异、影响人数及不可逆后果 | 取消不写入，失败保留可恢复输入，未确认结果先核对 |
-| 收尾与核对 | 当前可办的一步、缺什么、从哪里补。完成后显示实际结果 | 明确场次、结算版本与审核阶段 |
+| 用户正在做什么 | 首先能看见、能操作                                                         | 需要保留的上下文                                 |
+| -------------- | -------------------------------------------------------------------------- | ------------------------------------------------ |
+| 找活动或找人   | 搜索、常用条件和首批记录紧邻。说明搜索范围，次要筛选收起后仍能看见选中条件 | 详情返回保留筛选和列表位置                       |
+| 到场办理       | 活动、场次、时间、可执行动作。名单中姓名、状态、勾选对应同一人             | 换搜索词不丢已选，换场次不沿用旧选择             |
+| 编辑或批量操作 | 就近提供编辑入口。确认前看对象、具体差异、影响人数及不可逆后果             | 取消不写入，失败保留可恢复输入，未确认结果先核对 |
+| 收尾与核对     | 当前可办的一步、缺什么、从哪里补。完成后显示实际结果                       | 明确场次、结算版本与审核阶段                     |
 
 - 保留现有按钮触控区。`block` 和 `lg` 留给确实需要集中注意的操作。筛选、统计、导航、每行的次要动作不要排成一列大按钮。并列操作过多时按频率收起，关键操作和当前状态保持可见。
 - 同一条事实就近显示一次。卡片用来区分对象或任务，组内用列表和分隔线。不为每一个字段或动作单包卡片。
 - 分组用 `Section`（标题 + 右侧动作）；列表用 `List / ListRow`；键值用 `KeyValue`。
 - 少量选择或简短查看用底部抽屉 `Sheet`，短改动可原地完成。创建、多步填写、连续逐人核对用独立页面，保留场次、筛选和返回位置。返回先退出顶层，有未保存输入时提示确认放弃。破坏性操作用 `ConfirmDialog`，说明对象和后果，允许取消。
-- 触控目标至少 44 × 44 CSS 像素，勾选可连同标签计算。查看和勾选分开，整行可点时只通向一处。一级页底部的 60px 标签栏由 `AppLayout` 留出内边距，二级页用带返回的 `TopBar`。
-- 发丝线描边、圆角用 token（`rounded-control / rounded-card / rounded-sheet`）。不用厚重阴影或装饰性渐变。图标用 `lucide-react`，尺寸 16–20，避免用 emoji 当图标。
+- 资料与设置用 `ListRow` 呈现当前值，短编辑进入 `Sheet`，不把单个昵称常驻成大表单卡片。头像首行点击直接唤起系统选图，不先展开 PC 式虚线上传框；删除是独立操作并保留确认。
+- 触控目标至少 44 × 44 CSS 像素，勾选可连同标签计算。查看和勾选分开，整行可点时只通向一处。一级页底部的 64px 标签栏由 `AppLayout` 留出内边距，二级页用带返回的 `TopBar`；两者与底部操作都计入 `safe-area-inset-top / bottom`，适配微信 iOS 刘海与手势条。
+- 发丝线描边、圆角和柔和阴影用 token（`rounded-control / rounded-card / rounded-sheet`，`shadow-card / shadow-elevated / shadow-hero / shadow-btn`）。盾蓝渐变只通过 `.srvf-hero-surface` 用于登录头部、身份与时长等重点区域；进行中任务用 `.srvf-live-surface` 的轻微救援红边缘提示，不给每张卡叠加渐变或厚阴影。图标用 `lucide-react`，尺寸 16–20，避免用 emoji 当图标。
 - 总览以一个读数为主时用 `<HeroFigure>`。核对名单时并列已选、筛选隐藏和待处理人数，时长核对分开实际与认定，写入回执分开成功、失败和结果未知。未认定或读不到的数据不写成零。多项指标用 `Stat / Meter`，表单无需凑大数字。
 
 ## 按任务核对
@@ -80,19 +82,19 @@
 
 ## 组件（`src/ui`）
 
-| 组件 | 用途 |
-| --- | --- |
-| `Button` `ButtonLink` `IconButton` | 行动；`primary / secondary / ghost / danger / dark` |
-| `Card` `CardHeader` `Section` | 容器与分组 |
-| `StatusBadge` `Tag` `Chip` `Dot` | 状态、标签、筛选 |
-| `Segmented` `Tabs` | 视图切换 |
-| `Sheet` `Modal` `ConfirmDialog` | 弹层 |
-| `Field` `Input` `Textarea` `Select` `Checkbox` `Radio` `Switch` `FilePicker` | 表单 |
-| `List` `ListRow` | 列表行 |
-| `TopBar` `PageHeader` `TabBar` | 导航 |
-| `HeroFigure` `Stat` `KeyValue` `Meter` `SegmentedBar` `ColumnChart` | 数据展示 |
-| `EmptyState` `ErrorState` `PageState` `Skeleton` `SkeletonList` `Spinner` `LoadMore` | 状态 |
-| `Avatar` `QrCode` `QrScanner` `toast` | 身份、二维码、提示 |
+| 组件                                                                                 | 用途                                                |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| `Button` `ButtonLink` `IconButton`                                                   | 行动；`primary / secondary / ghost / danger / dark` |
+| `Card` `CardHeader` `Section`                                                        | 容器与分组                                          |
+| `StatusBadge` `Tag` `Chip` `Dot`                                                     | 状态、标签、筛选                                    |
+| `Segmented` `Tabs`                                                                   | 视图切换                                            |
+| `Sheet` `Modal` `ConfirmDialog`                                                      | 弹层                                                |
+| `Field` `Input` `Textarea` `Select` `Checkbox` `Radio` `Switch` `FilePicker`         | 表单                                                |
+| `List` `ListRow`                                                                     | 列表行                                              |
+| `TopBar` `PageHeader` `TabBar`                                                       | 导航                                                |
+| `HeroFigure` `Stat` `KeyValue` `Meter` `SegmentedBar` `ColumnChart`                  | 数据展示                                            |
+| `EmptyState` `ErrorState` `PageState` `Skeleton` `SkeletonList` `Spinner` `LoadMore` | 状态                                                |
+| `Avatar` `QrCode` `QrScanner` `toast`                                                | 身份、二维码、提示                                  |
 
 ## 图表
 
@@ -106,7 +108,7 @@
 
 ## 动效
 
-只在页面主体首次出现时用一次 `animate-rise`（约 200ms）。不做逐卡片悬停动画、不做装饰性循环动画。`prefers-reduced-motion` 下全部关闭（全局 CSS 处理）。
+页面主体首次出现用一次 `animate-rise`（240ms）；底部抽屉、对话框和扫码光束有各自的进入或操作反馈，进行中圆点可轻量提示现场状态。动效只帮助识别层级、状态或操作结果，不做逐卡片悬停表演和无关循环。`prefers-reduced-motion` 下全部关闭（全局 CSS 处理）。
 
 ## 文案
 

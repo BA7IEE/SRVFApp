@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AccountPage from '@/features/me/AccountPage';
+import ProfilePage from '@/features/me/ProfilePage';
 import TimeCorrectionsPage from '@/features/settlement/TimeCorrectionsPage';
 import SettlementPage from '@/features/settlement/SettlementPage';
 import { useSettings } from '@/api/settings';
@@ -29,6 +30,7 @@ function show(path: string) {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/me/account" element={<AccountPage />} />
+          <Route path="/me/profile" element={<ProfilePage />} />
           <Route path="/manage/activities/:activityId/time-corrections" element={<TimeCorrectionsPage />} />
           <Route path="/manage/activities/:activityId/settlement" element={<SettlementPage />} />
         </Routes>
@@ -37,26 +39,49 @@ function show(path: string) {
   );
 }
 
-it('账号先呈现登录入口，头像操作按需展开且不改动绑定状态', async () => {
+it('头像首行直接唤起选图，上传后删除仍需确认且不改动绑定状态', async () => {
   show('/me/account');
   const phone = await screen.findByRole('button', { name: /^手机号/ });
-  const settings = screen.getByRole('button', { name: '管理头像' });
+  const settings = screen.getByRole('button', { name: /更换头像/ });
   const before = phone.textContent;
-  expect(settings).toHaveAttribute('aria-expanded', 'false');
-  expect(screen.queryByText('更换头像')).toBeNull();
+  const input = screen.getByLabelText('头像图片文件');
+  const openPicker = vi.spyOn(HTMLInputElement.prototype, 'click');
+  expect(input).toHaveAttribute('type', 'file');
+  expect(screen.queryByText('图片，10 MB 以内')).toBeNull();
   const wecom = screen.getByRole('button', { name: /^企业微信/ });
   expect(await within(wecom).findByText('已绑定')).toBeVisible();
   fireEvent.click(wecom);
   const panel = within(await screen.findByRole('dialog'));
   expect(panel.getByText(/当前账号已绑定企业微信（.+\*+.+）/)).toBeVisible();
   fireEvent.click(panel.getByRole('button', { name: '关闭' }));
+
   fireEvent.click(settings);
-  expect(screen.getByText('更换头像')).toBeVisible();
-  expect(settings).toHaveAttribute('aria-expanded', 'true');
-  fireEvent.click(settings);
-  expect(screen.queryByText('更换头像')).toBeNull();
+  expect(openPicker).toHaveBeenCalledTimes(1);
+  fireEvent.change(input, {
+    target: { files: [new File(['avatar'], 'avatar.png', { type: 'image/png' })] },
+  });
+  fireEvent.click(await screen.findByRole('button', { name: /删除头像/ }));
+  const confirmation = within(await screen.findByRole('dialog', { name: '删除头像' }));
+  fireEvent.click(confirmation.getByRole('button', { name: '删除头像' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: /删除头像/ })).toBeNull());
   expect(phone.textContent).toBe(before);
-  expect(phone.compareDocumentPosition(screen.getByText('最近登录')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(
+    phone.compareDocumentPosition(screen.getByText('最近登录')) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it('昵称从列表行打开底部抽屉，保存后刷新身份且不常驻表单', async () => {
+  show('/me/profile');
+  const row = await screen.findByRole('button', { name: /^昵称/ });
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(row);
+  const dialog = within(await screen.findByRole('dialog', { name: '修改昵称' }));
+  const input = dialog.getByRole('textbox', { name: '昵称' });
+  fireEvent.change(input, { target: { value: '新昵称' } });
+  fireEvent.click(dialog.getByRole('button', { name: '保存昵称' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '修改昵称' })).toBeNull());
+  await waitFor(() => expect(useSession.getState().me?.nickname).toBe('新昵称'));
+  expect(screen.queryByRole('textbox')).toBeNull();
 });
 
 it('没有已入账版本时只说明限制，不展示空的后台任务或发起入口', async () => {

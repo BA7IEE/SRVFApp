@@ -31,9 +31,12 @@ const useToastStore = create<ToastState>()((set) => ({
 
 /** 操作反馈：成功说「发生了什么」，失败说「怎么修」。 */
 export const toast = {
-  success: (message: string, description?: string) => useToastStore.getState().push('success', message, description),
-  error: (message: string, description?: string) => useToastStore.getState().push('error', message, description),
-  info: (message: string, description?: string) => useToastStore.getState().push('info', message, description),
+  success: (message: string, description?: string) =>
+    useToastStore.getState().push('success', message, description),
+  error: (message: string, description?: string) =>
+    useToastStore.getState().push('error', message, description),
+  info: (message: string, description?: string) =>
+    useToastStore.getState().push('info', message, description),
 };
 
 function ToastCard({ item }: { item: ToastItem }) {
@@ -44,17 +47,22 @@ function ToastCard({ item }: { item: ToastItem }) {
   }, [item.id, item.tone, dismiss]);
 
   const Icon = item.tone === 'success' ? CheckCircle2 : item.tone === 'error' ? AlertCircle : Info;
-  const iconTone = item.tone === 'success' ? 'text-[#6fd39a]' : item.tone === 'error' ? 'text-[#ff8c9b]' : 'text-[#9dbdf0]';
+  const iconTone =
+    item.tone === 'success'
+      ? 'text-on-ink-ok'
+      : item.tone === 'error'
+        ? 'text-on-ink-danger'
+        : 'text-on-ink-info';
 
   return (
     <button
       type="button"
       onClick={() => dismiss(item.id)}
-      className="pointer-events-auto flex w-full items-start gap-2.5 rounded-control bg-ink px-3.5 py-3 text-left text-surface shadow-pop animate-[fade-in_160ms_ease-out]"
+      className="pointer-events-auto flex w-full items-start gap-2.5 rounded-[16px] bg-ink/95 px-4 py-3 text-left text-surface shadow-pop backdrop-blur-md animate-[modal-in_180ms_cubic-bezier(0.22,1,0.36,1)]"
     >
       <Icon size={18} className={cn('mt-0.5 shrink-0', iconTone)} />
       <span className="min-w-0">
-        <span className="block text-sm font-medium">{item.message}</span>
+        <span className="block text-sm font-semibold">{item.message}</span>
         {item.description && <span className="mt-0.5 block text-xs text-surface/75">{item.description}</span>}
       </span>
     </button>
@@ -65,7 +73,10 @@ export function ToastViewport() {
   const items = useToastStore((state) => state.items);
   if (items.length === 0) return null;
   return (
-    <div aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[calc(var(--safe-top)+12px)] z-[60] mx-auto flex w-full max-w-[560px] flex-col gap-2 px-4">
+    <div
+      aria-live="polite"
+      className="pointer-events-none fixed inset-x-0 top-[calc(var(--safe-top)+12px)] z-[60] mx-auto flex w-full max-w-[560px] flex-col gap-2 px-4"
+    >
       {items.map((item) => (
         <ToastCard key={item.id} item={item} />
       ))}

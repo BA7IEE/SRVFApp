@@ -5,21 +5,34 @@ import { cn } from '@/lib/cn';
 
 export function Spinner({ size = 18, className }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={cn('animate-spin', className)} aria-hidden="true">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={cn('animate-spin', className)}
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.22" strokeWidth="3" />
       <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
     </svg>
   );
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div aria-hidden className={cn('animate-pulse rounded-[8px] bg-surface-3', className)} />;
+  return <div aria-hidden className={cn('animate-pulse rounded-[10px] bg-surface-3/90', className)} />;
 }
 
 /** 列表骨架：行高与真实 ListRow 一致，避免加载完成后跳动。 */
 export function SkeletonList({ rows = 4, className }: { rows?: number; className?: string }) {
   return (
-    <div className={cn('divide-y divide-hairline rounded-card border border-hairline bg-surface', className)} aria-hidden>
+    <div
+      className={cn(
+        'divide-y divide-hairline overflow-hidden rounded-card border border-hairline bg-surface shadow-card',
+        className,
+      )}
+      aria-hidden
+    >
       {Array.from({ length: rows }, (_, index) => (
         <div key={index} className="flex items-center gap-3 px-4 py-3.5">
           <Skeleton className="size-10 shrink-0 rounded-full" />
@@ -47,10 +60,12 @@ export function EmptyState({
   className?: string;
 }) {
   return (
-    <div className={cn('flex flex-col items-center px-6 py-12 text-center', className)}>
-      <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-surface-3 text-ink-3">{icon ?? <Inbox size={22} />}</div>
-      <p className="text-md font-medium text-ink">{title}</p>
-      {description && <p className="mt-1 max-w-[26em] text-sm text-ink-2">{description}</p>}
+    <div className={cn('flex flex-col items-center px-6 py-10 text-center', className)}>
+      <div className="mb-3.5 flex size-14 items-center justify-center rounded-2xl bg-surface-2 text-ink-3 ring-1 ring-hairline">
+        {icon ?? <Inbox size={24} />}
+      </div>
+      <p className="text-md font-semibold text-ink">{title}</p>
+      {description && <p className="mt-1.5 max-w-[26em] text-sm leading-relaxed text-ink-2">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -70,17 +85,19 @@ export function ErrorState({
   className?: string;
 }) {
   return (
-    <div className={cn('flex flex-col items-center px-6 py-12 text-center', className)} role="alert">
-      <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-danger-tint text-danger">
-        <AlertTriangle size={22} />
+    <div className={cn('flex flex-col items-center px-6 py-10 text-center', className)} role="alert">
+      <div className="mb-3.5 flex size-14 items-center justify-center rounded-2xl bg-danger-tint text-danger ring-1 ring-danger/15">
+        <AlertTriangle size={24} />
       </div>
-      <p className="text-md font-medium text-ink">{title}</p>
-      <p className="mt-1 max-w-[26em] text-sm text-ink-2">{description ?? errorMessage(error)}</p>
+      <p className="text-md font-semibold text-ink">{title}</p>
+      <p className="mt-1.5 max-w-[26em] text-sm leading-relaxed text-ink-2">
+        {description ?? errorMessage(error)}
+      </p>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="mt-4 inline-flex min-h-11 items-center gap-1.5 rounded-control border border-hairline-strong bg-surface px-3.5 text-sm font-medium text-ink active:bg-surface-3"
+          className="mt-4 inline-flex min-h-11 items-center gap-1.5 rounded-control border border-hairline-strong bg-surface px-4 text-sm font-semibold text-ink shadow-xs transition-all active:scale-[0.985] active:bg-surface-2"
         >
           <RefreshCw size={15} />
           重新加载
@@ -128,13 +145,18 @@ export function LoadMore({
   endLabel?: string;
   className?: string;
 }) {
-  if (!hasMore) return <p className={cn('py-4 text-center text-xs text-ink-3', className)}>{endLabel}</p>;
+  if (!hasMore) {
+    return <p className={cn('py-5 text-center text-xs text-ink-3', className)}>{endLabel}</p>;
+  }
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={loading}
-      className={cn('flex w-full items-center justify-center gap-2 py-4 text-sm font-medium text-ink-2 active:text-ink', className)}
+      className={cn(
+        'mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-control border border-hairline bg-surface/80 py-2.5 text-sm font-medium text-navy transition-colors active:bg-surface-2 disabled:opacity-60',
+        className,
+      )}
     >
       {loading && <Spinner size={15} />}
       {loading ? '加载中' : '加载更多'}
