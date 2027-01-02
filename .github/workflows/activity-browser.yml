@@ -5,6 +5,8 @@ on:
       - ".github/workflows/activity-browser.yml"
       - "tests/render/**"
       - "src/features/activities/**"
+      - "src/features/manage-people/**"
+      - "src/features/settlement/**"
       - "src/mock/**"
       - "src/ui/**"
       - "src/styles/**"
@@ -61,7 +63,9 @@ jobs:
           done
           curl -fsS --max-time 3 "$RP_BASE/" >/dev/null
           python tests/render/activity_browser.py
+          python tests/render/attendance_owner.py
       - name: Keep only synthetic activity screenshots for one day
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: activity-${{ github.sha }}
