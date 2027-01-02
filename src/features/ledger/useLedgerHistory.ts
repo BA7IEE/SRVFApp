@@ -75,6 +75,12 @@ export function useLedgerHistory(owner: string, filtering: boolean) {
       }
       return fetchNextPage({ cancelRefetch: false });
     },
-    refetch: () => refetch({ cancelRefetch: false }),
+    refetch: () => {
+      if (!isFetching) {
+        attempted.current = false;
+        setChecked(false);
+      }
+      return refetch({ cancelRefetch: false });
+    },
   };
 }

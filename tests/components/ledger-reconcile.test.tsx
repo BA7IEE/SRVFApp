@@ -191,6 +191,34 @@ it('重读期间又有补记，停在不完整提示，手动重试才继续', a
   expect(new Set(keys()).size).toBe(203);
 });
 
+it('手动重试中又有补记时重新核对一次，不沿用上一轮的核对结果', async () => {
+  const { rows, calls, state } = setup();
+  await screen.findByText('记录-201');
+  rows.push(row(202));
+  let release!: () => void;
+  state.before = async (page) => {
+    if (page !== 1) return;
+    // 第 1 页已经取了快照。首次自动核对和手动重试都在读尾页前再补一笔。
+    if (rows.length < 204) rows.push(row(rows.length + 1));
+    else await new Promise<void>((resolve) => { release = resolve; });
+  };
+  more();
+  await screen.findByText('记录还没核全', {}, { timeout: 5000 });
+  expect(calls).toEqual([1, 3, 2, 1, 3, 2]);
+  expect(screen.queryByText(end)).toBeNull();
+
+  fireEvent.click(screen.getByText('重新加载'));
+  await waitFor(() => expect(calls).toEqual([1, 3, 2, 1, 3, 2, 1, 3, 2, 1]), { timeout: 5000 });
+  expect(screen.getByText('正在重新核对明细…')).toBeInTheDocument();
+  expect(screen.queryByText('重新加载')).toBeNull();
+  expect(screen.queryByText(end)).toBeNull();
+  await act(async () => release());
+  await screen.findByText(end, {}, { timeout: 5000 });
+  expect(calls).toEqual([1, 3, 2, 1, 3, 2, 1, 3, 2, 1, 3, 2]);
+  expect(keys()).toEqual(ordered(rows));
+  expect(new Set(keys()).size).toBe(204);
+});
+
 it('记录未变化时翻完已读页即停止，不循环重取且保持原顺序', async () => {
   const { rows, calls } = setup();
   await screen.findByText('记录-201');
