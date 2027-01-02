@@ -83,6 +83,7 @@ it('已通过的负责人保留管理和本人考勤两条路径', async () => {
 
 it('开放申请时报名操作固定吸底，保险条件仍在长文前', async () => {
   await show('linhai');
+  expect(screen.getByText('福田区救援保障队')).toBeVisible();
   const link = await screen.findByRole('link', { name: '报名' });
   const action = screen.getByRole('region', { name: '报名操作' });
   expect(link).toHaveAttribute('href', '/activities/act-02/register');

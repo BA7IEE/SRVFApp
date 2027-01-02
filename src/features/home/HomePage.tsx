@@ -382,6 +382,7 @@ export default function HomePage() {
                 startAt={item.startAt}
                 endAt={item.endAt}
                 location={item.location}
+                organizationName={item.organizationName}
                 coverImageUrl={asText(item.coverImageUrl)}
               />
             ))}

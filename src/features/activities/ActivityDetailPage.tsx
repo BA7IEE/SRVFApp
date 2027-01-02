@@ -5,7 +5,7 @@ import { activityVisibilityLabel } from '@/lib/activity-visibility';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ChevronDown, Eye, MapPin, QrCode, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Building2, ChevronDown, Eye, MapPin, QrCode, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { AppActivityDetailDto, AppActivityDetailInvitationDto } from '@/api/generated/app/types';
 import { type InfiniteData, skipToken, useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
@@ -938,6 +938,13 @@ function ActivityDetail() {
                   {labelOf(ACTIVITY_PHASE, activity.phase)}
                 </StatusBadge>
                 <Tag>{activityTypeLabel(activity.activityTypeCode)}</Tag>
+                <span
+                  className="ml-auto inline-flex max-w-[48%] items-center gap-1 truncate text-xs font-medium text-ink-2"
+                  title={activity.organizationName}
+                >
+                  <Building2 aria-hidden size={13} className="shrink-0" />
+                  <span className="truncate">{activity.organizationName}</span>
+                </span>
                 {activity.sessions.length > 0 && (
                   <span className="text-xs text-ink-2">
                     {activity.sessions.length} 场{positionCount > 0 && ` · ${positionCount} 个岗位`}

@@ -138,10 +138,10 @@ export const TEAM_JOIN_CONTRIBUTION_THRESHOLD = 5;
  * 真实环境上线前需要把这里的 id 换成真实组织 id。
  */
 export const TEAM_JOIN_ORGANIZATIONS: readonly { id: string; name: string }[] = [
-  { id: 'org-mountain', name: '山地专业救援队' },
-  { id: 'org-water', name: '水域专业救援队' },
-  { id: 'org-city', name: '城市专业救援队' },
-  { id: 'org-support', name: '救援保障队' },
+  { id: 'org-mountain', name: '南山区救援队' },
+  { id: 'org-water', name: '福田区救援队' },
+  { id: 'org-city', name: '罗湖区救援队' },
+  { id: 'org-support', name: '福田区救援保障队' },
   { id: 'org-training', name: '培训部' },
 ];
 

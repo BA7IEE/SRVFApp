@@ -43,6 +43,7 @@ export interface ActivityCardProps {
   startAt: string;
   endAt: string;
   location: string;
+  organizationName?: string | null;
   coverImageUrl?: string | null;
   /** 状态徽标（报名状态等）；不传则显示活动阶段。 */
   status?: ReactNode;
@@ -62,6 +63,7 @@ export function ActivityCard({
   startAt,
   endAt,
   location,
+  organizationName,
   coverImageUrl,
   status,
   footer,
@@ -94,6 +96,14 @@ export function ActivityCard({
             >
               {typeLabel}
             </span>
+            {organizationName && (
+              <span
+                className="ml-auto max-w-[48%] truncate text-xs font-medium text-ink-2"
+                title={organizationName}
+              >
+                {organizationName}
+              </span>
+            )}
           </div>
           <h3 className="text-md font-bold leading-snug tracking-tight text-ink wrap-anywhere">{title}</h3>
         </div>

@@ -46,6 +46,7 @@ interface ActivityListItem {
   startAt: string;
   endAt: string;
   location: string;
+  organizationName: string | null;
   coverImageUrl?: string | null;
   stopLabel?: string;
   registrationStatusCode?: string;
@@ -138,6 +139,7 @@ export default function ActivitiesPage() {
           startAt: item.startAt,
           endAt: item.endAt,
           location: item.location,
+          organizationName: asText(item.organizationName),
           coverImageUrl: asText(item.coverImageUrl),
           stopLabel: activityStopLabel(item.statusCode),
           registrationStatusCode: item.myRegistrationStatusCode,
@@ -160,6 +162,7 @@ export default function ActivitiesPage() {
           startAt: item.startAt,
           endAt: item.endAt,
           location: item.location,
+          organizationName: asText(item.organizationName),
           coverImageUrl: asText(item.coverImageUrl),
           capacity: asNumber(item.capacity),
           deadline: asText(item.registrationDeadline),
@@ -173,6 +176,7 @@ export default function ActivitiesPage() {
       startAt: item.startAt,
       endAt: item.endAt,
       location: item.location,
+      organizationName: asText(item.organizationName),
       coverImageUrl: asText(item.coverImageUrl),
       capacity: null,
       deadline: null,
@@ -356,6 +360,7 @@ export default function ActivitiesPage() {
                   startAt={item.startAt}
                   endAt={item.endAt}
                   location={item.location}
+                  organizationName={item.organizationName}
                   coverImageUrl={item.coverImageUrl}
                   status={
                     item.stopLabel ? (

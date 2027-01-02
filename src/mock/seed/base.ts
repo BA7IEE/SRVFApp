@@ -299,10 +299,10 @@ export function seedBase(db: MockDb): void {
   // ───────── 组织 ─────────
   db.organizations.push(
     { id: 'org-hq', name: '深圳公益救援队', pathLabel: '深圳公益救援队', nodeTypeCode: 'headquarters', parentId: null },
-    { id: 'org-mountain', name: '山地专业救援队', pathLabel: '深圳公益救援队 / 山地专业救援队', nodeTypeCode: 'professional-mountain', parentId: 'org-hq' },
-    { id: 'org-water', name: '水域专业救援队', pathLabel: '深圳公益救援队 / 水域专业救援队', nodeTypeCode: 'professional-water', parentId: 'org-hq' },
-    { id: 'org-city', name: '城市专业救援队', pathLabel: '深圳公益救援队 / 城市专业救援队', nodeTypeCode: 'professional-urban', parentId: 'org-hq' },
-    { id: 'org-support', name: '救援保障队', pathLabel: '深圳公益救援队 / 救援保障队', nodeTypeCode: 'rescue-team', parentId: 'org-hq' },
+    { id: 'org-mountain', name: '南山区救援队', pathLabel: '深圳公益救援队 / 南山区救援队', nodeTypeCode: 'professional-mountain', parentId: 'org-hq' },
+    { id: 'org-water', name: '福田区救援队', pathLabel: '深圳公益救援队 / 福田区救援队', nodeTypeCode: 'professional-water', parentId: 'org-hq' },
+    { id: 'org-city', name: '罗湖区救援队', pathLabel: '深圳公益救援队 / 罗湖区救援队', nodeTypeCode: 'professional-urban', parentId: 'org-hq' },
+    { id: 'org-support', name: '福田区救援保障队', pathLabel: '深圳公益救援队 / 福田区救援保障队', nodeTypeCode: 'rescue-team', parentId: 'org-hq' },
     { id: 'org-training', name: '培训部', pathLabel: '深圳公益救援队 / 职能部门 / 培训部', nodeTypeCode: 'functional-dept', parentId: 'org-hq' },
     { id: 'org-volunteer', name: '志愿者', pathLabel: '深圳公益救援队 / 志愿者', nodeTypeCode: 'volunteer', parentId: 'org-hq' },
   );
