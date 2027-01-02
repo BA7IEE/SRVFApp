@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, type ComponentProps, useRef, useState } from 'react';
 import { FileText, X } from 'lucide-react';
 import type {
   AppActivityRegistrationAnswerCommandDto,
@@ -6,8 +6,26 @@ import type {
 } from '@/api/generated/app/types';
 import { isApiError, isResultUnknown, errorMessage } from '@/api/errors';
 import { fmtBytes } from '@/lib/format';
-import { Checkbox, Field, FilePicker, IconButton, Input, Radio, Textarea } from '@/ui';
+import { Checkbox, Field as BaseField, FilePicker, IconButton, Input, Radio, Textarea } from '@/ui';
 import { useCreateUploadSession, useUploadRegistrationFile } from '../api';
+
+// 选项可能很长，错误放在首个选项旁，不要求先划到整组末尾。
+function Field({
+  error, children, invalid = !!error, ...props
+}: ComponentProps<typeof BaseField> & { invalid?: boolean }) {
+  const messageId = useId();
+  return (
+    <div role="group" aria-describedby={error ? messageId : undefined}
+      data-registration-error={invalid || undefined} className="wrap-anywhere">
+      <BaseField {...props} hint={error ? undefined : props.hint}>
+        {error && <p id={messageId} className="text-sm text-danger-ink">{error}</p>}
+        {children}
+      </BaseField>
+    </div>
+  );
+}
+
+const optionClass = 'min-h-[44px] py-2.5 rounded-control active:bg-surface-2';
 
 /** 附件题目的已上传结果：只留会话 id、有效期与展示信息，上传 token 不进状态。 */
 export interface FileAnswer {
@@ -40,6 +58,7 @@ function lengthOf(value: FieldValue): number {
 export function validateFields(
   fields: AppRegistrationFormFieldDto[],
   values: FormValues,
+  form: HTMLFormElement,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const field of fields) {
@@ -51,6 +70,14 @@ export function validateFields(
     if (field.typeCode === 'file') {
       if (field.required && !isFileAnswer(value)) errors[field.fieldCode] = `请上传「${field.label}」`;
       continue;
+    }
+    // 数字或日期尚未输入完整时，浏览器可能返回空字符串，不能按选填留空处理。
+    if (field.typeCode === 'number' || field.typeCode === 'date') {
+      const input = form.elements.namedItem(`registration-${field.fieldCode}`);
+      if (input instanceof HTMLInputElement && input.validity.badInput) {
+        errors[field.fieldCode] = `「${field.label}」需要填写${field.typeCode === 'number' ? '数字' : '日期'}`;
+        continue;
+      }
     }
     if (isEmpty(value)) {
       if (field.required) errors[field.fieldCode] = `请填写「${field.label}」`;
@@ -247,6 +274,7 @@ function FileField({
       label={field.label}
       required={field.required}
       hint={field.helpText ?? undefined}
+      invalid={!!error}
       error={busy ? undefined : (failure ?? error)}
     >
       {file ? (
@@ -264,6 +292,7 @@ function FileField({
         </div>
       ) : (
         <FilePicker
+          className="focus-within:ring-2 focus-within:ring-brand"
           accept={ACCEPTED_MIME.join(',')}
           onPick={(candidate) => void pick(candidate)}
           label={busy ? '正在上传…' : '选择文件'}
@@ -350,9 +379,10 @@ export function RegistrationField({
     case 'single_choice':
       return (
         <Field label={field.label} required={field.required} hint={hint} error={error}>
-          <div className="space-y-2.5">
+          <div className="divide-y divide-hairline">
             {(field.options ?? []).map((option) => (
               <Radio
+                className={optionClass}
                 key={option.value}
                 name={id}
                 value={option.value}
@@ -376,11 +406,12 @@ export function RegistrationField({
           }
           error={error}
         >
-          <div className="space-y-2.5">
+          <div className="divide-y divide-hairline">
             {(field.options ?? []).map((option) => {
               const checked = picked.includes(option.value);
               return (
                 <Checkbox
+                  className={optionClass}
                   key={option.value}
                   checked={checked}
                   disabled={!checked && reachedMax}
@@ -404,7 +435,7 @@ export function RegistrationField({
     case 'confirmation':
       return (
         <Field hint={hint} error={error}>
-          <Checkbox checked={value === true} onChange={onChange} label={field.label} />
+          <Checkbox className={optionClass} checked={value === true} onChange={onChange} label={field.label} />
         </Field>
       );
   }

@@ -74,6 +74,44 @@ function registrationSnapshot(activity: AppActivityDetailDto, invitation?: AppAc
 
 type ReviewReason = 'changed' | 'expired' | 'unavailable' | 'closed';
 
+// 场次勾选框之后才是该场已展开的岗位。复用原校验定位，不按提示文字猜场次。
+function preferenceControl(root: HTMLElement, sessions: AppActivityDetailDto['sessions'], values: PreferenceValue) {
+  const controls = Array.from(root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+  let index = 0;
+  for (const session of sessions) {
+    const toggle = controls[index++];
+    const picked = values[session.id];
+    if (!picked) continue;
+    if (validatePreferences([session], values)) {
+      if (session.qualification.resultCode === 'fail') return toggle;
+      const options = controls.slice(index, index + session.positions.length);
+      return options.find((option, i) => option.checked && session.positions[i].qualification.resultCode === 'fail')
+        ?? options.find((option) => !option.disabled) ?? toggle;
+    }
+    index += session.positions.length;
+  }
+  return controls.find((control) => !control.disabled);
+}
+
+function revealControl(control: HTMLElement, message?: HTMLElement | null) {
+  // 原生选择框视觉隐藏，滚动到实际可点击的标签。
+  const target = control.closest('label') ?? control;
+  if (message) {
+    // 将提示、志愿规则、场次和首个可改的岗位一起放在顶栏下方。
+    const header = control.closest('form')?.parentElement?.querySelector('header');
+    const top = (header?.getBoundingClientRect().height ?? 0) + 12;
+    const bottom = window.innerHeight - 12;
+    const first = message.getBoundingClientRect().top;
+    const last = target.getBoundingClientRect().bottom;
+    if (last > first) {
+      // 多个场次全部展开时可能超出一屏，至少让目标标签完整露出。
+      window.scrollBy({ top: Math.max(first - top, last - bottom), behavior: 'instant' });
+      return;
+    }
+  }
+  target.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+}
+
 function RegisterForm({
   activity,
   activityId,
@@ -101,7 +139,9 @@ function RegisterForm({
   const [failure, setFailure] = useState<RegistrationErrorInfo | null>(null);
   const attempted = useRef(false);
   const preferencesRef = useRef<HTMLDivElement>(null);
-  const formRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const sending = useRef(false);
+  const focusIssue = useRef(false);
 
   const fields = useMemo(
     () => [...(activity.registrationForm?.fields ?? [])].sort((a, b) => a.sortOrder - b.sortOrder),
@@ -133,6 +173,47 @@ function RegisterForm({
     noticeRef.current.focus({ preventScroll: true });
     noticeRef.current.scrollIntoView?.({ block: 'center' });
   }, [notice]);
+
+  // 等行内提示排版后再找第一个可改项。再次提交同一错误也要重新定位。
+  useLayoutEffect(() => {
+    if (!focusIssue.current) return;
+    focusIssue.current = false;
+    const group = preferencesRef.current;
+    const control = preferenceError && group
+      ? preferenceControl(group, sessions, preferences) ?? group
+      : formRef.current?.querySelector<HTMLElement>('[data-registration-error] input:enabled, [data-registration-error] textarea:enabled');
+    if (!control) return;
+    control.focus({ preventScroll: true });
+    revealControl(control, preferenceError ? group?.querySelector<HTMLElement>('#registration-preference-error') : null);
+  }, [errors, preferenceError, sessions, preferences]);
+
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form) return;
+    const viewport = window.visualViewport;
+    // 部分手机只缩小可视区域，页面布局高度不变。给最后一题留够可滚动空间。
+    const align = () => {
+      const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+      form.style.paddingBottom = Math.max(0, window.innerHeight - bottom) + 'px';
+      const input = document.activeElement;
+      if (!(input instanceof HTMLElement) || !form.contains(input) ||
+        !input.matches('textarea, input:not(.sr-only)')) return;
+      const rect = input.getBoundingClientRect();
+      if (!rect.height) return;
+      const top = (viewport?.offsetTop ?? 0) + 64;
+      if (rect.top < top || rect.bottom > bottom - 48) {
+        window.scrollBy({ top: (rect.top + rect.bottom - top - bottom) / 2, behavior: 'instant' });
+      }
+    };
+    window.addEventListener('resize', align);
+    viewport?.addEventListener('resize', align);
+    form.addEventListener('focusin', align);
+    return () => {
+      window.removeEventListener('resize', align);
+      viewport?.removeEventListener('resize', align);
+      form.removeEventListener('focusin', align);
+    };
+  }, []);
 
   // 包括切回应用后的后台刷新。新题目首次显示时就不能带出旧文件、承诺或失效岗位。
   if (snapshot !== previous.snapshot) {
@@ -237,9 +318,9 @@ function RegisterForm({
     setPreferenceError(null);
   };
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pending || uploads || checking || review) return;
+    if (sending.current || pending || uploads || checking || review) return;
     if (!navigator.onLine) {
       setNotice('当前未联网，报名尚未提交。请联网后再次提交。');
       return;
@@ -259,15 +340,16 @@ function RegisterForm({
     }
     setNotice('');
     attempted.current = true;
-    const nextErrors = validateFields(fields, values);
+    const nextErrors = validateFields(fields, values, event.currentTarget);
     const preferenceIssue = activity.sessions.length > 0 ? validatePreferences(sessions, preferences) : null;
     setErrors(nextErrors);
     setPreferenceError(preferenceIssue);
     if (preferenceIssue || Object.keys(nextErrors).length > 0) {
-      const target = preferenceIssue ? preferencesRef.current : formRef.current;
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      focusIssue.current = true;
       return;
     }
+    // 先按页面顺序定位，再让浏览器拦住其余原生约束，避免后面的越界项抢先获焦。
+    if (!event.currentTarget.reportValidity()) return;
     setFailure(null);
     const body: AppActivityRegistrationCommandDto = {
       operationKey: key,
@@ -278,6 +360,7 @@ function RegisterForm({
     const onSuccess = (receipt: { registrationId: string }) =>
       navigate(`/my/registrations/${receipt.registrationId}`, { replace: true });
     const onError = (error: unknown) => {
+      sending.current = false;
       if (isApiError(error) && error.code === 20120) {
         // 旧入口已被拒绝，不能将原文件或提交意图切换到另一份邀请。
         setFailure(null);
@@ -297,12 +380,13 @@ function RegisterForm({
           : info,
       );
     };
+    sending.current = true;
     if (invitation) accept.mutate({ invitationId: invitation.invitationId, body }, { onSuccess, onError });
     else submit.mutate(body, { onSuccess, onError });
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4 pt-4">
+    <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-4 pt-4">
       {notice && (
         <Section>
           <div ref={noticeRef} tabIndex={-1} role="status" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
@@ -355,13 +439,21 @@ function RegisterForm({
           title="场次与岗位"
           hint={invitation?.sessionId ? '请在邀请范围内选择。' : '选择你要参加的场次和岗位。'}
         >
-          <div ref={preferencesRef} className="scroll-mt-16">
-            <fieldset className="min-w-0" disabled={!!review || checking || pending}>
+          <div ref={preferencesRef} tabIndex={-1} className="scroll-mt-16 [&_label]:min-h-[44px] [&_label]:py-1">
+            {preferenceError && (
+              <p id="registration-preference-error" className="mb-2 rounded-control bg-danger-tint px-3 py-2 text-sm text-danger-ink wrap-anywhere">
+                {preferenceError}
+              </p>
+            )}
+            <fieldset
+              aria-describedby={preferenceError ? 'registration-preference-error' : undefined}
+              className="min-w-0"
+              disabled={!!review || checking || pending}
+            >
               <PreferencePicker
                 sessions={sessions}
                 value={preferences}
                 onChange={changePreferences}
-                error={preferenceError}
               />
             </fieldset>
           </div>
@@ -373,7 +465,7 @@ function RegisterForm({
 
       {fields.length > 0 && (
         <Section title="报名信息">
-          <div ref={formRef} className="scroll-mt-16">
+          <div className="scroll-mt-16">
             <Card>
               <fieldset key={snapshot} className="min-w-0 space-y-5" disabled={!!review || pending || checking}>
                 {fields.map((field) => (
