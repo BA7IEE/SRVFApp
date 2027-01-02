@@ -58,6 +58,7 @@ function lengthOf(value: FieldValue): number {
 export function validateFields(
   fields: AppRegistrationFormFieldDto[],
   values: FormValues,
+  form: HTMLFormElement,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const field of fields) {
@@ -69,6 +70,14 @@ export function validateFields(
     if (field.typeCode === 'file') {
       if (field.required && !isFileAnswer(value)) errors[field.fieldCode] = `请上传「${field.label}」`;
       continue;
+    }
+    // 数字或日期尚未输入完整时，浏览器可能返回空字符串，不能按选填留空处理。
+    if (field.typeCode === 'number' || field.typeCode === 'date') {
+      const input = form.elements.namedItem(`registration-${field.fieldCode}`);
+      if (input instanceof HTMLInputElement && input.validity.badInput) {
+        errors[field.fieldCode] = `「${field.label}」需要填写${field.typeCode === 'number' ? '数字' : '日期'}`;
+        continue;
+      }
     }
     if (isEmpty(value)) {
       if (field.required) errors[field.fieldCode] = `请填写「${field.label}」`;

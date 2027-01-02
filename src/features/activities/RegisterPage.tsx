@@ -318,7 +318,7 @@ function RegisterForm({
     setPreferenceError(null);
   };
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (sending.current || pending || uploads || checking || review) return;
     if (!navigator.onLine) {
@@ -340,7 +340,7 @@ function RegisterForm({
     }
     setNotice('');
     attempted.current = true;
-    const nextErrors = validateFields(fields, values);
+    const nextErrors = validateFields(fields, values, event.currentTarget);
     const preferenceIssue = activity.sessions.length > 0 ? validatePreferences(sessions, preferences) : null;
     setErrors(nextErrors);
     setPreferenceError(preferenceIssue);
@@ -348,6 +348,8 @@ function RegisterForm({
       focusIssue.current = true;
       return;
     }
+    // 先按页面顺序定位，再让浏览器拦住其余原生约束，避免后面的越界项抢先获焦。
+    if (!event.currentTarget.reportValidity()) return;
     setFailure(null);
     const body: AppActivityRegistrationCommandDto = {
       operationKey: key,
@@ -384,7 +386,7 @@ function RegisterForm({
   };
 
   return (
-    <form ref={formRef} onSubmit={handleSubmit} className="space-y-4 pt-4">
+    <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-4 pt-4">
       {notice && (
         <Section>
           <div ref={noticeRef} tabIndex={-1} role="status" className="rounded-control bg-warn-tint px-3 py-3 text-sm text-warn-ink">
