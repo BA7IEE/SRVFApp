@@ -3,14 +3,14 @@ import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useParticipationSummary } from '@/features/ledger/api';
 import {
-  Award,
   Bell,
+  CalendarDays,
+  CheckCircle2,
   ChevronRight,
   ClipboardCheck,
+  Clock3,
   QrCode,
   ScrollText,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { useMe } from '@/auth/session';
 import { useUnreadCount } from '@/app/AppLayout';
@@ -25,19 +25,22 @@ import {
   EmptyState,
   ErrorState,
   IconButton,
+  List,
+  ListRow,
   Section,
   Skeleton,
   StatusBadge,
 } from '@/ui';
 import { useAvailableActivities, useMyActivities } from '@/features/activities/api';
 import { ActivityFacts } from '@/features/activities/components/ActivityFacts';
-import { ActivityCard, PhaseBadge, phaseOf } from '@/features/activities/components/ActivityCard';
+import { PhaseBadge, phaseOf } from '@/features/activities/components/ActivityCard';
+import { HomeActivityRow } from './HomeActivityRow';
 
 const QUICK_ACTIONS = [
-  { to: '/my/registrations', label: '我的报名', icon: ClipboardCheck, tone: 'bg-brand-tint text-navy' },
-  { to: '/ledger/proof', label: '时长明细', icon: ScrollText, tone: 'bg-info-tint text-info-ink' },
-  { to: '/my/certificates', label: '证书', icon: Award, tone: 'bg-gold-tint text-gold-ink' },
-  { to: '/my/insurances', label: '保险', icon: ShieldCheck, tone: 'bg-ok-tint text-ok-ink' },
+  { to: '/activities?tab=available', label: '找活动', icon: CalendarDays },
+  { to: '/my/registrations', label: '我的报名', icon: ClipboardCheck },
+  { to: '/my/credential', label: '出示签到码', icon: QrCode },
+  { to: '/ledger/proof', label: '时长明细', icon: ScrollText },
 ] as const;
 
 function greeting(hour: number): string {
@@ -77,17 +80,16 @@ export default function HomePage() {
   const memberLabel = asText(me?.memberLabel);
   const affiliation =
     name && memberLabel?.startsWith(`${name} · `) ? memberLabel.slice(name.length + 3).trim() : null;
-  const totals = summary.data?.ledgerTotals;
   const committed = asNumber(summary.data?.totalServiceHours);
-  const inFlight = asNumber(totals?.inFlightServiceHours) ?? 0;
+  const inFlight = asNumber(summary.data?.ledgerTotals?.inFlightServiceHours) ?? 0;
   const nextPhase = next ? phaseOf(next.startAt, next.endAt) : null;
   const nextOngoing = nextPhase === 'ongoing';
-  const upcoming = available.data?.pages[0]?.items.slice(0, 3) ?? [];
+  const upcoming = available.data?.pages[0]?.items.slice(0, 2) ?? [];
+  const hasPending = (unread ?? 0) > 0 || inFlight > 0;
 
   return (
-    <div className="space-y-5 animate-rise">
-      {/* 队员顶部问候与高频工具栏：一键亮码 + 消息通知 */}
-      <header className="flex items-center justify-between gap-3 px-4 pt-[calc(1rem+var(--safe-top))] pb-0.5">
+    <div className="space-y-3 animate-rise">
+      <header className="flex items-center justify-between gap-3 px-4 pt-[calc(0.75rem+var(--safe-top))] pb-0.5">
         <div className="flex min-w-0 items-center gap-3">
           <Avatar name={name || '队'} size="md" />
           <div className="min-w-0">
@@ -103,37 +105,53 @@ export default function HomePage() {
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <IconButton
-            label="出示签到二维码"
-            size="sm"
-            tone="surface"
-            onClick={() => navigate('/my/credential')}
-          >
-            <QrCode size={19} className="text-navy" />
-          </IconButton>
-          <IconButton
-            label={unread !== undefined && unread > 0 ? `通知，${unread} 条未读` : '通知'}
-            size="sm"
-            tone="surface"
-            onClick={() => navigate('/notifications')}
-            className="relative"
-          >
-            <Bell size={19} />
-            {unread !== undefined && unread > 0 && (
-              <span
-                aria-hidden
-                className="absolute top-1.5 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white ring-2 ring-surface tabular"
-              >
-                {unread > 9 ? '9+' : unread}
-              </span>
-            )}
-          </IconButton>
-        </div>
+        <IconButton
+          label={unread !== undefined && unread > 0 ? `通知，${unread} 条未读` : '通知'}
+          size="sm"
+          tone="surface"
+          onClick={() => navigate('/notifications')}
+          className="relative"
+        >
+          <Bell size={19} />
+          {unread !== undefined && unread > 0 && (
+            <span
+              aria-hidden
+              className="absolute top-1.5 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white ring-2 ring-surface tabular"
+            >
+              {unread > 9 ? '9+' : unread}
+            </span>
+          )}
+        </IconButton>
       </header>
 
-      {mine.isError && !mine.data && (
-        <Section title="我的活动">
+      <Section
+        title={
+          !next || mine.hasNextPage
+            ? '我的活动'
+            : nextOngoing
+              ? '正在进行'
+              : nextPhase === 'upcoming'
+                ? '我的下一场'
+                : '最近参加'
+        }
+        action={
+          <Link
+            to="/activities?tab=mine"
+            className="inline-flex min-h-11 min-w-11 items-center justify-end gap-0.5 font-medium text-navy"
+          >
+            全部
+            <ChevronRight size={15} />
+          </Link>
+        }
+      >
+        {mine.isPending ? (
+          <Card>
+            <Skeleton className="h-5 w-24" />
+            <Skeleton className="mt-3 h-6 w-3/4" />
+            <Skeleton className="mt-3 h-4 w-full" />
+            <Skeleton className="mt-2 h-4 w-2/3" />
+          </Card>
+        ) : mine.isError && !mine.data ? (
           <Card>
             <ErrorState
               title="我的活动暂时加载失败"
@@ -142,92 +160,78 @@ export default function HomePage() {
               className="py-5"
             />
           </Card>
-        </Section>
-      )}
-
-      {/* 此刻焦点任务：进行中采用高可视值勤卡，一眼锁定扫码考勤 */}
-      {(next || mine.hasNextPage) && (
-        <Section
-          title={
-            !next || mine.hasNextPage
-              ? '我的活动'
-              : nextOngoing
-                ? '正在进行'
-                : nextPhase === 'upcoming'
-                  ? '我的下一场'
-                  : '最近参加'
-          }
-          action={
-            <Link
-              to="/activities?tab=mine"
-              className="inline-flex min-h-11 min-w-11 items-center justify-end gap-0.5 font-medium text-navy"
-            >
-              全部
-              <ChevronRight size={15} />
-            </Link>
-          }
-        >
-          {!next ? (
+        ) : !next ? (
+          mine.hasNextPage ? (
             <Card variant="tinted" className="text-sm text-ink-2">
               还有其他活动，点“全部”查看。
             </Card>
           ) : (
-            <Card variant={nextOngoing ? 'live' : 'default'} className="relative overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <PhaseBadge startAt={next.startAt} endAt={next.endAt} />
-                  {nextPhase === 'upcoming' && (
-                    <span className="text-xs font-medium text-navy">{fmtRelative(next.startAt)}开始</span>
-                  )}
-                  {nextOngoing && <span className="text-xs font-semibold text-danger-ink">现场值勤中</span>}
-                </div>
+            <Card>
+              <EmptyState
+                icon={<CalendarDays size={22} />}
+                title="暂时没有已录取的活动"
+                description="可以先看看开放报名的活动。"
+                className="py-5"
+                action={
+                  <ButtonLink to="/activities?tab=available" variant="primary" size="sm">
+                    找活动
+                  </ButtonLink>
+                }
+              />
+            </Card>
+          )
+        ) : (
+          <Card variant={nextOngoing ? 'live' : 'default'} className="relative overflow-hidden">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <PhaseBadge startAt={next.startAt} endAt={next.endAt} />
+                {nextPhase === 'upcoming' && (
+                  <span className="text-xs font-medium text-navy">{fmtRelative(next.startAt)}开始</span>
+                )}
+                {nextOngoing && <span className="text-xs font-semibold text-danger-ink">现场值勤中</span>}
               </div>
+              {nextOngoing && (
+                <ButtonLink
+                  to={`/activities/${next.activityId}/scan`}
+                  variant="primary"
+                  size="sm"
+                  className="shrink-0"
+                  icon={<QrCode size={18} />}
+                >
+                  扫码考勤
+                </ButtonLink>
+              )}
+            </div>
 
-              <h3 className="mt-2.5 text-lg font-bold leading-snug tracking-tight text-ink wrap-anywhere">
-                {next.title}
-              </h3>
-
-              <div className="mt-2.5">
+            <Link
+              to={`/activities/${next.activityId}`}
+              aria-label="活动详情"
+              className="mt-1 block rounded-control transition-colors active:bg-surface-2"
+            >
+              <div className="flex items-center gap-2">
+                <h3 className="min-w-0 flex-1 text-lg font-bold leading-snug tracking-tight text-ink wrap-anywhere">
+                  {next.title}
+                </h3>
+                <ChevronRight size={17} aria-hidden className="shrink-0 text-ink-3" />
+              </div>
+              <div className="mt-1">
                 <ActivityFacts startAt={next.startAt} endAt={next.endAt} location={next.location} />
               </div>
+            </Link>
 
-              {mine.hasNextPage && (
-                <p className="mt-2.5 rounded-control bg-surface-2 px-3 py-1.5 text-xs text-ink-2">
-                  还有其他活动，点“全部”查看。
-                </p>
-              )}
+            {mine.hasNextPage && (
+              <p className="mt-2.5 rounded-control bg-surface-2 px-3 py-1.5 text-xs text-ink-2">
+                还有其他活动，点“全部”查看。
+              </p>
+            )}
+          </Card>
+        )}
+      </Section>
 
-              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
-                <ButtonLink
-                  to={`/activities/${next.activityId}`}
-                  variant="ghost"
-                  size="sm"
-                  className="px-2 text-navy"
-                  iconRight={<ChevronRight size={16} />}
-                >
-                  活动详情
-                </ButtonLink>
-                {nextOngoing && (
-                  <ButtonLink
-                    to={`/activities/${next.activityId}/scan`}
-                    variant="primary"
-                    size="md"
-                    icon={<QrCode size={18} />}
-                  >
-                    扫码考勤
-                  </ButtonLink>
-                )}
-              </div>
-            </Card>
-          )}
-        </Section>
-      )}
-
-      {/* 高频快捷入口：四宫格轻质感图标坞 */}
       <Section>
         <nav
           aria-label="常用"
-          className="grid grid-cols-4 gap-1 rounded-card border border-hairline bg-surface p-2 shadow-card"
+          className="grid grid-cols-4 gap-1 rounded-card border border-hairline bg-surface p-1.5 shadow-card"
         >
           {QUICK_ACTIONS.map((action) => {
             const Icon = action.icon;
@@ -235,110 +239,103 @@ export default function HomePage() {
               <Link
                 key={action.to}
                 to={action.to}
-                className="flex min-h-11 flex-col items-center justify-center gap-1.5 rounded-[14px] py-2 text-center transition-all duration-150 active:scale-95 active:bg-surface-2"
+                className="flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1 rounded-control px-1 py-1.5 text-center transition-colors active:bg-surface-2"
               >
-                <span className={`flex size-10 items-center justify-center rounded-[13px] ${action.tone}`}>
-                  <Icon size={20} strokeWidth={2} />
+                <span className="flex size-8 items-center justify-center rounded-[10px] bg-brand-tint text-navy">
+                  <Icon size={19} aria-hidden />
                 </span>
-                <span className="text-xs font-medium text-ink">{action.label}</span>
+                <span className="text-xs font-medium leading-tight text-ink wrap-anywhere">
+                  {action.label}
+                </span>
               </Link>
             );
           })}
         </nav>
       </Section>
 
-      {/* 负责人与协办专属快捷入口 */}
-      <ManagementEntry />
+      <Section
+        title="待办"
+        action={
+          <Link
+            to="/ledger"
+            className="inline-flex min-h-11 items-center justify-end gap-1.5 rounded-control px-1 text-right text-navy active:bg-surface-2"
+          >
+            <span className="text-xs font-medium text-ink-2">累计服务时长</span>
+            <strong className="text-base font-semibold tabular">
+              {committed == null ? '—' : fmtDecimal(committed)}
+            </strong>
+            <span className="text-xs font-medium">小时</span>
+            <ChevronRight size={14} aria-hidden />
+          </Link>
+        }
+      >
+        <List>
+          {unread !== undefined && unread > 0 && (
+            <ListRow
+              to="/notifications"
+              title="有未读通知"
+              meta={`${unread} 条`}
+              className="py-2.5"
+              leading={
+                <span className="flex size-9 items-center justify-center rounded-[11px] bg-brand-tint text-navy">
+                  <Bell size={18} aria-hidden />
+                </span>
+              }
+            />
+          )}
 
-      {/* 荣誉服务时长汇总卡（SRVF 盾标深蓝英雄表面） */}
-      <div className="px-4">
-        {summary.isPending ? (
-          <Card>
-            <div className="space-y-3">
-              <Skeleton className="h-4 w-28" />
-              <Skeleton className="h-9 w-40" />
-              <Skeleton className="h-12 w-full rounded-[12px]" />
+          {summary.isPending ? (
+            <div className="flex items-center gap-3 px-4 py-3.5" aria-hidden>
+              <Skeleton className="size-9 rounded-[11px]" />
+              <div className="flex-1 space-y-2">
+                <Skeleton className="h-4 w-1/3" />
+                <Skeleton className="h-3 w-2/3" />
+              </div>
             </div>
-          </Card>
-        ) : summary.isError ? (
-          <Card>
-            <p className="text-sm font-semibold text-ink-2">累计服务时长</p>
-            <p className="mt-1.5 text-sm text-ink-2">暂时无法查看时长，请稍后再试。</p>
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          ) : summary.isError ? (
+            <div className="px-4 py-3.5" role="alert">
+              <p className="text-sm font-semibold text-ink">暂时无法查看时长</p>
+              <p className="mt-1 text-sm text-ink-2">请重新加载后再核对审核进度。</p>
               <Button
                 variant="secondary"
                 size="sm"
+                className="mt-2"
                 loading={summary.isFetching}
                 onClick={() => void summary.refetch()}
               >
                 重试
               </Button>
-              <ButtonLink
-                to="/ledger"
-                variant="ghost"
-                size="sm"
-                className="text-navy"
-                iconRight={<ChevronRight size={15} />}
-              >
-                查看时长
-              </ButtonLink>
             </div>
-          </Card>
-        ) : (
-          <Card variant="hero" className="relative overflow-hidden">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="flex items-center gap-1.5 text-xs font-medium text-white/75">
-                  <Sparkles size={13} aria-hidden className="text-gold" />
-                  累计服务时长
-                </p>
-                <p className="mt-1.5 flex items-baseline gap-1.5 tabular wrap-anywhere">
-                  <strong className="text-3xl font-bold tracking-tight text-white">
-                    {committed == null ? '—' : fmtDecimal(committed)}
-                  </strong>
-                  <span className="text-sm font-medium text-white/80">小时</span>
-                </p>
-              </div>
-              <Link
-                to="/ledger"
-                className="inline-flex min-h-11 shrink-0 items-center gap-0.5 rounded-full bg-white/14 px-3 text-xs font-semibold text-white backdrop-blur-xs transition-colors active:bg-white/24"
-              >
-                查看时长
-                <ChevronRight size={14} />
-              </Link>
-            </div>
+          ) : inFlight > 0 ? (
+            <ListRow
+              to="/ledger"
+              title="有时长正在审核"
+              meta={`${fmtDecimal(inFlight)} 小时`}
+              className="py-2.5"
+              leading={
+                <span className="flex size-9 items-center justify-center rounded-[11px] bg-warn-tint text-warn-ink">
+                  <Clock3 size={18} aria-hidden />
+                </span>
+              }
+            />
+          ) : null}
 
-            <p className="mt-1.5 text-xs text-white/78">
-              {inFlight > 0 ? `另有 ${fmtDecimal(inFlight)} 小时在审核中` : '以最新认定结果为准'}
-            </p>
+          {!hasPending && !summary.isPending && !summary.isError && (
+            <ListRow
+              title="暂无待办"
+              subtitle="新通知和审核进度会在这里出现"
+              leading={
+                <span className="flex size-9 items-center justify-center rounded-[11px] bg-ok-tint text-ok-ink">
+                  <CheckCircle2 size={18} aria-hidden />
+                </span>
+              }
+            />
+          )}
+        </List>
+      </Section>
 
-            <dl className="mt-3.5 grid grid-cols-3 divide-x divide-white/15 rounded-[14px] bg-white/10 py-2.5 text-center backdrop-blur-xs">
-              <div className="px-2">
-                <dt className="text-[11px] text-white/70">参与活动</dt>
-                <dd className="mt-0.5 text-base font-bold text-white tabular">
-                  {summary.data.activityCount} 场
-                </dd>
-              </div>
-              <div className="px-2">
-                <dt className="text-[11px] text-white/70">服务记录</dt>
-                <dd className="mt-0.5 text-base font-bold text-white tabular">
-                  {summary.data.recordCount} 条
-                </dd>
-              </div>
-              <div className="px-2">
-                <dt className="text-[11px] text-white/70">贡献分</dt>
-                <dd className="mt-0.5 text-base font-bold text-white tabular">
-                  {fmtDecimal(asNumber(summary.data.contributionPoints) ?? 0)}
-                </dd>
-              </div>
-            </dl>
-          </Card>
-        )}
-      </div>
-
-      {/* 开放报名活动列表 */}
       <Section
-        title="开放报名"
+        title="近期活动"
         action={
           <Link
             to="/activities?tab=available"
@@ -350,9 +347,17 @@ export default function HomePage() {
         }
       >
         {available.isPending ? (
-          <div className="space-y-3" aria-hidden>
-            <Skeleton className="h-28 rounded-card" />
-            <Skeleton className="h-28 rounded-card" />
+          <div aria-hidden>
+            <List>
+              {[0, 1].map((item) => (
+                <div key={item} className="px-4 py-3.5">
+                  <Skeleton className="h-5 w-16" />
+                  <Skeleton className="mt-2 h-5 w-3/4" />
+                  <Skeleton className="mt-2.5 h-4 w-full" />
+                  <Skeleton className="mt-2 h-4 w-2/3" />
+                </div>
+              ))}
+            </List>
           </div>
         ) : available.isError && !available.data ? (
           <Card>
@@ -368,27 +373,19 @@ export default function HomePage() {
             <EmptyState
               title="暂时没有开放报名的活动"
               description="有新活动发布后会出现在这里。"
-              className="py-6"
+              className="py-5"
             />
           </Card>
         ) : (
-          <div className="space-y-3">
+          <List>
             {upcoming.map((item) => (
-              <ActivityCard
-                key={item.id}
-                id={item.id}
-                title={item.title}
-                activityTypeCode={item.activityTypeCode}
-                startAt={item.startAt}
-                endAt={item.endAt}
-                location={item.location}
-                organizationName={item.organizationName}
-                coverImageUrl={asText(item.coverImageUrl)}
-              />
+              <HomeActivityRow key={item.id} activity={item} />
             ))}
-          </div>
+          </List>
         )}
       </Section>
+
+      <ManagementEntry />
     </div>
   );
 }
